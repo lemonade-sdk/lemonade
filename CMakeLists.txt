@@ -232,6 +232,7 @@ set(LEMON_BACKENDS
     "flm|fastflowlm"
     "ryzenai-llm|ryzenai"
     "vllm|vllm"
+    "vllm-omni|vllm_omni"
     "thenoise|thenoise"
     "ds4|ds4"
     "rocmfpx|rocmfpx"
