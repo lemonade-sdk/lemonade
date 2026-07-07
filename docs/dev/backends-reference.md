@@ -241,6 +241,14 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `vllm_backend` | `--vllm` | BACKEND | "" | vLLM backend to use |
 | `vllm_args` | `--vllm-args` | ARGS | "" | Custom arguments to pass to vllm-server |
 
+#### `vllm-omni` — vLLM-Omni ROCm (experimental)
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
+| `vllm-omni_backend` | `--vllm-omni` | BACKEND | "" | vLLM-Omni backend to use |
+| `vllm_omni_args` | `--vllm-omni-args` | ARGS | "" | Custom arguments to pass to vllm-omni-server |
+
 #### `whispercpp` — Whisper.cpp
 
 | Option | CLI flag | Type | Default | Description |
