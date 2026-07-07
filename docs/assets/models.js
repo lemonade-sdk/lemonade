@@ -23,6 +23,7 @@ const RECIPE_PRIORITY = [
   'thinksound',
   'trellis',
   'vllm',
+  'vllm-omni',
   'whispercpp'
 ];
 
