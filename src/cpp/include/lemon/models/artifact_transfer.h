@@ -24,6 +24,10 @@ struct DownloadFile {
     std::string expected_hash_algorithm;
     std::string expected_hash;
     std::string download_path;  // Empty uses the plan's target directory.
+    // Keep fields after download_path to preserve six-argument aggregate callers.
+    bool verify_existing_hash = true;
+    std::uint64_t verified_existing_size = 0;
+    std::string verified_existing_mtime_ticks = {};
 };
 
 struct DownloadPlan {
@@ -107,6 +111,11 @@ struct FilesystemRequirement {
 // Still to write, crediting bytes on disk; same-filesystem targets fold.
 std::vector<FilesystemRequirement> plan_filesystem_requirements(const DownloadPlan& plan);
 
+// Runs after each file with its index in the plan and the bytes its transfer moved, zero when
+// the target was already there.
+using FileCompletedCallback =
+    std::function<void(const DownloadFile&, std::size_t index, std::uint64_t bytes_moved)>;
+
 // The one place a plan is executed: space, dispatch, progress, cancel, verify.
 class ArtifactTransfer {
 public:
@@ -120,7 +129,8 @@ public:
     void execute(const DownloadPlan& plan,
                  const std::map<std::string, std::string>& headers,
                  DownloadProgressCallback progress,
-                 const utils::CancelToken& cancel) const;
+                 const utils::CancelToken& cancel,
+                 const FileCompletedCallback& file_completed = {}) const;
 
 private:
     std::vector<std::unique_ptr<FileTransfer>> transfers_;
