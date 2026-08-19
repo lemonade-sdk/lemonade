@@ -407,8 +407,9 @@ public:
             } else if (!previous.empty()) {
                 // A shared cache must never acquire weights from a private repository.
                 const auto local = previous / utils::path_from_utf8(file.path);
-                if (utils::path_inside(local, previous) &&
-                    file_matches(local, file.size, "sha256", file.sha256, ctx.cancel)) {
+                std::string error;
+                if (utils::path_inside(local, previous) && file_matches(local, file.size, "sha256", "") &&
+                    ctx.verify_digest(file.path, local, "sha256", file.sha256, error, nullptr)) {
                     source = local;
                 }
             }
@@ -420,7 +421,7 @@ public:
         return plan;
     }
 
-    void verify(const std::string& snapshot, const utils::CancelToken& cancel) const override {
+    void verify(const std::string& snapshot, const models::DigestCheck& verify_digest) const override {
         const auto dir = utils::path_from_utf8(snapshot);
         const auto verify_file = [&](const auto& file) {
             const auto path = dir / utils::path_from_utf8(file.path);
@@ -429,8 +430,7 @@ public:
             }
             std::string error;
             bool mismatch = false;
-            if (!utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), "sha256",
-                                                       file.sha256, error, cancel, &mismatch)) {
+            if (!verify_digest(file.path, path, "sha256", file.sha256, error, &mismatch)) {
                 if (!mismatch) throw std::runtime_error(file.path + ": " + error);
                 throw models::ArtifactIntegrityError(file.path + " does not match the bundle's lock");
             }

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -120,6 +121,7 @@ bool has_probe_leftovers(const fs::path& dir) {
 
 struct Remote {
     bool authenticated = false;
+    std::string https_repo;
     std::map<std::string, std::string> snapshot_by_repo;
     std::map<std::string, std::vector<std::string>> files_by_repo;
     std::map<std::string, std::pair<std::string, std::string>> hashes_by_path;
@@ -166,6 +168,8 @@ class ScriptedRepository : public FetchableRepository {
     std::string file_url(const RepoRef& ref) const override {
         std::string flat = ref.repo_id;
         std::replace(flat.begin(), flat.end(), '/', '-');
+        // Nothing answers there, so only files already in place can be pulled.
+        if (ref.repo_id == remote_->https_repo) return "https://fixture.invalid/" + flat + "/" + ref.path;
         return "file://" + stage_ + "/" + flat + "/" + ref.path;
     }
 
@@ -422,6 +426,15 @@ void test_an_update_lands_beside_the_extra_copy() {
           "after the update the extra copy is reported up to date");
 }
 
+// The weight it pins is the five bytes "GGUFa".
+const char* kLoomCard = R"({
+        "schema_version":1, "model":{"id":"fixture"},
+        "origins":{"base":{"kind":"hf","repository":"vendor/weights","revision":"pinned"}},
+        "parameters":[{"path":"parameter/model.gguf","origin":"@base/model.gguf"}]
+    })";
+const char* kLoomLock = R"({"files":[{"origin":"@base/model.gguf","size":5,
+        "sha256":"5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab"}]})";
+
 void test_loom_bundle_update() {
     Fixture fx = make_fixture("loom_update");
     const std::string repo = "vendor/bundle";
@@ -438,13 +451,8 @@ void test_loom_bundle_update() {
     } restore;
     lemon::RuntimeConfig::set_global(&config);
 
-    const std::string card = R"({
-        "schema_version":1, "model":{"id":"fixture"},
-        "origins":{"base":{"kind":"hf","repository":"vendor/weights","revision":"pinned"}},
-        "parameters":[{"path":"parameter/model.gguf","origin":"@base/model.gguf"}]
-    })";
-    const std::string lock = R"({"files":[{"origin":"@base/model.gguf","size":5,
-        "sha256":"5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab"}]})";
+    const std::string card = kLoomCard;
+    const std::string lock = kLoomLock;
     const auto cache = make_hf_repo(fx.extra, repo, "old", "model.json", card);
     const auto old = cache / "snapshots" / "old";
     write_file(old / "model.json.lock", lock);
@@ -660,6 +668,79 @@ void test_loom_bundle_update() {
               "Loom uses the bundled weight with the origin offline: " + revision);
     }
     check(!fs::exists(managed / ".lemonade_registry.json"), "Loom leaves registry provenance alone");
+}
+
+// Other bytes under the old size and timestamp: only a pull that reads the file notices.
+void rewrite_unnoticed(const fs::path& path, const std::string& bytes) {
+    const auto written = fs::last_write_time(path);
+    write_file(path, bytes);
+    fs::last_write_time(path, written);
+}
+
+// The managed copy is pulled from a registry URL and the extra copy from its own files, the two
+// ways a re-pull finds a weight in place.
+void test_an_unchanged_loom_weight_is_verified_once(bool managed) {
+    const std::string where = managed ? " (managed)" : " (extra)";
+    Fixture fx = make_fixture(managed ? "loom_once_managed" : "loom_once_extra");
+    const std::string repo = "vendor/bundle";
+    add_user_models(fx, {{"Moved-Loom", {{"checkpoint", repo}, {"recipe", "loom"}}}});
+    lemon::RuntimeConfig config(json{{"extra_models_dir", path_to_utf8(fx.extra)},
+                                     {"disable_model_filtering", true},
+                                     {"offline", false},
+                                     {"no_fetch_executables", true}});
+    struct RestoreConfig {
+        lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+        ~RestoreConfig() { lemon::RuntimeConfig::set_global(previous); }
+    } restore;
+    lemon::RuntimeConfig::set_global(&config);
+
+    const auto cache =
+        make_hf_repo(managed ? fx.managed : fx.extra, repo, "one", "model.json", kLoomCard);
+    const auto installed = cache / "snapshots" / "one";
+    const auto weight = installed / "parameter/model.gguf";
+    write_file(installed / "model.json.lock", kLoomLock);
+    write_file(weight, "GGUFa");
+    write_file(fx.stage / "vendor-bundle/model.json", kLoomCard);
+    write_file(fx.stage / "vendor-bundle/model.json.lock", kLoomLock);
+    if (managed) fx.remote.https_repo = "vendor/weights";
+    fx.remote.snapshot_by_repo[repo] = "one";
+    fx.remote.files_by_repo[repo] = {"model.json", "model.json.lock"};
+    auto mm = make_manager(fx, path_to_utf8(fx.extra), lemon::models::BackendAvailability{});
+
+    const auto pull = [&]() -> std::string {
+        // A weight that fails its check is downloaded again, and nothing would end the retries.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        try {
+            mm->download_registered_model(
+                mm->get_model_info("user.Moved-Loom"), false, nullptr,
+                {nullptr, [=] { return std::chrono::steady_clock::now() > deadline; }});
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+        return {};
+    };
+    const auto check_pulled = [&](const std::string& what) {
+        const std::string error = pull();
+        check(error.empty(), what + where);
+        if (!error.empty()) std::printf("       pull error: %s\n", error.c_str());
+    };
+
+    check_pulled("the first re-pull verifies the weight");
+    rewrite_unnoticed(weight, "GGUFb");
+    check_pulled("a re-pull does not read an unchanged weight again");
+    check_pulled("skipping a weight keeps it verified for the next pull");
+    if (managed) return;
+
+    rewrite_unnoticed(weight, "GGUFa");
+    fx.remote.snapshot_by_repo[repo] = "two";
+    check_pulled("an update copies the verified weight");
+    const auto updated = cache / "snapshots/two/parameter/model.gguf";
+    rewrite_unnoticed(updated, "GGUFb");
+    check_pulled("the copy an update verified is not read again");
+
+    fs::last_write_time(updated, fs::last_write_time(updated) + std::chrono::seconds(2));
+    check(pull().find("parameter/model.gguf") != std::string::npos,
+          "a weight with a new timestamp is read and its corruption found" + where);
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {
@@ -1211,6 +1292,8 @@ int main() {
         {"stale", test_an_older_extra_copy_is_flagged},
         {"update", test_an_update_lands_beside_the_extra_copy},
         {"loom", test_loom_bundle_update},
+        {"loom-once-managed", [] { test_an_unchanged_loom_weight_is_verified_once(true); }},
+        {"loom-once-extra", [] { test_an_unchanged_loom_weight_is_verified_once(false); }},
         {"readonly", test_an_unwritable_extra_copy_fails_and_stays_put},
         {"in-use", test_an_open_old_file_does_not_block_the_update},
         {"managed-wins", test_a_managed_copy_still_wins},

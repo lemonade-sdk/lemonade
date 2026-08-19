@@ -4,6 +4,8 @@
 #include <lemon/models/registry_id.h>
 #include <lemon/utils/cancel_token.h>
 
+#include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string>
 
@@ -17,6 +19,12 @@ struct DownloadPlan;
 class FetchableRepository;
 struct RepoListing;
 
+// Whether `path` holds the expected digest. The engine remembers what it verified, so a file
+// that has not changed since is not read again. `mismatch` tells wrong content from a failed read.
+using DigestCheck = std::function<bool(const std::string& name, const std::filesystem::path& path,
+                                       const std::string& algorithm, const std::string& hash,
+                                       std::string& error, bool* mismatch)>;
+
 struct RegistryPlanContext {
     const FetchableRepository& repository;
     const RepoListing& listing;
@@ -24,6 +32,7 @@ struct RegistryPlanContext {
     std::string previous;
     bool managed;
     const utils::CancelToken& cancel;
+    const DigestCheck& verify_digest;
 };
 
 class ArtifactIntegrityError : public std::runtime_error {
@@ -39,7 +48,7 @@ class RegistryPlanProvider {
     virtual bool managed_only() const = 0;
     virtual DownloadPlan metadata(const RegistryPlanContext&) const = 0;
     virtual DownloadPlan payload(const RegistryPlanContext&) = 0;
-    virtual void verify(const std::string& snapshot, const utils::CancelToken& cancel) const = 0;
+    virtual void verify(const std::string& snapshot, const DigestCheck& verify_digest) const = 0;
 };
 
 class ArtifactFetchService {
