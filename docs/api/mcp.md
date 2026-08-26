@@ -520,6 +520,25 @@ Without `output_path` or `output_dir`, success returns one native MCP `image` co
 | `size` | no | `{"type":"string"}` | Requested image size as WIDTHxHEIGHT, for example 512x512. |
 | `steps` | no | `{"type":"integer"}` | Number of diffusion sampling steps. |
 
+### `lemonade_generate_3d`
+
+Create a GLB from exactly one of `image` or `prompt`. With `image`, reconstruction uses the existing 3D server path directly. With `prompt`, Lemonade first generates one reconstruction-oriented 1024x1024 image, then passes it into the same 3D path. An optional `image_model` must already be loaded or downloaded; otherwise a loaded image model, then a downloaded one, is selected. No image model is downloaded automatically.
+
+**Returns**
+
+Returns a short text block and the GLB in `structuredContent.data_base64` (`mime_type`: model/gltf-binary). Prompt calls also include a native MCP reference-image block and `reference_generated`, `image_model`, and `model` metadata. Failures distinguish reference-image generation from 3D reconstruction.
+
+| Argument | Required | Schema | Description |
+|---|:---:|---|---|
+| `bg_removal` | no | `{"enum":["threshold","birefnet"],"type":"string"}` | Background removal mode for 3D reconstruction. |
+| `image` | no | `{"type":"string"}` | Base64 PNG/JPEG/BMP/GIF image or base64 data: URL. Use exactly one of image/prompt. |
+| `image_model` | no | `{"type":"string"}` | Prompt path only. Optional local image-generation model; never auto-downloaded. |
+| `model` | no | `{"type":"string"}` | Optional 3D reconstruction model; omit to reuse a loaded or downloaded mesh model. |
+| `prompt` | no | `{"type":"string"}` | Text prompt used to generate one 1024x1024 reference image. Use exactly one of image/prompt. |
+| `resolution` | no | `{"enum":[512,1024,1536],"type":"integer"}` | 3D reconstruction resolution; independent of the reference-image size. |
+| `seed` | no | `{"type":"integer"}` | Optional reconstruction seed. |
+| `uv` | no | `{"enum":["box","xatlas"],"type":"string"}` | 3D UV atlas method. |
+
 ### `lemonade_generate_video`
 
 Start a video generation job from text, an image, or both. Choose an exact video model from lemonade_list_models; image conditioning requires a video model with the image-to-video label. An explicitly selected model may be downloaded on first use. Returns immediately; poll lemonade_get_video with the returned id instead of resubmitting.
