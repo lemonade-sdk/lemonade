@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <httplib.h>
 #include <map>
 #include <string>
@@ -13,6 +14,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/server/router_dispatch.h"
 #include "lemon/streaming_proxy.h"
+#include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/conversation_fingerprint.h"
 #include "lemon/wrapped_server.h"
 #include "telemetry.h"
@@ -1012,6 +1014,78 @@ int main() {
         lemon::RuntimeConfig::set_global(nullptr);
         lemon::telemetry::flush();
         lemon::telemetry::shutdown();
+
+        // Rejected OTEL_EXPORTER_OTLP_HEADERS entries must not log credential text
+        {
+            const char* prev_env = std::getenv("OTEL_EXPORTER_OTLP_HEADERS");
+            std::string saved_env = prev_env ? prev_env : "";
+            bool had_prev_env = prev_env != nullptr;
+            const std::string malformed_env =
+                "=Bearer secret-empty-key,"
+                "Authorization: Bearer secret-missing-eq,"
+                "Authorization: Bearer secret-bad-key=val,"
+                "Content-Type=application/json,"
+                "X-Ok=good";
+#ifdef _WIN32
+            _putenv_s("OTEL_EXPORTER_OTLP_HEADERS", malformed_env.c_str());
+#else
+            setenv("OTEL_EXPORTER_OTLP_HEADERS", malformed_env.c_str(), 1);
+#endif
+            std::vector<std::string> warnings;
+            AixLog::Log::init({std::make_shared<AixLog::SinkCallback>(
+                AixLog::Severity::warning,
+                [&warnings](const AixLog::Metadata&, const std::string& message) {
+                    warnings.push_back(message);
+                })});
+
+            nlohmann::json env_cfg_json = {
+                {"config_version", 2},
+                {"port", 13305},
+                {"host", "localhost"},
+                {"telemetry", {
+                    {"enabled", true},
+                    {"otlp", {
+                        {"endpoint", "http://127.0.0.1:1/v1/traces"},
+                        {"protocol", "http/json"}
+                    }}
+                }}
+            };
+            lemon::RuntimeConfig env_cfg(env_cfg_json);
+            lemon::RuntimeConfig::set_global(&env_cfg);
+            auto env_span = lemon::telemetry::TelemetryTracker::start_span(
+                "LLM", "chat.completions", "test-model", nlohmann::json::object());
+            if (env_span) {
+                env_span->end_with_success(nlohmann::json::object(), "ok", {});
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            AixLog::Log::init();
+#ifdef _WIN32
+            _putenv_s("OTEL_EXPORTER_OTLP_HEADERS", had_prev_env ? saved_env.c_str() : "");
+#else
+            if (had_prev_env) {
+                setenv("OTEL_EXPORTER_OTLP_HEADERS", saved_env.c_str(), 1);
+            } else {
+                unsetenv("OTEL_EXPORTER_OTLP_HEADERS");
+            }
+#endif
+            std::string all_warnings;
+            for (const auto& w : warnings) {
+                all_warnings += w;
+                all_warnings += "\n";
+            }
+            check_bool("OTLP env warnings do not leak empty-key entry value",
+                       all_warnings.find("secret-empty-key") == std::string::npos, true);
+            check_bool("OTLP env warnings do not leak missing-'=' entry value",
+                       all_warnings.find("secret-missing-eq") == std::string::npos, true);
+            check_bool("OTLP env warnings do not leak invalid-key text",
+                       all_warnings.find("secret-bad-key") == std::string::npos, true);
+            check_bool("OTLP env warnings report entry 1, 2, 3 and Content-Type",
+                       all_warnings.find("entry 1") != std::string::npos &&
+                           all_warnings.find("entry 2") != std::string::npos &&
+                           all_warnings.find("entry 3") != std::string::npos &&
+                           all_warnings.find("Content-Type") != std::string::npos,
+                       true);
+        }
     }
 
     // --- Telemetry::to_json — timing field rendering ---
