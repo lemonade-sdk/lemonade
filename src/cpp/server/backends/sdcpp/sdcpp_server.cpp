@@ -664,8 +664,8 @@ json SDServer::image_generations(const json& request) {
     LOG(DEBUG, "SDServer") << "Forwarding request to sd-server: "
                   << sd_request.dump(2) << std::endl;
 
-    // Image generation can take 20+ minutes for large models; avoid timeout.
-    return forward_request("/v1/images/generations", sd_request, HttpClient::kNoTimeout);
+    // Image generation can take 20+ minutes; no total inference deadline.
+    return forward_request("/v1/images/generations", sd_request);
 }
 
 json SDServer::video_generations(const json& request, std::atomic<bool>* cancel,
@@ -972,7 +972,7 @@ json SDServer::image_edits(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
+    return forward_multipart_request("/v1/images/edits", fields);
 }
 
 json SDServer::image_variations(const json& request) {
@@ -1004,7 +1004,7 @@ json SDServer::image_variations(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
+    return forward_multipart_request("/v1/images/edits", fields);
 }
 
 std::string SDServer::upscale_via_cli(
