@@ -605,15 +605,13 @@
   },
   "vllm": {
     "comment": "'rocm' is AMD's vLLM device-all bundle (every supported GPU in one file), from https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/. The pin is a dated file name without .tar.gz; never pin the -latest alias, which changes every night. validate_vllm.yml bumps it weekly together with checksums.vllm.rocm.",
-    "rocm": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64"
+    "rocm": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64",
+    "omni-rocm": "vllm-omni0.25.0rc1-rocm7.15.0"
   },
   "thenoise": {
     "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz; Linux CUDA uses <tag>-cuda-x64.tar.gz.",
     "rocm": "thenoise-0.18.0-rocm10.1.0",
     "cuda": "thenoise-0.18.0-rocm10.1.0"
-  },
-  "vllm-omni": {
-    "rocm": "vllm-omni0.23.0rc1-rocm7.14.0"
   },
   "rocm_asset_families": {
     "comment": "Maps a concrete ROCm ISA (as detected on the device) to the family target name the GitHub release repos publish assets under. ISAs not listed here (e.g. gfx908, gfx90a, which ship as individual assets) are used verbatim. Add a new GPU's ISA here when its release asset is published under a family name.",
