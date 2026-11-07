@@ -194,7 +194,7 @@ function storeViewMode(mode: NexusViewMode) {
   try { localStorage.setItem(LS_NEXUS_VIEW, mode); } catch { /* The view still works when storage is unavailable. */ }
 }
 
-export function NexusAccountPage() {
+export function NexusAccountPage({ foundServers }: { foundServers?: React.ReactNode } = {}) {
   const { t } = useI18n();
   const { account } = useNexusAccount();
   const modeId = useId();
@@ -219,6 +219,7 @@ export function NexusAccountPage() {
     </div>
     <NexusMeshPanel />
     <NexusNetwork advanced={advanced} showCompact={false} />
+    {foundServers}
     </React.Fragment>}
   </div>;
 }

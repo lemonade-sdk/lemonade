@@ -1,7 +1,7 @@
 import type { NexusAccount, NexusDevice } from './NexusAccountContext';
 import {
   acceptNexusInvite, getNexusMemberships, hasNexusPermission, isNexusDesktop, isNexusGrantList, isNexusGroupRole, isNexusMembershipState, isOneOf, isTimeoutError,
-  leaveNexusMembership, nexusAccountController, NexusRequestError, normalizeNexusInvitation, prepareNexus, usesNexusDeviceKey,
+  leaveNexusMembership, nexusAccountController, NexusRequestError, nexusRequestAt, normalizeNexusInvitation, prepareNexus, usesNexusDeviceKey,
   NEXUS_INVITE_CODE, NEXUS_INVITE_TOKEN, NEXUS_INVITE_TTL_SEC, NEXUS_NAME_MAX_BYTES, nexusNameTooLong,
   type NexusDevice as NetworkDevice, type NexusInvite, type NexusInviteRole, type NexusJoinMembership, type NexusMembership, type NexusStatus,
 } from './nexus';
@@ -35,6 +35,9 @@ const MESSAGES = {
   deleteUnconfirmed: 'The network did not confirm the deletion. Refresh and try again.',
   invalidInvitation: 'The server returned an invalid invitation. Try again.',
   avatarReadOnly: 'Profile images cannot be changed on this account right now.',
+  foundServerNoNexus: (name: string) => `${name} runs a Lemonade without network support. Update it, or enter the code there.`,
+  foundServerPasskey: (name: string) => `${name} unlocks with a passkey, so the code has to be entered on that device.`,
+  foundServerRefused: 'The invite was not accepted.',
   avatarUnconfirmed: 'The mesh did not confirm the profile image change. Try again.',
 } as const;
 
@@ -70,6 +73,9 @@ export interface NexusSignInInput {
   source: string;
   invitation?: string;
 }
+// What inviting a Lemonade server found on this network did (#1221). `joined` false keeps the
+// code, so it can still be entered on that device.
+export interface FoundServerInvite { joined: boolean; code: string; expiresAt: number; membership?: NexusJoinMembership; error?: string }
 export interface NexusAccountService {
   disconnect: (session: VerifiedNexusAccount) => Promise<void>;
   inspect: () => Promise<NexusAccountInspection>;
@@ -78,6 +84,9 @@ export interface NexusAccountService {
   signIn: (input: NexusSignInInput) => Promise<VerifiedNexusAccount>;
   refresh: (session: VerifiedNexusAccount) => Promise<VerifiedNexusAccount>;
   invite: (session: VerifiedNexusAccount, role?: NexusInviteRole) => Promise<NexusInvite>;
+  // Invites a server found on this network and joins it from here: the invite is made on this
+  // device, then the other lemond is set up and joins with the code, as Join by invitation would.
+  inviteFoundServer: (session: VerifiedNexusAccount, endpoint: string, deviceName: string) => Promise<FoundServerInvite>;
   joinNetwork: (session: VerifiedNexusAccount, invitation: string) => Promise<NexusJoinMembership>;
   memberships: (session: VerifiedNexusAccount) => Promise<NexusMembership[]>;
   leaveNetwork: (session: VerifiedNexusAccount, groupId: string) => Promise<void>;
@@ -155,7 +164,9 @@ export const validNexusInvitation = (value: string) => {
 };
 const boundedName = (name: string) => Boolean(name.trim()) && !nexusNameTooLong(name);
 
-export function createNexusAccountService(dependencies = { controller: nexusAccountController, desktop: isNexusDesktop, prepare: prepareNexus }): NexusAccountService {
+export function createNexusAccountService(dependencies: {
+  controller: typeof nexusAccountController; desktop: typeof isNexusDesktop; prepare: typeof prepareNexus; requestAt?: typeof nexusRequestAt;
+} = { controller: nexusAccountController, desktop: isNexusDesktop, prepare: prepareNexus, requestAt: nexusRequestAt }): NexusAccountService {
   const currentController = async (source: string) => {
     const controller = await dependencies.controller();
     if (controller.source !== source) throw new Error(MESSAGES.connectionChanged);
@@ -167,7 +178,7 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
     const status = await controller.request<NexusStatus>(NEXUS_ROUTES.status);
     return { ...controller, status };
   };
-  return {
+  const service: NexusAccountService = {
     async disconnect(session) {
       const controller = await requireController(session.source);
       const status = await controller.request<{ locked: boolean; mesh_up: boolean }>(NEXUS_ROUTES.lock, {});
@@ -260,6 +271,31 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
       }
       return invite;
     },
+    async inviteFoundServer(session, endpoint, deviceName) {
+      const invite = await service.invite(session);
+      const code = (invite.code || invite.link_token).trim();
+      const request = (dependencies.requestAt ?? nexusRequestAt)(endpoint);
+      try {
+        let status: NexusStatus;
+        try { status = await request<NexusStatus>(NEXUS_ROUTES.status); }
+        catch { throw new Error(MESSAGES.foundServerNoNexus(deviceName)); }
+        if (!status.available) throw new Error(MESSAGES.foundServerNoNexus(deviceName));
+        if (status.registered && !usesNexusDeviceKey(status)) throw new Error(MESSAGES.foundServerPasskey(deviceName));
+        let prepared: NexusStatus | undefined;
+        await dependencies.prepare(deviceName.trim(), true, request, current => { prepared = current; }, dependencies.desktop());
+        if (prepared?.mesh_up) {
+          const reply = await acceptNexusInvite(code, request);
+          const joinStatus = reply?.status === 'pending' || reply?.status === 'refused' ? reply.status : 'member';
+          const membership: NexusJoinMembership = { status: joinStatus, ...(reply?.group_id ? { group_id: reply.group_id } : {}), ...(reply?.error ? { error: reply.error } : {}) };
+          if (joinStatus === 'refused') return { joined: false, code, expiresAt: invite.expires_at, membership, error: reply?.error || MESSAGES.foundServerRefused };
+          return { joined: true, code, expiresAt: invite.expires_at, membership };
+        }
+        await request(NEXUS_ROUTES.join, { code });
+        return { joined: true, code, expiresAt: invite.expires_at };
+      } catch (error) {
+        return { joined: false, code, expiresAt: invite.expires_at, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
     async setAvatar(session, image) {
       if (session.avatar.state !== 'ready' || !session.avatar.can_write) throw new Error(MESSAGES.avatarReadOnly);
       const controller = await requireController(session.source);
@@ -272,6 +308,7 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
       return next;
     },
   };
+  return service;
 }
 
 export const nexusAccountService = createNexusAccountService();

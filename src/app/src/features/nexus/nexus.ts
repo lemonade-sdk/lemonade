@@ -719,6 +719,26 @@ export function setNexusDeviceAccess(nodeId: string, memberNodeId: string, see: 
 // the space or a dash, so the server receives the digits alone.
 export const normalizeNexusInvitation = (value: string) => value.replace(/[\s-]/g, '');
 export const formatNexusInviteCode = (code: string) => `${code.slice(0, 4)} ${code.slice(4)}`;
+// Requests to another lemond on this local network, through its public port (#1221). A client
+// with an RFC 1918 address is a local operator there and needs no API key; the server decides.
+// Unlike nexusRequest this never touches this app's own controller or mode.
+export function nexusRequestAt(endpoint: string): <T>(path: string, body?: unknown) => Promise<T> {
+  const base = endpoint.replace(/\/+$/, '');
+  return async <T>(path: string, body?: unknown): Promise<T> => {
+    const method: HttpMethod = body === undefined ? 'GET' : 'POST';
+    const response = await fetch(nexusUrl(base, path), {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': JSON_CONTENT_TYPE },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) throw new Error(MESSAGES.apiKey);
+    if (!response.ok) throw new NexusRequestError(typeof data?.error === 'string' ? data.error : MESSAGES.requestFailed(response.status), response.status, data?.retryable === true);
+    return data as T;
+  };
+}
 export function acceptNexusInvite(code: string, request = nexusRequest): Promise<{ status?: NexusMembershipState; group_id?: string; error?: string }> {
   return request(NEXUS_ROUTES.invitesAccept, { code: normalizeNexusInvitation(code) });
 }
