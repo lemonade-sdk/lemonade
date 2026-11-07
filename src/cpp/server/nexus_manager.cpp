@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -91,6 +92,19 @@ constexpr const char* kTreeNodeApi = "/api/tree/node/";
 constexpr const char* kTreeChildrenApi = "/api/tree/children/";
 constexpr const char* kAccountFile = "account.json";
 constexpr const char* kIdentityFile = "identity.json";
+// Headless setup: the one-time code a system-identity server asks of another machine.
+constexpr const char* kSetupCodeFile = "setup-code";
+constexpr const char kSetupCodeAlphabet[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+constexpr int kSetupCodeLength = 12;
+constexpr int kSetupCodeGroup = 4;
+constexpr char kSetupCodeSeparator = '-';
+constexpr int kSetupCodeMaxFailures = 5;
+constexpr const char* kMsgSetupCodeHint = "On the server: sudo cat ";
+constexpr const char* kMsgSetupCodeRequired = "This server needs its setup code to join from another machine. ";
+constexpr const char* kMsgSetupCodeWrong = "That is not this server's setup code. ";
+constexpr const char* kMsgSetupCodeWrite = "Cannot write the Nexus setup code";
+constexpr const char* kMsgSetupCodeSave = "Cannot save the Nexus setup code: ";
+constexpr const char* kLogSetupCodeFile = "Headless setup: this server's setup code is in ";
 constexpr const char* kServicePermissionPrefix = "svc:";
 constexpr const char* kMsgPermissionList = "Send permissions as a list of names";
 constexpr const char* kMsgUnlockFirst = "Unlock your network first";
@@ -1434,6 +1448,32 @@ bool constant_time_equals(const std::string& candidate, const std::string& expec
         difference |= static_cast<unsigned char>(left ^ static_cast<unsigned char>(expected[i]));
     }
     return difference == 0;
+}
+
+bool setup_code_pending(const json& status) {
+    return status.value(field::enabled, false) &&
+        status.value(field::identity_source, std::string{}) == identity_source_name(IdentitySource::System) &&
+        !status.value(field::registered, false);
+}
+
+std::string new_setup_code() {
+    std::random_device device;
+    std::uniform_int_distribution<int> pick(0, static_cast<int>(sizeof(kSetupCodeAlphabet)) - 2);
+    std::string code;
+    for (int i = 0; i < kSetupCodeLength; ++i) {
+        if (i > 0 && i % kSetupCodeGroup == 0) code += kSetupCodeSeparator;
+        code += kSetupCodeAlphabet[pick(device)];
+    }
+    return code;
+}
+
+std::string normalize_setup_code(const std::string& code) {
+    std::string normalized;
+    for (const char c : code) {
+        if (c == kSetupCodeSeparator || c == ' ') continue;
+        normalized += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return normalized;
 }
 
 bool bearer_matches(const std::string& authorization, const std::string& api_key, const std::string& admin_key) {
@@ -3217,6 +3257,41 @@ void NexusManager::supervise() {
     }
 }
 
+std::string NexusManager::setup_code_file() const {
+    return utils::path_to_utf8(utils::path_from_utf8(data_root_) / kSetupCodeFile);
+}
+
+std::string NexusManager::setup_code_locked() {
+    const auto path = utils::path_from_utf8(setup_code_file());
+    if (std::ifstream existing{path}) {
+        std::string code;
+        std::getline(existing, code);
+        if (!code.empty()) return code;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    const auto code = nexus_access::new_setup_code();
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::trunc);
+        if (!output) throw std::runtime_error(kMsgSetupCodeWrite);
+        output << code << '\n';
+    }
+    std::filesystem::permissions(temporary, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace, ec);
+    if (!utils::atomic_replace_file(temporary, path, ec)) throw std::runtime_error(kMsgSetupCodeSave + ec.message());
+    // The location is logged, never the code.
+    LOG(INFO, kLogTag) << kLogSetupCodeFile << setup_code_file() << std::endl;
+    return code;
+}
+
+void NexusManager::drop_setup_code_locked() {
+    std::error_code ec;
+    std::filesystem::remove(utils::path_from_utf8(setup_code_file()), ec);
+    setup_code_failures_ = 0;
+}
+
 void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
                            Operation operation, bool remote, const std::string& controller_url) {
     const auto reply = [&](int code, json body) {
@@ -3233,9 +3308,34 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
         if (operation == Operation::Status || operation == Operation::JoinStatus) {
             auto current = status();
             if (!controller_url.empty()) current[field::controller_url] = controller_url;
+            if (nexus_access::setup_code_pending(current)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                setup_code_locked();
+                current[field::setup_code_required] = true;
+                current[field::setup_code_file] = setup_code_file();
+            }
             reply(200, current);
             return;
         }
+        // Headless setup: another machine unlocks a system-identity server with its device key
+        // only with the setup code (see nexus_access::setup_code_pending). A wrong code five times
+        // replaces it, so guessing means reading the new file.
+        if (operation == Operation::KeyUnlock && !local_address(req.remote_addr) && nexus_access::setup_code_pending(status())) {
+            const auto given = nexus_access::normalize_setup_code(text(body, field::setup_code));
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto expected = nexus_access::normalize_setup_code(setup_code_locked());
+            const auto hint = std::string(kMsgSetupCodeHint) + setup_code_file();
+            if (given.empty()) {
+                reply(403, {{field::error, std::string(kMsgSetupCodeRequired) + hint}, {field::setup_code_required, true}, {field::setup_code_file, setup_code_file()}});
+                return;
+            }
+            if (!nexus_access::constant_time_equals(given, expected)) {
+                if (++setup_code_failures_ >= kSetupCodeMaxFailures) drop_setup_code_locked();
+                reply(403, {{field::error, std::string(kMsgSetupCodeWrong) + hint}, {field::setup_code_required, true}, {field::setup_code_file, setup_code_file()}});
+                return;
+            }
+        }
+        body.erase(field::setup_code);
         if (operation == Operation::RoutePermissions) {
             if (!route_permissions_.is_object()) { reply_error(res, 503, kMsgRoutePermissionsUnavailable); return; }
             auto permissions = route_permissions_;
@@ -3295,6 +3395,8 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
             (operation == Operation::Forget && result.first == 200)) disable();
         std::lock_guard<std::mutex> lock(mutex_);
         if (result.first == 200) {
+            // The first device-key unlock registers the device; its setup code is spent.
+            if (operation == Operation::KeyUnlock) drop_setup_code_locked();
             if (operation == Operation::Invites) active_invite_ = result.second;
             if (operation == Operation::InvitesCancel || operation == Operation::Lock) active_invite_ = nullptr;
             if (result.second.is_object() && result.second.contains(field::mesh_up)) update_snapshot_locked(result.second);
