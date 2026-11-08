@@ -125,7 +125,7 @@ assert.doesNotMatch(branchHandler, /createImageEditPreview/, 'branch attachments
 const branchDraftEffect = chat.slice(chat.indexOf('if (!branchDraft) return;'));
 assert.match(branchDraftEffect, /setImageMode\('edit'\)/, 'image-edit drafts return in edit mode');
 assert.match(branchDraftEffect, /void addAttachments\(branchDraft\.files, isCurrent\)/, 'chat drafts use the regular attachment encoding');
-assert.match(chat, /if \(!canSubmitContent \|\| isBusy \|\| !currentModelSnapshot \|\| branchDraft\) return;/, 'Enter and programmatic sends wait for branch attachments');
+assert.match(chat, /if \(!canSubmitContent \|\| \(isBusy && !interrupting\) \|\| !currentModelSnapshot \|\| branchDraft\) return;/, 'Enter and programmatic sends wait for branch attachments');
 assert.match(chat, /const canSubmit = !!currentModel && !isBusy && !branchDraft/, 'the Send button waits for branch attachments');
 assert.ok(chat.indexOf('if (!branchDraft) return;') > chat.indexOf('const addAttachments'), 'branch draft effect runs after the model-switch resets');
 
