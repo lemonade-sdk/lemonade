@@ -275,7 +275,8 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
                                           bool unified_gpu,
                                           double physical_free_gb,
                                           bool bounded_swa,
-                                          double kv_bytes_ratio) {
+                                          double kv_bytes_ratio,
+                                          const backends::BackendOps* backend_ops = nullptr) {
     const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :
         (model_info.max_context_window > 0
              ? (std::min)(model_info.max_context_window, AUTO_CTX_FALLBACK)
@@ -382,7 +383,11 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
     const double model_weight_gb = auto_context_total_weights_gib(
         model_info.size, file_gib(model_info.resolved_path()),
         file_gib(mmproj_path), file_gib(draft_path));
-    if (model_weight_gb <= 0.0)
+    const auto* ops = backend_ops ? backend_ops : backends::ops_for(model_info.recipe);
+    const auto backend_kv_gib = ops
+        ? ops->auto_context_kv_budget_gib(model_info, available_memory_gb)
+        : std::nullopt;
+    if (model_weight_gb <= 0.0 && !backend_kv_gib)
         return fallback;
 
     const bool uses_mtp = std::find(model_info.labels.begin(), model_info.labels.end(),
@@ -432,9 +437,6 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
     }
     // Backends such as DS4 may stream weights: their ops owns the resident
     // working-set estimate. Do not charge the full checkpoint twice.
-    const std::optional<double> backend_kv_gib =
-        backends::ops_for(model_info.recipe)->auto_context_kv_budget_gib(
-            model_info, available_memory_gb);
     const int64_t max_ctx_from_memory = backend_kv_gib.has_value()
         ? auto_context_tokens_from_kv_gib(*backend_kv_gib, kv_bytes_per_token)
         : swa_profile
