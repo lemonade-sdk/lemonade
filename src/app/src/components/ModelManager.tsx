@@ -31,6 +31,11 @@ import { isRouterModelInfo, preflightRouter, routerPreflightError } from '../fea
 import { useServerModelState } from '../features/models/modelState';
 import { findRegisteredRemoteModel } from '../features/models/registeredRemoteModel';
 import { useI18n } from '../i18n';
+import { loadThroughCatalog } from '../features/backends/catalogLoad';
+import { catalogRecipeCapabilities, externalRecipeChoices } from '../features/backends/catalogRecipeOptions';
+import { own } from '../features/backends/backendSchema';
+import { catalogRecipes, serverRecipeDisplayName } from '../features/backends/catalogState';
+import { useBackendCatalog } from '../hooks/useBackendCatalog';
 import {
   ModelDetailPanelPreloaded as ModelDetailPanel,
   RouterEditorPanelPreloaded as RouterEditorPanel,
@@ -372,8 +377,10 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
     };
     return [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
   }
-  const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
+  const explicit = own(CUSTOM_RECIPE_CAPABILITIES, recipe);
   if (explicit) return explicit;
+  const declared = catalogRecipeCapabilities(recipe);
+  if (declared) return declared;
   const key = recipe.toLowerCase();
   if (key.includes('trellis') || key.includes('3d')) return ['model3d'];
   if (key.includes('acestep') || key.includes('ace-step') || key.includes('thinksound') || key.includes('sound-generation') || key.includes('music-generation')) return ['audio-generation'];
@@ -1186,6 +1193,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   const [externalModelDeleteNotice, setExternalModelDeleteNotice] = useState<ExternalModelDeleteNotice | null>(null);
   const [customDraft, setCustomDraft] = useState<CustomModelDraftState>(() => createEmptyCustomDraft());
   const [dynamicRecipeOptions, setDynamicRecipeOptions] = useState<Partial<Record<CustomModelCapability, CustomRecipeOption[]>>>({});
+  const backendCatalog = useBackendCatalog();
   const [customRecipeAvailabilityLoaded, setCustomRecipeAvailabilityLoaded] = useState(false);
   const [systemInfo, setSystemInfo] = useState<Record<string, unknown> | null>(() => api.systemInfoData);
   const pinnedModels = useMemo(
@@ -1707,7 +1715,9 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
         }
       }
     }
-    await api.loadModel(name, options, info, argumentSource);
+    if (!(await loadThroughCatalog(name, info, overrideOptions, custom))) {
+      await api.loadModel(name, options, info, argumentSource);
+    }
     visited.delete(key);
   };
 
@@ -1768,8 +1778,13 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     const info = allModels.find(m => modelName(m) === name) ?? null;
     markBusy(name);
     try {
-      await api.reloadModel(name, recipeOptions, info,
-        recipeOptions === undefined ? 'local-overrides' : 'server-config');
+      const argumentSource = recipeOptions === undefined ? 'local-overrides' : 'server-config';
+      if (catalogRecipes().some(row => row.source === 'external' && row.recipe === String(info?.recipe || ''))) {
+        await api.unloadModel(name);
+        await loadThroughCatalog(name, info, recipeOptions, info ? customLoadOptions(info) : undefined);
+      } else {
+        await api.reloadModel(name, recipeOptions, info, argumentSource);
+      }
     } finally {
       await refresh();
       clearBusy(name);
@@ -2207,7 +2222,10 @@ ${t('Shared model files are kept while another registration references them.')}`
       return recipeOptionsForCustomDraft(capability, omniSource);
     }
 
-    const dynamic = dynamicRecipeOptions[capability] || [];
+    const external = externalRecipeChoices()
+      .filter(choice => choice.capabilities.includes(capability))
+      .map(choice => customRecipeOption(choice.recipe, choice.label, choice.hint));
+    const dynamic = dedupeRecipeOptions([...(dynamicRecipeOptions[capability] || []), ...external]);
     if (dynamic.length > 0) return dynamic;
 
     // Fallback only when /system-info is unavailable. If /system-info.recipes
@@ -2216,7 +2234,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     if (customRecipeAvailabilityLoaded) return [];
 
     return recipeOptionsForCustomDraft(capability, omniSource);
-  }, [customRecipeAvailabilityLoaded, dynamicRecipeOptions]);
+  }, [backendCatalog, customRecipeAvailabilityLoaded, dynamicRecipeOptions]);
 
   const defaultRecipeForCapability = (capability: CustomModelCapability, omniSource: 'single' | 'collection' = customDraft.omniSource) => {
     const options = recipeOptionsForDraft(capability, omniSource);
@@ -2703,7 +2721,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     const remotePull = activeRemotePull(provider, result.id, variants);
     const pullPercent = remotePull?.percent;
     const isPulling = pullPercent !== undefined;
-    const recipeBadge = variants ? (RECIPE_BADGES[variants.recipe] || variants.recipe) : '';
+    const recipeBadge = variants ? (own(RECIPE_BADGES, variants.recipe) || serverRecipeDisplayName(variants.recipe) || variants.recipe) : '';
     const isSelected = selectedRemoteModel?.id === result.id && selectedRemoteProvider === provider;
 
     // Provider identity stays on the zone header, so the row spends its lead
@@ -2792,7 +2810,7 @@ ${t('Shared model files are kept while another registration references them.')}`
           : 'mikkoph/upscalers:esrgan/4x-remacri.safetensors',
         note: 'Standalone pixel upscalers need only the main checkpoint.',
       }
-    : CUSTOM_RECIPE_SUGGESTIONS[selectedCustomRecipeName];
+    : own(CUSTOM_RECIPE_SUGGESTIONS, selectedCustomRecipeName);
   const primaryCheckpointPlaceholder = selectedCustomRecipeSuggestion?.checkpoint || t('org/model:Q4_K_M.gguf or /path/to/model.gguf');
   const mmprojCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'mmproj');
   const textEncoderCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'text_encoder');
