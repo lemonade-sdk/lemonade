@@ -90,6 +90,8 @@ private:
     std::mutex rule_head_counts_mutex_;
     std::optional<RuleHeadCounts> rule_head_counts_;
     std::unordered_map<std::string, json> rule_head_label_tokens_;
+    // Hybrid uses two existing slots; ordinary requests use backend auto placement.
+    bool hybrid_coder_slots_ = false;
     bool decision_model_ = false;
     std::string decision_type_;
     int64_t decision_max_head_tokens_ = 0;
