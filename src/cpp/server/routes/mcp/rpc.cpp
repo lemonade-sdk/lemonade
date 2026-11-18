@@ -27,8 +27,6 @@
 #include "lemon/server/video_store.h"
 #include "lemon/utils/path_utils.h"
 
-#include <stdexcept>
-
 namespace lemon {
 namespace {
 
