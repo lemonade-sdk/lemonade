@@ -27,7 +27,7 @@ python3 tools/backend_conformance.py --lemond build/lemond \
 
 For example, `engine-paths.json` can contain `{"llamacpp":{"cpu_bin":"/path/to/llama-server"}}`. Use `--label` for a checkpoint whose type needs an explicit model label.
 
-The device check reports the physical PCI addresses observed for the process. It does not infer PCI addresses from API device numbers. Container GPU placement, non-Linux process exit, and drivers without attributable data remain untested by this tool.
+The device check reports the physical PCI addresses observed for the process. A pass on a single-GPU host confirms placement for that run. It does not infer PCI addresses from API device numbers. Container GPU placement, non-Linux process exit, and drivers without attributable data remain untested by this tool.
 
 ## Adapter bridge
 

@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 REPO = Path(__file__).resolve().parents[1]
+SERVER_TIMEOUT = 600
 PASS = "pass"
 FAIL = "fail"
 NOT_TESTED = "not tested"
@@ -66,6 +67,14 @@ class Client:
     def health(self):
         return self.call("/v1/health?backend_execution=true")
 
+    def requires_key(self):
+        try:
+            with self.opener.open(self.base + "/v1/health", timeout=2):
+                return False
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code == 401
+
     def model(self, name):
         return next(
             (m for m in self.health()["all_models_loaded"] if m["model_name"] == name),
@@ -105,6 +114,7 @@ def engine_config(source):
         "broadcast": False,
         "websocket_port": 0,
         "max_loaded_models": 1,
+        "global_timeout": SERVER_TIMEOUT,
     }
 
 
@@ -162,7 +172,11 @@ def private_server(binary, root, config, definitions):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline and proc.poll() is None:
                 try:
-                    ready = client.health().get("status") == "ok"
+                    ready = (
+                        client.health().get("status") == "ok"
+                        and client.requires_key()
+                        and proc.poll() is None
+                    )
                 except (CheckError, OSError, ValueError):
                     pass
                 if ready:
@@ -178,8 +192,11 @@ def private_server(binary, root, config, definitions):
             if proc.poll() is None:
                 if ready:
                     try:
-                        client.call("/internal/shutdown", {}, timeout=10, admin=True)
-                        graceful = proc.wait(timeout=25) == 0
+                        if client.requires_key() and proc.poll() is None:
+                            client.call(
+                                "/internal/shutdown", {}, timeout=10, admin=True
+                            )
+                            graceful = proc.wait(timeout=25) == 0
                     except (CheckError, OSError, subprocess.TimeoutExpired):
                         pass
                 if proc.poll() is None:
@@ -373,8 +390,8 @@ def run(client, facts, model, other=None, backend=None, device=None, address=Non
     expected_backend, options = selected_backend(facts, backend)
     timeout = facts.get("readiness_timeout")
     if isinstance(timeout, dict):
-        timeout = timeout.get("floor_seconds")
-    timeout = (timeout if isinstance(timeout, int) else 600) + 120
+        timeout = max(SERVER_TIMEOUT, timeout["floor_seconds"])
+    timeout = (timeout if isinstance(timeout, int) else SERVER_TIMEOUT) + 120
     checks = {}
     report = {"definition": facts, "model": model, "checks": checks}
 
@@ -660,9 +677,7 @@ def main(argv=None):
     )
     parser.add_argument("--expected-hash", help="require this resolved definition hash")
     parser.add_argument("--device", help="requested device option value")
-    parser.add_argument(
-        "--gpu-pci", type=pci, help="expected GPU PCI address for --device"
-    )
+    parser.add_argument("--gpu-pci", help="expected GPU PCI address for --device")
     parser.add_argument(
         "--work-dir",
         type=Path,
@@ -676,12 +691,20 @@ def main(argv=None):
         help="check that must pass",
     )
     parser.add_argument("--cpu-only", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--device-gpu", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--builtin-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if (args.device is None) != (args.gpu_pci is None):
-        parser.error("--device and a valid --gpu-pci are required together")
     try:
         adapter = adapter_inputs(args)
+        if not adapter and (
+            args.device_gpu is not None or args.builtin_dir is not None
+        ):
+            raise CheckError("Use --gpu-pci and the definition catalog")
+        if args.gpu_pci is not None:
+            args.gpu_pci = pci(args.gpu_pci)
+            if not args.gpu_pci or args.device is None:
+                raise CheckError("A valid --gpu-pci and --device are required together")
         definition, sources = configured_sources(args.definition, args.backends_d)
         checkpoint = args.model.resolve(strict=True)
         other = args.other.resolve(strict=True) if args.other else None
@@ -731,6 +754,8 @@ def main(argv=None):
         for name, result in report["checks"].items():
             print(f"{name}: {result['status']} — {result['detail']}")
         print(f"log: {report['log']}")
+    if adapter:
+        return 0 if report["earned"] >= 1 else 1
     checks = report["checks"]
     return int(
         any(result["status"] == FAIL for result in checks.values())

@@ -92,7 +92,7 @@ utils::ContainerHost fake_host() {
     host.read_file = [](const auto&) { return ""; };
     host.run = [](const auto& argv, int, bool) {
         if (argv[0] == "getsubids") return utils::CommandResult{0, "0: fixture 100000 65536"};
-        if (argv[1] == "info") return utils::CommandResult{0, "true netavark"};
+        if (argv[1] == "info") return utils::CommandResult{0, "true netavark crun"};
         return utils::CommandResult{0, ""};
     };
     host.stream = [](const auto&, int, const auto&) -> int { throw std::logic_error("Pull forbidden"); };

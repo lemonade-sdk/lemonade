@@ -230,22 +230,26 @@ std::optional<bool> ContainerManager::podman_info_rootless() const {
             return podman_rootless_;
     }
     const CommandResult info = host_.run(
-        {"podman", "info", "--format", "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}}"},
+        {"podman", "info", "--format",
+         "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{.Host.OCIRuntime.Name}}"},
         kCommandTimeoutSeconds, false);
     if (info.exit_code != 0)
         return std::nullopt;
     std::istringstream fields(info.output);
     std::string rootless_field;
     std::string backend;
-    fields >> rootless_field >> backend;
+    std::string runtime;
     std::string extra;
-    if ((rootless_field != "true" && rootless_field != "false") ||
+    if (!(fields >> rootless_field >> backend >> runtime) ||
+        (rootless_field != "true" && rootless_field != "false") ||
         (backend != "netavark" && backend != "cni") || (fields >> extra))
         return std::nullopt;
     const bool rootless = rootless_field == "true";
     std::lock_guard<std::mutex> lock(podman_mode_mutex_);
-    podman_rootless_ = rootless;
+    if (!rootless || runtime == "crun")
+        podman_rootless_ = rootless;
     podman_network_backend_ = backend;
+    podman_oci_runtime_ = runtime;
     return rootless;
 }
 
@@ -264,7 +268,10 @@ bool ContainerManager::expect_rootless() const {
         if (podman_rootless_)
             return *podman_rootless_;
     }
-    return host_.env("CONTAINER_HOST").empty() && !host_.is_root();
+    const auto endpoint = host_.env("CONTAINER_HOST");
+    if (endpoint.empty()) return !host_.is_root();
+    const auto runtime_dir = host_.env("XDG_RUNTIME_DIR");
+    return !runtime_dir.empty() && endpoint.rfind("unix://" + runtime_dir + "/", 0) == 0;
 }
 
 std::vector<SetupFailure> ContainerManager::check_host() const {
@@ -333,10 +340,17 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
                             {"Run `podman info` and fix the error it prints"},
                             ""};
     }
-    std::string backend;
+    std::string backend, runtime;
     {
         std::lock_guard<std::mutex> lock(podman_mode_mutex_);
         backend = podman_network_backend_;
+        runtime = podman_oci_runtime_;
+    }
+    if (*rootless && runtime != "crun") {
+        return SetupFailure{
+            "oci_runtime",
+            "Rootless Podman GPU containers require crun",
+            {runtime_install_command(host_.read_file("/etc/os-release"), "crun", "crun")}, ""};
     }
     if (!*rootless && backend == "cni") {
         const bool service = host_.account() == kServiceAccount;
@@ -467,9 +481,24 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         argv.push_back(device);
     }
     if (!spec.devices.empty()) {
-        for (const auto& gid : host_.device_group_ids(spec.devices)) {
-            argv.push_back("--group-add");
-            argv.push_back(gid);
+        if (rootless) {
+            {
+                std::lock_guard<std::mutex> lock(podman_mode_mutex_);
+                if (podman_oci_runtime_ != "crun")
+                    throw std::runtime_error("Rootless Podman GPU containers require crun");
+            }
+            if (host_.env("CONTAINER_HOST").empty()) {
+                argv.push_back("--group-add");
+                argv.push_back("keep-groups");
+            } else {
+                argv.push_back("--annotation");
+                argv.push_back("run.oci.keep_original_groups=1");
+            }
+        } else {
+            for (const auto& gid : host_.device_group_ids(spec.devices)) {
+                argv.push_back("--group-add");
+                argv.push_back(gid);
+            }
         }
     }
     if (rootless && spec.user) {
@@ -755,6 +784,11 @@ std::string ContainerManager::container_name(const std::string& recipe, const st
 }
 
 std::string ContainerManager::podman_install_command(const std::string& os_release) {
+    return runtime_install_command(os_release, "podman", "Podman");
+}
+
+std::string ContainerManager::runtime_install_command(const std::string& os_release, const std::string& package,
+                                                      const std::string& display_name) {
     std::string id;
     std::string id_like;
     for (const auto& line : lines_of(os_release)) {
@@ -782,13 +816,13 @@ std::string ContainerManager::podman_install_command(const std::string& os_relea
 
     for (const auto& candidate : candidates) {
         if (candidate == "debian")
-            return "sudo apt install podman";
+            return "sudo apt install " + package;
         if (candidate == "fedora")
-            return "sudo dnf install podman";
+            return "sudo dnf install " + package;
         if (candidate == "arch")
-            return "sudo pacman -S podman";
+            return "sudo pacman -S " + package;
     }
-    return "Install Podman with the host's package manager";
+    return "Install " + display_name + " with the host's package manager";
 }
 
 bool ContainerManager::allowed_image(const std::string& image) {

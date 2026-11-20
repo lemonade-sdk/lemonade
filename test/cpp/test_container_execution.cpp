@@ -77,7 +77,7 @@ struct FakeHost {
         host.run = [&](const auto& argv, int, bool) {
             commands.push_back(argv);
             if (argv[0] == "getsubids") return utils::CommandResult{0, "0: fixture 100000 65536"};
-            if (argv[1] == "info") return utils::CommandResult{0, "true netavark"};
+            if (argv[1] == "info") return utils::CommandResult{0, "true netavark crun"};
             if (argv[1] == "image" && argv[2] == "inspect") return utils::CommandResult{installed ? 0 : 1, ""};
             return utils::CommandResult{0, ""};
         };
@@ -417,7 +417,7 @@ void format_parity(const fs::path& scratch) {
             "--label", "ai.lemonade", "--label", "ai.lemonade.recipe=gufo", "--label", "ai.lemonade.backend=rocm",
             "--label", "ai.lemonade.model=format-fixture", "--label", "ai.lemonade.port=1", "--cap-drop=all",
             "--security-opt=no-new-privileges", "--pull=never", "--network=lemonade-gufo-rocm-format-fixture",
-            "--device", "/dev/dri", "--device", "/dev/kfd", "--group-add", "109",
+            "--device", "/dev/dri", "--device", "/dev/kfd", "--group-add", "keep-groups",
             "-v", fs::canonical(model.resolved_paths.at("main")).string() + ":/mnt/models/checkpoint.bin:ro,z",
             "-v", fs::canonical(model.resolved_paths.at("mmproj")).string() + ":/mnt/models/2/checkpoint.bin:ro,z",
             "-v", fs::canonical(model.resolved_paths.at("draft")).string() + ":/mnt/models/3/checkpoint.bin:ro,z",

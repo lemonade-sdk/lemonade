@@ -72,7 +72,7 @@ struct FakeHost {
     int inspect_status = 0;
     int stream_status = 0;
     int network_status = 0;
-    std::string podman_info = "true netavark";
+    std::string podman_info = "true netavark crun";
     std::string docker_info = "Linux|[]";
     std::string user = "fixture-user";
     std::string fail_command;
@@ -204,8 +204,22 @@ void pins_and_commands() {
     check(!contains(argv, "--privileged") && !contains(argv, "--security-opt=seccomp=unconfined"),
           "Default seccomp and no privileged mode");
     check(values(argv, "--device") == run.devices, "Exact granted devices");
-    check(values(argv, "--group-add") == std::vector<std::string>{"109"},
-          "Rootless container receives only the render group");
+    check(values(argv, "--group-add") == std::vector<std::string>{"keep-groups"} && host.groups.empty(),
+          "Rootless Podman retains host supplementary groups");
+    FakeHost socket_host;
+    socket_host.env["CONTAINER_HOST"] = "unix:///run/user/1000/podman/podman.sock";
+    ContainerManager socket_manager(socket_host.host());
+    const auto socket_args = socket_manager.run_command(run);
+    check(values(socket_args, "--annotation") == std::vector<std::string>{"run.oci.keep_original_groups=1"} &&
+          values(socket_args, "--group-add").empty(), "Podman socket uses the crun group annotation");
+    FakeHost runc_host;
+    runc_host.podman_info = "true netavark runc";
+    ContainerManager runc_manager(runc_host.host());
+    const auto problem = runc_manager.check_podman();
+    check(problem && problem->id == "oci_runtime", "Setup reports rootless GPU crun requirement");
+    rejects([&] { runc_manager.run_command(run); }, "Rootless GPU run without crun is refused");
+    runc_host.podman_info = "true netavark crun";
+    check(!runc_manager.check_podman(), "A newly installed crun is detected");
     check(values(argv, "-p") == std::vector<std::string>{"127.0.0.1:32123:32123"},
           "Rootless loopback publication only");
     check(values(argv, "-v") == std::vector<std::string>{"/cache/blob:/mnt/models/main:ro,z"},
@@ -241,7 +255,7 @@ void pins_and_commands() {
     for (bool docker : {false, true}) {
         FakeHost rootful;
         rootful.podman = !docker;
-        rootful.podman_info = "false netavark";
+        rootful.podman_info = "false netavark runc";
         ContainerManager runtime(rootful.host());
         argv = runtime.run_command(run);
         check(values(argv, "--group-add") == std::vector<std::string>{"109"} &&
@@ -263,7 +277,7 @@ void host_checks() {
         check(manager.check_host().size() == 1, "Unsupported Docker host diagnosed");
         rejects([&] { manager.run_command(spec()); }, "Unsupported Docker rejected before run");
     }
-    for (const auto& info : {"false cni", "garbage", "false unknown", "true netavark trailing"}) {
+    for (const auto& info : {"false cni runc", "garbage", "false unknown", "true netavark crun trailing"}) {
         FakeHost host;
         host.podman_info = info;
         ContainerManager manager(host.host());
@@ -380,7 +394,7 @@ void mounts_images_networks() {
     check(host.commands.back() == std::vector<std::string>{"podman", "network", "rm", s.network},
           "Network cleanup survives container remove exception");
     FakeHost rootful;
-    rootful.podman_info = "false netavark";
+    rootful.podman_info = "false netavark runc";
     ContainerManager root_manager(rootful.host());
     root_manager.create_network(s.network);
     check(rootful.ran(
@@ -481,7 +495,7 @@ void processes() {
     command.env = {{"ENGINE", "1"}};
     for (bool rootless : {true, false}) {
         FakeHost host;
-        host.podman_info = rootless ? "true netavark" : "false netavark";
+        host.podman_info = rootless ? "true netavark crun" : "false netavark runc";
         auto manager = std::make_shared<ContainerManager>(host.host());
         auto client = std::make_shared<ClientState>();
         {
@@ -503,7 +517,7 @@ void processes() {
     }
     for (const auto& failure : {"spawn", "network", "address", "exited", "timeout", "cancelled"}) {
         FakeHost host;
-        host.podman_info = "false netavark";
+        host.podman_info = "false netavark runc";
         auto client = std::make_shared<ClientState>();
         auto now = std::chrono::steady_clock::time_point{};
         bool cancelled = false;

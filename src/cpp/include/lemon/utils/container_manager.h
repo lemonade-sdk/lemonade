@@ -131,6 +131,8 @@ private:
                          bool capture_stderr = true) const;
     void remove_network(const std::string& name) const;
     static void require_image(const std::string& image);
+    static std::string runtime_install_command(const std::string& os_release, const std::string& package,
+                                               const std::string& display_name);
     std::optional<bool> podman_info_rootless() const;
     bool expect_rootless() const;
 
@@ -138,6 +140,7 @@ private:
     mutable std::mutex podman_mode_mutex_;
     mutable std::optional<bool> podman_rootless_;
     mutable std::string podman_network_backend_;
+    mutable std::string podman_oci_runtime_;
 };
 
 }

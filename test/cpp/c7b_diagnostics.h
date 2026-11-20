@@ -38,7 +38,7 @@ utils::ContainerHost c7b_host(std::vector<std::string>& events) {
     host.run = [&](const auto& argv, int, bool) {
         events.push_back("fake-host:" + argv.at(0));
         if (argv[0] == "getsubids") return utils::CommandResult{0, "0: fixture 100000 65536"};
-        if (argv[1] == "info") return utils::CommandResult{0, "true netavark"};
+        if (argv[1] == "info") return utils::CommandResult{0, "true netavark crun"};
         return utils::CommandResult{0, ""};
     };
     host.stream = [](const auto&, int, const auto&) -> int { throw std::logic_error("Pull forbidden"); };
