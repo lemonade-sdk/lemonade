@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,11 @@ struct ContainerPinSource {
     std::string source;
     std::string recipe;
     std::string backend;
+};
+
+struct ContainerUser {
+    unsigned uid;
+    unsigned gid;
 };
 
 struct ContainerPolicy {
@@ -21,6 +27,7 @@ struct ContainerPolicy {
     std::string network;
     std::string teardown;
     int stop_grace_seconds = 10;
+    std::optional<ContainerUser> user;
 };
 
 }

@@ -1,6 +1,6 @@
 {
   "id": "nathanw",
-  "digest": "sha256:74e821a50d34a06411afbd29215da72dcba8b01ed81f070e603b3206db4c548e",
+  "digest": "sha256:b5345b1553c1c36d763c7466c0454a0b7bb1c42c6dfc5ffad6a871c07659e20a",
   "semantics": {
     "kind": "container",
     "recipe": "llamacpp",
@@ -58,6 +58,13 @@
         "check": "nonempty",
         "required_when": false,
         "missing_error": "Optional draft path is unavailable"
+      },
+      "lora": {
+        "role": "lora",
+        "strategy": "resolved_path",
+        "required_when": false,
+        "missing_error": "Optional LoRA path is unavailable",
+        "check": "nonempty"
       }
     },
     "backend": {
@@ -83,6 +90,23 @@
       ]
     },
     "mounts": [
+      {
+        "id": "lora",
+        "artifact": "lora",
+        "expand": "gguf_shards",
+        "destination": "/mnt/models",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/lora"
+              },
+              ""
+            ]
+          }
+        }
+      },
       {
         "id": "main",
         "artifact": "main",

@@ -194,7 +194,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     lemon::utils::migrate_legacy_json_files_to_config_dir(cli_config.cache_dir,
                                                           cli_config.config_dir);
 
-    lemon::backends::bootstrap_backend_catalog(cli_config.config_dir, cli_config.builtin_backends_only);
+    try {
+        lemon::backends::bootstrap_backend_catalog(cli_config.config_dir, cli_config.builtin_backends_only);
+    } catch (const std::exception& error) {
+        MessageBoxA(nullptr, error.what(), "Lemonade Server Error", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     auto config_json = lemon::ConfigFile::load(cli_config.cache_dir,
                                                cli_config.config_dir);
 

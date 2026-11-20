@@ -1,3 +1,4 @@
+#include "llamacpp_lora_contract.h"
 #include "backend_builtin_seeds_internal.h"
 #include "backend_capabilities_generated.h"
 #include "backend_catalog_execution_fixture.h"
@@ -189,11 +190,16 @@ int main(int argc, char** argv) {
         check(policy.leaves[0].slots.size() == 17 && policy.leaves[0].owners.size() == 12 && policy.leaves[1].owners.size() == 11 &&
             policy.digest == v2::export_registry_digest(policy.leaves, installed_hook_abis()), "FixedPolicySeventeenOccurrencesElevenOwners");
         check(installed_builtin_exports().exports().size() == 1 && installed_builtin_exports().digest() ==
-            "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96", "BuiltinPolicyDoesNotAuthorizeExport");
+            "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be", "BuiltinPolicyDoesNotAuthorizeExport");
         std::ifstream file(std::string(LEMON_PRODUCTION_DEFINITIONS) + "/llamacpp.json", std::ios::binary);
         const std::string production_bytes{std::istreambuf_iterator<char>(file), {}};
-        check(production_bytes == read_bytes("llamacpp.candidate.json") && embedded_v2_sources().size() == 3 + LEMON_C8_SOURCE_COUNT + LEMON_C9_SOURCE_COUNT &&
-            std::any_of(embedded_v2_sources().begin(), embedded_v2_sources().end(), [&](const auto& source) { return source.key.id == "llamacpp" && source.bytes == production_bytes; }), "ProductionBytesEqualImmutableQualifiedCandidate");
+        auto production = Json::parse(production_bytes);
+        check(remove_registered_lora(production), "RegisteredLoraFlagPreservesAdditionalCustomAdapters");
+        check(production == Json::parse(read_bytes("llamacpp.candidate.json")) &&
+            embedded_v2_sources().size() == 3 + LEMON_C8_SOURCE_COUNT + LEMON_C9_SOURCE_COUNT &&
+            std::any_of(embedded_v2_sources().begin(), embedded_v2_sources().end(), [&](const auto& source) {
+                return source.key.id == "llamacpp" && source.bytes == production_bytes;
+            }), "ProductionEmbedsQualifiedCandidateWithLora");
         const auto nested = installed_definition_admission_features();
         check(nested.at("acceptance_stage") == "execution_finalization" &&
             nested.at("executable_definition_versions") == Json::array({1, 2}), "NestedAdmissionManifestReportsFinalizationAndVersions");

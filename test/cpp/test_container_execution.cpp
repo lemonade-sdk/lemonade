@@ -69,7 +69,7 @@ struct FakeHost {
         utils::ContainerHost host;
         host.on_path = [](const auto& name) { return name == "podman" || name == "getsubids"; };
         host.gpu_devices_accessible = [] { return true; };
-        host.group_id = [](const auto&) { return "109"; };
+        host.device_group_ids = [](const auto&) { return std::vector<std::string>{"109"}; };
         host.account = [] { return "fixture"; };
         host.env = [](const auto&) { return ""; };
         host.is_root = [] { return false; };
@@ -622,7 +622,7 @@ void milestone(const Fixture& fixture, const fs::path& scratch) {
     const auto response = server->chat_completion(request);
     check(requests == 1 && observed == request && response.at("id") == "fake-container", "InheritedOperationPathServesContainerRequest");
     server->unload();
-    const auto name = utils::ContainerManager::container_name("gufo", "rocm", "fixture");
+    const auto name = utils::ContainerManager::container_name("gufo", "rocm", "fixture", RuntimeConfig::global()->port());
     check(!client.alive && client.stops == 1 && host.ran({"podman", "stop", "--time", "10", name}) &&
         host.ran({"podman", "rm", "-f", name}) && host.ran({"podman", "network", "rm", name}), "ContainerTeardownStopsRemovesAndReaps");
     check(host.ran({"podman", "pull", image}), "OCIInstallUsesDigestOnlyPull");
@@ -640,7 +640,7 @@ int main() {
     try {
         const auto scratch = fs::path(LEMON_CONTAINER_EXECUTION_SCRATCH);
         fs::create_directories(scratch);
-        RuntimeConfig config(Json{{"global_timeout", 2}, {"offline", false}, {"no_fetch_executables", false}, {"auto_evict", false}, {"inhibit_suspend", false}, {"log_level", "error"}});
+        RuntimeConfig config(Json{{"port", 13305}, {"global_timeout", 2}, {"offline", false}, {"no_fetch_executables", false}, {"auto_evict", false}, {"inhibit_suspend", false}, {"log_level", "error"}});
         RuntimeConfig::set_global(&config);
         utils::HttpClient::set_default_timeout(2);
         const auto fixture = authorized();

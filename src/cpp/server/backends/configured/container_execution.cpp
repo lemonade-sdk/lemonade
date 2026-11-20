@@ -36,7 +36,8 @@ ContainerPolicy container_policy(const execution::Program& program, const execut
     const auto& pin = policy.at("pin");
     return {policy.at("repository"), {pin.at("source"), pin.at("recipe"), pin.at("backend")},
         policy.at("devices").get<std::vector<std::string>>(), policy.at("cap_add").get<std::vector<std::string>>(),
-        policy.at("policy"), policy.at("network"), policy.at("teardown"), policy.at("stop_grace_seconds")};
+        policy.at("policy"), policy.at("network"), policy.at("teardown"), policy.at("stop_grace_seconds"),
+        policy.contains("user") ? std::optional<ContainerUser>(ContainerUser{policy.at("user").at("uid"), policy.at("user").at("gid")}) : std::nullopt};
 }
 
 std::optional<ContainerPolicy> configured_container_policy(const BackendSpec& spec, const std::string& backend) {
@@ -82,6 +83,7 @@ utils::ContainerRunSpec container_run_spec(const execution::Program& program, co
     spec.network = spec.name;
     spec.devices = policy.devices;
     spec.cap_add = policy.cap_add;
+    spec.user = policy.user;
     return spec;
 }
 

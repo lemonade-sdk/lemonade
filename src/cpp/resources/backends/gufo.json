@@ -36,7 +36,7 @@
       "streams_model_from_storage": false
     },
     "containers": {
-      "rocm": {"repository": "docker.io/kyuz0/amd-strix-halo-toolboxes", "pin": {"source": "backend_versions", "recipe": "gufo", "backend": "rocm"}, "devices": ["/dev/dri", "/dev/kfd"], "cap_add": [], "policy": "lemonade-isolated-v1", "network": "private_internal", "teardown": "stop_remove_reap", "stop_grace_seconds": 10}
+      "rocm": {"repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime", "user": {"uid": 1000, "gid": 1000}, "pin": {"source": "backend_versions", "recipe": "gufo", "backend": "rocm"}, "devices": ["/dev/dri", "/dev/kfd"], "cap_add": [], "policy": "lemonade-isolated-v1", "network": "private_internal", "teardown": "stop_remove_reap", "stop_grace_seconds": 10}
     },
     "install": {
       "strategy": "oci"

@@ -255,6 +255,52 @@ json BackendCatalog::export_schema(const std::string& recipe, unsigned represent
     return result;
 }
 
+json BackendCatalog::export_definition(const std::string& id) const {
+    for (const auto& registration : registrations_) {
+        const auto* entry = registration.configured_entry;
+        if (!entry || entry->records().at("id") != id) continue;
+        const auto& records = entry->records();
+        const auto& launch = records.at("launch");
+        const auto& metadata = records.at("metadata");
+        const auto& executable = entry->executable_definition;
+        const auto& digest = executable ? executable->compiled().authorized().definition().definition_hash
+                                        : entry->definition->digest;
+        json result = {{"definition_id", id}, {"definition_hash", digest},
+            {"execution_id", executable ? executable->execution_id() : digest},
+            {"recipe", registration.descriptor->recipe}, {"backend_selector", registration.backend_selector},
+            {"fixed_backend", launch.at("backend").value("fixed", json())},
+            {"readiness_timeout", launch.at("readiness").at("timeout")},
+            {"exposes_prometheus_metrics", registration.descriptor->exposes_prometheus_metrics},
+            {"operations", json::array()}};
+        for (const auto& binding : entry->bindings) {
+            result["operations"].push_back(operation_row(binding.description));
+        }
+        const auto base = std::find_if(registrations_.begin(), registrations_.end(), [&](const auto& candidate) {
+            return candidate.backend_selector.empty() &&
+                candidate.descriptor->recipe == registration.descriptor->recipe;
+        });
+        if (base != registrations_.end() && base->configured_entry) {
+            const auto& base_records = base->configured_entry->records();
+            const auto option_name = base_records.at("launch").at("backend").value("option", std::string());
+            for (const auto& option : base_records.at("metadata").at("options")) {
+                if (!option_name.empty() &&
+                    (option.at("name") == option_name || option.value("id", std::string()) == option_name)) {
+                    result["backend_option"] = option.at("name");
+                    break;
+                }
+            }
+        }
+        for (const auto& option : metadata.at("options")) {
+            if (option.value("id", std::string()) == "device" || option.value("type_name", std::string()) == "DEVICES") {
+                result["device_option"] = option.at("name");
+                break;
+            }
+        }
+        return result;
+    }
+    return nullptr;
+}
+
 json BackendCatalog::validate(const std::string& bytes) const {
     json response = {{"valid", false}, {"validation", "server"}, {"catalog_id", schema_["catalog_id"]}, {"diagnostics", json::array()}};
     CatalogInputHeader header;

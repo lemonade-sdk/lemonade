@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lemon/backends/container_policy.h"
+
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -41,6 +43,8 @@ struct ContainerRunSpec {
     std::vector<std::pair<std::string, std::string>> env;
     std::string image;
     std::vector<std::string> command;
+    int instance_port = 0;
+    std::optional<ContainerUser> user;
 };
 struct SetupFailure {
     std::string id;
@@ -76,7 +80,7 @@ std::string container_image(const std::string& repository, const std::string& pi
 struct ContainerHost {
     std::function<bool(const std::string& name)> on_path;
     std::function<bool()> gpu_devices_accessible;
-    std::function<std::string(const std::string& group)> group_id;
+    std::function<std::vector<std::string>(const std::vector<std::string>&)> device_group_ids;
     std::function<std::string()> account;
     std::function<std::string(const std::string& name)> env;
     std::function<bool()> is_root;
@@ -116,7 +120,7 @@ public:
     std::string address(const std::string& name, const std::string& network,
                         int timeout_seconds = 5) const;
     static std::string container_name(const std::string& recipe, const std::string& backend,
-                                      const std::string& model);
+                                      const std::string& model, int instance_port = 0);
     static std::string podman_install_command(const std::string& os_release);
     static bool allowed_image(const std::string& image);
     std::vector<ContainerMount> model_mounts(const std::string& host_path,

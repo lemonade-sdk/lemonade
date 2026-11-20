@@ -6,9 +6,9 @@ namespace lemon::backends::external_fixture {
 
 inline BuiltinExportContract contract() {
     BuiltinExportContract policy{{"llamacpp", 1},
-        "sha256:e5fffe49cc347c77cc348563cec8f453103c6738ce04c0e26b760bc868da0dbb",
-        "sha256:4e7f21167749734ad09dd84a6c9f62a932b5d3673e7388361d5ea9a665a0a218",
-        "sha256:40a05c7b30f7e143f55b216e7f951244cbb113846f9372e20ed408bc8f857980",
+        "sha256:dfe23380d18781e91527f4400143dbbe8c69d7d2de021132d82ee33887624fff",
+        "sha256:ef1e88e010a5811bcf585a03f94f722a08754a6eb32138a5f90e48a7ac60ac0c",
+        "sha256:c19bb2ec3a21520ab48011db89a8dd96ed512504f0e4c2034c63aaa330e5db8d",
         2, "sha256:6b3d670647d768c0b1e4d0094da28dc147779501a6120820415f0ed923f3d7a1", {}};
     {
         ExportSlotPolicy slot{{SlotOwnerKind::Root, "backend", "backend", "llamacpp.backend.v1"},

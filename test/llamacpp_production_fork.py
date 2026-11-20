@@ -201,7 +201,7 @@ def main():
         ), "ProductionForkDiscoveredAndFinalized"
         assert (
             schema["export_registry_id"]
-            == "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96"
+            == "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be"
         ), "ProductionRegistryExact"
         for name, code, candidate in security_cases(fork, child):
             status, result, _ = request(

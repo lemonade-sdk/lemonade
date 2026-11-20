@@ -1,6 +1,6 @@
 {
   "id": "halobox",
-  "digest": "sha256:35519afe45fc37e887a6597af3c3ae1fa653f64eb5d040593515640c5b888e1c",
+  "digest": "sha256:a6b039ac0a51104651123b9b9621224969e031be10e61370ff505f43c7206e3a",
   "semantics": {
     "kind": "container",
     "recipe": "llamacpp",
@@ -59,6 +59,13 @@
         "check": "nonempty",
         "required_when": false,
         "missing_error": "Optional draft path is unavailable"
+      },
+      "lora": {
+        "role": "lora",
+        "strategy": "resolved_path",
+        "required_when": false,
+        "missing_error": "Optional LoRA path is unavailable",
+        "check": "nonempty"
       }
     },
     "backend": {
@@ -84,6 +91,23 @@
       ]
     },
     "mounts": [
+      {
+        "id": "lora",
+        "artifact": "lora",
+        "expand": "gguf_shards",
+        "destination": "/mnt/models",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/lora"
+              },
+              ""
+            ]
+          }
+        }
+      },
       {
         "id": "main",
         "artifact": "main",

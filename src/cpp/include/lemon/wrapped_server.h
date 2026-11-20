@@ -430,8 +430,9 @@ public:
     struct ProcessInfo {
         int pid = 0;
         std::vector<std::string> launch_command;
+        json backend_execution;
     };
-    ProcessInfo get_process_info() const;
+    ProcessInfo get_process_info(bool include_backend_execution = false) const;
 
     // Cheap liveness gate used by the router. On POSIX this relies on
     // ProcessManager::is_running(), which intentionally checks without reaping.
@@ -663,6 +664,9 @@ protected:
     // the load is cancelled or `timeout_seconds` passes first.
     void start_server(std::unique_ptr<ServerProcess> process, const ServerCommand& command,
                       long timeout_seconds = 600);
+    void start_server_with_policy(std::unique_ptr<ServerProcess> process, const ServerCommand& command,
+                                  long timeout_seconds, const BackendWatchdogPolicy& watchdog,
+                      json backend_execution = {});
     // Stops the watchdog and the server. Safe to call when nothing is running.
     void stop_server();
 
@@ -675,7 +679,6 @@ protected:
     // Configure/start the generic backend watchdog. Non-streaming requests are
     // always monitored so a hung backend becomes a reload+retry delay instead
     // of a stuck user request. Streaming can still avoid replaying partial data.
-    void configure_backend_watchdog(const BackendWatchdogPolicy& policy);
     void start_backend_watchdog(const std::string& health_endpoint);
     void start_backend_watchdog(const BackendWatchdogPolicy& policy);
     void stop_backend_watchdog();
@@ -706,6 +709,7 @@ protected:
     int port_;
     std::string host_ = "127.0.0.1";
     std::unique_ptr<ServerProcess> process_;
+    json backend_execution_;
     mutable std::mutex process_mutex_;
     Telemetry telemetry_;
     std::string log_level_;

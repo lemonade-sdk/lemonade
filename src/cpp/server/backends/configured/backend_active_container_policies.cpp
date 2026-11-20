@@ -4,8 +4,8 @@ namespace lemon::backends {
 
 void append_active_container_policies(BuiltinExecutionPolicies& policies) {
     {
-        BuiltinExportContract leaf{{"gufo", 1}, "sha256:d7a7ba95e170ebca097540555ed8e3880027cb034b2767623ad6b27f26e4d1df",
-            "sha256:894b8148f9accb4fb203d9403a336ca48082e764803984240b8891360dc2a7cb", "sha256:cf09b42f009378ddbcd36034ba281df53a412b1bc505aa220adc68c19a15fce0",
+        BuiltinExportContract leaf{{"gufo", 1}, "sha256:12ae28a9265880d4b3b4e114307fbac28d6d03ea3365d3cca77cfe95138329fc",
+            "sha256:86abd32333cd9e0069fa29ab0b88408429dd41d82305c7e6fe04ae85ca4e9425", "sha256:a15a2aba8bfe2c900b9678316440dfa1400c462c7e46a2c29490e606941b4c14",
             1, "sha256:57ff6278a348acc2b52a7ecb7ee30feb6e323af0de6e6a986437776f0680c984", {}};
         {
             ExportSlotPolicy slot{{SlotOwnerKind::Artifact, "draft", "artifacts", "llamacpp.artifacts.v1"},
@@ -225,8 +225,8 @@ void append_active_container_policies(BuiltinExecutionPolicies& policies) {
         policies.execution_owners.push_back(reviewed_container_execution_owner("halogen"));
     }
     {
-        BuiltinExportContract leaf{{"halobox", 1}, "sha256:8fd8236e9178e1ce02a4a0d222f1c40297704fed9f518a555e9d23cb0a70ab19",
-            "sha256:bfd48a2318fdaf843d294015fde6f83a8c5ad8d31f116365a8381f70ae02a3b3", "sha256:ac5237abf4c9938fbe0758fc63e1b4b72e00464ae1ce3b9c786b1fcfd4cb8224",
+        BuiltinExportContract leaf{{"halobox", 1}, "sha256:40e0ff42ad3b2750be0b3d47d2132417eee172af4277130fda64c6cb5cd86f31",
+            "sha256:cbec7e9caa2f70c5330423ae0f20fc3d1749adede55765be1a411aea73014f67", "sha256:6ac247be6fa39674606828b20ea009c1e665e503f848c2cbc6693d427aa89f1a",
             1, "sha256:830daecf40384f9ab2774bd913bdcf62ef14a375cde342343f6d145082530794", {}};
         {
             ExportSlotPolicy slot{{SlotOwnerKind::Root, "backend", "backend", "llamacpp.backend.v1"},
@@ -396,8 +396,8 @@ void append_active_container_policies(BuiltinExecutionPolicies& policies) {
         policies.execution_owners.push_back(reviewed_container_execution_owner("halobox"));
     }
     {
-        BuiltinExportContract leaf{{"nathanw", 1}, "sha256:0793eb267edee800be216f289efcee1b325cb678f1df6c94465262b6740ee309",
-            "sha256:95dc682bac51504f6cea4573323dc506ba565aab4c428a570082770b8c99c9a1", "sha256:1439903409c6d8d3f2cf87e547caec3b89de3a430f876d5ff169699c45e375e5",
+        BuiltinExportContract leaf{{"nathanw", 1}, "sha256:bedacd4a1135a794f60d2a9933ab86f58aaad4eb42a9b27ce1f5ee2104eb2628",
+            "sha256:a51457e910854ef7aa0ca2a6f481e6ed09f4f4833f67979a47399c197881c010", "sha256:f46d7ce0b057a1a2acb433c5ee95c673254528c073d5c285965992ac443622bb",
             1, "sha256:54ff6e8540cc29f4c8b0eff561da873d2598578ecd39a58976f64fc9bc2da1c5", {}};
         {
             ExportSlotPolicy slot{{SlotOwnerKind::Root, "backend", "backend", "llamacpp.backend.v1"},
@@ -602,7 +602,7 @@ void append_active_container_policies(BuiltinExecutionPolicies& policies) {
         policies.leaves.push_back(std::move(leaf));
         policies.execution_owners.push_back(reviewed_container_execution_owner("ds4_rocm"));
     }
-    policies.digest = "sha256:c754cbcaf5063e97f2e803d8abf2cb2a60f241067077d1f4364b67d5df5a1548";
+    policies.digest = "sha256:66f434633f9d0d09449cbcb00503805607a3412d9d1988d2a974bffd61f1424b";
 }
 
 }

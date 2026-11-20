@@ -17,6 +17,7 @@ public:
     const std::vector<BackendRegistration>& registrations() const { return registrations_; }
     std::shared_ptr<const BackendCatalogData> data() const { return data_; }
     json export_schema(const std::string& recipe = "", unsigned representation = 1) const;
+    json export_definition(const std::string& id) const;
     json validate(const std::string& bytes) const;
     const CatalogExecutionMetrics& execution_metrics() const noexcept;
 private:

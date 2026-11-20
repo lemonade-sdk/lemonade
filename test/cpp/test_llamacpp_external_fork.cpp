@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     }
     try {
         check(installed_builtin_exports().exports().size() == 1 && installed_builtin_exports().digest() ==
-            "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96", "ProductionExportsMatchQualifiedContract");
+            "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be", "ProductionExportsMatchQualifiedContract");
         const auto& selected = BuiltinCatalogLoader::selected_exports();
         check(selected.exports().size() == 1 && selected.exports()[0].slots.size() == 17, "All17BaseSlotsCovered");
         finalization_controls();

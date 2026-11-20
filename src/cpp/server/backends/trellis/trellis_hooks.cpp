@@ -3,6 +3,7 @@
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/image_sniff.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/wrapped_server.h"
 
 #include <string>
 #include <vector>
@@ -58,7 +59,7 @@ void mesh(const OperationHookContext& context, const json& request, httplib::Dat
             context.base_url + "/generate",
             fields,
             1800,
-            utils::HttpSecurityPolicy::TrustedLoopback);
+            utils::HttpSecurityPolicy::TrustedLoopback, WrappedServer::current_request_cancel_context());
         if (resp.curl_code != 0) {
             LOG(ERROR, context.category.c_str()) << "generation transport error: " << resp.curl_error << std::endl;
             fail("generation transport error: " + resp.curl_error);

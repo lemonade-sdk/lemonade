@@ -60,7 +60,8 @@ BackendDescriptor descriptor_from_declaration(const nlohmann::json& declaration,
         descriptor.containers.emplace(backend, ContainerPolicy{record.at("repository"),
             {pin.at("source"), pin.at("recipe"), pin.at("backend")}, record.at("devices").get<std::vector<std::string>>(),
             record.at("cap_add").get<std::vector<std::string>>(), record.at("policy"), record.at("network"),
-            record.at("teardown"), record.at("stop_grace_seconds")});
+            record.at("teardown"), record.at("stop_grace_seconds"),
+        record.contains("user") ? std::optional<ContainerUser>(ContainerUser{record.at("user").at("uid"), record.at("user").at("gid")}) : std::nullopt});
     }
     descriptor.supported_modes = metadata.value("supported_modes", std::vector<std::string>{"chat"});
     descriptor.required_checkpoints = metadata.value("required_checkpoints", std::vector<std::string>{"main"});

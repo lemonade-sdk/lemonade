@@ -555,7 +555,7 @@ const BuiltinExportRegistry& BuiltinCatalogLoader::installed_exports() {
         BuiltinExportRegistry value;
         auto impl = std::make_shared<BuiltinExportRegistry::Impl>();
         impl->contracts = {llamacpp_external_contract()};
-        impl->digest = "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96";
+        impl->digest = "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be";
         const auto sources = make_v2_source_snapshot(embedded_v2_sources());
         const auto audit = v2::audit_export_contracts(impl->contracts, sources.snapshot, installed_hook_abis(), impl->digest);
         if (!audit.entries.empty() || audit.truncated) throw std::logic_error("Installed export registry audit failed");

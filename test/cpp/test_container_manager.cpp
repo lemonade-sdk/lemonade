@@ -104,9 +104,9 @@ struct FakeHost {
                    name == "getsubids";
         };
         result.gpu_devices_accessible = [this] { return gpu; };
-        result.group_id = [this](const auto& name) {
-            groups.push_back(name);
-            return name == "render" ? "109" : "44";
+        result.device_group_ids = [this](const auto& paths) {
+            groups = paths;
+            return std::vector<std::string>{"109"};
         };
         result.account = [this] { return user; };
         result.env = [this](const auto& name) { return env[name]; };
@@ -245,8 +245,8 @@ void pins_and_commands() {
         ContainerManager runtime(rootful.host());
         argv = runtime.run_command(run);
         check(values(argv, "--group-add") == std::vector<std::string>{"109"} &&
-                  rootful.groups == std::vector<std::string>{"render"},
-              "Render only explicit GPU grant");
+                  rootful.groups == run.devices,
+              "Groups are derived from the granted device nodes");
         check(values(argv, "-p").empty(), "Rootful runtime never publishes host port");
         check(argv.front() == (docker ? "docker" : "podman"), "Rootful tool selection");
     }

@@ -4,6 +4,7 @@
 #include "lemon/backends/llamacpp/llamacpp_decision.h"
 #include "lemon/container_process.h"
 #include "lemon/error_types.h"
+#include "lemon/runtime_config.h"
 #include "lemon/utils/aixlog.hpp"
 
 namespace lemon::backends {
@@ -106,17 +107,29 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
             log && log->prepared ? std::function<void(const std::string&, const json&)>([&](const auto& phase, const auto& values) { log->prepared(category, phase, values); }) : nullptr,
             [this](DeviceType device) { device_type_ = device; }}, entry_->spec, *services_.launch, cancel);
         const auto& plan = prepared.plan;
-        configure_backend_watchdog({plan.command.ready_endpoint, plan.watchdog_enabled, true});
         if (log && log->starting) log->starting(category, prepared.session->frame.values, plan.command);
         std::unique_ptr<ServerProcess> process;
         try {
             if (plan.container) {
                 ContainerProcessServices effects;
                 effects.cancelled = cancel.should_cancel;
-                process = std::make_unique<ContainerProcess>(plan.output, *plan.container, services_.containers,
+                auto container = *plan.container;
+                if (const auto* config = RuntimeConfig::global()) {
+                    container.instance_port = config->port();
+                    container.name = utils::ContainerManager::container_name(
+                        container.recipe, container.backend, container.model, container.instance_port);
+                    container.network = container.name;
+                }
+                process = std::make_unique<ContainerProcess>(plan.output, std::move(container), services_.containers,
                     services_.make_container_client ? services_.make_container_client(plan.output) : nullptr, std::move(effects));
             } else process = services_.make_process(plan.output, plan.working_directory);
-            start_server(std::move(process), plan.command, plan.readiness_timeout_seconds);
+            const auto& executable = *entry_->executable_definition;
+            const auto& definition = executable.compiled().authorized().definition();
+            start_server_with_policy(std::move(process), plan.command, plan.readiness_timeout_seconds,
+                         {plan.command.ready_endpoint, plan.watchdog_enabled, true},
+                         {{"definition_id", definition.key.id}, {"definition_hash", definition.definition_hash},
+                          {"execution_id", executable.execution_id()},
+                          {"backend", prepared.session->frame.values.at("launch").at("backend")}});
         } catch (...) {
             if (log && log->failure) log->failure(category, prepared.session->frame.values, plan.command);
             throw;
@@ -144,12 +157,14 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
     const auto inputs = planner.prepare(*entry_->definition, entry_->spec, context, *services_.launch);
     mapping_.values = inputs.values;
     const auto plan = planner.plan(*entry_->definition, inputs);
-    configure_backend_watchdog({plan.command.ready_endpoint, plan.watchdog_enabled, true});
     if (!log) LOG(INFO, category.c_str()) << "Starting " << plan.command.program << " on port " << plan.command.port << std::endl;
     else if (log->starting) log->starting(category, inputs.values, plan.command);
     const auto hooks = entry_->definition->records.value("hooks", json::object());
     try {
-        start_server(services_.make_process(plan.output, plan.working_directory), plan.command, plan.readiness_timeout_seconds);
+        start_server_with_policy(services_.make_process(plan.output, plan.working_directory), plan.command,
+                     plan.readiness_timeout_seconds, {plan.command.ready_endpoint, plan.watchdog_enabled, true},
+                     {{"definition_id", entry_->definition->id}, {"definition_hash", entry_->definition->digest},
+                      {"execution_id", entry_->definition->digest}, {"backend", inputs.values.at("launch").at("backend")}});
     } catch (const std::runtime_error& error) {
         if (!hooks.contains("start_failure") || load_cancelled()) throw;
         const auto details = installed_backend_hooks().target<StartFailureHook>(hooks["start_failure"]["id"].get<std::string>(), HookStage::StartFailure)(plan.command.program, plan.command.args);

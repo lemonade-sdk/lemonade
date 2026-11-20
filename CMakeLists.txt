@@ -1247,6 +1247,11 @@ target_include_directories(lemonade-backend-definition-v2 PUBLIC
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/include)
 target_link_libraries(lemonade-backend-definition-v2 PUBLIC nlohmann_json::nlohmann_json lemonade-digest-crypto)
 
+add_executable(backend-definition-pins EXCLUDE_FROM_ALL tools/backend_definition_pins.cpp)
+target_include_directories(backend-definition-pins PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured")
+target_link_libraries(backend-definition-pins PRIVATE lemonade-backend-definition-v2)
+
 
 
 add_library(lemonade-backend-definition-execution STATIC
@@ -4851,7 +4856,22 @@ if(BUILD_TESTING AND CMAKE_NM AND NOT MSVC)
         DEPENDS lemonade-backend-definition-execution lemonade-backend-definition-binding lemonade-backend-typed-hooks)
 endif()
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(BUILD_TESTING)
+    add_cpp_ci_test(BackendConformanceUnitTest CI ON
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest
+            test.test_backend_conformance_definitions test.test_backend_conformance_levels
+            test.test_backend_conformance_gpu
+        DEPENDS lemond)
+    set_tests_properties(BackendConformanceUnitTest PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_cpp_ci_test(BackendConformanceHttpTest CI ON
+            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/test/backend_conformance_http.py $<TARGET_FILE:lemond>
+            DEPENDS lemond)
+    endif()
+endif()
+
+option(LEMONADE_REPLAY_BACKEND_HISTORY "Rebuild the historical backend comparison trees" OFF)
+if(BUILD_TESTING AND LEMONADE_REPLAY_BACKEND_HISTORY AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(cmake/LlamaCppFrozenControl.cmake)
 endif()
 
@@ -5022,36 +5042,40 @@ if(BUILD_TESTING)
         src/cpp/server/backends src/cpp/server/backends/configured)
     target_link_libraries(test_llamacpp_v2_production_switch PRIVATE
         lemonade-binding-test lemonade-typed-hook-test lemonade-server-core lemonade-test-isolation)
-    add_custom_target(container-production-control-build
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_production_control.py
-            --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c8/base-control"
-            --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
-    add_custom_target(container-c8a-control-build
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_c8a_control.py
-            --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c8a/base-control"
-            --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
-    add_custom_target(container-c9-control-build
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_c9_control.py
-            --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c9/base-control"
-            --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
-    add_custom_target(upstream-absorption-control-build
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/upstream_absorption_control.py
-            --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/absorption/base-control"
-            --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
-    add_dependencies(upstream-absorption-control-build
-        llamacpp-frozen-control-build container-production-control-build container-c8a-control-build container-c9-control-build)
-    add_custom_target(container-activation-control-build
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_activation_control.py
-            --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/base-control"
-            --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
-    add_dependencies(container-activation-control-build upstream-absorption-control-build)
-    add_cpp_ci_test(LlamaCppV2ProductionSwitchTest CI ON
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_activation_transition.py
-            --base-build "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/base-control/build"
-            --build "${CMAKE_CURRENT_BINARY_DIR}"
-            --out "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/artifacts/container-activation-20261111/transition"
-            --scratch "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/transition"
-        DEPENDS test_llamacpp_v2_production_switch container-activation-control-build)
+    if(LEMONADE_REPLAY_BACKEND_HISTORY AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_custom_target(container-production-control-build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_production_control.py
+                --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c8/base-control"
+                --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
+        add_custom_target(container-c8a-control-build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_c8a_control.py
+                --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c8a/base-control"
+                --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
+        add_custom_target(container-c9-control-build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_c9_control.py
+                --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/c9/base-control"
+                --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
+        add_custom_target(upstream-absorption-control-build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/upstream_absorption_control.py
+                --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-v2/absorption/base-control"
+                --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
+        add_dependencies(upstream-absorption-control-build
+            llamacpp-frozen-control-build container-production-control-build container-c8a-control-build container-c9-control-build)
+        add_custom_target(container-activation-control-build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_activation_control.py
+                --root "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/base-control"
+                --dependencies "${CMAKE_CURRENT_BINARY_DIR}/_deps")
+        add_dependencies(container-activation-control-build upstream-absorption-control-build)
+        add_cpp_ci_test(LlamaCppV2ProductionSwitchTest CI ON
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/container_activation_transition.py
+                --base-build "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/base-control/build"
+                --build "${CMAKE_CURRENT_BINARY_DIR}"
+                --out "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/artifacts/container-activation-20261111/transition"
+                --scratch "${CMAKE_CURRENT_SOURCE_DIR}/.synagent/scratch/container-activation-20261111/transition"
+            DEPENDS test_llamacpp_v2_production_switch container-activation-control-build)
+    else()
+        add_cpp_ci_test(LlamaCppV2ProductionSwitchTest CI ON COMMAND test_llamacpp_v2_production_switch)
+    endif()
 endif()
 
 if(BUILD_TESTING)

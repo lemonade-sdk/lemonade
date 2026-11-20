@@ -1599,7 +1599,7 @@ std::string Router::get_sole_loaded_model_of_type(ModelType type) const {
     return match ? model_manager_->get_public_model_name(match->get_model_name()) : "";
 }
 
-json Router::get_all_loaded_models() const {
+json Router::get_all_loaded_models(bool include_backend_execution) const {
     std::lock_guard<std::mutex> lock(load_mutex_);
 
     json result = json::array();
@@ -1622,8 +1622,11 @@ json Router::get_all_loaded_models() const {
                   server->get_model_type(), server->get_residency_class());
         model_info["device"] = device_type_to_string(server->get_device_type());
         model_info["backend_url"] = server->get_address();  // For debugging port issues
-        const WrappedServer::ProcessInfo process_info = server->get_process_info();
+        const WrappedServer::ProcessInfo process_info = server->get_process_info(include_backend_execution);
         model_info["pid"] = process_info.pid;
+        if (!process_info.backend_execution.empty()) {
+            model_info["backend_execution"] = process_info.backend_execution;
+        }
         if (!process_info.launch_command.empty()) {
             model_info["launch_command"] = process_info.launch_command;
         }

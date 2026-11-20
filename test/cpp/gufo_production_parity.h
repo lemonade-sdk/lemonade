@@ -33,7 +33,7 @@ void production_gufo_protocols(const fs::path& scratch, const Fixture& fixture, 
     FakeHost host;
     auto containers = std::make_shared<utils::ContainerManager>(host.host());
     BackendManager manager(containers);
-    BackendManagerTestAccess::pins(manager, Json{{"gufo", {{"rocm", "rocm-10.0-gufo@sha256:2d7e9995ff2dfd7035f610a419b4f38d5d1604c0c7ab7f3b81415ad6f3e8db8b"}}}});
+    BackendManagerTestAccess::pins(manager, Json{{"gufo", {{"rocm", "0.34.0@sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133"}}}});
     auto services = std::make_shared<Services>(manager);
     httplib::Server http;
     Json observed = Json::array();
@@ -169,6 +169,8 @@ void production_gufo_parity(const fs::path& scratch) {
         ContainerProcess process({}, *plan.container, manager, std::make_unique<FakeClient>(client));
         process.start(plan.command); process.stop();
         check(std::find(client.invocation.args.begin(), client.invocation.args.end(), "HOME=/var/tmp") != client.invocation.args.end() &&
+            std::find(client.invocation.args.begin(), client.invocation.args.end(),
+                      "--userns=keep-id:uid=1000,gid=1000") != client.invocation.args.end() &&
             client.starts == 1 && client.stops == 1, "ProductionGufoFakeContainerLifecycle");
         transcripts.push_back({{"mode", mode}, {"argv", plan.command.args}, {"runtime_argv", client.invocation.args}, {"mounts", destinations}});
     }

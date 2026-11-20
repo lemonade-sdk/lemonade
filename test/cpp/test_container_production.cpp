@@ -1,3 +1,4 @@
+#include "llamacpp_lora_contract.h"
 #include "backend_catalog_publication_internal.h"
 #include "backend_container_selectors_internal.h"
 #include "backend_definition_binding_fixture.h"
@@ -84,7 +85,7 @@ utils::ContainerHost fake_host() {
     utils::ContainerHost host;
     host.on_path = [](const auto& name) { return name == "podman" || name == "getsubids"; };
     host.gpu_devices_accessible = [] { return true; };
-    host.group_id = [](const auto&) { return "109"; };
+    host.device_group_ids = [](const auto&) { return std::vector<std::string>{"109"}; };
     host.account = [] { return "fixture"; };
     host.env = [](const auto&) { return ""; };
     host.is_root = [] { return false; };
@@ -147,7 +148,10 @@ void parity(const std::string& id) {
     const auto* override_path = std::getenv("LEMON_CONTAINER_PRODUCTION_CANDIDATE");
     const auto doc = load_json(override_path ? fs::path(override_path) : root / "src/cpp/resources/backends" / (id + ".json"));
     const auto& frozen = expected.at("production_definition").at("merge");
-    const auto& data = doc.at("merge");
+    auto comparison = doc;
+    const bool lora = id == "halobox" || id == "nathanw";
+    if (lora) check(remove_registered_lora(comparison, true), "C8RegisteredLoraArgAndMount:" + id);
+    const auto& data = comparison.at("merge");
     for (const auto* field : {"argv", "mounts", "readiness", "diagnostics"})
         check(data.at("launch").at(field) == frozen.at("launch").at(field), "C8Frozen" + std::string(field) + ":" + id);
     check(data.at("containers") == frozen.at("containers"), "C8FrozenContainerPolicy:" + id);
@@ -160,7 +164,7 @@ void parity(const std::string& id) {
         check(data.at("launch").at("prepare_order") == frozen.at("launch").at("prepare_order") &&
             data.at("launch").value("pre_install_refusal", "") == frozen.at("launch").value("pre_install_refusal", ""), "C9FrozenPreInstallContract:" + id);
     }
-    if (doc != container_activation::document(expected.at("production_definition"))) { check(false, "C8FrozenProductionDefinition:" + id); return; }
+    if (comparison != container_activation::document(expected.at("production_definition"))) { check(false, "C8FrozenProductionDefinition:" + id); return; }
     const auto fixture = fixed_fixture(doc);
     const auto bound = bind(fixture);
     check(bool(bound.definition), "C8FixedGrantBinds:" + id);
@@ -169,7 +173,15 @@ void parity(const std::string& id) {
     check(entry->backend_ops()->validate_registration_checkpoint((root / "local-model.gguf").string()).empty(),
         "ContainerAcceptsAbsoluteLocalCheckpoint:" + id);
     const auto& owner = reviewed_container_execution_owner(id);
-    check(owner.digest == expected.at("owner_digest") && owner.digest == v2::identity("lemonade.backend-container-owner.v1\n", owner.semantics), "C8FixedOwnerDigest:" + id);
+    auto baseline_owner = owner.semantics;
+    if (lora) {
+        baseline_owner.at("artifacts").erase("lora");
+        auto& mounts = baseline_owner.at("mounts");
+        const auto item = std::find_if(mounts.begin(), mounts.end(), [](const auto& row) { return row.at("id") == "lora"; });
+        if (item != mounts.end()) mounts.erase(item);
+    }
+    check(v2::identity("lemonade.backend-container-owner.v1\n", baseline_owner) == expected.at("owner_digest") &&
+        owner.digest == v2::identity("lemonade.backend-container-owner.v1\n", owner.semantics), "C8FixedOwnerDigest:" + id);
     const auto stripped = AuthorityInspection::test_without_grants(*fixture.token);
     check(AuthorityInspection::grant_count(*stripped) == 0 && AuthorityInspection::permits_execution(*stripped, fixture.compiled->normalized_declaration()), "C8OwnerIndependentOfHooks:" + id);
     auto foreign = fixture.compiled->normalized_declaration();
@@ -227,6 +239,25 @@ void parity(const std::string& id) {
     check(prepared.plan.command.args == argv, "C8ExactSourceArgv:" + id);
     Json mounts = Json::array(); for (const auto& mount : prepared.plan.container->mounts) mounts.push_back(mount.destination);
     check(mounts == expected.at("mounts"), "C8ExactSourceMounts:" + id);
+    if (lora) {
+        const auto adapter = scratch / "adapter.fake";
+        std::ofstream(adapter) << "fake";
+        auto with_adapter = model;
+        with_adapter.resolved_paths["lora"] = adapter.string();
+        auto with_custom = options;
+        with_custom.set_option("llamacpp_args", "--lora /mnt/models/other-adapter");
+        const auto plan = runner.prepare_load({"fixture", with_adapter, with_custom, "error"},
+            entry->spec, *services).plan;
+        const auto& args = plan.command.args;
+        const auto flag = std::find(args.begin(), args.end(), "--lora");
+        const auto destination = "/mnt/models/adapter.fake";
+        check(std::count(args.begin(), args.end(), "--lora") == 2 && flag != args.end() &&
+            std::next(flag) != args.end() && *std::next(flag) == destination,
+            "RegisteredAndCustomLoraFlagsArePreserved:" + id);
+        check(plan.container && std::any_of(plan.container->mounts.begin(), plan.container->mounts.end(),
+            [&](const auto& mount) { return mount.destination == destination &&
+                mount.source == fs::canonical(adapter).string(); }), "RegisteredLoraMountMatchesArgv:" + id);
+    }
     check(prepared.plan.container->devices == data.at("containers").begin().value().at("devices").get<std::vector<std::string>>() && prepared.plan.container->image == image, "C8ExactDevicesAndImage:" + id);
     server->load("fixture", model, options);
     for (const auto& op : data.at("operations")) {

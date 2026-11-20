@@ -1,122 +1,60 @@
-"""GPU memory reading in tools/backend_conformance.py: all-smi first, nvidia-smi as the fallback.
-
-python3 -m unittest test/test_backend_conformance_gpu.py
-"""
-
-import json
-import os
 import subprocess
-import sys
 import unittest
+from unittest.mock import patch
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
-)
-import backend_conformance as ac  # noqa: E402
-
-MIB = 1024 * 1024
-
-SNAPSHOT = {
-    "schema": 1,
-    "gpus": [
-        {
-            "device_type": "GPU",
-            "name": "Tesla P100-PCIE-16GB",
-            "uuid": "GPU-0000aaaa",
-            "total_memory": 16 * 1024 * MIB,
-            "used_memory": 406 * MIB,
-        },
-        {
-            "device_type": "GPU",
-            "name": "AMD Radeon Pro WX 5100 Graphics",
-            "uuid": "GPU-0000:21:00.0",
-            "total_memory": 8 * 1024 * MIB,
-            "used_memory": 8192 * MIB,
-        },
-    ],
-}
-NVIDIA_CSV = "0, 259\n1, 2183\n"
+from test.test_backend_conformance_levels import bc
 
 
-def runner(outputs):
-    """A stand-in for ac._run: maps the program name to its output, or to an exception to raise."""
-    calls = []
+class Observations(unittest.TestCase):
+    def test_pci_address_normalization(self):
+        self.assertEqual(bc.pci("00000000:0F:1b.1"), "0000:0f:1b.1")
+        self.assertIsNone(bc.pci("GPU0"))
 
-    def run(cmd):
-        calls.append(cmd)
-        out = outputs.get(os.path.basename(cmd[0]))
-        if isinstance(out, BaseException):
-            raise out
-        if out is None:
-            raise FileNotFoundError(cmd[0])
-        return out
-
-    run.calls = calls
-    return run
-
-
-class GpuMib(unittest.TestCase):
-    def setUp(self):
-        self._run = ac._run
-        self._env = os.environ.pop("ALL_SMI", None)
-
-    def tearDown(self):
-        ac._run = self._run
-        if self._env is not None:
-            os.environ["ALL_SMI"] = self._env
-
-    def test_all_smi_snapshot_is_used_first(self):
-        ac._run = runner({"all-smi": json.dumps(SNAPSHOT), "nvidia-smi": NVIDIA_CSV})
-        self.assertEqual(ac.gpu_mib(), {0: 406, 1: 8192})
-        self.assertEqual(ac._run.calls[0][1:], ["snapshot"])
+    def test_drm_usage_requires_attributed_activity(self):
+        dev = "drm-pdev:\t0000:c2:00.0\n"
         self.assertEqual(
-            len(ac._run.calls), 1, "nvidia-smi must not run when all-smi answered"
+            bc.drm_devices(dev + "drm-resident-vram:\t1024 KiB"), {"0000:c2:00.0"}
         )
-
-    def test_amd_cards_are_counted(self):
-        ac._run = runner({"all-smi": json.dumps(SNAPSHOT)})
-        self.assertEqual(ac.gpu_mib()[1], 8192)
-
-    def test_entries_that_are_not_gpus_are_skipped(self):
-        snap = {
-            "gpus": [{"device_type": "NPU", "used_memory": 5 * MIB}] + SNAPSHOT["gpus"]
-        }
-        ac._run = runner({"all-smi": json.dumps(snap)})
-        self.assertEqual(ac.gpu_mib(), {0: 406, 1: 8192})
-
-    def test_missing_all_smi_falls_back_to_nvidia_smi(self):
-        ac._run = runner({"nvidia-smi": NVIDIA_CSV})
-        self.assertEqual(ac.gpu_mib(), {0: 259, 1: 2183})
-
-    def test_bad_all_smi_output_falls_back_to_nvidia_smi(self):
-        ac._run = runner({"all-smi": "not json", "nvidia-smi": NVIDIA_CSV})
-        self.assertEqual(ac.gpu_mib(), {0: 259, 1: 2183})
-
-    def test_all_smi_timeout_falls_back_to_nvidia_smi(self):
-        ac._run = runner(
-            {
-                "all-smi": subprocess.TimeoutExpired("all-smi", 30),
-                "nvidia-smi": NVIDIA_CSV,
-            }
+        self.assertEqual(
+            bc.drm_devices(dev + "drm-engine-gfx:\t50 ns"), {"0000:c2:00.0"}
         )
-        self.assertEqual(ac.gpu_mib(), {0: 259, 1: 2183})
+        self.assertEqual(bc.drm_devices(dev + "drm-engine-gfx:\t0 ns"), set())
+        self.assertEqual(bc.drm_devices("drm-engine-gfx:\t50 ns"), set())
+        self.assertEqual(bc.drm_devices(dev + "drm-engine-capacity-gfx:\t2"), set())
 
-    def test_blank_and_malformed_nvidia_smi_lines_are_skipped(self):
-        ac._run = runner(
-            {"nvidia-smi": "0, 259\n\nNo devices were found on bus 3\n1, 2183\n"}
+    def test_reused_pid_does_not_identify_the_original_process(self):
+        with patch.object(bc, "process_start", return_value="later"):
+            self.assertTrue(bc.Process(pid=100, start="earlier").gone())
+
+    def test_container_status_uses_runtime_not_client_pid(self):
+        container = bc.Process(runtime="podman", container="lemonade-a")
+        with patch.object(
+            bc, "command", return_value=subprocess.CompletedProcess([], 125)
+        ) as command:
+            self.assertIsNone(container.exists())
+            command.assert_called_with(
+                ["podman", "container", "exists", "--", "lemonade-a"]
+            )
+        with patch.object(
+            bc, "command", return_value=subprocess.CompletedProcess([], 1)
+        ):
+            self.assertTrue(container.gone())
+
+    def test_unavailable_proc_never_passes(self):
+        with patch.object(bc, "process_start", return_value=None):
+            self.assertIsNone(bc.Process(pid=100).exists())
+
+    def test_nvidia_uses_only_positive_memory_for_the_observed_pid(self):
+        apps = subprocess.CompletedProcess(
+            [], 0, "100, GPU-a, 42\n100, GPU-b, 0\n200, GPU-b, 49\n"
         )
-        self.assertEqual(ac.gpu_mib(), {0: 259, 1: 2183})
-
-    def test_no_tool_gives_an_empty_reading(self):
-        ac._run = runner({})
-        self.assertEqual(ac.gpu_mib(), {})
-
-    def test_all_smi_path_comes_from_the_environment(self):
-        os.environ["ALL_SMI"] = "/opt/tools/all-smi"
-        ac._run = runner({"all-smi": json.dumps(SNAPSHOT)})
-        ac.gpu_mib()
-        self.assertEqual(ac._run.calls[0][0], "/opt/tools/all-smi")
-
-
-if __name__ == "__main__":
-    unittest.main()
+        inventory = subprocess.CompletedProcess(
+            [], 0, "GPU-a, 00000000:1b:00.0\nGPU-b, 00000000:2b:00.0\n"
+        )
+        with (
+            patch.object(bc, "process_start", return_value="original"),
+            patch.object(bc.Path, "iterdir", return_value=iter(())),
+            patch.object(bc, "command", side_effect=[apps, inventory]),
+        ):
+            devices = bc.gpu_devices(bc.Process(pid=100, start="original"))
+        self.assertEqual(devices, {"0000:1b:00.0"})

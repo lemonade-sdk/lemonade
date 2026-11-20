@@ -15,6 +15,10 @@ const RouteError kInvalidRecipeFilter{
     400, "invalid_recipe_filter", "`recipe` is repeated or empty"};
 const RouteError kUnknownRecipe{
     404, "unknown_recipe", "`recipe` names no recipe in the catalog"};
+const RouteError kInvalidDefinitionFilter{
+    400, "invalid_definition_filter", "`definition` must occur once and be nonempty"};
+const RouteError kUnknownDefinition{
+    404, "unknown_definition", "`definition` names no configured backend"};
 const RouteError kInvalidDefinition{
     400, "", "The definition is not valid; the body is the validation report with `valid` set to `false`"};
 const RouteError kDefinitionTooLarge{
@@ -22,6 +26,8 @@ const RouteError kDefinitionTooLarge{
 
 const RouteArg kRecipeFilter{"recipe", ArgIn::Query, {{"type", "string"}}, false, Support::Available,
                              "Returns only this recipe, such as `llamacpp`, in the same envelope. The match is exact."};
+const RouteArg kDefinitionFilter{"definition", ArgIn::Query, {{"type", "string"}}, false, Support::Available,
+                                 "Include conformance facts for this exact configured definition, including container selectors."};
 const RouteArg kRepresentation{"representation", ArgIn::Query, {{"type", "string"}}, false, Support::Available,
                                "`1`, the default, returns the catalog of executable backends. `2` adds the admission "
                                "view: the definition versions the server accepts and the identities of its "
@@ -65,7 +71,7 @@ public:
             "Executable paths, command lines, environment values, install configuration, current settings "
             "and credentials are never part of the catalog.",
         };
-        s.args = {kRecipeFilter, kRepresentation};
+        s.args = {kRecipeFilter, kRepresentation, kDefinitionFilter};
 
         RouteResponse response;
         response.format = ResponseFormat::Json;
@@ -79,6 +85,7 @@ public:
                 "definition_schema_version": {"type": "integer", "description": "Newest backend definition format this representation describes."},
                 "catalog_id": {"type": "string", "description": "SHA-256 identity of the catalog of executable backends. It changes when a definition, its origin or the server's feature set changes."},
                 "feature_manifest_id": {"type": "string", "description": "SHA-256 identity of the definition features this server implements."},
+                "definition": {"type": "object", "description": "Facts for the requested configured definition. Included when the definition filter is set."},
                 "recipes": {
                     "type": "array",
                     "description": "The recipes, in catalog order.",
@@ -167,13 +174,13 @@ public:
         admission_example.args = ordered_json::parse(R"({"recipe": "kokoro", "representation": "2"})");
 
         s.examples = {recipe_example, admission_example};
-        s.errors = {kInvalidRepresentation, kInvalidRecipeFilter, kUnknownRecipe};
+        s.errors = {kInvalidRepresentation, kInvalidRecipeFilter, kUnknownRecipe, kInvalidDefinitionFilter, kUnknownDefinition};
         s.error_format = ErrorFormat::OpenAi;
         return s;
     }
     void handle(RouteRequest& request, httplib::Response& res) override {
         const auto& req = request.http;
-        size_t count = 0, representation_count = 0;
+        size_t count = 0, representation_count = 0, definition_count = 0;
         const auto query_start = req.target.find('?');
         if (query_start != std::string::npos) {
             // httplib collapses identical query pairs; the original target preserves them.
@@ -184,6 +191,7 @@ public:
                 httplib::detail::parse_query_text(field, params);
                 count += params.count("recipe");
                 representation_count += params.count("representation");
+                definition_count += params.count("definition");
             }
         }
         const std::string representation = request.value(kRepresentation, "");
@@ -196,7 +204,21 @@ public:
             write_openai_error(res, kInvalidRecipeFilter, "Expected one nonempty recipe filter", "invalid_request_error");
             return;
         }
-        const auto schema = backends::frozen_backend_catalog().export_schema(recipe, representation == "2" ? 2 : 1);
+        const std::string definition = request.value(kDefinitionFilter, "");
+        if (definition_count > 1 || (definition_count && definition.empty())) {
+            write_openai_error(res, kInvalidDefinitionFilter, "Expected one nonempty definition filter", "invalid_request_error");
+            return;
+        }
+        const auto& catalog = backends::frozen_backend_catalog();
+        auto schema = catalog.export_schema(recipe, representation == "2" ? 2 : 1);
+        if (definition_count) {
+            auto selected = catalog.export_definition(definition);
+            if (selected.is_null() || (count && selected["recipe"] != recipe)) {
+                write_openai_error(res, kUnknownDefinition, "Unknown backend definition: " + definition, "invalid_request_error");
+                return;
+            }
+            schema["definition"] = std::move(selected);
+        }
         if (count && schema["recipes"].empty()) {
             write_openai_error(res, kUnknownRecipe, "Unknown backend recipe: " + recipe, "invalid_request_error");
             return;

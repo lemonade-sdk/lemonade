@@ -222,7 +222,7 @@ public:
     // ambiguous choice is refused rather than silently resolved.
     std::string get_sole_loaded_model_of_type(ModelType type) const;
 
-    json get_all_loaded_models() const;
+    json get_all_loaded_models(bool include_backend_execution = false) const;
 
     json get_max_model_limits() const;
 

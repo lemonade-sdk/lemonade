@@ -2,9 +2,9 @@
   "stack_revision": "8f8b905a1cf68b60a4d7fdc66a15d846b0cebc78",
   "active": false,
   "registry_validated": false,
-  "repository": "docker.io/kyuz0/amd-strix-halo-toolboxes",
-  "pin": "rocm-10.0-gufo@sha256:2d7e9995ff2dfd7035f610a419b4f38d5d1604c0c7ab7f3b81415ad6f3e8db8b",
-  "owner_digest": "sha256:9d49f5bc516ae6de035e05906125954b520de367758883bca753289f0d7e463b",
+  "repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime",
+  "pin": "0.34.0@sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133",
+  "owner_digest": "sha256:8e935a94a8c06916418ded8462c048d11f88d3a29a8f56a86122037b969f4be1",
   "authored_lines": 97,
   "argv": [
     "serve",

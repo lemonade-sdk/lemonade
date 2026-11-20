@@ -1,3 +1,4 @@
+#include "llamacpp_lora_contract.h"
 #include "backend_definition_resource_files.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/configured/backend_definition_composition.h"
@@ -53,7 +54,9 @@ Json snapshot() {
         if (stem == "llamacpp") {
             std::ifstream input(std::string(LEMON_TEST_FIXTURES) + "/backend-v2/llamacpp.candidate.json");
             const std::string candidate((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-            if (candidate != resource.data || Json::parse(candidate).at("schema_version") != 2)
+            auto production = Json::parse(resource.data);
+            if (!remove_registered_lora(production) || production != Json::parse(candidate) ||
+                production.at("schema_version") != 2)
                 throw std::runtime_error("SoleAdditionalSourceIsQualifiedLlamaCandidate");
             continue;
         }

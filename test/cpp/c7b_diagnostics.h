@@ -30,7 +30,7 @@ utils::ContainerHost c7b_host(std::vector<std::string>& events) {
     utils::ContainerHost host;
     host.on_path = [](const auto& name) { return name == "podman" || name == "getsubids"; };
     host.gpu_devices_accessible = [] { return true; };
-    host.group_id = [](const auto&) { return "109"; };
+    host.device_group_ids = [](const auto&) { return std::vector<std::string>{"109"}; };
     host.account = [] { return "fixture"; };
     host.env = [](const auto&) { return ""; };
     host.is_root = [] { return false; };

@@ -1894,7 +1894,9 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 ### Parameters
 
-This endpoint does not take any parameters.
+| Parameter | Required | Description | Status |
+|-----------|----------|-------------|--------|
+| `backend_execution` (query) | No | Include the definition and execution identity of each configured backend. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 `HEAD` returns `200 OK` with an empty body.
 
@@ -1989,6 +1991,7 @@ This endpoint does not take any parameters.
   - `sync_id` - The latest sync; `0` before any sync.
   - `completed_sync_id` - The most recent sync that finished.
 - `all_models_loaded` - Every loaded model.
+  - `backend_execution` - Effective backend selector, definition and execution identity, plus container identity when applicable. Returned with backend_execution=true.
   - `model_name` - Name of the loaded model
   - `checkpoint` - The model's main checkpoint.
   - `last_use` - Monotonic timestamp of last access (load or inference), in milliseconds
@@ -2482,6 +2485,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 |-----------|----------|-------------|--------|
 | `recipe` (query) | No | Returns only this recipe, such as `llamacpp`, in the same envelope. The match is exact. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `representation` (query) | No | `1`, the default, returns the catalog of executable backends. `2` adds the admission view: the definition versions the server accepts and the identities of its admission rules. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `definition` (query) | No | Include conformance facts for this exact configured definition, including container selectors. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 The response carries an `ETag` and `Cache-Control: private, no-cache`. Send the tag back in `If-None-Match` to get `304` with no body while the catalog is unchanged. The tag covers the exact body, so it differs per `recipe` and `representation`.
 
@@ -2510,7 +2514,7 @@ Executable paths, command lines, environment values, install configuration, curr
   "schema_version": 1,
   "control_version": 1,
   "definition_schema_version": 1,
-  "catalog_id": "sha256:87f5d447f7c1ee81883ae6131a145135f8b6adacf72cbe5abb3899c25b51cb69",
+  "catalog_id": "sha256:3d83c719594ff221455b0a8c5f739550449933d01d6c5bd8be08b5e992ba28b6",
   "feature_manifest_id": "sha256:a41f76bea185e69fe20f7e9dfe5497da98e661ab36368e38c899c69e995baacf",
   "recipes": [
     {
@@ -2588,8 +2592,8 @@ Executable paths, command lines, environment values, install configuration, curr
   "schema_version": 2,
   "control_version": 1,
   "definition_schema_version": 2,
-  "catalog_id": "sha256:87f5d447f7c1ee81883ae6131a145135f8b6adacf72cbe5abb3899c25b51cb69",
-  "feature_manifest_id": "sha256:ca82f53dfa43331f761f109fcf387c0ece045824a478c184b89ae4bc3edb4865",
+  "catalog_id": "sha256:3d83c719594ff221455b0a8c5f739550449933d01d6c5bd8be08b5e992ba28b6",
+  "feature_manifest_id": "sha256:4b9ab0744247293e31066004494f8c87c9dc1a7230c18ae5f00e61ce134fa0b3",
   "recipes": [
     {
       "recipe": "kokoro",
@@ -2643,7 +2647,7 @@ Executable paths, command lines, environment values, install configuration, curr
       ]
     }
   ],
-  "catalog_v2_id": "sha256:8491329f27e53ae779753647b93ac59c28aa04d93396205d00422065eab5ec90",
+  "catalog_v2_id": "sha256:ff5246176dfdd922d11b6e4c21a6233c697dd9574c8eee44ac3945fc5fadcdab",
   "legacy_feature_manifest_id": "sha256:a41f76bea185e69fe20f7e9dfe5497da98e661ab36368e38c899c69e995baacf",
   "accepted_definition_versions": [1, 2],
   "executable_definition_versions": [1, 2],
@@ -2651,7 +2655,7 @@ Executable paths, command lines, environment values, install configuration, curr
   "resolver_revision": 1,
   "authorizer_revision": 1,
   "grant_policy_revision": 1,
-  "export_registry_id": "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96",
+  "export_registry_id": "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be",
   "admission_manifest": {
     "acceptance_stage": "execution_finalization",
     "accepted_definition_versions": [1, 2],
@@ -2665,12 +2669,12 @@ Executable paths, command lines, environment values, install configuration, curr
     },
     "definition_schema_version": 2,
     "executable_definition_versions": [1, 2],
-    "export_registry_id": "sha256:d68571eec21471c353dbf19229af776f034c8e7776d65fdbe869aa5698304b96",
+    "export_registry_id": "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be",
     "grant_policy_revision": 1,
     "hook_abi_id": "sha256:b80e5f74cf8ddabc833fa81c16c4dadec6fcc376980a1e03322ae82197a24c36",
     "manifest_version": 1,
     "resolver_revision": 1,
-    "schema_id": "sha256:923163467f2d30fecaf29a524dc6c38312150bb64b99d035f615cdffec71d0bb"
+    "schema_id": "sha256:70beae1e0fc900d0c63787d34a14e492a980ebf84e868524b0da1a61b63daca6"
   }
 }
 ```
@@ -2682,6 +2686,7 @@ Executable paths, command lines, environment values, install configuration, curr
 - `definition_schema_version` - Newest backend definition format this representation describes.
 - `catalog_id` - SHA-256 identity of the catalog of executable backends. It changes when a definition, its origin or the server's feature set changes.
 - `feature_manifest_id` - SHA-256 identity of the definition features this server implements.
+- `definition` - Facts for the requested configured definition. Included when the definition filter is set.
 - `recipes` - The recipes, in catalog order.
   - `recipe` - The recipe name.
   - `display_name` - Name shown to users.
@@ -2730,7 +2735,9 @@ Executable paths, command lines, environment values, install configuration, curr
 |--------|------|------|
 | `400` | `invalid_representation` | `representation` is repeated or is neither `1` nor `2` |
 | `400` | `invalid_recipe_filter` | `recipe` is repeated or empty |
+| `400` | `invalid_definition_filter` | `definition` must occur once and be nonempty |
 | `404` | `unknown_recipe` | `recipe` names no recipe in the catalog |
+| `404` | `unknown_definition` | `definition` names no configured backend |
 <!-- END GENERATED: lemonade.backends_schema -->
 
 <!-- BEGIN GENERATED: lemonade.backends_validate -->
@@ -2884,7 +2891,7 @@ A definition that reuses the `id` and `recipe` of an installed external definiti
 {
   "valid": true,
   "validation": "server",
-  "catalog_id": "sha256:87f5d447f7c1ee81883ae6131a145135f8b6adacf72cbe5abb3899c25b51cb69",
+  "catalog_id": "sha256:3d83c719594ff221455b0a8c5f739550449933d01d6c5bd8be08b5e992ba28b6",
   "definition_id": "example",
   "recipe": "example",
   "definition_hash": "sha256:6e7c9758d515a21a9e8f97dab35affadaeb976588dae58f8ae844968fda3c14d",

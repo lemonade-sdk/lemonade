@@ -680,6 +680,7 @@
       }
     },
     "artifacts": {
+      "lora": {"role": "lora", "strategy": "resolved_path", "check": "nonempty", "required_when": false, "missing_error": "Optional LoRA path is unavailable"},
       "main": {
         "role": "main",
         "strategy": "resolved_path",
@@ -905,6 +906,7 @@
           ],
           "reserve": "always"
         },
+        {"id": "lora", "flag": "--lora", "value": {"ref": "/artifacts/lora"}, "when": {"not": {"eq": [{"ref": "/artifacts/lora"}, ""]}}, "reserve": "never"},
         {
           "id": "embedding",
           "flag": "--embeddings",

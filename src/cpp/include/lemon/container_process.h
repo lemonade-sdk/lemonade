@@ -26,6 +26,7 @@ public:
     std::string start(const ServerCommand& command) override;
     void stop() override;
     bool running() const override;
+    const std::string& container_name() const noexcept { return spec_.name; }
 
 private:
     utils::ContainerRunSpec spec_;

@@ -5,6 +5,7 @@
 #include <httplib.h>
 #include <iostream>
 #include <lemon/backends/backend_utils.h>
+#include <lemon/container_process.h>
 #include <lemon/error_types.h>
 #include <lemon/streaming_proxy.h>
 #include <lemon/utils/aixlog.hpp>
@@ -241,12 +242,13 @@ std::vector<std::string> WrappedServer::get_launch_command() const {
     return process_ ? process_->command_line() : std::vector<std::string>{};
 }
 
-WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
+WrappedServer::ProcessInfo WrappedServer::get_process_info(bool include_backend_execution) const {
     std::lock_guard<std::mutex> lock(process_mutex_);
     if (!process_) {
         return {};
     }
-    return {process_->handle().pid, process_->command_line()};
+    return {process_->handle().pid, process_->command_line(),
+            include_backend_execution ? backend_execution_ : json()};
 }
 
 int WrappedServer::get_backend_port() const {
@@ -367,12 +369,6 @@ void WrappedServer::set_watchdog_health_endpoint(const std::string& endpoint) {
     watchdog_policy_.health_endpoint = normalize_endpoint(endpoint);
 }
 
-void WrappedServer::configure_backend_watchdog(const BackendWatchdogPolicy& policy) {
-    std::lock_guard<std::mutex> lock(watchdog_mutex_);
-    watchdog_policy_ = policy;
-    watchdog_policy_.health_endpoint = normalize_endpoint(watchdog_policy_.health_endpoint);
-}
-
 void WrappedServer::start_backend_watchdog(const std::string& health_endpoint) {
     BackendWatchdogPolicy policy;
     policy.health_endpoint = health_endpoint;
@@ -452,6 +448,13 @@ bool WrappedServer::has_backend_process_exited() const {
 
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
+    start_server_with_policy(std::move(process), command, timeout_seconds, {command.ready_endpoint});
+}
+
+void WrappedServer::start_server_with_policy(std::unique_ptr<ServerProcess> process,
+                                             const ServerCommand& command, long timeout_seconds,
+                                             const BackendWatchdogPolicy& watchdog,
+                                 json backend_execution) {
     ServerCommand launch = command;
     if (descriptor_ && descriptor_->common_gpu_visibility) {
         const std::string& recipe = descriptor_->recipe;
@@ -462,11 +465,16 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
             launch.env, server_name_, runtime, device);
     }
     const std::string host = process->start(launch);
+    if (auto* container = dynamic_cast<ContainerProcess*>(process.get()); container && !backend_execution.empty()) {
+        backend_execution["container_name"] = container->container_name();
+        backend_execution["container_runtime"] = process->command_line().front();
+    }
     std::unique_ptr<ServerProcess> previous;
     {
         std::lock_guard<std::mutex> lock(process_mutex_);
         previous = std::move(process_);
         process_ = std::move(process);
+        backend_execution_ = std::move(backend_execution);
         port_ = command.port;
         host_ = host;
     }
@@ -478,7 +486,7 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
         stop_server();
         throw std::runtime_error(server_name_ + " failed to start");
     }
-    start_backend_watchdog(command.ready_endpoint);
+    start_backend_watchdog(watchdog);
 }
 
 void WrappedServer::stop_server() {

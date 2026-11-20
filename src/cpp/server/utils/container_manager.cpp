@@ -21,8 +21,8 @@
 #include <lemon/utils/aixlog.hpp>
 
 #ifndef _WIN32
-#include <grp.h>
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -65,15 +65,6 @@ const char* tool_name(ContainerTool tool) {
 }
 
 #ifndef _WIN32
-std::optional<gid_t> lookup_group(const std::string& group) {
-    struct group entry = {};
-    struct group* found = nullptr;
-    std::vector<char> buffer(16384);
-    if (::getgrnam_r(group.c_str(), &entry, buffer.data(), buffer.size(), &found) != 0 || !found) {
-        return std::nullopt;
-    }
-    return found->gr_gid;
-}
 bool account_opens_gpu_devices() {
     std::vector<fs::path> nodes = {"/dev/kfd"};
     std::error_code ec;
@@ -99,9 +90,26 @@ std::string process_account() {
     return found->pw_name;
 }
 
-std::string host_group_id(const std::string& group) {
-    const std::optional<gid_t> found = lookup_group(group);
-    return found ? std::to_string(static_cast<unsigned long>(*found)) : "";
+std::vector<std::string> host_device_group_ids(const std::vector<std::string>& paths) {
+    std::set<gid_t> gids;
+    const auto add = [&gids](const fs::path& node) {
+        struct stat info = {};
+        // Group 0 would hand the container root's group for nothing a device needs.
+        if (::stat(node.c_str(), &info) == 0 && S_ISCHR(info.st_mode) && info.st_gid != 0) {
+            gids.insert(info.st_gid);
+        }
+    };
+    for (const auto& path : paths) {
+        std::error_code ec;
+        if (fs::is_directory(path, ec)) {
+            for (const auto& entry : fs::directory_iterator(path, ec)) add(entry.path());
+        } else {
+            add(path);
+        }
+    }
+    std::vector<std::string> ids;
+    for (const gid_t gid : gids) ids.push_back(std::to_string(static_cast<unsigned long>(gid)));
+    return ids;
 }
 #endif
 
@@ -155,11 +163,11 @@ ContainerHost ContainerHost::real() {
 #ifdef _WIN32
     host.gpu_devices_accessible = []() { return false; };
     host.account = []() { return std::string(); };
-    host.group_id = [](const std::string&) { return std::string(); };
+    host.device_group_ids = [](const std::vector<std::string>&) { return std::vector<std::string>{}; };
 #else
     host.gpu_devices_accessible = account_opens_gpu_devices;
     host.account = process_account;
-    host.group_id = host_group_id;
+    host.device_group_ids = host_device_group_ids;
 #endif
     host.env = [](const std::string& name) {
         const char* value = std::getenv(name.c_str());
@@ -200,7 +208,7 @@ ContainerHost ContainerHost::real() {
 }
 
 ContainerManager::ContainerManager(ContainerHost host) : host_(std::move(host)) {
-    if (!host_.on_path || !host_.gpu_devices_accessible || !host_.group_id || !host_.account ||
+    if (!host_.on_path || !host_.gpu_devices_accessible || !host_.device_group_ids || !host_.account ||
         !host_.env || !host_.is_root || !host_.read_file || !host_.run || !host_.stream ||
         !host_.canonical || !host_.file_kind || !host_.files || !host_.sleep) {
         throw std::invalid_argument("Incomplete container host effects");
@@ -417,7 +425,7 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         throw std::runtime_error("Neither podman nor docker is on PATH");
     }
     require_image(spec.image);
-    if (spec.name != container_name(spec.recipe, spec.backend, spec.model) ||
+    if (spec.name != container_name(spec.recipe, spec.backend, spec.model, spec.instance_port) ||
         spec.network != spec.name || spec.port < 1 || spec.port > 65535)
         throw std::invalid_argument("Invalid owned container run spec");
     SetupReport report{check_host()};
@@ -459,10 +467,14 @@ std::vector<std::string> ContainerManager::run_command(const ContainerRunSpec& s
         argv.push_back(device);
     }
     if (!spec.devices.empty()) {
-        const std::string gid = host_.group_id("render");
-        if (gid.empty()) throw std::runtime_error("The render group is required for container GPU access");
-        argv.push_back("--group-add");
-        argv.push_back(gid);
+        for (const auto& gid : host_.device_group_ids(spec.devices)) {
+            argv.push_back("--group-add");
+            argv.push_back(gid);
+        }
+    }
+    if (rootless && spec.user) {
+        argv.push_back("--userns=keep-id:uid=" + std::to_string(spec.user->uid) +
+                       ",gid=" + std::to_string(spec.user->gid));
     }
     for (const auto& capability : spec.cap_add) {
         if (!std::regex_match(capability, std::regex("[A-Z][A-Z0-9_]*")) || capability == "ALL") {
@@ -737,8 +749,9 @@ std::string ContainerManager::address(const std::string& name, const std::string
 }
 
 std::string ContainerManager::container_name(const std::string& recipe, const std::string& backend,
-                                             const std::string& model) {
-    return "lemonade-" + name_token(recipe) + "-" + name_token(backend) + "-" + name_token(model);
+                                             const std::string& model, int instance_port) {
+    const auto instance = instance_port > 0 ? std::to_string(instance_port) + "-" : std::string();
+    return "lemonade-" + instance + name_token(recipe) + "-" + name_token(backend) + "-" + name_token(model);
 }
 
 std::string ContainerManager::podman_install_command(const std::string& os_release) {
@@ -779,7 +792,7 @@ std::string ContainerManager::podman_install_command(const std::string& os_relea
 }
 
 bool ContainerManager::allowed_image(const std::string& image) {
-    static const std::regex repository("(docker\\.io/kyuz0/|ghcr\\.io/peonist-ai/"
+    static const std::regex repository("(docker\\.io/kyuz0/|ghcr\\.io/peonist-ai/|ghcr\\.io/gufo-org/"
                                        ")[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*");
     return std::regex_match(image, repository);
 }

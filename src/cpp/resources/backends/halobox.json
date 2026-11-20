@@ -79,6 +79,7 @@
     },
     "install": {"strategy": "oci"},
     "artifacts": {
+      "lora": {"role": "lora", "strategy": "resolved_path", "check": "nonempty", "required_when": false, "missing_error": "Optional LoRA path is unavailable"},
       "main": {
         "role": "main",
         "strategy": "resolved_path",
@@ -157,6 +158,7 @@
           "aliases": ["-md", "--spec-draft-model"],
           "reserve": "always"
         },
+        {"id": "lora", "flag": "--lora", "value": {"ref": "/artifacts/lora"}, "when": {"not": {"eq": [{"ref": "/artifacts/lora"}, ""]}}, "reserve": "never"},
         {"id": "embedding", "flag": "--embeddings", "when": {"ref": "/launch/hook/embedding"}, "aliases": ["--embedding"], "reserve": "always"},
         {"id": "reranking", "flag": "--reranking", "when": {"ref": "/launch/hook/reranking"}, "aliases": ["--rerank"], "reserve": "always"}
       ],
@@ -217,6 +219,7 @@
         ]
       },
       "mounts": [
+        {"id": "lora", "artifact": "lora", "expand": "gguf_shards", "destination": "/mnt/models", "layout": "basename_numbered", "when": {"not": {"eq": [{"ref": "/artifacts/lora"}, ""]}}},
         {"id": "main", "artifact": "main", "expand": "gguf_shards", "destination": "/mnt/models", "layout": "basename_numbered"},
         {
           "id": "mmproj",
