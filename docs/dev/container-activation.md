@@ -47,7 +47,9 @@ pages, and its `--check` pass succeeds. Fixed container backend validation now
 checks supported hardware without treating the fixed backend as a public
 selector. Absolute local checkpoints are accepted for container registrations.
 Installation/status lookups select the actual llama container spec. Container
-ports use the dynamic range, and the launch passes only the numeric render GID.
+ports use the dynamic range. The launches recorded here passed only the numeric
+render GID. Current rootless Podman launches preserve host supplemental groups
+with crun, as described in [Container backends](specs/container-backends.md).
 Container HOME and TMPDIR use `/var/tmp` inside Podman's writable image layer.
 
 The new `six-container-activation` disclosure contains **167 records**, advances
@@ -141,7 +143,7 @@ is not included in the zero-effective-capability runtime claim.
 
 Launch differences from the staged manager are disclosed:
 
-- Rootless `keep-groups` was replaced by the sole numeric render GID (990 here).
+- These runs used the sole numeric render GID (990 here).
   Inside the container the supplemental group is 990; on the host it maps to
   100989. Device access on this host relies on the existing `ilintar:rw-` ACLs
   on both renderD128 and KFD. No ACL was modified. A host relying only on the

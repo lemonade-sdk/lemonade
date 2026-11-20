@@ -31,7 +31,7 @@ The device check reports the physical PCI addresses observed for the process. A 
 
 ## Adapter bridge
 
-`tools/adapt_engine.py --adapters /path/to/lemonade-engine-adapters` accepts the supported adapter revision named in the script. The bridge translates its legacy grading request into a new private conformance run using the generated definition and local checkpoints. The compatibility report carries the older level fields for the adapter's repair loop.
+`tools/adapt_engine.py --adapters /path/to/lemonade-engine-adapters` accepts the supported adapter revision named in the script. The bridge translates its legacy grading request into a new private conformance run using the generated definition and local checkpoints. The adapter gets the older level fields and the tail of the private daemon log after a failed L1, so its repair loop can read engine errors. In this mode the conformance tool exits 0 for L1 or higher, 1 for L0, and 2 for a setup error.
 
 ## Tests
 

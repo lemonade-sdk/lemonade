@@ -192,7 +192,11 @@ def private_server(binary, root, config, definitions):
             if proc.poll() is None:
                 if ready:
                     try:
-                        if client.requires_key() and proc.poll() is None:
+                        if (
+                            client.requires_key()
+                            and client.health().get("status") == "ok"
+                            and proc.poll() is None
+                        ):
                             client.call(
                                 "/internal/shutdown", {}, timeout=10, admin=True
                             )
@@ -598,7 +602,7 @@ def configured_sources(definition, directories):
 
 def adapter_inputs(args):
     if not args.lemond.startswith(("http://", "https://")):
-        return False
+        return
     binary = os.environ.get("LEMONADE_CONFORMANCE_ADAPTER_LEMOND")
     address = urllib.parse.urlsplit(args.lemond)
     if (
@@ -616,7 +620,6 @@ def adapter_inputs(args):
     args.model = Path(models[model]["checkpoint"])
     args.other = Path(models[other]["checkpoint"]) if other else None
     args.label = models[model].get("labels", [])
-    return True
 
 
 def adapter_report(report):
@@ -646,6 +649,19 @@ def adapter_report(report):
         if status == PASS and name == f"L{earned + 1}":
             earned += 1
     report["earned"] = earned
+
+
+def forward_adapter_log(source, config):
+    # The pinned adapter replaces the report's log with this file's tail.
+    target = config.parent.parent / "logs" / "lemond.log"
+    if not source.is_file() or not target.is_file():
+        return
+    with source.open("rb") as log:
+        end = log.seek(0, os.SEEK_END)
+        log.seek(max(0, end - 5000))
+        tail = log.read().decode("utf-8", errors="replace")
+    with target.open("a", encoding="utf-8") as log:
+        log.write("\nPrivate conformance daemon:\n" + tail + "\n")
 
 
 def main(argv=None):
@@ -695,8 +711,11 @@ def main(argv=None):
     parser.add_argument("--builtin-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    adapter = args.lemond.startswith(("http://", "https://")) and bool(
+        os.environ.get("LEMONADE_CONFORMANCE_ADAPTER_LEMOND")
+    )
     try:
-        adapter = adapter_inputs(args)
+        adapter_inputs(args)
         if not adapter and (
             args.device_gpu is not None or args.builtin_dir is not None
         ):
@@ -712,10 +731,13 @@ def main(argv=None):
             raise CheckError("--other must name a distinct checkpoint")
         args.work_dir.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="run-", dir=args.work_dir.resolve()))
+        config = engine_config(args.engine_config)
+        if adapter:
+            config["log_level"] = "debug"
         with private_server(
             Path(args.lemond).resolve(strict=True),
             root,
-            engine_config(args.engine_config),
+            config,
             sources,
         ) as client:
             query = urllib.parse.urlencode({"definition": definition})
@@ -742,9 +764,20 @@ def main(argv=None):
         report["log"] = str(root / "lemond.log")
         if adapter:
             adapter_report(report)
+            l1 = report["levels"]["L1"]
+            if l1["status"] == "FAIL":
+                try:
+                    forward_adapter_log(root / "lemond.log", args.engine_config)
+                except OSError as error:
+                    l1["detail"] += f". Could not forward the daemon log: {error}"
     except (CheckError, OSError, ValueError, KeyError, TypeError) as error:
         if args.json:
-            print(json.dumps({"error": str(error)}))
+            report = {"error": str(error)}
+            if adapter:
+                report.update(
+                    earned=0, levels={"L1": {"status": "FAIL", "detail": str(error)}}
+                )
+            print(json.dumps(report))
         else:
             print(str(error), file=sys.stderr)
         return 2
