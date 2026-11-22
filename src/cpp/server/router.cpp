@@ -918,6 +918,9 @@ std::unique_ptr<WrappedServer> Router::create_backend_server(const ModelInfo& mo
 
 bool Router::begin_exclusive(std::atomic<bool>* cancel) {
     std::unique_lock<std::mutex> lock(load_mutex_);
+    if (!wait_unless_canceled(load_cv_, lock, [&] { return !is_deleting_model_; }, cancel)) {
+        return false;
+    }
     exclusive_active_ = true;
     exclusive_owner_ = std::this_thread::get_id();
     while (true) {
@@ -947,6 +950,22 @@ bool Router::begin_exclusive(std::atomic<bool>* cancel) {
     exclusive_cv_.notify_all();
     load_cv_.notify_all();
     return true;
+}
+
+void Router::begin_model_deletion() {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    load_cv_.wait(lock, [&] {
+        return !is_deleting_model_ &&
+               (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+    });
+    is_deleting_model_ = true;
+    load_cv_.wait(lock, [&] { return !is_loading_; });
+}
+
+void Router::end_model_deletion() {
+    std::lock_guard<std::mutex> lock(load_mutex_);
+    is_deleting_model_ = false;
+    load_cv_.notify_all();
 }
 
 void Router::end_exclusive() {
@@ -1042,7 +1061,7 @@ void Router::load_model(const std::string& model_name,
     std::unique_lock<std::mutex> lock(load_mutex_);
 
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_
+        return !is_loading_ && !is_deleting_model_
                && (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
     }, cancel_flag);
     if (!ready) throw std::runtime_error("load cancelled");

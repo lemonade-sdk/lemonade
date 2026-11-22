@@ -1200,7 +1200,7 @@ foreach(_backend_entry ${LEMON_BACKENDS})
     string(APPEND LEMON_FACTORY_INCLUDES
         "#include \"lemon/backends/${_backend_stem}/${_backend_stem}_server.h\"\n")
     string(APPEND LEMON_FACTORY_ENTRIES
-        "        { &lemon::backends::${_backend_stem}::descriptor, &lemon::backends::${_backend_stem}::create, lemon::backends::${_backend_stem}::spec(), lemon::backends::${_backend_stem}::ops() },\n")
+        "        { &lemon::backends::${_backend_stem}::descriptor, &lemon::backends::${_backend_stem}::create, &lemon::backends::${_backend_stem}::spec, lemon::backends::${_backend_stem}::ops() },\n")
     string(APPEND LEMON_CAPABILITY_ENTRIES
         "        { &lemon::backends::${_backend_stem}::descriptor, lemon::backends::${_backend_stem}::capabilities() },\n")
 endforeach()
@@ -2828,6 +2828,28 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_strata_co
     add_executable(test_strata_contract test/cpp/test_strata_contract.cpp)
     target_link_libraries(test_strata_contract PRIVATE lemonade-server-core)
     add_cpp_ci_test(StrataContractTest CI ON COMMAND test_strata_contract)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_strata_cache.cpp")
+    if(WIN32)
+        set(_STRATA_CACHE_PATH_PLATFORM src/cpp/server/utils/platform/path_windows.cpp)
+    elseif(APPLE)
+        set(_STRATA_CACHE_PATH_PLATFORM src/cpp/server/utils/platform/path_macos.cpp)
+    else()
+        set(_STRATA_CACHE_PATH_PLATFORM src/cpp/server/utils/platform/path_linux.cpp)
+    endif()
+    add_executable(test_strata_cache
+        test/cpp/test_strata_cache.cpp
+        src/cpp/server/utils/path_utils.cpp
+        src/cpp/server/utils/safe_fs.cpp
+        ${_STRATA_CACHE_PATH_PLATFORM})
+    target_include_directories(test_strata_cache PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include")
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_strata_cache PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+    if(WIN32)
+        target_link_libraries(test_strata_cache PRIVATE shell32)
+    endif()
+    add_cpp_ci_test(StrataCacheTest CI ON COMMAND test_strata_cache)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_hrx_contract.cpp")

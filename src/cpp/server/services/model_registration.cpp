@@ -294,6 +294,15 @@ const RouteError kDeleteFailed{
     "locked after the retries, or a failed unload"};
 
 void delete_model_files(ServerContext& ctx, const std::string& model_name) {
+    const bool strata = ctx.model_manager->get_model_info(model_name).recipe == "strata";
+    if (strata) ctx.router->begin_model_deletion();
+    struct DeletionGuard {
+        Router* router;
+        ~DeletionGuard() {
+            if (router) router->end_model_deletion();
+        }
+    } guard{strata ? ctx.router : nullptr};
+
     if (ctx.router->is_model_loaded(model_name)) {
         LOG(INFO, "Server") << "Model is loaded, unloading before delete: " << model_name << std::endl;
         ctx.router->unload_model(model_name);
