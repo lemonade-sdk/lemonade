@@ -597,8 +597,12 @@ bool test_streaming_proxy_cancel_token_marks_abort() {
 
     std::atomic<bool> content_relayed{false};
     httplib::DataSink downstream;
+    // Curl may split an event across writes, so look for the whole event in everything relayed.
+    std::string relayed;
     downstream.write = [&](const char* data, size_t len) {
-        if (std::string(data, len).find("\"content\"") != std::string::npos) content_relayed.store(true);
+        relayed.append(data, len);
+        auto at = relayed.find("\"content\":\"hi\"");
+        if (at != std::string::npos && relayed.find("\n\n", at) != std::string::npos) content_relayed.store(true);
         return true;
     };
     downstream.done = []() {};

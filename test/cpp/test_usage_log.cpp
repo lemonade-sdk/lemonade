@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,8 +23,19 @@ static void check(const char* name, bool ok) {
     if (!ok) ++g_failures;
 }
 
+// One root per run, so two runs at once never delete each other's files.
+static const fs::path& test_root() {
+    static const fs::path root = [] {
+        std::random_device rd;
+        auto tag = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
+                   std::to_string(rd());
+        return fs::temp_directory_path() / ("lemonade_usage_test_" + tag);
+    }();
+    return root;
+}
+
 static fs::path fresh_dir(const std::string& name) {
-    fs::path dir = fs::temp_directory_path() / ("lemonade_usage_test_" + name);
+    fs::path dir = test_root() / name;
     fs::remove_all(dir);
     return dir;
 }
@@ -96,6 +108,24 @@ static void test_record_unreported_tokens() {
     check("unreported: tokens_reported false", r["tokens_reported"] == false);
     check("unreported: token fields null, not 0",
           r["input_tokens"].is_null() && r["output_tokens"].is_null() && r["cached_tokens"].is_null());
+
+    e.cached_tokens = 12;
+    check("unreported: a cache count alone is reported", make_record(e, false)["tokens_reported"] == true);
+}
+
+static void test_invalid_utf8_does_not_pause_log() {
+    auto dir = fresh_dir("utf8");
+    UsageLog log([&] { return roomy(dir); });
+    log.start();
+    auto bad = record_on("2026-09-28", 1);
+    bad["session_id"] = std::string("team\xff\xfe");
+    log.push(bad);
+    log.push(record_on("2026-09-28", 2));
+    log.flush();
+    auto lines = read_lines(dir / "usage-2026-09-28.jsonl");
+    check("utf8: invalid UTF-8 does not pause the log", !log.failed());
+    check("utf8: both records written", lines.size() == 2 && nlohmann::json::accept(lines[0]) &&
+                                            nlohmann::json::parse(lines[1])["n"] == 2);
 }
 
 static void test_record_unreported_perf() {
@@ -157,8 +187,12 @@ static void test_prunes_oldest_days_over_total_cap() {
     for (const auto& n : file_names(dir)) total += fs::file_size(dir / n);
     auto names = file_names(dir);
     check("cap: total size within max_size", total <= 150);
-    check("cap: oldest days deleted first", !names.empty() && names.front() != "usage-2026-09-20.jsonl");
-    check("cap: newest day kept", fs::exists(dir / "usage-2026-09-29.jsonl"));
+    std::vector<std::string> newest;
+    for (int d = 30 - static_cast<int>(names.size()); d <= 29; ++d) {
+        newest.push_back("usage-2026-09-" + std::to_string(d) + ".jsonl");
+    }
+    check("cap: some days deleted", names.size() < 10);
+    check("cap: the newest days are the ones kept", !names.empty() && names == newest);
 }
 
 static void test_cap_never_deletes_newest_day() {
@@ -433,11 +467,14 @@ int main() {
     test_partial_record_trimmed_before_append();
     test_tail_without_newline_only_record();
     test_complete_tail_without_newline_kept();
+    test_invalid_utf8_does_not_pause_log();
 #ifndef _WIN32
     test_symlinked_log_file_refused();
     test_hard_linked_log_file_refused();
     test_existing_file_permissions_tightened();
 #endif
+    std::error_code ec;
+    fs::remove_all(test_root(), ec);
     std::printf("=== %s (%d failures) ===\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

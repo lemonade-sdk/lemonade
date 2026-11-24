@@ -180,12 +180,15 @@ void repair_tail(LogFile& file) {
     if (keep == size) return;
 
     uint64_t tail_len = size - keep;
-    if (tail_len <= kMaxTailCheckBytes) {
-        std::string tail(static_cast<size_t>(tail_len), '\0');
-        if (file.read_at(keep, &tail[0], tail.size()) && nlohmann::json::accept(tail)) {
-            file.append("\n");
-            return;
-        }
+    if (tail_len > kMaxTailCheckBytes) {
+        LOG(WARNING, "UsageLog") << "Last usage log line is too large to check; keeping it" << std::endl;
+        file.append("\n");
+        return;
+    }
+    std::string tail(static_cast<size_t>(tail_len), '\0');
+    if (file.read_at(keep, &tail[0], tail.size()) && nlohmann::json::accept(tail)) {
+        file.append("\n");
+        return;
     }
     LOG(WARNING, "UsageLog") << "Removing an incomplete record from the end of the usage log" << std::endl;
     file.truncate(keep);
@@ -295,7 +298,7 @@ nlohmann::ordered_json make_record(const UsageEvent& e, bool include_content) {
         {"input_tokens", count_or_null(e.input_tokens)},
         {"output_tokens", count_or_null(e.output_tokens)},
         {"cached_tokens", count_or_null(e.cached_tokens)},
-        {"tokens_reported", !e.output_estimated && (e.input_tokens >= 0 || e.output_tokens >= 0)},
+        {"tokens_reported", !e.output_estimated && (e.input_tokens >= 0 || e.output_tokens >= 0 || e.cached_tokens >= 0)},
         {"tokens_estimated", e.output_estimated},
         {"session_id", string_or_null(e.session_id)},
         {"client_ip", string_or_null(e.client_ip)},
@@ -415,7 +418,9 @@ void UsageLog::run() {
 }
 
 void UsageLog::write(const UsageLogOptions& opts, const nlohmann::ordered_json& record) {
-    std::string line = record.dump() + "\n";
+    // Client-supplied text may hold invalid UTF-8; a strict dump would throw and pause the
+    // whole log as if the disk had failed.
+    std::string line = record.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace) + "\n";
     std::string date = record.contains("ts") ? record["ts"].get<std::string>().substr(0, 10)
                      : !file_date_.empty() ? file_date_
                      : utc_date_days_ago(0);

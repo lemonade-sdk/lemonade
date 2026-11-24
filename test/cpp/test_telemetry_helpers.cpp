@@ -306,6 +306,17 @@ int main() {
             check_int("accumulate_telemetry: non-empty responses reasoning deltas count as output",
                       tel.output_chunks, 1);
         }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.output_text.delta", "delta": {"text": " world"}})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.output_text.delta", "delta": {"text": ""}})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": null, "delta": "x"})"), tel);
+            check_int("accumulate_telemetry: object-form responses text deltas count as output",
+                      tel.output_chunks, 1);
+        }
         // A null or malformed count is skipped without hiding the counts next to it.
         {
             auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(

@@ -67,7 +67,10 @@ bool has_output_text(const nlohmann::json& chunk) {
     const auto& type = chunk["type"].get_ref<const std::string&>();
     if (type == "response.function_call_arguments.delta") return true;
     if (type != "response.output_text.delta" && type != "response.reasoning_text.delta") return false;
-    return chunk.contains("delta") && chunk["delta"].is_string() && !chunk["delta"].get_ref<const std::string&>().empty();
+    if (!chunk.contains("delta")) return false;
+    const auto& delta = chunk["delta"];
+    const nlohmann::json* text = delta.is_object() && delta.contains("text") ? &delta["text"] : &delta;
+    return text->is_string() && !text->get_ref<const std::string&>().empty();
 }
 
 void extract_telemetry_from_chunk(const nlohmann::json& chunk, StreamingProxy::TelemetryData& telemetry) {

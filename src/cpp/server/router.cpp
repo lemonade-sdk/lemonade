@@ -2340,7 +2340,7 @@ static std::string responses_output_text(const json& response) {
     for (const auto& item : response["output"]) {
         if (!item.is_object() || !item.contains("content") || !item["content"].is_array()) continue;
         for (const auto& part : item["content"]) {
-            if (part.is_object() && part.value("type", "") == "output_text" &&
+            if (part.is_object() && part.contains("type") && part["type"] == "output_text" &&
                 part.contains("text") && part["text"].is_string()) {
                 text += part["text"].get<std::string>();
             }
