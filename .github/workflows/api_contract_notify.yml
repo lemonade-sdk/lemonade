@@ -1,0 +1,73 @@
+name: API Contract Notify
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "test/contract/**"
+
+# pull_request_target runs with a write token, so this job never checks out or
+# executes PR code: it only reads contract files through the API as data.
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  notify:
+    name: Flag contract changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const read = async (owner, repo, path, ref) => {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path, ref });
+                return JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
+              } catch (e) {
+                if (e.status === 404) return null;
+                throw e;
+              }
+            };
+            const base = { owner: context.repo.owner, repo: context.repo.repo, ref: pr.base.sha };
+            const head = { owner: pr.head.repo.owner.login, repo: pr.head.repo.name, ref: pr.head.sha };
+            const before = await read(base.owner, base.repo, 'test/contract/contract.json', base.ref);
+            const after = await read(head.owner, head.repo, 'test/contract/contract.json', head.ref);
+            const index = (c) => Object.fromEntries((c?.rows ?? []).map((r) => [r.id, JSON.stringify(r)]));
+            const a = index(before), b = index(after);
+            const changed = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+              .filter((id) => a[id] !== b[id])
+              .sort();
+
+            const { data: listing } = await github.rest.repos.getContent({
+              owner: base.owner, repo: base.repo, path: 'test/contract/consumers', ref: base.ref,
+            }).catch(() => ({ data: [] }));
+            const affected = [];
+            for (const file of listing.filter((f) => f.name.endsWith('.json'))) {
+              const consumer = await read(base.owner, base.repo, file.path, base.ref);
+              const hits = changed.filter((id) => consumer?.depends_on?.includes(id));
+              if (hits.length) affected.push(`- **${consumer.name}**: ${hits.join(', ')}`);
+            }
+
+            const marker = '<!-- api-contract-notify -->';
+            const rows = changed.length ? changed.join(', ') : 'none (tests, consumers or lock only)';
+            const body = [
+              marker,
+              '### Downstream API contract change',
+              `Rows changed: ${rows}`,
+              affected.length ? `Consumers that depend on them:\n${affected.join('\n')}` : 'No registered consumer depends on the changed rows.',
+              '',
+              'A gated row changes only with compatibility-owner approval, a new major and a release note. ' +
+              'The `api-contract` label also runs the heavy contract tier on this PR.',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number });
+            const existing = comments.find((c) => c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            }
+            await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: ['api-contract'] });

@@ -1,0 +1,28 @@
+name: API Contract
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  api-contract-static:
+    name: API contract (static)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip requests
+      # The live checks run in cpp_server_build_test_release.yml against the
+      # built server; this job needs no binary and gates every PR quickly.
+      - name: Check contract spec, lock and sources
+        run: python test/contract/test_contract_static.py

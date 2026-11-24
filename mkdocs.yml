@@ -101,6 +101,7 @@ nav:
     - Contribute: dev/contribute.md
     - Documentation Guide: dev/documentation.md
     - Testing: dev/testing.md
+    - API Contract: dev/api-contract.md
     - C++: dev/getting-started.md
     - Adding a Backend: dev/adding-a-backend.md
     - Backends Reference: dev/backends-reference.md
