@@ -79,49 +79,42 @@ export function engineVariantGroups(models: readonly ModelInfo[]): EngineVariant
   }
   const result = new Map<string, readonly ModelInfo[]>();
   for (const bucket of buckets.values()) {
-    // Same-engine custom configurations/aliases alone are not variants.
-    if (new Set(bucket.map(variantRecipe)).size < 2) continue;
-    for (const model of bucket) result.set(variantModelId(model), bucket);
+    // Registration reserves user.* for custom models. Treat all other names
+    // conservatively as catalog entries, even if a legacy server omits or
+    // supplies ambiguous metadata. Never merge two catalog entries.
+    const custom = bucket.filter(model => variantModelId(model).toLowerCase().startsWith('user.'));
+    const catalogCount = bucket.length - custom.length;
+    // A single catalog entry is an unambiguous relative of these customs.
+    // With multiple catalog entries, there is no authoritative parent: keep
+    // each catalog entry independent and group only the custom registrations.
+    const members = catalogCount === 1 ? bucket : custom;
+    if (new Set(members.map(variantRecipe)).size < 2) continue;
+    for (const model of members) result.set(variantModelId(model), members);
   }
   return result;
 }
 
-interface VariantRow {
-  model: ModelInfo;
-  status: 'running' | 'downloading' | 'downloaded' | 'available';
-  pinned?: boolean;
-}
-
-// Apply AFTER the normal search and filters. Keep a real matching model as
-// representative; pinned/running/downloading rows take priority so an idle
-// variant cannot hide activity. The selector still exposes every real ID.
-export function collapseEngineVariantRows<T extends VariantRow>(
-  rows: readonly T[], groups: EngineVariantGroups, selectedId: string | null,
-): T[] {
-  const representative = new Map<readonly ModelInfo[], T>();
-  const rank = (row: T) => row.pinned ? 0 : row.status === 'running' ? 1
-    : row.status === 'downloading' ? 2 : row.status === 'downloaded' ? 3 : 4;
+// Layout only. Call within each already filtered and sorted status section.
+// Keep every registration as an independent row with its original actions;
+// never elect a representative, which would implicitly prefer one engine.
+// Groups retain the position of their first member and internal row order.
+export function groupEngineVariantRows<T extends { model: ModelInfo }>(
+  rows: readonly T[], groups: EngineVariantGroups,
+): T[][] {
+  const clusters: T[][] = [];
+  const byGroup = new Map<readonly ModelInfo[], T[]>();
   for (const row of rows) {
     const group = groups.get(variantModelId(row.model));
-    if (!group) continue;
-    const prev = representative.get(group);
-    if (!prev || rank(row) < rank(prev) ||
-        (rank(row) === rank(prev) && variantModelId(row.model) === selectedId)) {
-      representative.set(group, row);
+    const existing = group && byGroup.get(group);
+    if (existing) {
+      existing.push(row);
+    } else {
+      const cluster = [row];
+      clusters.push(cluster);
+      if (group) byGroup.set(group, cluster);
     }
   }
-  // Retain the representative's original position in the already sorted list.
-  return rows.filter(row => {
-    const group = groups.get(variantModelId(row.model));
-    return !group || representative.get(group) === row;
-  });
-}
-
-export function engineVariantRowSelected(
-  model: ModelInfo, selectedId: string | null, groups: EngineVariantGroups,
-): boolean {
-  if (variantModelId(model) === selectedId) return true;
-  return selectedId !== null && (groups.get(variantModelId(model))?.some(m => variantModelId(m) === selectedId) ?? false);
+  return clusters;
 }
 
 // Registration already uses the user.* namespace and accepts replacement.

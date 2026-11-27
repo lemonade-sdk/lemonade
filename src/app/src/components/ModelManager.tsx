@@ -1831,26 +1831,24 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
       const message = isCollectionModel(model)
         ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
         : `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`;
-      const sibling = variantGroups.get(name)?.find(candidate => modelName(candidate) !== name);
-      const confirmation = sibling ? `${message}
+      const confirmation = isCollectionModel(model) ? message : `${message}
 
-${t('Shared model files are kept while another registration references them.')}` : message;
+${t('Shared model files are kept while another registration references them.')}`;
       if (!confirm(confirmation)) return;
       try {
         if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
         await api.deleteModel(name);
         await refresh();
-        if (sibling) setSelectedDetailModelId(current => current === name ? modelName(sibling) : current);
+        setSelectedDetailModelId(current => current === name ? null : current);
       } catch (err) {
         console.error('Custom model delete failed:', err);
       }
       return;
     }
     const confirmation = `Delete "${model.display_name || name}"? This removes the downloaded files. If the model is loaded, it will be unloaded first.`;
-    if (!confirm(variantGroups.has(name)
-      ? `${confirmation}
+    if (!confirm(`${confirmation}
 
-${t('Shared model files are kept while another registration references them.')}` : confirmation)) return;
+${t('Shared model files are kept while another registration references them.')}`)) return;
     markBusy(name);
     try {
       await api.deleteModel(name);
@@ -3471,8 +3469,7 @@ ${t('Shared model files are kept while another registration references them.')}`
             setMobileDetailOpen(false);
             if (selectedDetailModelId) {
               requestAnimationFrame(() => {
-                const sel = document.querySelector<HTMLElement>(`[data-model-id="${CSS.escape(selectedDetailModelId)}"]`)
-                  ?? document.querySelector<HTMLElement>('[data-model-id][aria-selected="true"]');
+                const sel = document.querySelector<HTMLElement>(`[data-model-id="${CSS.escape(selectedDetailModelId)}"]`);
                 sel?.focus();
               });
             }

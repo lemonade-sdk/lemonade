@@ -20,8 +20,8 @@ function load(relative, deps = {}) {
 }
 const capabilities = load('modelCapabilities.ts');
 const {
-  engineVariantKey, engineVariantGroups, collapseEngineVariantRows,
-  engineVariantRowSelected, canAddEngineVariant, variantNameTaken,
+  engineVariantKey, engineVariantGroups, groupEngineVariantRows,
+  canAddEngineVariant, variantNameTaken,
 } = load('features/models/engineVariants.ts', { '../../modelCapabilities': capabilities });
 
 const a = { id: 'Qwen-Q4', recipe: 'llamacpp', checkpoint: 'org/Qwen-GGUF:Q4_K_M.gguf',
@@ -56,16 +56,75 @@ assert.equal(canAddEngineVariant(onDemand), false);
 assert.equal(variantNameTaken('user.QWEN-Q4', all), true);
 assert.equal(variantNameTaken('user.Qwen-new', all), false);
 
+// Two built-ins never acquire a preferred engine, even with exact artifact
+// identity. Do not assign a custom to an arbitrary built-in parent.
+const otherBuiltin = { ...a, id: 'Qwen-Q4-vllm', recipe: 'vllm' };
+assert.equal(engineVariantGroups([a, otherBuiltin]).size, 0);
+assert.equal(engineVariantGroups([a, otherBuiltin, b]).size, 0);
+const ambiguous = engineVariantGroups([a, otherBuiltin, b, sameEngine]);
+assert.equal(ambiguous.has(a.id), false);
+assert.equal(ambiguous.has(otherBuiltin.id), false);
+assert.deepEqual(ambiguous.get(b.id), [b, sameEngine]);
+assert.equal(ambiguous.get(sameEngine.id), ambiguous.get(b.id));
+assert.equal(engineVariantGroups([sameEngine, b]).get(b.id).length, 2);
+assert.equal(engineVariantGroups([otherBuiltin, a, b]).size, 0);
+assert.equal(engineVariantGroups([a, { ...otherBuiltin, labels: ['chat', 'custom'] }]).size, 0);
+
 const row = (model, status = 'downloaded', pinned = false) => ({ model, status, pinned });
-const ids = rows => rows.map(r => r.model.id);
-assert.deepEqual(ids(collapseEngineVariantRows([row(a), row(b), row(q8)], groups, null)), [a.id, q8.id]);
-assert.deepEqual(ids(collapseEngineVariantRows([row(a), row(b), row(q8)], groups, b.id)), [b.id, q8.id]);
-assert.deepEqual(ids(collapseEngineVariantRows([row(a), row(b, 'running')], groups, a.id)), [b.id]);
-assert.deepEqual(ids(collapseEngineVariantRows([row(a, 'running', true), row(b, 'running')], groups, b.id)), [a.id]);
-assert.deepEqual(ids(collapseEngineVariantRows([row(a), row(b, 'downloading')], groups, a.id)), [b.id]);
-// Filter has removed a: never resurrect a nonmatching representative.
-assert.deepEqual(ids(collapseEngineVariantRows([row(b)], groups, a.id)), [b.id]);
-assert.equal(engineVariantRowSelected(a, b.id, groups), true);
-assert.equal(engineVariantRowSelected(a, q8.id, groups), false);
-assert.equal(engineVariantRowSelected(a, null, groups), false);
-console.log('Engine variant identity, grouping, filters, activity and collision tests passed.');
+const ids = clusters => clusters.map(cluster => cluster.map(r => r.model.id));
+const input = [row(a, 'running', true), row(q8), row(b, 'downloading'), row(sameEngine)];
+const grouped = groupEngineVariantRows(input, groups);
+assert.deepEqual(ids(grouped), [[a.id, b.id, sameEngine.id], [q8.id]]);
+assert.deepEqual(grouped.flat().map(r => r.model.id).sort(), input.map(r => r.model.id).sort());
+assert.equal(grouped[0][0], input[0], 'status, pin and row identity must be preserved');
+assert.equal(grouped[0][1], input[2]);
+assert.deepEqual(ids(groupEngineVariantRows([row(b), row(a)], groups)), [[b.id, a.id]], 'no engine order preference');
+assert.deepEqual(ids(groupEngineVariantRows([row(b)], groups)), [[b.id]], 'do not resurrect filtered entries');
+assert.deepEqual(ids(groupEngineVariantRows([row(a), row(otherBuiltin), row(b), row(sameEngine)], ambiguous)),
+  [[a.id], [otherBuiltin.id], [b.id, sameEngine.id]]);
+
+// Exhaust the subsets of competing built-ins and customs in both orders.
+// A grouping must never drop an option or change membership with list order.
+const candidates = [a, otherBuiltin, b, sameEngine, { ...b, id: 'user.third', recipe: 'flm' }];
+for (let mask = 0; mask < (1 << candidates.length); mask++) {
+  const subset = candidates.filter((_, i) => mask & (1 << i));
+  const forward = engineVariantGroups(subset);
+  const reverse = engineVariantGroups([...subset].reverse());
+  for (const model of subset) {
+    const group = forward.get(model.id);
+    assert.deepEqual(group?.map(m => m.id).sort(), reverse.get(model.id)?.map(m => m.id).sort());
+    if (group) assert.ok(group.filter(m => !m.id.startsWith('user.')).length <= 1);
+  }
+  assert.deepEqual(groupEngineVariantRows(subset.map(m => row(m)), forward).flat().map(r => r.model.id).sort(),
+    subset.map(m => m.id).sort());
+}
+
+// Exercise the actual published catalog IDs, not fabricated checkpoint names.
+const catalog = JSON.parse(fs.readFileSync(path.resolve(root, '../../cpp/resources/server_models.json'), 'utf8'));
+const imageIds = [
+  'Z-Image-Turbo', 'Z-Image-Turbo-TheNoise',
+  'Flux-2-Klein-4B', 'Flux-2-Klein-4B-TheNoise',
+  'Flux-2-Klein-9B-GGUF', 'Flux-2-Klein-9B-TheNoise',
+];
+const images = imageIds.map(id => ({
+  ...catalog[id], id, source: 'huggingface', registry_source: 'huggingface',
+}));
+const imageGroups = engineVariantGroups(images);
+const presentation = load('modelPresentation.ts');
+assert.equal(imageGroups.size, 0);
+assert.deepEqual(ids(groupEngineVariantRows(images.map(m => row(m)), imageGroups)), imageIds.map(id => [id]));
+for (const id of ['Z-Image-Turbo', 'Flux-2-Klein-4B']) {
+  const sd = images.find(m => m.id === id);
+  const noise = images.find(m => m.id === id + '-TheNoise');
+  assert.equal(engineVariantKey(sd), engineVariantKey(noise));
+  assert.equal(presentation.backendCompactLabel(sd.recipe), 'SD.cpp');
+  assert.equal(presentation.backendCompactLabel(noise.recipe), 'TheNoise');
+  const customSd = { ...sd, id: 'user.' + sd.id };
+  const customNoise = { ...noise, id: 'user.' + noise.id };
+  const withCustom = engineVariantGroups([...images, customSd, customNoise]);
+  assert.equal(withCustom.has(sd.id), false);
+  assert.equal(withCustom.has(noise.id), false);
+  assert.deepEqual(withCustom.get(customSd.id), [customSd, customNoise]);
+}
+assert.notEqual(engineVariantKey(images[4]), engineVariantKey(images[5]), 'GGUF and safetensors must stay distinct');
+console.log('Engine variant identity, independent catalog entries, groups, filters and row preservation passed.');

@@ -29,6 +29,7 @@ import {
 } from '../modelConfiguration';
 import { Icon, CapabilityIcon } from './Icon';
 import { modelIsCustom } from './ModelListPanel';
+import { backendCompactLabel } from '../modelPresentation';
 import {
   WorkspaceActionButton,
   WorkspaceActionGroup,
@@ -117,6 +118,7 @@ function recipeDisplayLabel(recipe: string): string {
     case 'flm': return 'FastFlowLM';
     case 'ryzenai-llm': return 'RyzenAI';
     case 'sd-cpp': return 'Stable Diffusion';
+    case 'thenoise': return 'TheNoise';
     case 'whispercpp': return 'Whisper';
     case 'moonshine': return 'Moonshine';
     case 'kokoro': return 'Kokoro TTS';
@@ -1579,15 +1581,13 @@ const ModelConfigurationTab: React.FC<{
   isActive: boolean;
   serverDefaultCtxSize: number;
   isLoadingThis?: boolean;
-  engineVariants?: readonly ModelInfo[];
-  onSelectEngineVariant?: (id: string) => void;
-  onAddEngineVariant?: (model: ModelInfo) => void;
+  onAddEngineVariant?: () => void;
   onReloadModel?: (model: LoadedModel, recipeOptions?: Record<string, unknown>) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   /** Filled with a getter for the load settings as shown, so the panel's Load
       action can apply them without saving them. */
   loadOptionsRef?: React.MutableRefObject<(() => Record<string, unknown>) | null>;
-}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, engineVariants, onSelectEngineVariant, onAddEngineVariant, onReloadModel, onDirtyChange, loadOptionsRef }) => {
+}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onAddEngineVariant, onReloadModel, onDirtyChange, loadOptionsRef }) => {
   const { t } = useI18n();
   const name = mdName(model);
   const [notice, setNotice] = useState<string | null>(null);
@@ -2150,27 +2150,6 @@ const ModelConfigurationTab: React.FC<{
 
   return (
     <div className="detail-tab-content detail-configuration">
-      {(engineVariants || onAddEngineVariant) && (
-        <section className="detail-configuration__section" aria-label={t('Inference Engine')}>
-          <label className="detail-tuning__field detail-configuration__field">
-            <span>{t('Inference Engine')}</span>
-            <select className="select detail-configuration__select" value={name}
-              disabled={!onSelectEngineVariant || !engineVariants || engineVariants.length < 2}
-              onChange={e => onSelectEngineVariant?.(e.target.value)}>
-              {(engineVariants || [model]).map(variant => (
-                <option key={mdName(variant)} value={mdName(variant)}>
-                  {recipeDisplayLabel(String(variant.recipe || ''))}{engineVariants ? ` — ${mdName(variant)}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          {onAddEngineVariant && (
-            <button type="button" className="btn btn--secondary btn--sm" onClick={() => onAddEngineVariant(model)}>
-              {t('Add engine variant')}
-            </button>
-          )}
-        </section>
-      )}
       <section className="detail-configuration__section" aria-label={t('Load settings')}>
         <div className="detail-configuration__section-head">
           <div>
@@ -2179,6 +2158,11 @@ const ModelConfigurationTab: React.FC<{
               {t('Settings used when this model loads or reloads.')}
             </p>
           </div>
+          {onAddEngineVariant && (
+            <WorkspaceActionButton size="small" appearance="quiet" icon="plus" onClick={onAddEngineVariant}>
+              {t('Add engine variant')}
+            </WorkspaceActionButton>
+          )}
         </div>
 
         <div className="detail-configuration__load-controls">
@@ -3089,6 +3073,24 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   const modelError = loadErrors.get(name);
   const detailHeaderExtras = (
     <>
+      {engineVariants && engineVariants.length > 1 && onSelectEngineVariant && (
+        <WorkspaceActionGroup label={t('Inference Engine')}>
+          <span>{t('Inference Engine')}</span>
+          {engineVariants.map(variant => {
+            const id = mdName(variant);
+            const engine = String(variant.recipe || '');
+            const label = backendCompactLabel(engine);
+            const ambiguous = engineVariants.some(other => mdName(other) !== id && other.recipe === variant.recipe);
+            return (
+              <WorkspaceActionButton key={id} size="small" appearance={id === name ? 'secondary' : 'quiet'}
+                aria-pressed={id === name} title={id}
+                onClick={() => { if (id !== name && confirmDiscardLoadSettings()) onSelectEngineVariant(id); }}>
+                {label}{ambiguous ? ` — ${id}` : ''}
+              </WorkspaceActionButton>
+            );
+          })}
+        </WorkspaceActionGroup>
+      )}
       {modelError && (
         <div className="model-detail-panel__error" role="alert">
           <Icon name="alert" size={13} /> {modelError.message}
@@ -3167,12 +3169,8 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
                         isActive={activeTab === 'config'}
                         serverDefaultCtxSize={serverDefaultCtxSize}
                         isLoadingThis={isLoadingThis}
-                        engineVariants={engineVariants}
-                        onSelectEngineVariant={onSelectEngineVariant ? id => {
-                          if (id !== name && confirmDiscardLoadSettings()) onSelectEngineVariant(id);
-                        } : undefined}
-                        onAddEngineVariant={onAddEngineVariant ? target => {
-                          if (confirmDiscardLoadSettings()) onAddEngineVariant(target);
+                        onAddEngineVariant={onAddEngineVariant ? () => {
+                          if (confirmDiscardLoadSettings()) onAddEngineVariant(model);
                         } : undefined}
                         onReloadModel={onReloadModel}
                         onDirtyChange={setConfigHasUnsavedChanges}

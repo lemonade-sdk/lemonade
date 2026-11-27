@@ -27,7 +27,7 @@ import {
   type WorkspaceListRowStatus,
 } from './WorkspacePanels';
 import { backendCompactLabel, backendLabel } from '../modelPresentation';
-import { collapseEngineVariantRows, engineVariantRowSelected, variantRecipe, type EngineVariantGroups } from '../features/models/engineVariants';
+import { groupEngineVariantRows, type EngineVariantGroups } from '../features/models/engineVariants';
 import { recipeBackendOptionName } from '../features/backends/recipeMetadata';
 import { useI18n } from '../i18n';
 
@@ -574,8 +574,8 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
       });
     }
 
-    return collapseEngineVariantRows(result, engineVariants, selectedModelId);
-  }, [allModels, loadedNames, pulling, downloadItems, searchQuery, taskFilters, sortBy, pinnedNames, favoriteNames, primaryFilter, backendFilters, tagFilters, engineVariants, selectedModelId]);
+    return result;
+  }, [allModels, loadedNames, pulling, downloadItems, searchQuery, taskFilters, sortBy, pinnedNames, favoriteNames, primaryFilter, backendFilters, tagFilters]);
 
   /* Whether a model is on this machine is the first thing someone new to local
      AI needs, and it used to be repeated as a status on every single row. As a
@@ -608,7 +608,7 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
 
   /* One catalog row. Hoisted out of the section map so the body reads at its
      own indentation rather than three levels in. */
-  const renderModelRow = ({ model, status, downloadPct, pinned }: FlatModelEntry) => {
+  const renderModelRow = ({ model, status, downloadPct, pinned }: FlatModelEntry, grouped: boolean) => {
     const mId = listModelName(model);
     const displayName = listModelDisplayName(model);
     const recipe = String((model as any).recipe || '');
@@ -616,11 +616,8 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
     // A collection routes to backends rather than being one, so it has no
     // engine to name on the meta line.
     const neutralCollectionGuide = isCollectionRecipe(recipe);
-    const variants = engineVariants.get(mId);
-    const engines = variants ? [...new Set(variants.map(variantRecipe))] : [];
-    const displayedBackend = engines.length > 1 ? t('{count} engines', { count: engines.length })
-      : recipe && !neutralCollectionGuide ? modelListBackendLabel(recipe) : '';
-    const isSelected = engineVariantRowSelected(model, selectedModelId, engineVariants);
+    const displayedBackend = recipe && !neutralCollectionGuide ? modelListBackendLabel(recipe) : '';
+    const isSelected = mId === selectedModelId;
     const capTags = modelCapabilityTags(model);
     const backendReadiness = status === 'downloaded'
       ? modelBackendReadiness(model, systemInfo)
@@ -674,14 +671,14 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
         meta={meta}
         glyphs={secondaryTags.map(capabilityTagIconTarget)}
         anchor={recipe && !neutralCollectionGuide ? displayedBackend : undefined}
-        anchorTitle={engines.length > 1 ? engines.map(backendLabel).join(', ') : recipe ? backendLabel(recipe) : undefined}
+        anchorTitle={recipe ? backendLabel(recipe) : undefined}
         status={rowStatus}
         statusText={statusText}
         statusLabel={readinessLabel}
         progress={status === 'downloading' ? downloadPct : undefined}
         selected={isSelected}
         tabIndex={isSelected ? 0 : -1}
-        dataAttributes={{ 'data-model-id': mId }}
+        dataAttributes={{ 'data-model-id': mId, 'data-engine-variant': grouped ? 'true' : 'false' }}
         className={pinned ? 'workspace-list-row--pinned' : undefined}
         ariaKeyShortcuts={onToggleFavorite ? 'F' : undefined}
         ariaLabel={`${displayName}${pinned ? ', pinned' : ''}${favorited ? ', favorite' : ''}${status === 'running' ? ', running' : status === 'downloading' ? ', downloading' : ''}${displayedBackend ? `, ${displayedBackend}` : ''}${readinessLabel ? `, ${readinessLabel}` : ''}`}
@@ -802,13 +799,21 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
         listRef={listRef}
         className="model-list-panel__list"
         label={t('Model list')}
-        tabIndex={flatList.some(e => engineVariantRowSelected(e.model, selectedModelId, engineVariants)) ? -1 : 0}
+        tabIndex={flatList.some(e => listModelName(e.model) === selectedModelId) ? -1 : 0}
         onRowActivate={onSelectModel}
         activateOnMove
       >
         {listSections.map(section => (
           <WorkspaceListGroup key={section.key} label={t(section.label)} count={section.entries.length}>
-            {section.entries.map(renderModelRow)}
+            {groupEngineVariantRows(section.entries, engineVariants).flatMap(members => [
+              ...(members.length > 1 ? [
+                <li key={`engine-group:${listModelName(members[0].model)}`} role="presentation" aria-hidden="true"
+                  className="model-list-panel__engine-group-heading">
+                  {t('Engine variants')}
+                </li>,
+              ] : []),
+              ...members.map(entry => renderModelRow(entry, members.length > 1)),
+            ])}
           </WorkspaceListGroup>
         ))}
 

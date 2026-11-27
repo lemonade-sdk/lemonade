@@ -789,7 +789,7 @@ const ZH_CN: Record<string, string> = {
   'Engine unsupported': '引擎不受支持',
   'Inference Engine': '推理引擎',
   'Add engine variant': '添加引擎变体',
-  '{count} engines': '{count} 个引擎',
+  'Engine variants': '引擎变体',
   'Model source': '模型来源',
   'Local path': '本地路径',
   'Shared model files are kept while another registration references them.': '其他模型注册仍引用共享模型文件时，将保留这些文件。',
