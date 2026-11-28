@@ -66,9 +66,10 @@ struct FakeBackend {
                 return;
             }
             if (progress_polls > 0) {
-                res.set_content(--progress_polls == 1
-                                    ? R"({"status":"running","progress":{"stage":"loading","step":0,"of":0}})"
-                                    : R"({"status":"running","progress":{"stage":"sampling","step":2,"of":4}})",
+                const int left = --progress_polls;
+                res.set_content(left == 2   ? R"({"status":"running","progress":{"stage":"loading","step":0,"of":0}})"
+                                : left == 1 ? R"({"status":"running","progress":{"stage":"sampling","step":2,"of":4}})"
+                                            : R"({"status":"running","progress":{"stage":5,"step":"2","of":4.5}})",
                                 "application/json");
                 return;
             }
@@ -169,15 +170,17 @@ void test_success() {
 void test_progress() {
     FakeBackend backend;
     FakeTheNoise model(backend.port);
-    backend.progress_polls = 2;
+    backend.progress_polls = 3;
     std::vector<json> seen;
     const auto result = model.video_generations({{"prompt", "a cat"}}, nullptr,
                                                 [&](const json& p) { seen.push_back(p); });
     check("progress: the clip still comes back", result.contains("b64_json"));
-    check("progress: an uncounted stage has null counts", seen.size() == 2 &&
+    check("progress: an uncounted stage has null counts", seen.size() == 3 &&
           seen[0] == json({{"stage", "loading"}, {"completed", nullptr}, {"total", nullptr}}));
-    check("progress: sampling steps are passed on", seen.size() == 2 &&
+    check("progress: sampling steps are passed on", seen.size() == 3 &&
           seen[1] == json({{"stage", "sampling"}, {"completed", 2}, {"total", 4}}));
+    check("progress: fields of the wrong type are dropped", seen.size() == 3 &&
+          seen[2] == json({{"stage", ""}, {"completed", nullptr}, {"total", nullptr}}));
 }
 
 void test_cancel(bool during_submit, bool completion_wins) {
