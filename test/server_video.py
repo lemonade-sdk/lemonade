@@ -558,6 +558,43 @@ class VideoGenerationTests(ServerTestBase):
             unload_model(chat_model)
 
     @needs_video_model
+    def test_015_image_endpoints_reject_a_video_model(self):
+        """A video model is refused by image generation, edits and variations."""
+        self._ensure_model_pulled()
+        video_model = get_test_model("video")
+
+        def image_file():
+            return {"image": ("in.png", io.BytesIO(TINY_PNG), "image/png")}
+
+        responses = {
+            "generations": requests.post(
+                f"{self.base_url}/images/generations",
+                json={"model": video_model, "prompt": "a kite"},
+                timeout=TIMEOUT_MODEL_OPERATION,
+            ),
+            "edits": requests.post(
+                f"{self.base_url}/images/edits",
+                files=image_file(),
+                data={"model": video_model, "prompt": "a kite"},
+                timeout=TIMEOUT_MODEL_OPERATION,
+            ),
+            "variations": requests.post(
+                f"{self.base_url}/images/variations",
+                files=image_file(),
+                data={"model": video_model},
+                timeout=TIMEOUT_MODEL_OPERATION,
+            ),
+        }
+        for endpoint, response in responses.items():
+            # Image routes report every backend error with one status, so the
+            # message is what tells this refusal apart.
+            self.assertNotEqual(
+                response.status_code, 200, f"{endpoint}: {response.text[:300]}"
+            )
+            self.assertIn("is a video model", response.text, endpoint)
+        print("[OK] image generations, edits and variations refuse a video model")
+
+    @needs_video_model
     def test_016_running_video_reports_progress(self):
         """A running clip reports its sampling steps, and a finished one does not."""
         self._ensure_model_pulled()
@@ -600,42 +637,6 @@ class VideoGenerationTests(ServerTestBase):
         counts = [p["completed"] for p in sampling]
         self.assertEqual(counts, sorted(counts), f"steps went backwards: {counts}")
         print(f"[OK] progress reported {len(sampling)} times while sampling: {counts}")
-
-    def test_015_image_endpoints_reject_a_video_model(self):
-        """A video model is refused by image generation, edits and variations."""
-        self._ensure_model_pulled()
-        video_model = get_test_model("video")
-
-        def image_file():
-            return {"image": ("in.png", io.BytesIO(TINY_PNG), "image/png")}
-
-        responses = {
-            "generations": requests.post(
-                f"{self.base_url}/images/generations",
-                json={"model": video_model, "prompt": "a kite"},
-                timeout=TIMEOUT_MODEL_OPERATION,
-            ),
-            "edits": requests.post(
-                f"{self.base_url}/images/edits",
-                files=image_file(),
-                data={"model": video_model, "prompt": "a kite"},
-                timeout=TIMEOUT_MODEL_OPERATION,
-            ),
-            "variations": requests.post(
-                f"{self.base_url}/images/variations",
-                files=image_file(),
-                data={"model": video_model},
-                timeout=TIMEOUT_MODEL_OPERATION,
-            ),
-        }
-        for endpoint, response in responses.items():
-            # Image routes report every backend error with one status, so the
-            # message is what tells this refusal apart.
-            self.assertNotEqual(
-                response.status_code, 200, f"{endpoint}: {response.text[:300]}"
-            )
-            self.assertIn("is a video model", response.text, endpoint)
-        print("[OK] image generations, edits and variations refuse a video model")
 
 
 if __name__ == "__main__":
