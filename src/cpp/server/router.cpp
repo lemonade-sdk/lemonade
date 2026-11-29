@@ -117,14 +117,16 @@ void observe_stream_content(LiveThroughput::Request& live, const json& event) {
     }
 }
 
-// sd-server serves both images and videos, so the IImageServer cast alone lets
-// a video model through. Returns an error to send back, or null to go ahead.
-json reject_video_model(const WrappedServer* server) {
-    if (server->get_model_type() != ModelType::VIDEO) {
+// Backends can serve images, videos and meshes, so the IImageServer cast alone
+// is not sufficient. Returns an error to send back, or null to go ahead.
+json reject_video_or_mesh_model(const WrappedServer* server) {
+    const auto type = server->get_model_type();
+    if (type != ModelType::VIDEO && type != ModelType::MESH) {
         return nullptr;
     }
     return ErrorResponse::from_exception(InvalidRequestException(
-        "model '" + server->get_model_name() + "' is a video model, not an image model"));
+        "model '" + server->get_model_name() + "' is a " + model_type_to_string(type) +
+        " model, not an image model"));
 }
 
 } // namespace
@@ -2589,7 +2591,7 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2625,7 +2627,7 @@ json Router::image_edits(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2645,7 +2647,7 @@ json Router::image_variations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }

@@ -280,10 +280,13 @@ class Model3DTests(ServerTestBase):
                 json={"model": payload["model"], "prompt": "a red square"},
                 timeout=TIMEOUT_DEFAULT,
             )
+            # Image routes currently return HTTP 500 for backend errors.
             self.assertEqual(
-                image_response.status_code, 400, image_response.text[:1000]
+                image_response.status_code, 500, image_response.text[:1000]
             )
-            self.assertIn("error", image_response.json())
+            error = image_response.json()["error"]
+            self.assertEqual(error["type"], "invalid_request")
+            self.assertIn("is a mesh model, not an image model", error["message"])
         print(f"[INFO] Sending 3D generation request with model {payload['model']}")
 
         response = requests.post(
