@@ -720,6 +720,29 @@ static void test_a_download_moves_its_row() {
           f.store.read()->find("Alpha")->max_context_window == 0);
 }
 
+// A cloud model (DownloadPolicy::None) routes to someone else's GPU: there are
+// no local bytes to verify, so asking about its download state must answer from
+// the row's flag and must not "correct" the row the way a missing local file
+// would (which zeroed max_context_window and marked the model not-downloaded,
+// sending the load path through a no-op re-download on every load).
+static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
+    Fixture f;
+    ModelInfo cloud = row("Nimbus");
+    cloud.recipe = "cloud";
+    cloud.downloaded = true;
+    cloud.max_context_window = 1048576;
+    cloud.max_output_tokens = 16384;
+    publish(f.store, {{"Nimbus", cloud}});
+
+    const std::uint64_t generation = f.store.generation();
+    check("a cloud model reports itself downloaded",
+          f.store.is_downloaded(f.artifacts, "Nimbus"));
+    check("the check does not publish a correction",
+          f.store.generation() == generation);
+    check("and its discovered context window survives the check",
+          f.store.read()->find("Nimbus")->max_context_window == 1048576);
+}
+
 static void test_a_model_that_is_not_here() {
     Fixture f;
     publish(f.store, {{"Alpha", row("Alpha")}});
