@@ -528,12 +528,12 @@
     }
   },
   "llamacpp": {
-    "vulkan": "b12633",
-    "rocm-stable": "b12644",
-    "rocm-nightly": "b1385",
-    "cuda": "b12625",
-    "metal": "b12633",
-    "cpu": "b12633",
+    "vulkan": "b12845",
+    "rocm-stable": "b12832",
+    "rocm-nightly": "b1392",
+    "cuda": "b12832",
+    "metal": "b12845",
+    "cpu": "b12845",
     "nathanw": "vulkan-radv-performance@sha256:4cb3f2ecd8340b8a5928d3917969d256ea55e4a7346cd25deb2b470126c9ae0e",
     "halobox": "rocm-10.0-strix-llama@sha256:a8d329920f1375352d0e7167ee17cbebe89257be5a51bed77a591077581a7ea1"
   },
