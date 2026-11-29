@@ -1198,7 +1198,7 @@ json McpServer::tool_search_models(const json& arguments) {
 
     RegistrySearchResponse search;
     try {
-        search = model_manager_->search_registry(source_name, query, limit, false);
+        search = model_manager_->search_registry(source_name, query, limit, RegistrySearchFormat::Any);
     } catch (const RegistrySearchError& e) {
         return mcp_discovery_error(
             std::string("Registry search failed: ") + e.what(),
