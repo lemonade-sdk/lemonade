@@ -216,6 +216,28 @@ int main() {
     }
 
     {
+        // vLLM-style max_model_len (oMLX) is read as the context window.
+        nlohmann::json omlx_entry = {
+            {"id", "omlx/model"},
+            {"owned_by", "omlx"},
+            {"max_model_len", 1048576}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(omlx_entry);
+        r.check(limits.first == 1048576, "oMLX: reads max_model_len");
+    }
+
+    {
+        // max_model_len is a fallback: top-level context_length still wins.
+        nlohmann::json both = {
+            {"id", "omlx/model"},
+            {"context_length", 131072},
+            {"max_model_len", 1048576}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(both);
+        r.check(limits.first == 131072, "max_model_len is a fallback, not a primary key");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
