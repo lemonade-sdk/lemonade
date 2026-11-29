@@ -238,6 +238,19 @@ int main() {
     }
 
     {
+        // max_model_len must not beat top_provider context_length.
+        nlohmann::json cross_scope = {
+            {"id", "omlx/model"},
+            {"max_model_len", 100000},
+            {"top_provider", {
+                {"context_length", 262144}
+            }}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(cross_scope);
+        r.check(limits.first == 262144, "top_provider context_length beats top-level max_model_len");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
