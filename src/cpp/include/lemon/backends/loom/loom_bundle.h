@@ -15,13 +15,19 @@ using json = nlohmann::json;
 inline constexpr const char* kCardFile = "model.json";
 inline constexpr const char* kLockFile = "model.json.lock";
 inline constexpr const char* kInfoFile = "info.json";
-inline constexpr const char* kCompleteMarker = ".lemonade-loom.json";
-// Bound on the card, lock, and info.json read while inspecting a repository.
+inline constexpr const char* kConfigFile = "llm_config.json";
 inline constexpr std::uint64_t kMaxMetadataBytes = 8 * 1024 * 1024;
-// Loom release the bundles are fetched for: the loom-fun tag of the cards this
-// loom-serve reads, and the backend_versions.json pin. A snapshot Lemonade recorded
-// for another release (an older card loom-serve rejects) is fetched again.
-inline constexpr const char* kBundleRevision = "v0.2.0";
+
+struct SdkPin {
+    std::string version;
+    std::string source;
+    std::string branch;
+    std::string artifact_id;
+    std::string wheel_sha256;
+    std::string commit;
+};
+
+SdkPin resolve_sdk(const json& config, const json& info);
 
 // Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
 inline constexpr const char* kStrixHaloTarget = "strix-halo";
@@ -100,10 +106,6 @@ struct QuickStart {
 
 // Throws when `info` records no Quick start for `target`, or one Lemonade does not allow.
 QuickStart quick_start(const json& info, const std::string& target);
-
-// Whether `info` records a Quick start for `target` at all (a bundle fetched
-// before cards recorded one does not).
-bool records_quick_start(const json& info, const std::string& target);
 
 // --parameter_mode=preload: reads the weights into host memory first, which
 // avoids ROCm/hrx-system#3332 (the default parameter mode fails under the stock

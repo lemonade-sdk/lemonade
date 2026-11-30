@@ -583,6 +583,42 @@ int run() {
               probe.phases.size() == 3);
     }
 
+    {
+        class LoomRepository : public UnreachableRepository {
+        public:
+            using UnreachableRepository::UnreachableRepository;
+            lemon::models::RepoListing list(const std::string&, const std::string& revision) const override {
+                lemon::models::RepoListing listing;
+                listing.revision = {std::string(40, revision == "v0.2.0" ? '1' : '2'), true};
+                return listing;
+            }
+        };
+        const lemon::models::ArtifactSourceResolver resolver{
+            lemon::models::ArtifactSourceResolver::Hooks{{},
+                [](const lemon::models::RegistryId&, const lemon::models::ArtifactRef& ref,
+                   const lemon::models::SourcePlacement&) { return std::make_unique<LoomRepository>(ref); },
+                {}}};
+        Probe probe;
+        probe.snapshot = std::make_shared<StoreSnapshot>();
+        probe.snapshot->valid = true;
+        auto head = registry_model("head", "loom");
+        auto pinned = registry_model("pinned", "loom");
+        pinned.checkpoints["main"] += ":v0.2.0";
+        pinned.resolved_paths["main"] = (base / "pinned" / "snapshots" / std::string(40, '1')).string();
+        probe.snapshot->models = {{"head", head}, {"pinned", pinned}};
+        Cache cache(base);
+        auto deps = make_deps(probe, cache);
+        deps.resolver = &resolver;
+        lemon::models::run_update_scan(deps);
+        check("A new Loom HEAD updates independently of a model on the old tag",
+              probe.settled.verified.size() == 2 && probe.settled.updated.size() == 1 &&
+                  probe.settled.updated.count("head"));
+        probe.snapshot->models["head"].resolved_paths["main"] =
+            (base / "models--lemonade-tests--no-such-repo" / "snapshots" / std::string(40, '2')).string();
+        lemon::models::run_update_scan(deps);
+        check("Loom models at their own revisions are both up to date",
+              probe.settled.verified.size() == 2 && probe.settled.updated.empty());
+    }
     fs::remove_all(base, ec);
     std::printf("%s\n", failures == 0 ? "ALL PASSED" : "FAILURES PRESENT");
     return failures == 0 ? 0 : 1;

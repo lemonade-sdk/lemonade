@@ -28,6 +28,57 @@ std::string string_field(const json& object, const char* key) {
     return it != object.end() && it->is_string() ? it->get<std::string>() : "";
 }
 
+bool published_sdk(const json& pin) {
+    const auto source = string_field(pin, "source");
+    return !string_field(pin, "hrx_loom").empty() &&
+           (source == "pypi" || (source == "release" && !string_field(pin, "wheel_sha256").empty()));
+}
+
+bool safe_release_component(const std::string& text) {
+    return !text.empty() && std::isalnum(static_cast<unsigned char>(text.front())) &&
+           text.back() != '.' && text.find("..") == std::string::npos &&
+           std::all_of(text.begin(), text.end(), [](unsigned char c) {
+               return std::isalnum(c) || c == '.' || c == '-' || c == '_' || c == '+';
+           });
+}
+
+std::string sdk_digest(const json& pin, const char* key, std::size_t min_length, std::size_t max_length) {
+    if (!pin.contains(key) || pin[key].is_null()) return {};
+    std::string digest = string_field(pin, key);
+    if (digest.size() < min_length || digest.size() > max_length ||
+        !std::all_of(digest.begin(), digest.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+        throw std::runtime_error(std::string("Invalid Loom SDK ") + key);
+    }
+    std::transform(digest.begin(), digest.end(), digest.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return digest;
+}
+
+SdkPin parse_sdk(const json& pin) {
+    SdkPin sdk{string_field(pin, "hrx_loom"), pin.value("source", std::string("pypi")), {}, {},
+               sdk_digest(pin, "wheel_sha256", 64, 64), sdk_digest(pin, "hrx_system_sha", 7, 40)};
+    if (!safe_release_component(sdk.version) || !std::isdigit(static_cast<unsigned char>(sdk.version.front()))) {
+        throw std::runtime_error("Invalid Loom SDK version: " + sdk.version);
+    }
+    if (sdk.source == "release") {
+        sdk.branch = string_field(pin, "branch");
+        if (!sdk.branch.empty() && !safe_release_component(sdk.branch)) {
+            throw std::runtime_error("Invalid Loom SDK release tag: " + sdk.branch);
+        }
+    } else if (sdk.source == "ci") {
+        sdk.artifact_id = string_field(pin, "artifact_id");
+        if (pin.contains("artifact_id") && pin["artifact_id"].is_number_unsigned()) {
+            sdk.artifact_id = pin["artifact_id"].dump();
+        }
+        if (sdk.artifact_id.empty() || sdk.artifact_id.find_first_not_of("0123456789") != std::string::npos) {
+            throw std::runtime_error("Loom CI pin requires a numeric artifact_id");
+        }
+    } else if (sdk.source != "pypi") {
+        throw std::runtime_error("Unknown Loom SDK source: " + sdk.source);
+    }
+    return sdk;
+}
+
 std::map<std::string, Origin> read_origins(const json& card, const json& lock) {
     std::map<std::string, Origin> origins;
     const auto declared = card.find("origins");
@@ -128,6 +179,32 @@ PresetLimits execution_limits(const json& preset) {
 }
 
 }  // namespace
+
+SdkPin resolve_sdk(const json& config, const json& info) {
+    if (config.contains("sdk") && !config["sdk"].empty()) return parse_sdk(config["sdk"]);
+
+    const json::json_pointer generator("/generator/hrx_loom");
+    if (config.contains(generator) && published_sdk(config.at(generator))) {
+        return parse_sdk(config.at(generator));
+    }
+    const json::json_pointer package("/versions/package/hrx_loom");
+    if (info.contains(package) && published_sdk(info.at(package))) {
+        return parse_sdk(info.at(package));
+    }
+    std::set<std::string> versions;
+    if (info.contains("sources")) {
+        for (const auto& run : info["sources"]) {
+            if (run.contains("hrx_loom") && published_sdk(run["hrx_loom"])) {
+                versions.insert(string_field(run["hrx_loom"], "hrx_loom"));
+            }
+        }
+    }
+    if (versions.size() > 1) {
+        throw std::runtime_error("Loom package has no SDK pin and its recorded runs disagree on a version");
+    }
+    // Loom's sdk_pin.py defines pre-pin packages as hrx-loom 0.1.0.
+    return parse_sdk({{"hrx_loom", versions.empty() ? "0.1.0" : *versions.begin()}});
+}
 
 bool is_contained_relative_path(const std::string& path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string::npos ||
@@ -263,14 +340,6 @@ PresetLimits preset_limits(const json& card, const std::string& preset) {
     }
     if (presets->size() == 1) return execution_limits(presets->begin().value());
     return {};
-}
-
-bool records_quick_start(const json& info, const std::string& target) {
-    const auto devices = info.is_object() ? info.find("devices") : info.end();
-    if (devices == info.end() || !devices->is_object()) return false;
-    const auto entry = devices->find(target);
-    return entry != devices->end() && entry->is_object() && entry->contains("quick_start") &&
-           (*entry)["quick_start"].is_object();
 }
 
 QuickStart quick_start(const json& info, const std::string& target) {

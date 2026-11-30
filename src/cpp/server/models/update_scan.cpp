@@ -33,6 +33,7 @@ struct RepoEntry {
     std::vector<std::string> model_names;
     std::string repo_id;
     std::string registry_source;
+    std::string revision;
 };
 
 }  // namespace
@@ -118,14 +119,15 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
 
             candidate_models.emplace(name, info);
 
-            auto add_repo_entry = [&](const std::string& repo_id) {
-                auto& entry = repos[source + ":" + repo_id];
+            auto add_repo_entry = [&](const std::string& repo_id, const std::string& revision = "") {
+                auto& entry = repos[source + ":" + repo_id + ":" + revision];
+                entry.revision = revision;
                 entry.repo_id = repo_id;
                 entry.registry_source = source;
                 entry.model_names.push_back(name);
                 determination_tracker.add_pending(name);
             };
-            add_repo_entry(main_repo_id);
+            add_repo_entry(main_repo_id, info.recipe == "loom" ? variant_from_checkpoint(main_cp) : "");
 
             // Auxiliary checkpoints can live in other repositories; those are
             // verified under their own repository entry.
@@ -181,7 +183,7 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
                 }
             }
 
-            const RepoListing latest = repository->list(entry.repo_id, "");
+            const RepoListing latest = repository->list(entry.repo_id, entry.revision);
 
             if (latest.revision.id.empty()) {
                 for (const auto& model_name : entry.model_names) {
@@ -220,7 +222,7 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
                     deps.artifacts->repo_cache_dir(info, entry.repo_id, repo_dir_name);
 
                 // Fast path: pull already processed this exact remote state.
-                if (is_main_repo) {
+                if (is_main_repo && entry.revision.empty()) {
                     const auto processed_it = processed_snapshots.find(model_name);
                     if (processed_it != processed_snapshots.end() &&
                         !processed_it->second.empty() &&
@@ -249,7 +251,8 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
                 }
 
                 const std::string active =
-                    registry_files::active_local_snapshot(resolved, cache_path);
+                    entry.revision.empty() ? registry_files::active_local_snapshot(resolved, cache_path)
+                                           : utils::path_to_utf8(utils::path_from_utf8(resolved).filename());
                 if (!active.empty() && active == latest.revision.id) {
                     determination_tracker.mark_determined(model_name);
                     continue;
@@ -261,7 +264,7 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
                 // download before advertising one. Any indeterminate result,
                 // including a repository with no local baseline, assumes changed.
                 bool changed = true;
-                if (artifact_aware && !active.empty()) {
+                if (artifact_aware && !active.empty() && entry.revision.empty()) {
                     try {
                         std::vector<std::string> selected;
                         if (is_main_repo) {

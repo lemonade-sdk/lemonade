@@ -179,7 +179,8 @@ public:
         std::function<bool()> should_cancel = nullptr,
         std::map<std::string, std::string>* out_response_headers = nullptr);
 
-    // Download file to disk with automatic retry and resume support
+    static std::string file_sha256(const std::string& path);
+
     // Verifies a file against an expected digest using the same algorithm
     // parsing and digests as download_file, so a transfer that does not go over
     // HTTP can still honour a manifest hash. Returns true when the file matches
@@ -190,6 +191,7 @@ public:
                                    const std::string& value,
                                    std::string& error);
 
+    // Download file to disk with automatic retry and resume support.
     // A cancelled token stops the transfer between attempts and on the next
     // progress tick; the partial file survives for a later resume.
     static DownloadResult download_file(const std::string& url,

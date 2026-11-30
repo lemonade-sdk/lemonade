@@ -93,6 +93,14 @@ lemonade pull user.MyCodingModel \
     --label tool-calling
 ```
 
+For the `loom` recipe, a whole Hugging Face repository supplies the model card and its SDK pin. Use the repository name to track its default branch, or append a tag or commit to select a particular card revision. For example:
+
+```bash
+lemonade pull user.Qwen3-0.6B-Loom-v02 --recipe loom --checkpoint main loom-fun/unsloth-Qwen3-0.6B-loom:v0.2.0
+```
+
+If you configure a custom `loom.hrx_bin` path, Lemonade checks its reported SDK version and commit against the card before using it. When the executable does not match, Lemonade looks for the card's runtime in its managed cache and downloads it if needed.
+
 Supported registration flags:
 
 | Flag | Description |

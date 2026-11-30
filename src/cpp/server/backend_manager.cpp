@@ -4,6 +4,7 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
@@ -751,6 +752,19 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
+    if (recipe == "loom" && resolved_backend == "hrx") {
+        if (backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
+            const std::string tag = get_install_params(recipe, resolved_backend).version;
+            const auto version = normalize_runtime_version(tag);
+            const bool stable = version.find_first_not_of("0123456789.") == std::string::npos;
+            const auto sdk = backends::loom::resolve_sdk({{"sdk", {{"hrx_loom", version},
+                {"source", stable ? "pypi" : "release"}, {"branch", tag}}}}, {});
+            ensure_loom_runtime(sdk, progress_cb);
+        }
+        report_backend_ready(recipe, resolved_backend, progress_cb);
+        return;
+    }
+
     std::mutex* install_lock;
     {
         std::lock_guard<std::mutex> guard(install_locks_mutex_);
@@ -1048,6 +1062,12 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     }
 
     std::string install_dir = backends::BackendUtils::get_install_directory(spec->recipe, resolved_backend);
+
+    std::unique_lock<std::mutex> loom_lock(loom_install_mutex_, std::defer_lock);
+    if (recipe == "loom" && resolved_backend == "hrx") {
+        loom_lock.lock();
+        install_dir = backends::BackendUtils::get_install_directory("loom", "");
+    }
 
     if (fs::exists(install_dir)) {
         // On Windows, antivirus scanning or indexing can briefly lock files after extraction.

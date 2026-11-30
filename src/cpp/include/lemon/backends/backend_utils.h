@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -29,6 +30,13 @@ namespace lemon::backends {
         // fetched from this URL for every backend_source and must have a pinned SHA-256.
         // Kept last so positional initializers of the fields above stay valid.
         std::string url;
+    };
+
+    struct VerifiedArchive {
+        std::string install_dir;
+        std::string sha256;
+        std::map<std::string, std::string> headers;
+        std::function<void(const std::string&)> prepare;
     };
 
     struct BackendSpec {
@@ -126,7 +134,8 @@ namespace lemon::backends {
                                         const std::string& backend,
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
-                                        const std::string& url = "");
+                                        const std::string& url = "",
+                                        const VerifiedArchive* verified = nullptr);
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

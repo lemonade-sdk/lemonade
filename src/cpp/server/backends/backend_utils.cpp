@@ -669,14 +669,15 @@ namespace lemon::backends {
                                            const std::string& backend,
                                            DownloadProgressCallback progress_cb,
                                            const std::string& archive_subdir,
-                                           const std::string& url) {
+                                           const std::string& url,
+                                           const VerifiedArchive* verified) {
         std::string install_dir;
         std::string version_file;
-        std::string exe_path = find_external_backend_binary(spec.recipe, backend);
+        std::string exe_path = verified ? "" : find_external_backend_binary(spec.recipe, backend);
         bool needs_install = exe_path.empty();
 
         if (needs_install) {
-            install_dir = get_install_directory(spec.recipe, backend);
+            install_dir = verified ? verified->install_dir : get_install_directory(spec.recipe, backend);
             version_file = get_version_file(install_dir);
 
             // Check if already installed with correct version
@@ -791,6 +792,7 @@ namespace lemon::backends {
                     : url;
             };
             auto expected_hash_for = [&](const std::string& name) {
+                if (verified) return verified->sha256;
                 const std::string hash =
                     lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
                 return url.empty()
@@ -799,7 +801,7 @@ namespace lemon::backends {
             };
             if (!url.empty()) {
                 LOG(INFO, spec.log_name()) << "Downloading " << url
-                                           << (backend_source::is_modelscope(source)
+                                           << (!verified && backend_source::is_modelscope(source)
                                                    ? " (published outside GitHub, so not on the ModelScope mirror)"
                                                    : "")
                                            << std::endl;
@@ -894,7 +896,9 @@ namespace lemon::backends {
                 archive_download_opts.retry_forbidden = !url.empty();
 
                 auto download_result = utils::HttpClient::download_file(
-                    download_url, zip_path, http_progress_cb, {}, archive_download_opts);
+                    download_url, zip_path, http_progress_cb,
+                    verified ? verified->headers : std::map<std::string, std::string>{},
+                    archive_download_opts);
 
                 if (!download_result.success) {
                     throw std::runtime_error("Failed to download " + spec.binary + " from: " + download_url +
@@ -985,6 +989,7 @@ namespace lemon::backends {
             if (!extract_archive(zip_path, staging_dir, spec.log_name())) {
                 throw std::runtime_error("Failed to extract archive: " + zip_path);
             }
+            if (verified) verified->prepare(staging_dir);
             if (!archive_subdir.empty()) {
                 keep_archive_subdir(staging_dir, archive_subdir);
             }

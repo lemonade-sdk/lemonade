@@ -2,14 +2,12 @@
 
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_ops.h"
-#include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_layout.h"
 #include "lemon/models/artifact_ref.h"
-#include "lemon/models/artifact_resolver.h"
 #include "lemon/models/artifact_transfer.h"
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
@@ -24,6 +22,7 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -51,11 +50,36 @@ fs::path repo_cache(const std::string& repo_id) {
     return hf_cache_root() / registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
 }
 
-// Bundles download from Hugging Face only, into the cache `hf` and loom-fetch fill.
-fs::path bundle_cache(const std::string& checkpoint) {
-    const std::string repo_id = models::repo_id_from_checkpoint(checkpoint);
+fs::path revision_caches(const std::string& repo_id) {
+    return hf_cache_root() / ".lemonade-loom-refs" / repo_cache(repo_id).filename();
+}
+
+fs::path bundle_cache(const std::string& repo_id, const std::string& revision) {
     loom::validate_repo_id(repo_id);
-    return repo_cache(repo_id);
+    if (revision.empty() || revision == "main") return repo_cache(repo_id);
+    if (revision.size() > 120 || !utils::is_safe_relative_path(revision) ||
+        !std::all_of(revision.begin(), revision.end(), [](unsigned char c) {
+            return std::isalnum(c) || c == '.' || c == '_' || c == '-' || c == '/';
+        })) {
+        throw std::invalid_argument("Invalid Loom repository revision: " + revision);
+    }
+    // A HF ref can differ only in case or contain a slash. Encode its bytes so
+    // its private refs/main also round-trips on a case-insensitive filesystem.
+    constexpr char hex[] = "0123456789abcdef";
+    std::string key;
+    for (unsigned char c : revision) {
+        key.push_back(hex[c >> 4]);
+        key.push_back(hex[c & 15]);
+    }
+    return revision_caches(repo_id) / key;
+}
+
+fs::path bundle_cache(const std::string& checkpoint) {
+    if (!checkpoint.empty() && checkpoint.back() == ':') {
+        throw std::invalid_argument("Loom checkpoint has an empty revision");
+    }
+    return bundle_cache(models::repo_id_from_checkpoint(checkpoint),
+                        models::variant_from_checkpoint(checkpoint));
 }
 
 json read_json_file(const fs::path& path) {
@@ -103,10 +127,18 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify) {
 
 // loom-serve reads every file relative to the card, so an origin file cached in
 // its own repository is linked beside it.
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
+bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
+                       const std::vector<fs::path>& previous = {}) {
     const fs::path target = dir / utils::path_from_utf8(file.path);
     if (file_matches(target, file.size, "sha256", "")) return true;
-    const fs::path source = cached_origin_copy(file, true);
+    fs::path source = cached_origin_copy(file, true);
+    for (const auto& snapshot : previous) {
+        if (!source.empty()) break;
+        if (snapshot.empty() || snapshot == dir) continue;
+        std::error_code ec;
+        const fs::path candidate = fs::canonical(snapshot / utils::path_from_utf8(file.path), ec);
+        if (!ec && file_matches(candidate, file.size, "sha256", file.sha256)) source = candidate;
+    }
     if (source.empty()) return false;
 
     std::error_code ec;
@@ -123,18 +155,15 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
     return true;
 }
 
-// A snapshot Lemonade fetched records its Loom release; one fetched for another
-// release holds a card this loom-serve rejects (0.2.0 refuses 0.1.0's
-// `pool_capacity`). A snapshot without that record (loom-fetch, `hf download`)
-// is ready once every file its card reads is here or, for an origin file, in
-// its own repository's cache.
+fs::path pending_snapshot(const fs::path& dir) {
+    return dir.parent_path().parent_path() / ".lemonade-pending" / dir.filename();
+}
+
 bool snapshot_ready(const fs::path& dir) {
     std::error_code ec;
     try {
-        if (!fs::is_regular_file(dir / loom::kCardFile, ec)) return false;
-        if (fs::is_regular_file(dir / loom::kCompleteMarker, ec)) {
-            return read_json_file(dir / loom::kCompleteMarker).value("loom", "") ==
-                   loom::kBundleRevision;
+        if (fs::exists(pending_snapshot(dir), ec) || !fs::is_regular_file(dir / loom::kCardFile, ec)) {
+            return false;
         }
         const json card = read_json_file(dir / loom::kCardFile);
         const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
@@ -184,8 +213,8 @@ bool bundle_complete(const std::string& checkpoint) {
     return !bundle_dir(checkpoint).empty();
 }
 
-json read_info_file(const fs::path& dir) {
-    return fs::exists(dir / loom::kInfoFile) ? read_json_file(dir / loom::kInfoFile) : json();
+json read_optional_json(const fs::path& path) {
+    return fs::exists(path) ? read_json_file(path) : json();
 }
 
 // The download re-hashes a file it finds in place, but takes one the listing
@@ -203,6 +232,7 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
     ref.registry = source;
     ref.checkpoint_type = "main";
     ref.repo_id = models::repo_id_from_checkpoint(checkpoint);
+    ref.revision = models::variant_from_checkpoint(checkpoint);
     return ref;
 }
 
@@ -220,57 +250,65 @@ public:
           target_(std::move(target)) {}
 
     void run() {
-        const models::RepoListing listing = list_bundle();
+        const models::RepoListing listing = repository_->list(repo_id_, repository_->ref().revision);
+        if (!listing.revision.pinned) {
+            throw std::runtime_error("Hugging Face did not return a commit SHA for " + repo_id_);
+        }
         const models::Placement placement{
-            utils::path_to_utf8(hf_cache_root() / repository_->cache_dir_name(repo_id_)),
-            listing.revision.id.empty() ? listing.download_revision : listing.revision.id, ""};
+            utils::path_to_utf8(bundle_cache(repo_id_, repository_->ref().revision)),
+            listing.revision.id, ""};
         const std::string snapshot = models::hf_hub_layout().directory(placement);
         if (snapshot.empty()) {
             throw std::runtime_error("Refusing to download " + repo_id_ + " into revision '" +
                                      placement.revision + "'");
         }
         dir_ = utils::path_from_utf8(snapshot);
-        std::error_code ec;
-        fs::create_directories(dir_, ec);
-        fs::remove(dir_ / loom::kCompleteMarker, ec);
+        const fs::path cache = utils::path_from_utf8(placement.cache_dir);
+        const fs::path pending = pending_snapshot(dir_);
+        if (hf_cache::active_snapshot_path(cache) != dir_ || !snapshot_ready(dir_)) {
+            fs::create_directories(pending);
+        }
+        fs::create_directories(dir_);
 
-        std::vector<RegistryFile> bundle_files;
+        models::DownloadPlan metadata{utils::path_to_utf8(dir_), {}};
+        models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
         for (const auto& file : listing.files) {
             if (file.directory || file.path == ".gitattributes") continue;
             if (!loom::is_contained_relative_path(file.path)) {
                 throw std::runtime_error("Loom bundle file escapes its folder: " + file.path);
             }
-            bundle_files.push_back(file);
-        }
-
-        models::DownloadPlan card_plan{utils::path_to_utf8(dir_), {}};
-        for (const char* name : {loom::kCardFile, loom::kLockFile}) {
-            const auto it = std::find_if(bundle_files.begin(), bundle_files.end(),
-                                         [&](const RegistryFile& file) { return file.path == name; });
-            if (it == bundle_files.end()) {
-                throw std::runtime_error(repo_id_ + " is not a Loom bundle: it has no " + name);
+            if (file.path == loom::kCardFile || file.path == loom::kLockFile ||
+                file.path == loom::kConfigFile || file.path == loom::kInfoFile) {
+                if (file.size > loom::kMaxMetadataBytes) {
+                    throw std::runtime_error(repo_id_ + " has oversized Loom metadata: " + file.path);
+                }
+                metadata.files.push_back(bundle_download(file, listing.revision));
+            } else {
+                plan.files.push_back(bundle_download(file, listing.revision));
             }
-            card_plan.files.push_back(bundle_download(*it, listing.revision));
         }
-        const auto info_file =
-            std::find_if(bundle_files.begin(), bundle_files.end(),
-                         [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
-        if (!target_.empty() && info_file != bundle_files.end()) {
-            card_plan.files.push_back(bundle_download(*info_file, listing.revision));
-        }
-        execute(card_plan, nullptr);
-        if (!target_.empty() && info_file != bundle_files.end() &&
-            !loom::bundle_supports_target(read_json_file(dir_ / loom::kInfoFile), target_)) {
+        execute(metadata, nullptr);
+        const json info = read_optional_json(dir_ / loom::kInfoFile);
+        loom::resolve_sdk(read_optional_json(dir_ / loom::kConfigFile), info);
+        if (!target_.empty() && !loom::bundle_supports_target(info, target_)) {
             throw std::runtime_error(repo_id_ + " is not supported on this GPU (" + target_ + ")");
         }
-        const loom::BundlePlan bundle =
-            loom::plan_bundle(read_json_file(dir_ / loom::kCardFile),
-                              read_json_file(dir_ / loom::kLockFile));
+        const json card = read_json_file(dir_ / loom::kCardFile);
+        const loom::BundlePlan bundle = loom::plan_bundle(card, read_json_file(dir_ / loom::kLockFile));
 
-        models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
-        for (const auto& file : bundle_files) plan.files.push_back(bundle_download(file, listing.revision));
-        for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file));
+        std::error_code ec;
+        std::vector<fs::path> previous = {hf_cache::active_snapshot_path(repo_cache(repo_id_))};
+        for (fs::directory_iterator it(revision_caches(repo_id_), hf_cache::dir_options(), ec), end;
+             !ec && it != end; it.increment(ec)) {
+            previous.push_back(hf_cache::active_snapshot_path(it->path()));
+        }
+        for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file, previous));
         execute(plan, progress_);
+        for (const auto& path : loom::program_files(card)) {
+            if (!fs::is_regular_file(dir_ / utils::path_from_utf8(path))) {
+                throw std::runtime_error("Missing Loom program file: " + path);
+            }
+        }
         for (const auto& file : bundle.locked_files) {
             if (!file_matches(dir_ / utils::path_from_utf8(file.path), file.size, "sha256",
                               file.sha256)) {
@@ -278,12 +316,11 @@ public:
             }
         }
 
-        std::ofstream marker(dir_ / loom::kCompleteMarker, std::ios::binary | std::ios::trunc);
-        marker << json{{"repo_id", repo_id_}, {"revision", listing.revision.id},
-                       {"model_id", bundle.model_id}, {"loom", loom::kBundleRevision}}.dump(2);
-        if (!marker.good()) throw std::runtime_error("Cannot record the completed Loom bundle");
-        marker.close();
         models::hf_hub_layout().activate(placement);
+        if (hf_cache::read_ref_main(cache) != placement.revision) {
+            throw std::runtime_error("Cannot activate Loom snapshot " + placement.revision);
+        }
+        fs::remove(pending);
 
         if (progress_) {
             DownloadProgress done;
@@ -294,27 +331,16 @@ public:
     }
 
 private:
-    // loom-fun tags a bundle with a Loom release only once its default branch
-    // moves on to a newer one, so a missing tag means the head still serves ours.
-    models::RepoListing list_bundle() const {
-        try {
-            return repository_->list(repo_id_, loom::kBundleRevision);
-        } catch (const RegistryNotFoundError&) {
-            LOG(INFO, "Loom") << repo_id_ << " has no " << loom::kBundleRevision
-                              << " tag; using its default branch" << std::endl;
-            return repository_->list(repo_id_);
-        }
-    }
-
     models::DownloadFile bundle_download(const RegistryFile& file, const models::Revision& revision) {
         drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
         return {file.path, repository_->file_url({repo_id_, revision, file.path}), file.size,
                 file.hash_algorithm, file.hash, ""};
     }
 
-    models::DownloadFile origin_download(const loom::OriginFile& file) {
+    models::DownloadFile origin_download(const loom::OriginFile& file,
+                                         const std::vector<fs::path>& previous) {
         drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        (void)place_origin_file(file, dir_);
+        (void)place_origin_file(file, dir_, previous);
         return {file.path,
                 repository_->file_url({file.repository, models::Revision{file.revision, true}, file.file}),
                 file.size, "sha256", file.sha256, ""};
@@ -423,33 +449,12 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     (void)do_not_upgrade;
     const std::string target = require_supported_gpu();
     device_type_ = DEVICE_GPU;
-    backend_manager_->install_backend(loom::descriptor.recipe, kBackend);
 
     const std::string checkpoint = model_info.checkpoint();
-    const auto fetch = [&] {
-        const models::ArtifactRef ref =
-            bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}, target).run();
-    };
-    if (!bundle_complete(checkpoint)) fetch();
     fs::path dir = bundle_dir(checkpoint);
-    // A bundle downloaded before its card recorded a Quick start for this GPU:
-    // fetch the card's current revision once; quick_start() below refuses it if
-    // that still records none, or if the fetch fails (offline).
-    if (!dir.empty()) {
-        const json cached = read_info_file(dir);
-        if (loom::bundle_supports_target(cached, target) &&
-            !loom::records_quick_start(cached, target)) {
-            LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
-                              << "; fetching its current card" << std::endl;
-            try {
-                fetch();
-                dir = bundle_dir(checkpoint);
-            } catch (const std::exception& error) {
-                LOG(WARNING, "Loom") << "Cannot refresh " << checkpoint << ": " << error.what()
-                                     << std::endl;
-            }
-        }
+    if (dir.empty()) {
+        model_manager_->download_registered_model(model_info, true, nullptr, {load_cancel_flag(), nullptr});
+        dir = bundle_dir(checkpoint);
     }
     if (dir.empty()) throw std::runtime_error("The Loom bundle for " + model_name + " is incomplete");
     const json card = read_json_file(dir / loom::kCardFile);
@@ -461,7 +466,8 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     }
     served_model_id_ = plan.model_id;
 
-    const json info = read_info_file(dir);
+    const json info = read_optional_json(dir / loom::kInfoFile);
+    const auto sdk = loom::resolve_sdk(read_optional_json(dir / loom::kConfigFile), info);
     if (!loom::bundle_supports_target(info, target)) {
         throw std::runtime_error(model_name + " is not supported on this GPU (" + target + ")");
     }
@@ -473,14 +479,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 
     port_ = choose_port();
     ServerCommand command;
-    command.program = BackendUtils::get_backend_binary_path(*loom::spec(), kBackend);
+    command.program = backend_manager_->ensure_loom_runtime(sdk, nullptr, load_cancel_flag());
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
     command.port = port_;
     command.ready_endpoint = "/readyz";
 
     LOG(INFO, "Loom") << "Starting loom-serve for " << model_name << " (" << served_model_id_
-                      << ") on port " << port_ << std::endl;
+                      << ") with SDK " << sdk.version << " on port " << port_ << std::endl;
     const bool inherit_output = (log_level_ == "info") || is_debug();
     try {
         start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, false}), command);
@@ -575,7 +581,8 @@ public:
         }
         const models::ArtifactRef ref =
             bundle_ref(info.checkpoint(), ctx.fetch->download_source_for(info));
-        BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel).run();
+        BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel,
+                      do_not_upgrade ? detect_supported_gpu() : "").run();
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {
@@ -590,11 +597,8 @@ public:
     bool invalidates_cache_after_download() const override { return true; }
 
     std::string validate_registration_checkpoint(const std::string& checkpoint) const override {
-        if (checkpoint.find(':') != std::string::npos) {
-            return "Loom checkpoints name a whole bundle repository (org/name), without a variant";
-        }
         try {
-            validate_repo_id(checkpoint);
+            (void)bundle_cache(checkpoint);
         } catch (const std::invalid_argument& error) {
             return error.what();
         }

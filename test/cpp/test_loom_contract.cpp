@@ -2,12 +2,14 @@
 // install, catalog and cache layout contracts without a GPU, a network or a
 // running loom-serve.
 
+#include "lemon/backend_manager.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/runtime_config.h"
 #include "lemon/utils/path_utils.h"
 
 #include "support/test_state_isolation.h"
@@ -329,9 +331,9 @@ void check_card_metadata() {
               strix.args == Args({"--pool_backing=fixed", "--parameter_mode=preload"}));
     check("The R9700 serves its own recorded preset",
           loom::quick_start(cards, loom::kRadeonR9700Target).preset == "chat-r9700");
-    const loom::QuickStart small = loom::quick_start(cards, loom::kGfx120116gbTarget);
+    const loom::QuickStart gfx1201 = loom::quick_start(cards, loom::kGfx120116gbTarget);
     check("A card without a preset or device query leaves both empty",
-          small.preset.empty() && small.device_query.empty());
+          gfx1201.preset.empty() && gfx1201.device_query.empty());
     check("Recorded flags are served as they are where the host preloads",
           loom::serve_args(strix, true, "") == Args({"--pool_backing=fixed", "--parameter_mode=preload"}));
     check("No preload where the host has no memlock problem",
@@ -340,16 +342,11 @@ void check_card_metadata() {
           loom::serve_args(strix, true, "--memory_bytes=16gib") ==
               Args({"--parameter_mode=preload"}));
     check("A size the user asks for replaces the recorded one",
-          loom::serve_args(small, true, "--memory_bytes 8gib") == Args({"--state_slab_bytes=4mib"}));
+          loom::serve_args(gfx1201, true, "--memory_bytes 8gib") == Args({"--state_slab_bytes=4mib"}));
     check("Other custom flags keep the recorded size",
-          loom::serve_args(small, true, "--workers=4") == small.args);
+          loom::serve_args(gfx1201, true, "--workers=4") == gfx1201.args);
     check("Preload is not added when the card omits it",
-          loom::serve_args(small, true, "") == small.args);
-    check("A bundle reports whether it records a Quick start for a GPU",
-          loom::records_quick_start(cards, loom::kStrixHaloTarget) &&
-              !loom::records_quick_start(cards, "gfx1150") &&
-              !loom::records_quick_start(json::object(), loom::kStrixHaloTarget) &&
-              !loom::records_quick_start(json(), loom::kStrixHaloTarget));
+          loom::serve_args(gfx1201, true, "") == gfx1201.args);
     check("A GPU without a recorded Quick start is refused",
           throws_exception([&] { (void)loom::quick_start(cards, "gfx1150"); }) &&
               throws_exception([&] { (void)loom::quick_start(json::object(), loom::kStrixHaloTarget); }));
@@ -412,6 +409,59 @@ void check_card_metadata() {
           loom::locked_bytes(kLock) == 19095766304ull + 1033066592ull + 9832586ull);
 }
 
+void check_sdk_resolution() {
+    const json sdk02 = {{"source", "pypi"}, {"hrx_loom", "0.2.0"}};
+    const json sdk03 = {{"source", "pypi"}, {"hrx_loom", "0.3.0"}, {"hrx_system_sha", std::string(40, 'B')}};
+    const json release = {{"source", "release"}, {"hrx_loom", "0.2.0rc1"},
+                          {"branch", "v0.2.0-rc1"}, {"wheel_sha256", std::string(64, 'A')},
+                          {"hrx_system_sha", "0cd370f2baaa"}};
+    json info;
+    info["sources"]["old"]["hrx_loom"] = sdk02;
+    info["sources"]["current"]["hrx_loom"] = sdk03;
+    info["versions"]["package"]["hrx_loom"] = sdk02;
+
+    json config;
+    config["sdk"] = sdk03;
+    config["generator"]["hrx_loom"] = release;
+    check("The package SDK overrides generator and historical measurements",
+          loom::resolve_sdk(config, info).version == "0.3.0");
+    check("An explicit SDK retains its full build commit",
+          loom::resolve_sdk(config, info).commit == std::string(40, 'b'));
+    config.erase("sdk");
+    const auto generated = loom::resolve_sdk(config, info);
+    check("The generator's release pin retains its tag", generated.source == "release" &&
+          generated.version == "0.2.0rc1" && generated.branch == "v0.2.0-rc1" &&
+          generated.wheel_sha256 == std::string(64, 'a') && generated.commit == "0cd370f2baaa");
+
+    config.clear();
+    check("The package version precedes conflicting historical measurements",
+          loom::resolve_sdk(config, info).version == "0.2.0");
+    info.erase("versions");
+    check("Conflicting measurements do not select an arbitrary SDK",
+          throws_exception([&] { (void)loom::resolve_sdk(config, info); }));
+    info["sources"]["old"]["hrx_loom"] = sdk03;
+    check("Unanimous historical evidence supplies the SDK",
+          loom::resolve_sdk(config, info).version == "0.3.0");
+    check("Pre-pin packages default to the legacy SDK",
+          loom::resolve_sdk({}, {}).version == "0.1.0");
+
+    config["sdk"] = json::parse(R"({"source":"ci","hrx_loom":"0.2.0.dev0","artifact_id":13628412621})");
+    const auto ci = loom::resolve_sdk(config, info);
+    check("The exact development artifact is retained",
+          ci.source == "ci" && ci.artifact_id == "13628412621");
+    for (const json& unsafe : std::vector<json>{
+             {{"source", "local"}, {"hrx_loom", "0.3.0"}},
+             {{"source", "pypi"}, {"hrx_loom", "0.3.0"}, {"wheel_sha256", std::string(64, 'x')}},
+             {{"source", "pypi"}, {"hrx_loom", "0.3.0"}, {"hrx_system_sha", "main"}},
+             {{"source", "pypi"}, {"hrx_loom", "1/../bad"}},
+             {{"source", "release"}, {"hrx_loom", "0.2.0rc1"}, {"branch", "../bad"}},
+             {{"source", "ci"}, {"hrx_loom", "0.2.0.dev0"}, {"artifact_id", "42/bad"}}}) {
+        config["sdk"] = unsafe;
+        check("Invalid explicit SDK pins are rejected without falling back",
+              throws_exception([&] { (void)loom::resolve_sdk(config, info); }));
+    }
+}
+
 void check_installer_contract() {
 #if defined(_WIN32)
     const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
@@ -451,6 +501,42 @@ void check_installer_contract() {
     fs::remove_all(staging, ec);
 }
 
+void check_offline_runtime_selection() {
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__amd64__)))
+#ifdef _WIN32
+    const char* binary = "loom-serve.exe";
+#else
+    const char* binary = "loom-serve";
+#endif
+    lemon::RuntimeConfig offline(json{{"offline", true}});
+    lemon::RuntimeConfig::set_global(&offline);
+    lemon::BackendManager manager;
+    const fs::path root = lemon::backends::BackendUtils::get_install_directory("loom", "runtimes");
+    const loom::SdkPin versions[] = {
+        {"0.2.0", "pypi", {}, {}, std::string(64, '2'), {}},
+        {"0.3.0", "pypi", {}, {}, std::string(64, '3'), {}},
+    };
+    for (const auto& sdk : versions) {
+        const auto dir = root / ("pypi-" + sdk.version);
+        fs::create_directories(dir);
+        std::ofstream(dir / binary) << "executable";
+        std::ofstream(dir / "version.txt") << 'v' << sdk.version;
+        std::ofstream(dir / "wheel-sha256.txt") << sdk.wheel_sha256 << '\n';
+    }
+    for (const auto& sdk : versions) {
+        check("Offline load selects the cached runtime for " + sdk.version,
+              fs::equivalent(manager.ensure_loom_runtime(sdk), root / ("pypi-" + sdk.version) / binary));
+    }
+    check("Offline load refuses a mismatched wheel fingerprint", throws_exception([&] {
+        manager.ensure_loom_runtime({"0.3.0", "pypi", {}, {}, std::string(64, '2'), {}});
+    }));
+    check("Offline load refuses an uncached SDK version", throws_exception([&] {
+        manager.ensure_loom_runtime({"0.4.0", "pypi", {}, {}, {}, {}});
+    }));
+    lemon::RuntimeConfig::set_global(nullptr);
+#endif
+}
+
 void check_descriptor_contract() {
     const auto& support = loom::descriptor.support;
     check("Loom has one experimental native variant",
@@ -464,10 +550,6 @@ void check_descriptor_contract() {
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
 
-    std::ifstream versions_stream(LOOM_TEST_BACKEND_VERSIONS_PATH);
-    const auto versions = json::parse(versions_stream);
-    check("Bundles are fetched for the pinned Loom release",
-          versions["loom"]["hrx"] == loom::kBundleRevision);
 }
 
 void check_catalog_contract() {
@@ -488,8 +570,14 @@ void check_catalog_contract() {
     }
     check("The catalog ships the loom-fun bundles", rows >= 51);
     check("Every loom row names a loom-fun bundle repository", all_valid);
-    check("A variant suffix is not a bundle",
-          !loom::ops()->validate_registration_checkpoint("loom-fun/x-loom:Q4_K_M").empty());
+    for (const char* ref : {"v0.2.0", "feature/sdk", "a21ea5b3adf498787ca82366896b58a04792cb57"}) {
+        check("Loom checkpoints accept an explicit revision",
+              loom::ops()->validate_registration_checkpoint(std::string("loom-fun/x:") + ref).empty());
+    }
+    for (const char* ref : {"", "..", "../main", "feature/../main", "bad:ref", "/absolute"}) {
+        check("Loom rejects malformed revision suffixes",
+              !loom::ops()->validate_registration_checkpoint(std::string("loom-fun/x:") + ref).empty());
+    }
 }
 
 // The Hugging Face cache loom-fetch leaves behind: the bundle repository's files
@@ -597,6 +685,17 @@ bool same_path(const fs::path& a, const fs::path& b) {
 
 void check_cache_layout() {
     {
+        FixtureHub hub("loom_ref_isolation");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        auto pinned = FixtureHub::model();
+        pinned.checkpoints["main"] += ":v0.2.0";
+        check("A different revision's snapshot cannot satisfy a pinned model",
+              !loom::ops()->is_downloaded(pinned, {}));
+        loom::ops()->remove_self_managed_model(pinned);
+        check("Removing a pinned model preserves the default revision", FixtureHub::downloaded());
+    }
+    {
         FixtureHub hub("loom_fetch_layout");
         hub.write_bundle();
         hub.write_gguf_snapshot();
@@ -663,13 +762,10 @@ void check_cache_layout() {
         FixtureHub hub("loom_old_marker");
         hub.write_bundle();
         hub.write_gguf_snapshot();
-        FixtureHub::write(hub.snapshot() / loom::kCompleteMarker, json{{"loom", "v0.1.0"}}.dump());
-        check("A snapshot Lemonade fetched for another Loom release is not downloaded",
-              !FixtureHub::downloaded());
-        FixtureHub::write(hub.snapshot() / loom::kCompleteMarker,
-                          json{{"loom", loom::kBundleRevision}}.dump());
-        check("A snapshot Lemonade fetched for this Loom release is downloaded",
-              FixtureHub::downloaded());
+        FixtureHub::write(hub.snapshot() / ".lemonade-loom.json", json{{"loom", "v0.2.0"}}.dump());
+        check("Legacy snapshots remain available independently of SDK version", FixtureHub::downloaded());
+        fs::remove(hub.snapshot() / "program" / "llm.loom");
+        check("A legacy marker cannot hide missing snapshot files", !FixtureHub::downloaded());
     }
     {
         FixtureHub hub("loom_snapshot_choice");
@@ -684,6 +780,10 @@ void check_cache_layout() {
         fs::last_write_time(hub.snapshot(newer), now, ec);
         check("Without refs/main the newest complete snapshot serves",
               same_path(FixtureHub::resolved(), hub.snapshot(newer)));
+        fs::create_directories(hub.bundle_cache() / ".lemonade-pending" / newer);
+        check("An interrupted update cannot replace a usable snapshot when refs/main is missing",
+              same_path(FixtureHub::resolved(), hub.snapshot(older)));
+        fs::remove(hub.bundle_cache() / ".lemonade-pending" / newer);
         hub.write_ref_main(older);
         check("refs/main's complete snapshot serves ahead of a newer one",
               same_path(FixtureHub::resolved(), hub.snapshot(older)));
@@ -712,7 +812,9 @@ int main() {
         check_readiness_contract();
         check_startup_failure_detail();
         check_card_metadata();
+        check_sdk_resolution();
         check_installer_contract();
+        check_offline_runtime_selection();
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();

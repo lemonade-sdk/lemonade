@@ -1448,6 +1448,12 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     return result;
 }
 
+std::string HttpClient::file_sha256(const std::string& path) {
+    const auto result = digest_file_with_library(path_from_utf8(path), {"sha256", ""}, "");
+    if (!result.error.empty()) throw std::runtime_error(result.error);
+    return result.actual;
+}
+
 bool HttpClient::verify_file_digest(const std::string& path,
                                     const std::string& algorithm,
                                     const std::string& value,

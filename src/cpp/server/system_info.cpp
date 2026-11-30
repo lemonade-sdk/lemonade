@@ -784,6 +784,8 @@ static bool is_recipe_installed(const std::string& recipe, const std::string& ba
                     .empty();
     }
 
+    if (recipe == "loom") return !BackendManager::installed_loom_versions().empty();
+
     // Find the managed binary, then let the backend's ops decide installed-ness
     // (llamacpp "system" also needs the HIP plugin; flm can be a PATH package).
     bool binary_found = false;
@@ -1596,6 +1598,12 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     backend["action"] = default_install_command;
                 }
             }
+        } else if (def.recipe == "loom") {
+            backend["state"] = "installed";
+            backend["message"] = "";
+            backend["action"] = "";
+            const auto versions = BackendManager::installed_loom_versions();
+            if (!versions.empty()) backend["version"] = versions;
         } else {
             std::string installed_version = get_recipe_version(def.recipe, def.backend);
             std::string expected_version = get_expected_backend_version(def.recipe, def.backend);
