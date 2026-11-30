@@ -3924,6 +3924,17 @@ if(BUILD_TESTING AND EXISTS "${_CLI_RUNTIME_OVERRIDE_TEST_SRC}")
     add_cpp_ci_test(CliRuntimeOverrideTest CI ON COMMAND test_cli_runtime_override)
 endif()
 
+set(_CLI_CONNECT_ERROR_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cli_connect_error.cpp")
+if(BUILD_TESTING AND EXISTS "${_CLI_CONNECT_ERROR_TEST_SRC}")
+    add_executable(test_cli_connect_error
+        test/cpp/test_cli_connect_error.cpp
+        src/cpp/cli/lemonade_client.cpp
+        src/cpp/cli/recipe_import.cpp
+    )
+    target_link_libraries(test_cli_connect_error PRIVATE lemonade-server-core)
+    add_cpp_ci_test(CliConnectErrorTest CI ON COMMAND test_cli_connect_error)
+endif()
+
 set(_LOG_ROTATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_log_rotation.cpp")
 if(BUILD_TESTING AND EXISTS "${_LOG_ROTATION_TEST_SRC}")
     add_executable(test_log_rotation test/cpp/test_log_rotation.cpp)
