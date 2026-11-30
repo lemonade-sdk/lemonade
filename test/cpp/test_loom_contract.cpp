@@ -7,20 +7,29 @@
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/models/artifact_fetch.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/models/registry_id.h"
 #include "lemon/utils/path_utils.h"
 
 #include "support/test_state_isolation.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -699,6 +708,296 @@ void check_cache_layout() {
     lemon::utils::set_models_dir("");
 }
 
+constexpr const char* kModelGguf = "GGUF-model";
+constexpr const char* kDraftV1 = "GGUF-old-d";
+constexpr const char* kDraftV2 = "GGUF-new-d";
+// Same size as both drafts, another digest.
+constexpr const char* kCorruptDraft = "GGUF-bad-d";
+constexpr const char* kOriginV1 = "2222222222222222222222222222222222222222";
+constexpr const char* kOriginV2 = "5555555555555555555555555555555555555555";
+constexpr const char* kBundleFile = "loom-fun/fixture-bundle-loom/";
+constexpr const char* kOriginFile = "fixture-org/Fixture-GGUF/";
+
+json update_card(const std::string& origin_revision) {
+    json card = json::parse(R"({
+      "model": {"id": "Fixture/Model"},
+      "programs": {"source": {
+        "inputs": [{"path": "program/prepare.loom", "data": ["weights.loom"]}],
+        "libraries": ["program/llm.loom"]}},
+      "variants": {"gguf": {"services": {"chat": {
+        "parameters": {
+          "model": {"files": [{"path": "parameter/model.gguf", "format": "gguf",
+                               "origin": "@checkpoint/model.gguf"}]},
+          "draft": {"files": [{"path": "parameter/draft.gguf", "format": "gguf",
+                               "origin": "@checkpoint/draft.gguf"}]}},
+        "tokenizers": {"text": "tokenizer.json"}}}}},
+      "presets": {"chat": {"execution": {"context_capacity": 4096}}},
+      "origins": {"checkpoint": {"kind": "hf", "repository": "fixture-org/Fixture-GGUF"}}
+    })");
+    card["origins"]["checkpoint"]["revision"] = origin_revision;
+    return card;
+}
+
+// The sha256 of each fixture file, worked out ahead of time.
+std::string content_digest(const std::string& content) {
+    static const std::map<std::string, std::string> digests = {
+        {kModelGguf, "d5be2c67a666b7c8be28517cb5755d155077f775b3575dfb6df9b679157fe946"},
+        {kDraftV1, "67cdba80655c42c4d29734f563b33db50e3b90ee0f0565f6687a6c1c6ef1a8b1"},
+        {kDraftV2, "74b587a4ccbff1dc8bd0cbfb93f834ab691a2b06f059768af2a879c6e97723f7"},
+        {"{}", "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+        {"w", "50e721e49c013f00c62cf59f2163542a9d8df02464efeb615d31051b0fddc326"},
+        {"p", "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940"},
+        {"l", "acac86c0e609ca906f632b0e2dacccb2b77d22b0621f20ebece1a4835b93f6f0"},
+        {"readme-1", "e87ee9bd60e5417511ccc571226dfd6f8cde0dec76a0850e7c0177e020193ce8"},
+        {"readme-2", "3b72beab2e9b787d1771456946a80ccd7268fd2b65f8adefa56313894c7351fc"},
+    };
+    const auto found = digests.find(content);
+    return found != digests.end() ? found->second : "";
+}
+
+json update_lock(const std::string& draft) {
+    return json{{"schema_version", 2},
+                {"files",
+                 {{{"origin", "@checkpoint/model.gguf"}, {"size", 10}, {"sha256", content_digest(kModelGguf)}},
+                  {{"origin", "@checkpoint/draft.gguf"}, {"size", 10}, {"sha256", content_digest(draft)}},
+                  {{"origin", "tokenizer.json"}, {"size", 2}, {"sha256", content_digest("{}")}}}}};
+}
+
+// What the Hub lists for a fixture file; one without a known digest is listed without one.
+std::string digest_of(const std::string& content) {
+    static const std::map<std::string, std::string> documents = {
+        {update_card(kOriginV1).dump(), "f40737f8c510affec06c822843db550c5a72223f5728426d9de2b7b6c6e914ce"},
+        {update_card(kOriginV2).dump(), "d41ce79084254618c3dbb02b0ae980ceba4f0fcccacb26b242a70964c1dc812d"},
+        {update_lock(kDraftV1).dump(), "f80224d5cf8535dca0cd0fa7e45a075643199803b9b367b48559989337ce78f3"},
+        {update_lock(kDraftV2).dump(), "8d38cf2c54a402d5c16cf4172fbf8f5969a464bdb48e83e3df5a60658bc9c57c"},
+    };
+    const auto found = documents.find(content);
+    return found != documents.end() ? found->second : content_digest(content);
+}
+
+std::string read_file(const fs::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+}
+
+// Hugging Face as a pull sees it: each repository under `root` is listed with
+// the digests the Hub gives and served over file://. Every file a pull asks a
+// URL for is recorded, and a pull asks only for what it downloads.
+class FakeHub : public lemon::models::FetchableRepository {
+public:
+    FakeHub(const lemon::models::ArtifactRef& ref, fs::path root, std::string revision,
+            std::vector<std::string>* requested)
+        : FetchableRepository(ref, {}), root_(std::move(root)), revision_(std::move(revision)),
+          requested_(requested) {}
+
+    lemon::models::ArtifactKind kind() const override {
+        return lemon::models::ArtifactKind::Registry;
+    }
+    std::string resolve() const override { return ""; }
+    lemon::models::Presence present() const override { return {}; }
+    lemon::models::Acquisition acquisition() const override { return {}; }
+    lemon::models::Deletion deletion() const override { return {}; }
+    lemon::models::RegistryId id() const override {
+        return lemon::models::huggingface_descriptor().id;
+    }
+    lemon::models::Revision default_revision() const override { return {"main", false}; }
+
+    lemon::models::RepoListing list(const std::string& repo_id, const std::string&) const override {
+        lemon::models::RepoListing listing;
+        listing.repo_id = repo_id;
+        listing.revision = {revision_, true};
+        listing.download_revision = revision_;
+        const fs::path repo = root_ / repo_id;
+        for (const auto& entry : fs::recursive_directory_iterator(repo)) {
+            if (!entry.is_regular_file()) continue;
+            lemon::RegistryFile file;
+            file.path = fs::relative(entry.path(), repo).generic_string();
+            file.size = entry.file_size();
+            file.hash = digest_of(read_file(entry.path()));
+            if (!file.hash.empty()) file.hash_algorithm = "sha256";
+            listing.files.push_back(file);
+        }
+        return listing;
+    }
+
+    std::string file_url(const lemon::models::RepoRef& ref) const override {
+        requested_->push_back(ref.repo_id + "/" + ref.path);
+        return "file://" + (root_ / ref.repo_id / ref.path).generic_string();
+    }
+
+    bool can_go_stale() const override { return false; }
+    lemon::models::Revision active_revision(const lemon::models::LocalRef&) const override {
+        return {};
+    }
+    void set_active_revision(const lemon::models::LocalRef&,
+                             const lemon::models::Revision&) override {}
+    lemon::models::Staleness compare(const lemon::models::LocalRef&,
+                                     const lemon::models::RepoListing&) const override {
+        return {};
+    }
+    void commit(const lemon::models::LocalRef&, const lemon::models::Revision&) override {}
+    std::string cache_dir_name(const std::string& repo_id) const override {
+        std::string name = "models--" + repo_id;
+        name.replace(name.find('/'), 1, "--");
+        return name;
+    }
+
+private:
+    fs::path root_;
+    std::string revision_;
+    std::vector<std::string>* requested_;
+};
+
+class FakeFetch : public lemon::models::ArtifactFetchService {
+public:
+    FakeFetch(fs::path root, std::string revision, std::vector<std::string>* requested)
+        : root_(std::move(root)), revision_(std::move(revision)), requested_(requested) {}
+
+    lemon::models::RegistryId download_source_for(const lemon::ModelInfo&) const override {
+        return lemon::models::huggingface_descriptor().id;
+    }
+    void fetch_registry_artifacts(const lemon::ModelInfo&, lemon::DownloadProgressCallback,
+                                  const lemon::utils::CancelToken&) override {
+        throw std::logic_error("Loom bundles are not registry artifacts");
+    }
+    std::unique_ptr<lemon::models::FetchableRepository> repository_for(
+        const lemon::models::ArtifactRef& ref) const override {
+        return std::make_unique<FakeHub>(ref, root_, revision_, requested_);
+    }
+
+private:
+    fs::path root_;
+    std::string revision_;
+    std::vector<std::string>* requested_;
+};
+
+// What the Hub serves: one revision of the bundle and the origin files it pins.
+class RemoteHub {
+public:
+    explicit RemoteHub(const std::string& name) : root_(lemon::test::make_scratch_dir(name)) {}
+
+    void publish(const std::string& revision, const std::string& origin_revision,
+                 const std::string& draft, const std::string& readme) {
+        revision_ = revision;
+        const fs::path bundle = root_ / FixtureHub::kBundleRepo;
+        fs::remove_all(bundle);
+        write_bundle_files(bundle, update_card(origin_revision), update_lock(draft), readme);
+        FixtureHub::write(root_ / "fixture-org" / "Fixture-GGUF" / "model.gguf", kModelGguf);
+        FixtureHub::write(root_ / "fixture-org" / "Fixture-GGUF" / "draft.gguf", draft);
+    }
+
+    static void write_bundle_files(const fs::path& dir, const json& card, const json& lock,
+                                   const std::string& readme) {
+        FixtureHub::write(dir / "model.json", card.dump());
+        FixtureHub::write(dir / "model.json.lock", lock.dump());
+        FixtureHub::write(dir / "tokenizer.json", "{}");
+        FixtureHub::write(dir / "weights.loom", "w");
+        FixtureHub::write(dir / "program" / "prepare.loom", "p");
+        FixtureHub::write(dir / "program" / "llm.loom", "l");
+        FixtureHub::write(dir / "README.md", readme);
+    }
+
+    // The files the pull downloaded, sorted.
+    std::vector<std::string> pull() const {
+        std::vector<std::string> requested;
+        FakeFetch fetch(root_, revision_, &requested);
+        lemon::backends::BackendOpsContext ctx;
+        ctx.fetch = &fetch;
+        loom::ops()->download_model(FixtureHub::model(), false, nullptr, ctx);
+        std::sort(requested.begin(), requested.end());
+        return requested;
+    }
+
+private:
+    fs::path root_;
+    std::string revision_;
+};
+
+bool same_file(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    return fs::equivalent(a, b, ec);
+}
+
+void check_bundle_updates() {
+    const std::string first(40, 'a');
+    const std::string second(40, 'b');
+    const std::string third(40, 'c');
+    {
+        FixtureHub hub("loom_update");
+        RemoteHub remote("loom_update_remote");
+        remote.publish(first, kOriginV1, kDraftV1, "readme-1");
+        const auto fresh = remote.pull();
+        check("A first pull downloads every bundle file and origin file", fresh.size() == 9);
+        const fs::path shared = hub.gguf_cache() / "snapshots" / kOriginV1;
+        check("Origin files download into their own repository's cache",
+              read_file(shared / "model.gguf") == kModelGguf &&
+                  read_file(shared / "draft.gguf") == kDraftV1);
+        check("The bundle snapshot links to them",
+              same_file(hub.snapshot(first) / "parameter" / "model.gguf", shared / "model.gguf"));
+
+        remote.publish(second, kOriginV1, kDraftV1, "readme-2");
+        const auto loom_only = remote.pull();
+        check("A Loom-only update downloads only the changed bundle file",
+              loom_only == std::vector<std::string>{std::string(kBundleFile) + "README.md"});
+        check("The updated snapshot is complete and serves",
+              same_path(FixtureHub::resolved(), hub.snapshot(second)));
+        check("It links to the same origin files",
+              same_file(hub.snapshot(second) / "parameter" / "model.gguf", shared / "model.gguf") &&
+                  same_file(hub.snapshot(second) / "parameter" / "draft.gguf", shared / "draft.gguf"));
+
+        remote.publish(third, kOriginV2, kDraftV2, "readme-2");
+        const auto model_change = remote.pull();
+        check("A changed model hash downloads only that origin file and the card and lock",
+              model_change == std::vector<std::string>{std::string(kOriginFile) + "draft.gguf",
+                                                       std::string(kBundleFile) + "model.json",
+                                                       std::string(kBundleFile) + "model.json.lock"});
+        check("The unchanged origin file is the one already on disk",
+              same_file(hub.snapshot(third) / "parameter" / "model.gguf", shared / "model.gguf"));
+        check("The changed origin file is the new one",
+              read_file(hub.snapshot(third) / "parameter" / "draft.gguf") == kDraftV2);
+    }
+    {
+        FixtureHub hub("loom_legacy_layout");
+        RemoteHub remote("loom_legacy_layout_remote");
+        const fs::path old = hub.snapshot(first);
+        RemoteHub::write_bundle_files(old, update_card(kOriginV1), update_lock(kDraftV1), "readme-1");
+        FixtureHub::write(old / "parameter" / "model.gguf", kModelGguf);
+        FixtureHub::write(old / "parameter" / "draft.gguf", kCorruptDraft);
+        FixtureHub::write(old / loom::kCompleteMarker, json{{"loom", loom::kBundleRevision}}.dump());
+        hub.write_ref_main(first);
+
+        remote.publish(second, kOriginV1, kDraftV1, "readme-2");
+        const auto requested = remote.pull();
+        check("An update from a snapshot holding its own origin files downloads only what changed "
+              "or fails its lock digest",
+              requested == std::vector<std::string>{std::string(kOriginFile) + "draft.gguf",
+                                                    std::string(kBundleFile) + "README.md"});
+        const fs::path shared = hub.gguf_cache() / "snapshots" / kOriginV1;
+        check("An origin file matching its lock digest moves to the shared place by link",
+              same_file(shared / "model.gguf", old / "parameter" / "model.gguf"));
+        check("A same-size origin file with another digest is not reused",
+              read_file(hub.snapshot(second) / "parameter" / "draft.gguf") == kDraftV1);
+    }
+    {
+        FixtureHub hub("loom_stale_shared");
+        RemoteHub remote("loom_stale_shared_remote");
+        const fs::path shared = hub.gguf_cache() / "snapshots" / kOriginV1;
+        FixtureHub::write(shared / "model.gguf", kModelGguf);
+        FixtureHub::write(shared / "draft.gguf", kCorruptDraft);
+        remote.publish(first, kOriginV1, kDraftV1, "readme-1");
+        const auto requested = remote.pull();
+        check("An origin file its repository's cache holds with the lock digest is not downloaded",
+              std::count(requested.begin(), requested.end(),
+                         std::string(kOriginFile) + "model.gguf") == 0);
+        check("One held there with another digest is downloaded again",
+              std::count(requested.begin(), requested.end(),
+                         std::string(kOriginFile) + "draft.gguf") == 1 &&
+                  read_file(shared / "draft.gguf") == kDraftV1 &&
+                  read_file(hub.snapshot(first) / "parameter" / "draft.gguf") == kDraftV1);
+    }
+    lemon::utils::set_models_dir("");
+}
+
 }  // namespace
 
 int main() {
@@ -716,6 +1015,7 @@ int main() {
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();
+        check_bundle_updates();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);
     }
