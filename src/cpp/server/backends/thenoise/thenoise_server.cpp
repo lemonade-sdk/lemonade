@@ -26,6 +26,10 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 using namespace lemon::utils;
 
@@ -33,6 +37,104 @@ namespace lemon {
 namespace backends {
 
 namespace {
+
+#ifdef _WIN32
+bool create_private_job_directory(const fs::path& dir) {
+    const auto fail = [&](DWORD code) {
+        return fs::filesystem_error("Could not create a private TheNoise job cache", dir,
+                                    std::error_code(static_cast<int>(code), std::system_category()));
+    };
+    // CreateDirectoryW ignores security attributes on filesystems without ACLs.
+    std::wstring volume(32768, L'\0');
+    DWORD flags = 0;
+    if (!GetVolumePathNameW(fs::absolute(dir.parent_path()).c_str(), volume.data(),
+                            static_cast<DWORD>(volume.size())) ||
+        !GetVolumeInformationW(volume.c_str(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0)) {
+        throw fail(GetLastError());
+    }
+    if (!(flags & FILE_PERSISTENT_ACLS)) throw fail(ERROR_NOT_SUPPORTED);
+
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) throw fail(GetLastError());
+    alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+    DWORD size = 0;
+    const BOOL got_user = GetTokenInformation(token, TokenUser, user, sizeof(user), &size);
+    const DWORD token_error = got_user ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (!got_user) throw fail(token_error);
+
+    // Grant the actual service/user SID access, not an inherited parent ACL.
+    // Child job files and directories inherit the same restriction.
+    alignas(ACL) BYTE acl_storage[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) +
+                                  SECURITY_MAX_SID_SIZE]{};
+    auto acl = reinterpret_cast<PACL>(acl_storage);
+    SECURITY_DESCRIPTOR descriptor{};
+    if (!InitializeAcl(acl, sizeof(acl_storage), ACL_REVISION) ||
+        !AddAccessAllowedAceEx(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                               FILE_ALL_ACCESS, reinterpret_cast<TOKEN_USER*>(user)->User.Sid) ||
+        !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+        !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+        throw fail(GetLastError());
+    }
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), &descriptor, FALSE};
+    if (CreateDirectoryW(dir.c_str(), &attributes)) return true;
+    const DWORD code = GetLastError();
+    if (code == ERROR_ALREADY_EXISTS) return false;
+    throw fail(code);
+}
+#endif
+
+// TheNoise cleans all managed job artifacts in its cache on shutdown.
+// Give each subprocess its own directory, owned by that process wrapper.
+class TheNoiseProcess final : public NativeProcess {
+public:
+    explicit TheNoiseProcess(ProcessOutput output) : NativeProcess(output) {
+        const auto root = path_from_utf8(get_cache_dir()) / "thenoise-jobs";
+        try {
+            fs::create_directories(root);
+            std::random_device random;
+            for (int attempt = 0; attempt < 16; ++attempt) {
+                auto dir = root / (std::to_string(random()) + "-" + std::to_string(random()));
+#ifdef _WIN32
+                if (create_private_job_directory(dir)) {
+#else
+                if (fs::create_directory(dir)) {
+                    // No generated artifact is written before these permissions
+                    // are set. Fail closed if restricting access fails.
+                    std::error_code ec;
+                    fs::permissions(dir, fs::perms::owner_all, ec);
+                    if (ec) {
+                        std::error_code cleanup_ec;
+                        fs::remove(dir, cleanup_ec);
+                        throw fs::filesystem_error("Could not restrict TheNoise job cache", dir, ec);
+                    }
+#endif
+                    cache_dir_ = std::move(dir);
+                    return;
+                }
+            }
+            throw std::runtime_error("Could not create a private TheNoise job cache");
+        } catch (const std::runtime_error& e) {
+            throw ConfigurationException("TheNoise job cache '" + path_to_utf8(root) + "': " + e.what());
+        }
+    }
+
+    ~TheNoiseProcess() override {
+        // Also covers exceptions during launch, before WrappedServer owns us.
+        stop();
+        std::error_code ec;
+        fs::remove_all(cache_dir_, ec);
+        if (ec) {
+            LOG(WARNING, "TheNoise") << "Could not remove job cache: " << ec.message() << std::endl;
+        }
+    }
+
+    std::string cache_dir() const { return path_to_utf8(cache_dir_); }
+
+private:
+    fs::path cache_dir_;
+};
 
 int generate_random_seed() {
     return static_cast<int>(std::random_device{}() & 0x7fffffffU);
@@ -206,6 +308,9 @@ void TheNoiseServer::load(const std::string& model_name,
         args.push_back(upscaler_dir);
     }
 
+    auto process = std::make_unique<TheNoiseProcess>(ProcessOutput{is_debug(), false});
+    args.insert(args.end(), {"--cache-dir", process->cache_dir()});
+
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
     launch_bundled_python(exe_path, args, env_vars);
@@ -220,7 +325,7 @@ void TheNoiseServer::load(const std::string& model_name,
     command.port = port_;
     // thenoise compiles the DiT with torch.compile on first load, which can take
     // several minutes; give it a generous startup window.
-    start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), false}), command, 1800);
+    start_server(std::move(process), command, 1800);
 }
 
 // ICompletionServer implementation - not supported for image generation
@@ -399,18 +504,10 @@ json TheNoiseServer::image_generations(const json& request) {
     json data = json::array();
     for (int i = 0; i < n; ++i) {
         json body = build_request(request);
-        body["out"] = "json";
-
         LOG(DEBUG, "TheNoise") << "Forwarding request to thenoise: " << body.dump(2) << std::endl;
 
-        json resp = forward_request("/text2image", body);
-
-        if (!resp.contains("b64_json")) {
-            LOG(ERROR, "TheNoise") << "thenoise image generation failed: " << resp.dump() << std::endl;
-            return ErrorResponse::from_exception(
-                BackendException("thenoise", "image generation returned no b64_json: " + resp.dump())
-            );
-        }
+        json resp = image_job("text2image", std::move(body));
+        if (resp.contains("error")) return resp;
 
         data.push_back(resp);
     }
@@ -429,8 +526,6 @@ json TheNoiseServer::image_edits(const json& request) {
     json data = json::array();
     for (int i = 0; i < n; ++i) {
         json body = build_request(request);
-        body["out"] = "json";
-
         // build_request passes unknown fields through; strip internal upload data.
         body.erase("image_files");
         body.erase("image_data");
@@ -450,14 +545,8 @@ json TheNoiseServer::image_edits(const json& request) {
 
         LOG(DEBUG, "TheNoise") << "Forwarding image edit to thenoise: " << body.dump(2) << std::endl;
 
-        json resp = forward_request("/edit", body);
-
-        if (!resp.contains("b64_json")) {
-            LOG(ERROR, "TheNoise") << "thenoise image edit failed: " << resp.dump() << std::endl;
-            return ErrorResponse::from_exception(
-                BackendException("thenoise", "image edit returned no b64_json: " + resp.dump())
-            );
-        }
+        json resp = image_job("edit", std::move(body));
+        if (resp.contains("error")) return resp;
 
         data.push_back(resp);
     }
@@ -471,22 +560,250 @@ json TheNoiseServer::image_variations(const json& /* request */) {
     );
 }
 
-json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* cancel) {
+json TheNoiseServer::run_job(const std::string& kind, const json& body,
+                             const RequestCancelToken& cancel, json& status,
+                             HttpResponse& content, long content_timeout,
+                             std::chrono::milliseconds render_timeout,
+                             std::chrono::milliseconds poll_interval) {
     constexpr long control_timeout = 5;
     constexpr int max_control_failures = 3;
+    // Mesh decoding/finishing can temporarily block the backend's status API.
+    // Tolerate about a minute of poll timeouts without lengthening each poll
+    // or changing the cancel-delivery failure limit.
+    const int max_poll_failures = kind == "mesh" ? 12 : max_control_failures;
     constexpr auto cancel_grace = std::chrono::minutes(5);
-    const auto canceled = [&] { return cancel && cancel->load(); };
+    const auto canceled = [&] { return cancel.cancelled(); };
     const auto error = [&](const std::string& message, int status = 0) {
         return BackendException("thenoise", message, status).to_json();
     };
     const auto canceled_result = [&](bool settled) {
-        auto result = error("video generation canceled", 499);
+        auto result = error(kind + " generation canceled", 499);
         // The job service can keep a model it loaded for this request warm when
         // the backend has acknowledged that there is no inference left running.
         if (settled) result["error"]["details"]["backend_job_settled"] = true;
         return result;
     };
     if (canceled()) return canceled_result(true);
+
+    if (!is_backend_alive()) return error("backend is not running");
+    BackendRequestScope scope(*this, BackendRequestKind::NonStreaming);
+    const auto base_url = get_base_url();
+    const auto process_id = get_process_id();
+    const auto same_backend = [&] {
+        return is_backend_alive() && get_process_id() == process_id &&
+               get_base_url() == base_url;
+    };
+    const auto post = [&](const std::string& path, const json& payload, long timeout) {
+        auto response = HttpClient::post(base_url + path, payload.dump(),
+                                        {{"Content-Type", "application/json"}}, timeout,
+                                        HttpSecurityPolicy::TrustedLoopback);
+        note_backend_activity();
+        return response;
+    };
+    const auto get = [&](const std::string& path, long timeout,
+                         const RequestCancelToken& token = {}) {
+        auto response = HttpClient::get(base_url + path, {}, timeout,
+                                       HttpSecurityPolicy::TrustedLoopback, 0, token, false);
+        note_backend_activity();
+        return response;
+    };
+    bool render_timed_out = false;
+    // Recover only when the job cannot be safely settled: lost control of an
+    // accepted job or a cancellation that cannot be delivered or settled.
+    // Never release the inference slot while an orphan may still be running.
+    const auto lost_job = [&](const std::string& message) {
+        LOG(WARNING, "TheNoise") << kind << " job not safely settled: " << message << std::endl;
+        stop_server();
+        if (canceled()) return canceled_result(false);
+        return error(message, render_timed_out ? 504 : 0);
+    };
+
+    const auto render_deadline = render_timeout.count() > 0
+        ? std::chrono::steady_clock::now() + render_timeout
+        : std::chrono::steady_clock::time_point::max();
+    const bool image = kind == "text2image" || kind == "edit";
+    const auto image_transport_timeout = [&](long cap) -> long {
+        if (!image || render_timeout.count() <= 0) return cap;
+        // HttpClient accepts whole seconds; round up rather than time out early.
+        const auto remaining = std::chrono::ceil<std::chrono::seconds>(
+            render_deadline - std::chrono::steady_clock::now()).count();
+        return std::clamp<long>(static_cast<long>(remaining), 1, cap);
+    };
+    const auto submit_timeout = [&]() -> long {
+        return kind == "video" ? control_timeout : image_transport_timeout(30);
+    };
+    std::string job_path;
+    try {
+        // Keep the short submit alive even if cancel is requested in flight;
+        // we need its ID to cancel the accepted job rather than kill the model.
+        if (canceled()) return canceled_result(true);
+        if (image && std::chrono::steady_clock::now() >= render_deadline) {
+            return error(kind + " generation timed out", 504);
+        }
+        auto response = post("/jobs/" + kind, body, submit_timeout());
+        // Retry only TheNoise's explicit pre-enqueue queue-full refusal.
+        // Admission shares the render deadline; do not replay uncertain submits.
+        while (image && response.status_code == 429 &&
+               json::parse(response.body, nullptr, false) == json{{"error", "job queue is full"}}) {
+            if (canceled()) return canceled_result(true);
+            if (std::chrono::steady_clock::now() >= render_deadline) {
+                return error(kind + " job queue is full", 429);
+            }
+            std::this_thread::sleep_for(poll_interval);
+            if (canceled()) return canceled_result(true);
+            if (std::chrono::steady_clock::now() >= render_deadline) {
+                return error(kind + " job queue is full", 429);
+            }
+            if (!same_backend()) return error("backend is not running");
+            response = post("/jobs/" + kind, body, submit_timeout());
+        }
+        if (response.status_code != 202) {
+            const auto message = kind + " submission failed (HTTP " + std::to_string(response.status_code) + "): " + response.body;
+            // TheNoise's submit route returns a native {"error": "..."}
+            // refusal for planning/decoding failures (including HTTP 500).
+            // A native 503 can also come from worker startup after enqueueing.
+            // Only the pinned backend's explicit pre-enqueue 503s are safe.
+            const auto refusal = json::parse(response.body, nullptr, false);
+            const bool native_refusal =
+                (response.status_code == 500 && refusal.is_object() && refusal.size() == 1 &&
+                 refusal.contains("error") && refusal["error"].is_string()) ||
+                (response.status_code == 503 &&
+                 (refusal == json{{"error", "no model is loaded"}} ||
+                  refusal == json{{"error", "job service is shutting down"}}));
+            if ((response.status_code >= 400 && response.status_code < 500) || native_refusal) {
+                return canceled() ? canceled_result(true) : error(message, response.status_code);
+            }
+            return lost_job(message);
+        }
+        const auto id = json::parse(response.body).at("id").get<std::string>();
+        if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+            return lost_job("invalid backend " + kind + " job ID");
+        }
+        job_path = "/jobs/" + id;
+    } catch (const std::exception& e) {
+        return lost_job(kind + " submission failed: " + e.what());
+    }
+
+    bool cancel_sent = false;
+    int cancel_failures = 0;
+    int poll_failures = 0;
+    auto cancel_deadline = std::chrono::steady_clock::time_point::max();
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= render_deadline && !canceled()) render_timed_out = true;
+        const bool cancel_requested = canceled() || render_timed_out;
+        if (cancel_requested && cancel_deadline == std::chrono::steady_clock::time_point::max()) {
+            // A GPU stage can legitimately take time to reach its next check.
+            cancel_deadline = now + cancel_grace;
+        }
+        if (cancel_requested && !cancel_sent) {
+            try {
+                const auto response = post(job_path + "/cancel", json::object(), control_timeout);
+                // 409 also occurs if a previous cancel reached the backend or
+                // completion won the race. Poll for the actual terminal state.
+                cancel_sent = response.status_code == 200 || response.status_code == 409;
+            } catch (const std::exception&) {
+                // The request may have reached TheNoise; polling is still safe.
+            }
+            if (!cancel_sent) ++cancel_failures;
+        }
+        try {
+            const auto response = get(job_path, control_timeout);
+            // The pinned job API prunes only terminal records. A native 404
+            // from the same live backend therefore establishes settlement.
+            if (response.status_code == 404 && same_backend() &&
+                json::parse(response.body, nullptr, false) == json{{"error", "unknown job"}}) {
+                if (canceled()) return canceled_result(true);
+                if (render_timed_out || std::chrono::steady_clock::now() >= render_deadline) return error(kind + " generation timed out", 504);
+                return error(kind + " job result no longer available");
+            }
+            if (response.status_code != 200) {
+                throw std::runtime_error(kind + " status HTTP " + std::to_string(response.status_code));
+            }
+            status = json::parse(response.body);
+            const auto state = status.at("status").get<std::string>();
+            if (state == "completed" || state == "failed" || state == "canceled") break;
+            if (state != "queued" && state != "running") {
+                throw std::runtime_error("unexpected " + kind + " job state: " + state);
+            }
+            poll_failures = 0;
+        } catch (const std::exception& e) {
+            if (!is_backend_alive() || ++poll_failures >= max_poll_failures) {
+                return lost_job(e.what());
+            }
+        }
+        if (cancel_failures >= max_control_failures) {
+            return lost_job("could not deliver " + kind + " cancellation");
+        }
+        if (std::chrono::steady_clock::now() >= cancel_deadline) {
+            // Even a known running state is unsafe to release after cancellation
+            // has exceeded its grace period; stop the backend before returning.
+            return lost_job(kind + " cancellation did not settle within five minutes");
+        }
+        std::this_thread::sleep_for(poll_interval);
+    }
+
+    // Cancel acceptance alone is not completion. A normal cancel or timeout
+    // releases this inference slot only after a terminal state is observed.
+    if (canceled()) return canceled_result(true);
+    if (render_timed_out || std::chrono::steady_clock::now() >= render_deadline) return error(kind + " generation timed out", 504);
+    const auto state = status.at("status").get<std::string>();
+    if (state != "completed") {
+        const auto detail = status.value("error", json(nullptr));
+        return error(kind + " job " + state + (detail.is_null() ? "" : ": " + detail.dump()));
+    }
+    const auto image_deadline_expired = [&] {
+        return image && std::chrono::steady_clock::now() >= render_deadline;
+    };
+    try {
+        // The job is terminal. A failed or canceled one-shot download does
+        // not leave inference running and must not stop the backend.
+        if (image_deadline_expired()) return error(kind + " generation timed out", 504);
+        content = get(job_path + "/content", image_transport_timeout(content_timeout), cancel);
+        if (canceled()) return canceled_result(true);
+        if (image_deadline_expired()) return error(kind + " generation timed out", 504);
+        if (content.status_code != 200 || content.body.empty()) {
+            return error("could not retrieve " + kind + " content (HTTP " +
+                         std::to_string(content.status_code) + ")");
+        }
+        return nullptr;
+    } catch (const std::exception& e) {
+        if (canceled()) return canceled_result(true);
+        if (image_deadline_expired()) return error(kind + " generation timed out", 504);
+        return error(kind + " content failed: " + e.what());
+    }
+}
+
+json TheNoiseServer::image_job(const std::string& kind, json body) {
+    // The queued endpoint returns PNG bytes, not the synchronous JSON wrapper.
+    body.erase("out");
+    json status;
+    HttpResponse content;
+    // Preserve the synchronous image request's configurable HTTP deadline.
+    const auto timeout = HttpClient::get_default_timeout();
+    auto result = run_job(kind, body, current_request_cancel_context(), status, content,
+                          120, std::chrono::seconds(timeout > 0 ? timeout : 300));
+    if (!result.is_null()) return result;
+    const auto type = content.headers.find("content-type");
+    if (type == content.headers.end() ||
+        (type->second != "image/png" && type->second != "image/x-png") ||
+        content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
+        return BackendException("thenoise", "invalid image job content").to_json();
+    }
+    return {{"b64_json", JsonUtils::base64_encode(content.body)}};
+}
+
+json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* cancel) {
+    auto token = current_request_cancel_context();
+    if (cancel) token.flag = cancel;
+    const auto error = [&](const std::string& message, int status = 0) {
+        return BackendException("thenoise", message, status).to_json();
+    };
+    if (token.cancelled()) {
+        auto result = error("video generation canceled", 499);
+        result["error"]["details"]["backend_job_settled"] = true;
+        return result;
+    }
 
     // VideoSpec is strict: do not forward the image request, Lemonade's model
     // alias, ctx_size, clip_file or other job bookkeeping. Only explicit recipe
@@ -547,107 +864,10 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
     }
     body["output_format"] = format;
 
-    if (!is_backend_alive()) return error("backend is not running");
-    BackendRequestScope scope(*this, BackendRequestKind::NonStreaming);
-    const auto post = [&](const std::string& path, const json& payload) {
-        auto response = HttpClient::post(get_base_url() + path, payload.dump(),
-                                        {{"Content-Type", "application/json"}}, control_timeout,
-                                        HttpSecurityPolicy::TrustedLoopback);
-        note_backend_activity();
-        return response;
-    };
-    const auto get = [&](const std::string& path, long timeout,
-                         const RequestCancelToken& token = {}) {
-        auto response = HttpClient::get(get_base_url() + path, {}, timeout,
-                                       HttpSecurityPolicy::TrustedLoopback, 0, token, false);
-        note_backend_activity();
-        return response;
-    };
-    // Losing the handle or repeatedly losing contact is exceptional: do not
-    // leave an orphaned job consuming the GPU, and do not replay the submit.
-    const auto lost_job = [&](const std::string& message) {
-        LOG(WARNING, "TheNoise") << "Video job state unknown: " << message << std::endl;
-        stop_server();
-        return canceled() ? canceled_result(false) : error(message);
-    };
-
-    std::string job_path;
-    try {
-        // Keep the short submit alive even if cancel is requested in flight;
-        // we need its ID to cancel the accepted job rather than kill the model.
-        if (canceled()) return canceled_result(true);
-        const auto response = post("/jobs/video", body);
-        if (response.status_code != 202) {
-            const auto message = "video submission failed (HTTP " + std::to_string(response.status_code) + "): " + response.body;
-            if (response.status_code >= 400 && response.status_code < 500) {
-                return canceled() ? canceled_result(true) : error(message, response.status_code);
-            }
-            return lost_job(message);
-        }
-        const auto id = json::parse(response.body).at("id").get<std::string>();
-        if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
-            return lost_job("invalid backend video job ID");
-        }
-        job_path = "/jobs/" + id;
-    } catch (const std::exception& e) {
-        return lost_job(std::string("video submission failed: ") + e.what());
-    }
-
-    bool cancel_sent = false;
-    int cancel_failures = 0;
-    int poll_failures = 0;
-    auto cancel_deadline = std::chrono::steady_clock::time_point::max();
     json status;
-    for (;;) {
-        if (canceled() && cancel_deadline == std::chrono::steady_clock::time_point::max()) {
-            // A GPU stage can legitimately take time to reach its next check.
-            cancel_deadline = std::chrono::steady_clock::now() + cancel_grace;
-        }
-        if (canceled() && !cancel_sent) {
-            try {
-                const auto response = post(job_path + "/cancel", json::object());
-                // 409 also occurs if a previous cancel reached the backend or
-                // completion won the race. Poll for the actual terminal state.
-                cancel_sent = response.status_code == 200 || response.status_code == 409;
-            } catch (const std::exception&) {
-                // The request may have reached TheNoise; polling is still safe.
-            }
-            if (!cancel_sent) ++cancel_failures;
-        }
-        try {
-            const auto response = get(job_path, control_timeout);
-            if (response.status_code != 200) {
-                throw std::runtime_error("video status HTTP " + std::to_string(response.status_code));
-            }
-            status = json::parse(response.body);
-            const auto state = status.at("status").get<std::string>();
-            if (state == "completed" || state == "failed" || state == "canceled") break;
-            if (state != "queued" && state != "running") {
-                throw std::runtime_error("unexpected video job state: " + state);
-            }
-            poll_failures = 0;
-        } catch (const std::exception& e) {
-            if (!is_backend_alive() || ++poll_failures >= max_control_failures) {
-                return lost_job(e.what());
-            }
-        }
-        if (cancel_failures >= max_control_failures) {
-            return lost_job("could not deliver video cancellation");
-        }
-        if (std::chrono::steady_clock::now() >= cancel_deadline) {
-            return lost_job("video cancellation did not settle within five minutes");
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-
-    // Cancel acceptance alone is not completion. Only a terminal state releases
-    // this inference slot; a normal cancel never stops the backend process.
-    if (canceled()) return canceled_result(true);
-    const auto state = status.at("status").get<std::string>();
-    if (state != "completed") {
-        const auto detail = status.value("error", json(nullptr));
-        return error("video job " + state + (detail.is_null() ? "" : ": " + detail.dump()));
-    }
+    HttpResponse clip;
+    auto result = run_job("video", body, token, status, clip);
+    if (!result.is_null()) return result;
     try {
         const auto& resolved = status.at("resolved");
         const auto frames = resolved.at("frame_count").get<int>();
@@ -657,13 +877,8 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
             return error("invalid completed video metadata");
         }
         const auto mime = format == "mp4" ? "video/mp4" : "video/webm";
-        // The job is already terminal. Canceling the one-shot content transfer
-        // no longer requires a backend cancel or process stop.
-        const auto clip = get(job_path + "/content", 120, RequestCancelToken{cancel, nullptr});
-        if (canceled()) return canceled_result(true);
         const auto type = clip.headers.find("content-type");
-        if (clip.status_code != 200 || clip.body.empty() ||
-            type == clip.headers.end() || type->second != mime) {
+        if (type == clip.headers.end() || type->second != mime) {
             return error("could not retrieve encoded video (HTTP " + std::to_string(clip.status_code) + ")");
         }
         // Reuse Lemonade's existing video_store publishing path. Only metadata
@@ -672,7 +887,7 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
                 {"mime_type", mime}, {"output_format", actual_format},
                 {"frame_count", frames}, {"fps", fps}, {"duration", static_cast<double>(frames) / fps}};
     } catch (const std::exception& e) {
-        return canceled() ? canceled_result(true) : error(std::string("video content failed: ") + e.what());
+        return error(std::string("video content failed: ") + e.what());
     }
 }
 
@@ -742,36 +957,19 @@ void TheNoiseServer::model_3d_generations(const json& request, httplib::DataSink
         }
     }
 
-    // TheNoise serializes inference internally. Keep other mesh requests out
-    // of the synchronous endpoint until this one has settled or been stopped.
-    // Otherwise an abandoned queued request could stop another active render.
-    const auto cancel = current_request_cancel_context();
+    // Keep mesh requests serialized, including exceptional backend shutdown.
     std::lock_guard<std::mutex> mesh_lock(mesh_request_mutex_);
-    if (cancel.cancelled()) {
-        fail("Mesh generation canceled", 499);
+    json status;
+    HttpResponse response;
+    // Preserve the old mesh render timeout, separately from artifact transfer.
+    const auto result = run_job("mesh", body, current_request_cancel_context(), status, response, 1800, std::chrono::seconds(1800));
+    if (!result.is_null()) {
+        const auto& err = result.at("error");
+        fail(err.value("message", std::string("TheNoise mesh generation failed")),
+             err.value("status_code", 502));
         return;
     }
-    if (!is_backend_alive()) {
-        fail("TheNoise mesh backend is not running");
-        return;
-    }
-
-    BackendRequestScope request_scope(*this, BackendRequestKind::NonStreaming);
     try {
-        const auto response = utils::HttpClient::post(
-            get_base_url() + "/mesh", body.dump(), {{"Content-Type", "application/json"}},
-            1800, utils::HttpSecurityPolicy::TrustedLoopback, cancel);
-        if (response.status_code < 200 || response.status_code >= 300) {
-            std::string message = "TheNoise mesh generation failed (HTTP " + std::to_string(response.status_code) + ")";
-            const auto content_type = response.headers.find("content-type");
-            if (content_type != response.headers.end() &&
-                content_type->second.rfind("text/plain", 0) == 0 && !response.body.empty()) {
-                message += ": " + response.body.substr(0, 1024);
-            }
-            LOG(ERROR, "TheNoise") << message << std::endl;
-            fail(message, response.status_code >= 400 && response.status_code < 600 ? response.status_code : 502);
-            return;
-        }
         const auto read_u32 = [&response](size_t offset) {
             uint32_t value = 0;
             for (size_t i = 0; i < 4; ++i) {
@@ -800,13 +998,6 @@ void TheNoiseServer::model_3d_generations(const json& request, httplib::DataSink
             return;
         }
         sink.write(response.body.data(), response.body.size());
-    } catch (const utils::HttpClientException& e) {
-        // /mesh is synchronous and uncancellable inside TheNoise. A lost
-        // response does not imply the GPU work has finished. Stop this backend
-        // before releasing the inference slot; the next request can reload it.
-        LOG(WARNING, "TheNoise") << "Mesh transport failed; stopping backend: " << e.what() << std::endl;
-        stop_server();
-        fail(e.what());
     } catch (const std::exception& e) {
         LOG(ERROR, "TheNoise") << "Mesh generation failed: " << e.what() << std::endl;
         fail(e.what());
