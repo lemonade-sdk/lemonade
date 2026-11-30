@@ -77,13 +77,13 @@ std::string sanitize_prometheus_metric_name(const std::string& name) {
     return sanitized;
 }
 
-std::string normalize_llamacpp_metric_name(const std::string& name) {
+std::string normalize_backend_metric_name(const std::string& name, const std::string& prefix) {
     std::string sanitized = sanitize_prometheus_metric_name(name);
-    const std::string prefix = "llamacpp_";
-    if (sanitized.rfind(prefix, 0) == 0) {
-        sanitized = sanitized.substr(prefix.size());
+    const std::string own_prefix = prefix + "_";
+    if (sanitized.rfind(own_prefix, 0) == 0) {
+        sanitized = sanitized.substr(own_prefix.size());
     }
-    return "lemonade_llamacpp_" + sanitized;
+    return "lemonade_" + own_prefix + sanitized;
 }
 
 std::string append_prometheus_labels(const std::string& existing_labels,
@@ -254,6 +254,7 @@ private:
 };
 
 std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
+                                               const std::string& prefix,
                                                std::set<std::string>& described_backend_metrics) {
     const bool is_help = line.rfind("# HELP ", 0) == 0;
     const bool is_type = line.rfind("# TYPE ", 0) == 0;
@@ -267,7 +268,7 @@ std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
         return "";
     }
 
-    std::string normalized_name = normalize_llamacpp_metric_name(line.substr(name_start, name_end - name_start));
+    std::string normalized_name = normalize_backend_metric_name(line.substr(name_start, name_end - name_start), prefix);
     std::string key = std::string(is_help ? "HELP:" : "TYPE:") + normalized_name;
     if (!described_backend_metrics.insert(key).second) {
         return "";
@@ -278,7 +279,8 @@ std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
 } // namespace
 
 std::string rewrite_backend_metric_sample(const std::string& line,
-                                          const std::map<std::string, std::string>& labels) {
+                                          const std::map<std::string, std::string>& labels,
+                                          const std::string& prefix) {
     if (line.empty() || line[0] == '#') {
         return "";
     }
@@ -288,7 +290,7 @@ std::string rewrite_backend_metric_sample(const std::string& line,
         return "";
     }
 
-    std::string metric_name = normalize_llamacpp_metric_name(line.substr(0, name_end));
+    std::string metric_name = normalize_backend_metric_name(line.substr(0, name_end), prefix);
     std::string label_text;
     size_t value_start = name_end;
     if (line[name_end] == '{') {
@@ -370,9 +372,9 @@ void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
                     if (!line.empty() && line.back() == '\r') {
                         line.pop_back();
                     }
-                    std::string rewritten = rewrite_llamacpp_help_or_type_line(line, described_backend_metrics);
+                    std::string rewritten = rewrite_llamacpp_help_or_type_line(line, desc->prometheus_metrics_prefix, described_backend_metrics);
                     if (rewritten.empty()) {
-                        rewritten = rewrite_backend_metric_sample(line, labels);
+                        rewritten = rewrite_backend_metric_sample(line, labels, desc->prometheus_metrics_prefix);
                     }
                     if (!rewritten.empty()) {
                         metrics.append_raw_line(rewritten);

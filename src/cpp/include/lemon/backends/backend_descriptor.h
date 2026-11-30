@@ -166,6 +166,11 @@ struct BackendDescriptor {
     // Engines with native selection (llama.cpp, sd.cpp) keep their own path.
     bool common_gpu_visibility = false;
 
+    // Re-exported backend metrics are named lemonade_<prefix>_<name>. Every backend scraped
+    // before this field existed was published as lemonade_llamacpp_*, and dashboards query
+    // those names, so the default keeps them.
+    std::string prometheus_metrics_prefix = "llamacpp";
+
     const ContainerPolicy* container_for(const std::string& backend) const {
         auto it = containers.find(backend);
         return it == containers.end() ? nullptr : &it->second;
