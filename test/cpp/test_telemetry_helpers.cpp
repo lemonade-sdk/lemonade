@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 #include "lemon/backends/vllm/vllm_server.h"
+#include "lemon/prometheus_metrics.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/router_dispatch.h"
 #include "lemon/streaming_proxy.h"
@@ -133,6 +134,39 @@ static void test_route_span_payload_flattens_estimated_cost() {
     check_bool("route payload: nested cost member is skipped", payload.contains("breakdown"), false);
     check_bool("route payload: no estimated_cost emits only the decision",
                lemon::route_span_payload(lemon::RouterDispatchResult{}).size() == 4, true);
+}
+
+static void test_backend_metric_sample_labels() {
+    const std::map<std::string, std::string> lemonade_labels = {
+        {"device", "gpu"}, {"model_name", "M"}, {"recipe", "llamacpp"}};
+
+    check_eq("backend sample: a backend label Lemonade also sets becomes exported_<name>",
+             lemon::rewrite_backend_metric_sample(
+                 "avalon:memory_bytes{tier=\"disk\",device=\"ROCm0\",kind=\"dense_weights\"} 43867958784",
+                 lemonade_labels),
+             "lemonade_llamacpp_avalon_memory_bytes{tier=\"disk\",exported_device=\"ROCm0\","
+             "kind=\"dense_weights\",device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 43867958784");
+
+    check_eq("backend sample: labels without a collision are unchanged",
+             lemon::rewrite_backend_metric_sample("llamacpp:prompt_tokens_total{slot=\"0\"} 10", lemonade_labels),
+             "lemonade_llamacpp_prompt_tokens_total{slot=\"0\",device=\"gpu\",model_name=\"M\","
+             "recipe=\"llamacpp\"} 10");
+
+    check_eq("backend sample: a sample without labels gets Lemonade's",
+             lemon::rewrite_backend_metric_sample("llamacpp:requests_processing 1", lemonade_labels),
+             "lemonade_llamacpp_requests_processing{device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 1");
+
+    check_eq("backend sample: a label value that mentions a label name is not renamed",
+             lemon::rewrite_backend_metric_sample(
+                 "x{note=\"a,device=\\\"b\\\"\",device=\"c\"} 1", lemonade_labels),
+             "lemonade_llamacpp_x{note=\"a,device=\\\"b\\\"\",exported_device=\"c\",device=\"gpu\","
+             "model_name=\"M\",recipe=\"llamacpp\"} 1");
+
+    check_eq("backend sample: an exported_ name that also collides gains another prefix",
+             lemon::rewrite_backend_metric_sample(
+                 "x{device=\"a\",exported_device=\"b\"} 1", lemonade_labels),
+             "lemonade_llamacpp_x{exported_exported_device=\"a\",exported_device=\"b\",device=\"gpu\","
+             "model_name=\"M\",recipe=\"llamacpp\"} 1");
 }
 
 int main() {
@@ -759,6 +793,8 @@ int main() {
                    measured.to_json()["time_to_first_token"].is_null()
                        && measured.to_json()["tokens_per_second"].is_null(), true);
     }
+
+    test_backend_metric_sample_labels();
 
     std::printf("===========================================\n");
     if (g_failures > 0) {

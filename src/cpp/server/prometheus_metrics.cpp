@@ -14,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <httplib.h>
 
@@ -102,6 +103,85 @@ std::string append_prometheus_labels(const std::string& existing_labels,
     return oss.str();
 }
 
+struct BackendLabel {
+    std::string name;
+    std::string quoted_value;
+};
+
+// Splits `a="x",b="y"` into its labels, keeping each value's escapes as written. False when
+// the text is not well-formed.
+bool parse_backend_labels(const std::string& text, std::vector<BackendLabel>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && (text[pos] == ',' || std::isspace(static_cast<unsigned char>(text[pos])))) {
+            ++pos;
+        }
+        if (pos >= text.size()) {
+            break;
+        }
+        size_t eq = text.find('=', pos);
+        if (eq == std::string::npos || eq + 1 >= text.size() || text[eq + 1] != '"') {
+            return false;
+        }
+        std::string name = text.substr(pos, eq - pos);
+        while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
+            name.pop_back();
+        }
+        size_t value_end = eq + 2;
+        while (value_end < text.size() && text[value_end] != '"') {
+            value_end += (text[value_end] == '\\') ? 2 : 1;
+        }
+        if (value_end >= text.size() || name.empty()) {
+            return false;
+        }
+        out.push_back({name, text.substr(eq + 1, value_end - eq)});
+        pos = value_end + 1;
+    }
+    return true;
+}
+
+std::string rename_colliding_backend_labels(const std::string& label_text,
+                                            const std::map<std::string, std::string>& labels) {
+    std::vector<BackendLabel> backend_labels;
+    if (!parse_backend_labels(label_text, backend_labels)) {
+        return label_text;
+    }
+
+    std::set<std::string> taken;
+    for (const auto& label : backend_labels) {
+        taken.insert(label.name);
+    }
+    for (const auto& [key, value] : labels) {
+        taken.insert(key);
+    }
+
+    bool renamed = false;
+    for (auto& label : backend_labels) {
+        if (labels.count(label.name) == 0) {
+            continue;
+        }
+        std::string name = "exported_" + label.name;
+        while (taken.count(name) != 0) {
+            name = "exported_" + name;
+        }
+        taken.insert(name);
+        label.name = name;
+        renamed = true;
+    }
+    if (!renamed) {
+        return label_text;
+    }
+
+    std::string out;
+    for (const auto& label : backend_labels) {
+        if (!out.empty()) {
+            out += ",";
+        }
+        out += label.name + "=" + label.quoted_value;
+    }
+    return out;
+}
+
 class PrometheusBuilder {
 public:
     void describe(const std::string& name, const std::string& help, const std::string& type) {
@@ -188,8 +268,10 @@ std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
     return line.substr(0, name_start) + normalized_name + line.substr(name_end);
 }
 
-std::string rewrite_llamacpp_sample_line(const std::string& line,
-                                         const std::map<std::string, std::string>& labels) {
+} // namespace
+
+std::string rewrite_backend_metric_sample(const std::string& line,
+                                          const std::map<std::string, std::string>& labels) {
     if (line.empty() || line[0] == '#') {
         return "";
     }
@@ -211,13 +293,15 @@ std::string rewrite_llamacpp_sample_line(const std::string& line,
         value_start = label_end + 1;
     }
 
-    std::string merged_labels = append_prometheus_labels(label_text, labels);
+    std::string merged_labels = append_prometheus_labels(rename_colliding_backend_labels(label_text, labels), labels);
     if (!merged_labels.empty()) {
         metric_name += "{" + merged_labels + "}";
     }
 
     return metric_name + line.substr(value_start);
 }
+
+namespace {
 
 double get_memory_usage_gb() {
 #ifdef _WIN32
@@ -281,7 +365,7 @@ void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
                     }
                     std::string rewritten = rewrite_llamacpp_help_or_type_line(line, described_backend_metrics);
                     if (rewritten.empty()) {
-                        rewritten = rewrite_llamacpp_sample_line(line, labels);
+                        rewritten = rewrite_backend_metric_sample(line, labels);
                     }
                     if (!rewritten.empty()) {
                         metrics.append_raw_line(rewritten);
