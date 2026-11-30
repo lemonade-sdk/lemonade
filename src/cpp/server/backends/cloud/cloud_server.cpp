@@ -1338,6 +1338,19 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
                 info.output_modalities = mi_modalities.second;
             }
         }
+        // Effort tiers imply the reasoning label, which the Ollama show route
+        // uses to advertise the thinking capability. Covers both the listing
+        // and model-info paths.
+        if (!info.reasoning_efforts.empty() && !has_label(info.labels, "reasoning")) {
+            info.labels.push_back("reasoning");
+        }
+        // Normalized image input implies the vision label, which the label
+        // gates use to allow image attachments.
+        if (std::find(info.input_modalities.begin(), info.input_modalities.end(), "image") !=
+                info.input_modalities.end() &&
+            !has_label(info.labels, "vision")) {
+            info.labels.push_back("vision");
+        }
         // Derive input modalities from vision when the provider reports no
         // modalities arrays (listing or model-info).
         if (info.input_modalities.empty() && has_label(info.labels, "vision")) {
