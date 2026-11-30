@@ -25,7 +25,7 @@ const RouteError kImageBackendError{
     "The backend reports an error, for example when `model` cannot serve this route, an error "
     "whose `type` is `unsupported_operation`"};
 const RouteError kImageBackendOverloaded{
-    429, "", "TheNoise job queue remains full until the request deadline"};
+    429, "", "The backend is overloaded and cannot accept the request"};
 
 ordered_json image_response_schema() {
     return ordered_json::parse(R"({
@@ -73,9 +73,7 @@ void write_image_backend_response(const json& response, httplib::Response& res) 
     if (response.contains("error")) {
         LOG(ERROR, "Server") << "Image backend error: " << response.dump() << std::endl;
         const auto& error = response["error"];
-        res.status = error.is_object() && error.contains("backend") &&
-                     error["backend"] == "thenoise" &&
-                     error.contains("status_code") && error["status_code"] == 429
+        res.status = error.is_object() && error.contains("status_code") && error["status_code"] == 429
             ? kImageBackendOverloaded.status : kImageBackendError.status;
     }
     res.set_content(response.dump(), "application/json");

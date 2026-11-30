@@ -218,7 +218,7 @@ int main() {
             res.set_content_provider(128, "model/gltf-binary",
                 [](size_t, size_t, httplib::DataSink&) { return false; });
         } else if (path() != "/jobs/mesh") {
-            res.set_content(png, "image/png");
+            res.set_content(png, mode == 22 ? "image/x-png" : "image/png");
         } else if (mode == 4) {
             res.set_content(stl.substr(0, stl.size() - 1), "model/stl");
         } else if (payload.value("output_format", "") == "stl") {
@@ -311,10 +311,10 @@ int main() {
     check("native edit rejection keeps backend warm",
           rejected.contains("error") && rejected["error"].value("status_code", 0) == 500 &&
           polls == 0 && downloads == before_rejection && model.is_backend_alive() && stops == 0);
-    mode = 0;
+    mode = 22;
     const auto edited = model.image_edits(edit);
     const auto edit_data = edited.value("data", json::array());
-    check("edit job preserves reference images and PNG", edit_data.size() == 1 &&
+    check("edit job preserves reference images and accepts image/x-png", edit_data.size() == 1 &&
           lemon::utils::JsonUtils::base64_decode(edit_data[0].value("b64_json", "")) == png &&
           path() == "/jobs/edit" && body().at("image") == json::array({"first", "second"}) &&
           !body().contains("image_files") && !body().contains("out"));
@@ -357,6 +357,18 @@ int main() {
     check("queue-full deadline returns retryable HTTP 429",
           overload.contains("error") && http_response.status == 429 &&
           polls == 0 && cancels == 0 && model.is_backend_alive() && stops == 0);
+    json generic_error = {{"error", {{"backend", "sd-cpp"}, {"status_code", 429}}}};
+    lemon::write_image_backend_response(generic_error, http_response);
+    check("HTTP 429 is independent of backend", http_response.status == 429 &&
+          http_response.body == generic_error.dump());
+    generic_error["error"].erase("backend");
+    lemon::write_image_backend_response(generic_error, http_response);
+    check("HTTP 429 does not require a backend name", http_response.status == 429 &&
+          http_response.body == generic_error.dump());
+    generic_error["error"]["status_code"] = 400;
+    lemon::write_image_backend_response(generic_error, http_response);
+    check("other image errors keep HTTP 500 fallback", http_response.status == 500 &&
+          http_response.body == generic_error.dump());
     mode = 13;
     cancel = false;
     {

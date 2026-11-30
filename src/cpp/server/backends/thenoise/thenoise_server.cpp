@@ -781,7 +781,8 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
                           120, std::chrono::seconds(timeout > 0 ? timeout : 300));
     if (!result.is_null()) return result;
     const auto type = content.headers.find("content-type");
-    if (type == content.headers.end() || type->second != "image/png" ||
+    if (type == content.headers.end() ||
+        (type->second != "image/png" && type->second != "image/x-png") ||
         content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
         return BackendException("thenoise", "invalid image job content").to_json();
     }

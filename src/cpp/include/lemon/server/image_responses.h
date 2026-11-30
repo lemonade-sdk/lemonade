@@ -20,7 +20,7 @@ void write_image_route_exception(const std::exception& error, httplib::Response&
                                  const char* fallback_type);
 std::vector<RouteError> image_route_exception_errors();
 
-// Passes the backend's body through as is, including retryable TheNoise overload.
+// Passes the backend's body through as is, including retryable backend overload.
 extern const RouteError kImageBackendError;
 extern const RouteError kImageBackendOverloaded;
 void write_image_backend_response(const nlohmann::json& response, httplib::Response& res);
