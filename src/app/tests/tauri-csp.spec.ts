@@ -28,7 +28,7 @@ test('simulated Tauri CSP permits renderer startup but blocks untrusted inline s
   await page.route('/', async route => {
     const response = await route.fetch();
     const html = await response.text();
-    const hashes = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]
+    const hashes = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)]
       .map(match => `'sha256-${createHash('sha256').update(match[1].replace(/\r\n?/g, '\n')).digest('base64')}'`);
     const disabled = config.app.security.dangerousDisableAssetCspModification;
     const policy = Object.entries(directives)
