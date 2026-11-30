@@ -184,10 +184,6 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
     if (row == nullptr) {
         return false;
     }
-    // A route to someone else's GPU (cloud, ...) has no local bytes to verify,
-    // exactly like a self-managed backend: the row's `downloaded` flag is the
-    // answer. Treating it as "not downloaded" would run the fall-through patch
-    // below, which zeroes max_context_window and triggers a no-op (re)download.
     const backends::DownloadPolicy policy = artifacts.download_policy(*row);
     if (!row->downloaded ||
         policy == backends::DownloadPolicy::SelfManaged ||
