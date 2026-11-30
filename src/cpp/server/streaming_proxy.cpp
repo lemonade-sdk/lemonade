@@ -66,7 +66,10 @@ bool has_output_text(const nlohmann::json& chunk) {
     if (!chunk.contains("type") || !chunk["type"].is_string()) return false;
     const auto& type = chunk["type"].get_ref<const std::string&>();
     if (type == "response.function_call_arguments.delta") return true;
-    if (type != "response.output_text.delta" && type != "response.reasoning_text.delta") return false;
+    if (type != "response.output_text.delta" && type != "response.reasoning_text.delta" &&
+        type != "response.reasoning_summary_text.delta") {
+        return false;
+    }
     if (!chunk.contains("delta")) return false;
     const auto& delta = chunk["delta"];
     const nlohmann::json* text = delta.is_object() && delta.contains("text") ? &delta["text"] : &delta;

@@ -374,9 +374,11 @@ int main() {
             lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
                 R"({"type": "response.reasoning_text.delta", "delta": ""})"), tel);
             lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.reasoning_summary_text.delta", "delta": "plan"})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
                 R"({"type": "response.in_progress"})"), tel);
             check_int("accumulate_telemetry: non-empty responses reasoning deltas count as output",
-                      tel.output_chunks, 1);
+                      tel.output_chunks, 2);
         }
         {
             lemon::StreamingProxy::TelemetryData tel;
