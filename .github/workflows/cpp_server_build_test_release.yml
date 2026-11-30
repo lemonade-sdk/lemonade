@@ -1233,7 +1233,6 @@ jobs:
         uses: ./.github/actions/install-lemonade-server-msi
         with:
           install-path: ${{ runner.temp }}\lemonade
-          uninstall-existing: 'false'
 
       - name: Install FLM backend for FLM wrapped-server tests
         if: ${{ runner.os == 'Windows' && contains(matrix.suites, '--wrapped-server flm') }}
@@ -1654,7 +1653,6 @@ jobs:
         uses: ./.github/actions/install-lemonade-server-msi
         with:
           install-path: ${{ runner.temp }}\lemonade
-          uninstall-existing: 'false'
 
       - name: Install the backend
         shell: PowerShell
