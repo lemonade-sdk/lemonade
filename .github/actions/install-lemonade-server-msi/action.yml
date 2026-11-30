@@ -2,8 +2,8 @@ name: 'Install Lemonade Server (MSI)'
 description: 'Downloads and installs Lemonade Server MSI, then verifies installation'
 inputs:
   install-path:
-    description: 'Path where Lemonade Server should be installed'
-    required: true
+    description: 'Optional custom installation directory'
+    required: false
   artifact-name:
     description: 'Name of the artifact to download'
     required: false
@@ -23,7 +23,6 @@ runs:
       run: |
         $installPath = "${{ inputs.install-path }}"
         $logPath = "$((Get-Location).Path)\lemonade-msi-install.log"
-        Write-Host "Installing Lemonade Server to: $installPath" -ForegroundColor Cyan
         Write-Host "Log file will be at: $logPath" -ForegroundColor Gray
 
         if (-not (Test-Path "lemonade-server-minimal.msi")) {
@@ -33,7 +32,8 @@ runs:
         }
 
         # Run installer silently with verbose logging
-        $args = "/i lemonade-server-minimal.msi /qn /norestart INSTALLDIR=`"$installPath`" /L*V `"$logPath`""
+        $args = "/i lemonade-server-minimal.msi /qn /norestart /L*V `"$logPath`""
+        if ($installPath) { $args += " INSTALLDIR=`"$installPath`"" }
         $p = Start-Process -FilePath "msiexec.exe" -ArgumentList $args -Wait -PassThru
 
         if ($p.ExitCode -eq 3010) {
@@ -54,11 +54,16 @@ runs:
              Write-Host "Installation complete." -ForegroundColor Green
         }
 
+        if (-not $installPath) {
+          $installPath = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\AMD\Lemonade Server' -Name InstallLocation -ErrorAction Stop
+        }
+        "LEMONADE_INSTALL_PATH=$installPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
     - name: Verify Installation
       shell: PowerShell
       run: |
         $ErrorActionPreference = "Stop"
-        $installPath = "${{ inputs.install-path }}"
+        $installPath = $env:LEMONADE_INSTALL_PATH
         $logPath = "$((Get-Location).Path)\lemonade-msi-install.log"
 
         Write-Host "Verifying installation at: $installPath" -ForegroundColor Cyan
@@ -113,7 +118,7 @@ runs:
       shell: PowerShell
       run: |
         $ErrorActionPreference = "Stop"
-        $installPath = "${{ inputs.install-path }}"
+        $installPath = $env:LEMONADE_INSTALL_PATH
         $cliExe = Join-Path $installPath "bin\lemonade.exe"
 
         Write-Host "Checking lemonade --version..." -ForegroundColor Cyan
@@ -146,7 +151,7 @@ runs:
         # Kill the auto-started server and restart it from this CI step so it
         # inherits the correct environment.
 
-        $installPath = "${{ inputs.install-path }}"
+        $installPath = $env:LEMONADE_INSTALL_PATH
         $serverExe = Join-Path $installPath "bin\LemonadeServer.exe"
 
         # --- Kill the MSI-auto-started server and its subprocess ---

@@ -1231,15 +1231,13 @@ jobs:
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
-        with:
-          install-path: ${{ runner.temp }}\lemonade
 
       - name: Install FLM backend for FLM wrapped-server tests
         if: ${{ runner.os == 'Windows' && contains(matrix.suites, '--wrapped-server flm') }}
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
           Write-Host "Installing FLM backend for CI inference tests..." -ForegroundColor Cyan
           & $lemonadeExe backends install flm:npu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1251,7 +1249,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $venvPython = ".\.venv\Scripts\python.exe"
-          $serverExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
+          $serverExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
 
           # An unreadable suite list must fail loudly.
           # An empty list would walk zero suites and report success without testing anything.
@@ -1651,14 +1649,12 @@ jobs:
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
-        with:
-          install-path: ${{ runner.temp }}\lemonade
 
       - name: Install the backend
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
           & $lemonadeExe backends
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $lemonadeExe backends install ${{ matrix.install }}
@@ -1668,7 +1664,7 @@ jobs:
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
           & .\.venv\Scripts\python.exe test/${{ matrix.script }} ${{ matrix.extra_args }} --cli-binary $lemonadeExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
