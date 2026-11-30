@@ -122,7 +122,7 @@ public:
     static bool is_usage_only_line(const std::string& line);
 
 private:
-    bool relay(const std::string& text);
+    bool drain(bool end_of_stream);
 
     httplib::DataSink& out_;
     httplib::DataSink sink_;

@@ -651,24 +651,7 @@ void StreamingProxy::process_sse_lines(std::string& line_buffer, std::function<v
 UsageChunkFilter::UsageChunkFilter(httplib::DataSink& out) : out_(out) {
     sink_.write = [this](const char* data, size_t length) {
         buffer_.append(data, length);
-        bool ok = true;
-        size_t pos;
-        while (ok && (pos = buffer_.find('\n')) != std::string::npos) {
-            std::string line = buffer_.substr(0, pos + 1);
-            buffer_.erase(0, pos + 1);
-            std::string content = line.substr(0, line.find_last_not_of("\r\n") + 1);
-            if (content.empty() && drop_blank_line_) {
-                drop_blank_line_ = false;
-                continue;
-            }
-            drop_blank_line_ = false;
-            if (is_usage_only_line(content)) {
-                drop_blank_line_ = true;
-                continue;
-            }
-            ok = relay(line);
-        }
-        return ok;
+        return drain(false);
     };
     sink_.is_writable = [this]() { return !out_.is_writable || out_.is_writable(); };
     sink_.done = [this]() {
@@ -686,14 +669,31 @@ UsageChunkFilter::UsageChunkFilter(httplib::DataSink& out) : out_(out) {
 }
 
 void UsageChunkFilter::finish() {
+    drain(true);
     if (buffer_.empty()) return;
     std::string rest;
     rest.swap(buffer_);
-    if (!is_usage_only_line(rest)) relay(rest);
+    if (!is_usage_only_line(rest)) out_.write(rest.data(), rest.size());
 }
 
-bool UsageChunkFilter::relay(const std::string& text) {
-    return out_.write(text.data(), text.size());
+// Lines are re-emitted with LF, which SSE treats the same as CR or CRLF.
+bool UsageChunkFilter::drain(bool end_of_stream) {
+    bool ok = true;
+    StreamingProxy::process_sse_lines(buffer_, [&](const std::string& line) {
+        if (!ok) return;
+        if (line.empty() && drop_blank_line_) {
+            drop_blank_line_ = false;
+            return;
+        }
+        drop_blank_line_ = false;
+        if (is_usage_only_line(line)) {
+            drop_blank_line_ = true;
+            return;
+        }
+        std::string out = line + "\n";
+        ok = out_.write(out.data(), out.size());
+    }, end_of_stream);
+    return ok;
 }
 
 bool UsageChunkFilter::is_usage_only_line(const std::string& line) {

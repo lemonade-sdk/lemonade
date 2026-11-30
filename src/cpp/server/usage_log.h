@@ -61,6 +61,8 @@ public:
     bool read_at(uint64_t offset, char* buf, size_t len) const;
     void truncate(uint64_t len);
     void append(const std::string& data);
+    // False once the open file is no longer at its path (deleted or replaced).
+    bool still_at_path() const;
 
 private:
     std::string path_;
@@ -78,7 +80,8 @@ class UsageLog {
 public:
     explicit UsageLog(std::function<UsageLogOptions()> options, size_t queue_capacity = 10000,
                       std::chrono::milliseconds retention_interval = std::chrono::hours(1),
-                      std::chrono::milliseconds retry_interval = std::chrono::minutes(5));
+                      std::chrono::milliseconds retry_interval = std::chrono::minutes(5),
+                      size_t max_queue_bytes = 64 * 1024 * 1024);
     ~UsageLog();
 
     void start();
@@ -94,6 +97,8 @@ private:
 
     std::function<UsageLogOptions()> options_;
     size_t capacity_;
+    size_t max_queue_bytes_;
+    size_t queued_bytes_ = 0;
     std::chrono::milliseconds retention_interval_;
     std::chrono::milliseconds retry_interval_;
     mutable std::mutex mutex_;
@@ -114,6 +119,8 @@ private:
 };
 
 bool enabled();
+// True when records carry the prompt and response (content: "full").
+bool content_enabled();
 void record(const UsageEvent& event);
 nlohmann::json status();
 void shutdown();

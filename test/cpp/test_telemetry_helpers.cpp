@@ -371,6 +371,21 @@ int main() {
             check_bool("UsageChunkFilter: done is passed through", done, true);
         }
         {
+            std::string relayed;
+            httplib::DataSink out;
+            out.write = [&](const char* data, size_t len) { relayed.append(data, len); return true; };
+            out.done = []() {};
+            lemon::UsageChunkFilter filter(out);
+            const std::string stream =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\r\r"
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7}}\r\r"
+                "data: [DONE]\r\r";
+            for (char c : stream) filter.sink().write(&c, 1);
+            filter.sink().done();
+            check_eq("UsageChunkFilter: CR-only framing drops just the usage-only chunk", relayed,
+                     "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n");
+        }
+        {
             using lemon::UsageChunkFilter;
             check_bool("UsageChunkFilter: usage without choices is usage-only",
                        UsageChunkFilter::is_usage_only_line(

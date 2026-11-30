@@ -8,6 +8,7 @@
 #include "lemon/backends/systemone_classify.h"
 #include "lemon/audio_types.h"
 #include "lemon/model_manager.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/error_types.h"
 #include "lemon/utils/process_manager.h"
@@ -462,10 +463,12 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
     try {
         json request = json::parse(request_body);
         request["model"] = checkpoint_;
-        // FLM reports token usage on a stream only when asked. When the client
-        // did not ask, Lemonade asks for telemetry and drops the extra chunk.
+        // FLM reports token usage on a stream only when asked. When the usage log
+        // needs it and the client did not ask, Lemonade asks and drops the extra chunk.
         bool injected_usage = false;
-        if (sse && (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
+        auto* config = RuntimeConfig::global();
+        if (sse && config && config->telemetry_usage_log_enabled() &&
+            (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
             json& stream_options = request["stream_options"];
             if (!stream_options.is_object()) {
                 stream_options = json::object();

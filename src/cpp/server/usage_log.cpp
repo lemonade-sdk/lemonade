@@ -16,6 +16,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <aclapi.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -31,13 +32,46 @@ namespace fs = std::filesystem;
 
 namespace lemon::usage {
 
+#ifdef _WIN32
+namespace {
+
+// Replaces the file's ACL with one that grants only the server's user, so a log in a
+// shared folder does not inherit read access for other users.
+bool make_owner_only(HANDLE file) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD len = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+    std::vector<BYTE> user(len);
+    bool ok = len > 0 && GetTokenInformation(token, TokenUser, user.data(), len, &len);
+    CloseHandle(token);
+    if (!ok) return false;
+
+    EXPLICIT_ACCESSW access{};
+    access.grfAccessPermissions = FILE_ALL_ACCESS;
+    access.grfAccessMode = SET_ACCESS;
+    access.grfInheritance = NO_INHERITANCE;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    access.Trustee.ptstrName = reinterpret_cast<LPWSTR>(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid);
+    PACL acl = nullptr;
+    if (SetEntriesInAclW(1, &access, nullptr, &acl) != ERROR_SUCCESS) return false;
+    DWORD rc = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                               nullptr, nullptr, acl, nullptr);
+    LocalFree(acl);
+    return rc == ERROR_SUCCESS;
+}
+
+} // namespace
+#endif
+
 void LogFile::open(const fs::path& path) {
     close();
     std::string name = utils::path_to_utf8(path);
 #ifdef _WIN32
     // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + name);
     BY_HANDLE_FILE_INFORMATION info{};
     bool safe = GetFileInformationByHandle(h, &info) &&
@@ -46,6 +80,10 @@ void LogFile::open(const fs::path& path) {
     if (!safe) {
         CloseHandle(h);
         throw std::runtime_error("refusing to write to " + name + ": not a regular file");
+    }
+    if (!make_owner_only(h)) {
+        CloseHandle(h);
+        throw std::runtime_error("refusing to write to " + name + ": cannot make it private");
     }
     handle_ = h;
 #else
@@ -151,6 +189,18 @@ void LogFile::append(const std::string& data) {
         p += put;
         left -= static_cast<size_t>(put);
     }
+}
+
+bool LogFile::still_at_path() const {
+#ifdef _WIN32
+    // Opened without FILE_SHARE_DELETE, so it cannot be deleted or renamed while open.
+    return is_open();
+#else
+    struct stat open_st {};
+    struct stat path_st {};
+    return fd_ >= 0 && ::fstat(fd_, &open_st) == 0 && ::lstat(path_.c_str(), &path_st) == 0 &&
+           open_st.st_dev == path_st.st_dev && open_st.st_ino == path_st.st_ino;
+#endif
 }
 
 namespace {
@@ -311,9 +361,10 @@ nlohmann::ordered_json make_record(const UsageEvent& e, bool include_content) {
 }
 
 UsageLog::UsageLog(std::function<UsageLogOptions()> options, size_t queue_capacity,
-                   std::chrono::milliseconds retention_interval, std::chrono::milliseconds retry_interval)
-    : options_(std::move(options)), capacity_(queue_capacity), retention_interval_(retention_interval),
-      retry_interval_(retry_interval) {}
+                   std::chrono::milliseconds retention_interval, std::chrono::milliseconds retry_interval,
+                   size_t max_queue_bytes)
+    : options_(std::move(options)), capacity_(queue_capacity), max_queue_bytes_(max_queue_bytes),
+      retention_interval_(retention_interval), retry_interval_(retry_interval) {}
 
 UsageLog::~UsageLog() {
     {
@@ -332,14 +383,26 @@ void UsageLog::start() {
     worker_ = std::thread(&UsageLog::run, this);
 }
 
+// Prompts and responses dominate a record's size; the rest is a few hundred bytes.
+static size_t approx_bytes(const nlohmann::ordered_json& record) {
+    size_t n = 512;
+    for (const char* key : {"input", "output"}) {
+        auto it = record.find(key);
+        if (it != record.end() && it->is_string()) n += it->get_ref<const std::string&>().size();
+    }
+    return n;
+}
+
 void UsageLog::push(nlohmann::ordered_json record) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (failed_) return;
-        if (queue_.size() >= capacity_) {
+        size_t bytes = approx_bytes(record);
+        if (queue_.size() >= capacity_ || queued_bytes_ + bytes > max_queue_bytes_) {
             ++dropped_;
             return;
         }
+        queued_bytes_ += bytes;
         queue_.push_back(std::move(record));
     }
     cv_.notify_one();
@@ -388,6 +451,7 @@ void UsageLog::run() {
                 LOG(INFO, "UsageLog") << "Retrying the usage log after a write failure" << std::endl;
             }
             batch.swap(queue_);
+            queued_bytes_ = 0;
             dropped = std::exchange(dropped_, 0);
             active = !failed_;
             busy_ = true;
@@ -405,6 +469,7 @@ void UsageLog::run() {
                 std::lock_guard<std::mutex> lock(mutex_);
                 failed_ = true;
                 queue_.clear();
+                queued_bytes_ = 0;
                 dropped_ = 0;
             }
         }
@@ -425,7 +490,8 @@ void UsageLog::write(const UsageLogOptions& opts, const nlohmann::ordered_json& 
                      : !file_date_.empty() ? file_date_
                      : utc_date_days_ago(0);
 
-    if (!file_.is_open() || date != file_date_ || opts.dir != file_dir_) {
+    // Appending to a deleted file would lose every record without an error.
+    if (!file_.is_open() || date != file_date_ || opts.dir != file_dir_ || !file_.still_at_path()) {
         file_.close();
         // Records can hold prompts, so what the log creates is readable by its owner only.
         // A directory that already exists keeps its permissions.
@@ -490,12 +556,12 @@ UsageLog& instance() {
     return log;
 }
 
+} // namespace
+
 bool content_enabled() {
     auto* config = RuntimeConfig::global();
     return config && config->telemetry_usage_log_content() == "full";
 }
-
-} // namespace
 
 bool enabled() {
     auto* config = RuntimeConfig::global();

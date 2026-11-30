@@ -10,6 +10,14 @@
 #include <vector>
 #include "usage_log.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#endif
+
 namespace fs = std::filesystem;
 using lemon::usage::make_record;
 using lemon::usage::UsageEvent;
@@ -313,6 +321,22 @@ static void test_queue_full_writes_dropped_marker() {
           lines.size() == 3 && nlohmann::json::parse(lines[2]) == nlohmann::json{{"dropped", 3}});
 }
 
+static void test_queue_byte_budget_drops_large_records() {
+    auto dir = fresh_dir("drop_bytes");
+    UsageLog log([&] { return roomy(dir); }, 10000, std::chrono::hours(1), std::chrono::minutes(5), 4096);
+    for (int i = 0; i < 4; ++i) {
+        auto r = record_on("2026-09-28", i);
+        r["output"] = std::string(1500, 'x');
+        log.push(r);
+    }
+    log.start();
+    log.flush();
+    auto lines = read_lines(dir / "usage-2026-09-28.jsonl");
+    check("drop bytes: records within the byte budget written", lines.size() == 3);
+    check("drop bytes: marker counts records over the budget",
+          lines.size() == 3 && nlohmann::json::parse(lines[2]) == nlohmann::json{{"dropped", 2}});
+}
+
 static void test_write_failure_disables_log() {
     auto blocker = fresh_dir("fail");
     std::ofstream(blocker) << "not a directory";
@@ -387,6 +411,45 @@ static void test_complete_tail_without_newline_kept() {
               nlohmann::json::parse(lines[2])["n"] == 3);
 }
 
+#ifdef _WIN32
+static void test_windows_log_file_owner_only() {
+    auto dir = fresh_dir("win_acl");
+    UsageLog log([&] { return roomy(dir); });
+    log.start();
+    log.push(record_on("2026-09-28", 1));
+    log.flush();
+    auto file = dir / "usage-2026-09-28.jsonl";
+
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    bool ok = GetNamedSecurityInfoW(file.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                    &dacl, nullptr, &sd) == ERROR_SUCCESS;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    bool is_protected = ok && GetSecurityDescriptorControl(sd, &control, &revision) && (control & SE_DACL_PROTECTED);
+
+    bool only_me = false;
+    HANDLE token = nullptr;
+    void* ace = nullptr;
+    if (ok && dacl && dacl->AceCount == 1 && GetAce(dacl, 0, &ace) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        DWORD len = 0;
+        GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+        std::vector<BYTE> user(len);
+        if (len > 0 && GetTokenInformation(token, TokenUser, user.data(), len, &len)) {
+            auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+            only_me = allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                      EqualSid(&allowed->SidStart, reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid);
+        }
+        CloseHandle(token);
+    }
+    if (sd) LocalFree(sd);
+    check("windows acl: log file does not inherit folder access", is_protected);
+    check("windows acl: only the server's user is granted access", only_me);
+    check("windows acl: record written", read_lines(file).size() == 1);
+}
+#endif
+
 #ifndef _WIN32
 static std::string read_all(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
@@ -440,6 +503,20 @@ static void test_existing_file_permissions_tightened() {
           fs::status(file).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
     check("perms: existing records kept", read_lines(file).size() == 2);
 }
+
+static void test_deleted_log_file_reopened() {
+    auto dir = fresh_dir("deleted");
+    UsageLog log([&] { return roomy(dir); });
+    log.start();
+    log.push(record_on("2026-09-28", 1));
+    log.flush();
+    fs::remove_all(dir);
+    log.push(record_on("2026-09-28", 2));
+    log.flush();
+    auto lines = read_lines(dir / "usage-2026-09-28.jsonl");
+    check("deleted: log reopened after its file and directory were removed",
+          !log.failed() && lines.size() == 1 && nlohmann::json::parse(lines[0])["n"] == 2);
+}
 #endif
 
 int main() {
@@ -462,16 +539,21 @@ int main() {
     test_created_directory_is_private();
 #endif
     test_queue_full_writes_dropped_marker();
+    test_queue_byte_budget_drops_large_records();
     test_write_failure_disables_log();
     test_write_failure_is_retried();
     test_partial_record_trimmed_before_append();
     test_tail_without_newline_only_record();
     test_complete_tail_without_newline_kept();
     test_invalid_utf8_does_not_pause_log();
+#ifdef _WIN32
+    test_windows_log_file_owner_only();
+#endif
 #ifndef _WIN32
     test_symlinked_log_file_refused();
     test_hard_linked_log_file_refused();
     test_existing_file_permissions_tightened();
+    test_deleted_log_file_reopened();
 #endif
     std::error_code ec;
     fs::remove_all(test_root(), ec);

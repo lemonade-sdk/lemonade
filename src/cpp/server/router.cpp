@@ -1893,11 +1893,14 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
     }
 
     try {
-        WrappedServer* active_server = nullptr;
+        // The server can be unloaded once execute_inference releases it.
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -1963,13 +1966,7 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output, tool_calls);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output, tool_calls);
             }
         }
         return response;
@@ -1984,11 +1981,14 @@ json Router::completion(const json& request) {
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "completions", requested_model, request);
 
     try {
-        WrappedServer* active_server = nullptr;
+        // The server can be unloaded once execute_inference releases it.
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -2022,13 +2022,7 @@ json Router::completion(const json& request) {
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output);
             }
         }
         return response;
