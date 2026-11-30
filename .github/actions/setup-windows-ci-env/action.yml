@@ -4,6 +4,9 @@ inputs:
   matrix-name:
     description: 'Name of the current matrix leg or job to isolate caches/temp folders.'
     required: true
+  preserve-runner-hf-home:
+    description: 'Use the model cache provided by the runner when available.'
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -21,6 +24,9 @@ runs:
         $tmpRoot = Join-Path $ciRoot "tmp"
 
         $hfHome = Join-Path $ciRoot "hf"
+        if ('${{ inputs.preserve-runner-hf-home }}' -eq 'true' -and $env:HF_HOME) {
+          $hfHome = $env:HF_HOME
+        }
         $cacheDir = Join-Path $cacheRoot $normalizedMatrix
         $installPath = Join-Path $installRoot $runKey
         $tmpDir = Join-Path $tmpRoot $runKey
