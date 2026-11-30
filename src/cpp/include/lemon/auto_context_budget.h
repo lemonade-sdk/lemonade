@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <string>
@@ -146,6 +148,61 @@ inline std::optional<AutoContextSplitGpuMemory> auto_context_available_split_gpu
         AUTO_CTX_CARVEOUT_GPU_HEADROOM.estimate(dedicated_total_gib);
     return AutoContextSplitGpuMemory{
         (std::max)(0.0, carveout + shared_free - gpu_headroom), carveout};
+}
+
+// cgroup v2 only. A limit above the cgroup namespace root, such as one on the
+// node container of a nested cluster, is not visible from inside the namespace.
+// Inactive page cache counts as free, as in MemAvailable: an mmapped GGUF is
+// page cache, so counting it as used would charge the weights twice.
+inline std::optional<double> auto_context_cgroup_free_gib(
+    const std::filesystem::path& cgroup_root = "/sys/fs/cgroup",
+    const std::filesystem::path& self_cgroup = "/proc/self/cgroup") {
+    auto to_bytes = [](const std::string& word) -> std::optional<uint64_t> {
+        if (word.empty() || word.find_first_not_of("0123456789") != std::string::npos)
+            return std::nullopt;
+        try {
+            return std::stoull(word);
+        } catch (...) {
+            return std::nullopt;
+        }
+    };
+
+    std::ifstream self(self_cgroup);
+    std::optional<std::filesystem::path> leaf;
+    std::string line;
+    while (std::getline(self, line)) {
+        if (line.rfind("0::", 0) == 0) leaf = line.substr(3);
+    }
+    if (!leaf) return std::nullopt;
+
+    std::optional<double> free_gib;
+    std::filesystem::path dir = cgroup_root;
+    auto apply_level = [&]() {
+        std::ifstream max_file(dir / "memory.max");
+        std::ifstream current_file(dir / "memory.current");
+        std::string max_word, current_word;
+        max_file >> max_word;
+        current_file >> current_word;
+        const auto limit = to_bytes(max_word);
+        const auto current = to_bytes(current_word);
+        if (!limit || !current) return;
+        uint64_t inactive_file = 0;
+        std::ifstream stat(dir / "memory.stat");
+        std::string key, value;
+        while (stat >> key >> value) {
+            if (key == "inactive_file") inactive_file = to_bytes(value).value_or(0);
+        }
+        const uint64_t used = *current > inactive_file ? *current - inactive_file : 0;
+        const double level_free = static_cast<double>(*limit > used ? *limit - used : 0) /
+                                  (1024.0 * 1024.0 * 1024.0);
+        free_gib = free_gib ? (std::min)(*free_gib, level_free) : level_free;
+    };
+    apply_level();
+    for (const auto& part : leaf->relative_path()) {
+        dir /= part;
+        apply_level();
+    }
+    return free_gib;
 }
 
 inline AutoContextBudget estimate_auto_context_budget(double free_gib,
