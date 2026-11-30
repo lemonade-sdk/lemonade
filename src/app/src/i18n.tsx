@@ -302,6 +302,8 @@ const ZH_CN: Record<string, string> = {
   'Save': '保存',
   'Save & resend': '保存并重新发送',
   'Edit & resend': '编辑并重新发送',
+  'Branch conversation': '创建对话分支',
+  'Branch: {title}': '分支：{title}',
   'Stop': '停止',
   'Stop generating': '停止生成',
   'Conversations': '对话',

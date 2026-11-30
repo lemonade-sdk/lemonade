@@ -10,7 +10,7 @@ import WorkspaceRailHeader from './WorkspaceRailHeader';
 import { WorkspaceList, WorkspaceListRow } from './WorkspacePanels';
 import { backendCompactLabel, capabilityColor } from '../modelPresentation';
 import { scheduleIdleWork } from '../startupScheduler';
-import { useI18n } from '../i18n';
+import { useI18n, type Translate } from '../i18n';
 import ChatReadinessProgress from './ChatReadinessProgress';
 import ContextMeter from './ContextMeter';
 
@@ -515,6 +515,20 @@ function deriveTitle(messages: Message[]): string {
   const first = messages.find(m => m.role === 'user');
   if (!first) return 'New conversation';
   return titleFromInput(first.content, !!first.images?.length);
+}
+
+function createConversationBranch(source: Conversation, messageIndex: number, t: Translate): Conversation | null {
+  const message = source.messages[messageIndex];
+  if (!message) return null;
+  const messages = source.messages.slice(0, messageIndex + 1);
+  return {
+    ...source,
+    id: generateId(),
+    title: t('Branch: {title}', { title: deriveTitle(messages) }),
+    model: message.model || source.model,
+    messages,
+    updatedAt: Date.now(),
+  };
 }
 
 function isPersistableAssistantMessage(m: Message): boolean {
@@ -2543,6 +2557,25 @@ const ChatView: React.FC<ChatViewProps> = ({
     applyConversationModel(conversations.find(c => c.id === id)?.model?.name);
   }, [applyConversationModel, conversations, dismissIncomingPrompt]);
 
+  const handleBranchConversation = useCallback((messageIndex: number) => {
+    if (!activeConvo || isBusy) return;
+    const branch = createConversationBranch(activeConvo, messageIndex, t);
+    if (!branch) return;
+
+    const lastMessage = branch.messages[branch.messages.length - 1];
+    imageRegistry.forkConversation(
+      activeConvo.id,
+      branch.id,
+      branch.messages.flatMap(message => message.imageMessageId ? [message.imageMessageId] : []),
+      lastMessage.role === 'user' ? lastMessage.imageMessageId : undefined,
+    );
+    if (dismissIncomingPrompt()) setInputValue('');
+    setConversations(prev => [branch, ...prev]);
+    setActiveId(branch.id);
+    applyConversationModel(branch.model?.name);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [activeConvo, applyConversationModel, dismissIncomingPrompt, imageRegistry, isBusy, t]);
+
   // An explicit pick outranks a conversation-restored override, which would
   // otherwise keep winning and make the click look like it did nothing.
   const handleEmptyStateModelSelect = useCallback((model: string) => {
@@ -4115,7 +4148,7 @@ ${index}`;
             <div className="thread">
               {messages.map((msg, i) => (
                 <MessageBubble
-                  key={i}
+                  key={`${activeId}:${i}`}
                   message={msg}
                   activeModel={currentModelSnapshot}
                   userLabel="You"
@@ -4124,6 +4157,7 @@ ${index}`;
                   onRetry={msg.role === 'assistant' ? () => handleRetryAssistant(i) : undefined}
                   onSpeak={canReadAssistantMessages && msg.role === 'assistant' && !msg.isError && msg.content ? () => handleSpeakAssistantMessage(msg.content) : undefined}
                   onEditUser={msg.role === 'user' ? (text) => handleEditUserMessage(i, text) : undefined}
+                  onBranch={!isBusy ? () => handleBranchConversation(i) : undefined}
                 />
               ))}
 
@@ -5565,7 +5599,7 @@ const CopyButton: React.FC<{ text: string; disabled?: boolean }> = ({ text, disa
   );
 };
 
-const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser }) => {
+const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onBranch?: () => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onBranch }) => {
   const { t } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(defaultThinkingOpen);
   const [isEditing, setIsEditing] = useState(false);
@@ -5575,6 +5609,12 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
   useEffect(() => {
     if (!isEditing) setEditDraft(message.content || '');
   }, [isEditing, message.content]);
+
+  const branchAction = onBranch && (
+    <button type="button" className="message__action" onClick={onBranch}>
+      <Icon name="git-branch-plus" size={13} /> {t('Branch conversation')}
+    </button>
+  );
 
   if (message.role === 'user') {
     const saveEdit = () => {
@@ -5617,14 +5657,15 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
               <MarkdownMessage content={message.content} />
             </div>
           ) : null}
-          {!isEditing && message.content && (
+          {!isEditing && (message.content || onBranch) && (
             <div className="message__actions" aria-label={t('Message actions')}>
-              <CopyButton text={message.content} />
-              {onEditUser && (
+              {message.content && <CopyButton text={message.content} />}
+              {onEditUser && message.content && (
                 <button type="button" className="message__action" onClick={() => setIsEditing(true)}>
                   <Icon name="edit" size={13} /> {t('Edit & resend')}
                 </button>
               )}
+              {branchAction}
             </div>
           )}
         </div>
@@ -5724,6 +5765,7 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
               ↻ {t('Retry')}
             </button>
           )}
+          {branchAction}
         </div>
       </div>
     </article>

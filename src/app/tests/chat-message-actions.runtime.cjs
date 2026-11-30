@@ -8,9 +8,9 @@ const chat = fs.readFileSync(path.join(root, 'src/components/ChatView.tsx'), 'ut
 const styles = fs.readFileSync(path.join(root, 'src/styles/styles.css'), 'utf8');
 
 const userActions = chat.slice(chat.indexOf("if (message.role === 'user')"), chat.indexOf('const displayModel = message.model'));
-assert.match(userActions, /!isEditing && message\.content && \(\s*<div className="message__actions"/);
+assert.match(userActions, /!isEditing && \(message\.content \|\| onBranch\) && \(\s*<div className="message__actions"/);
 assert.match(userActions, /<CopyButton text=\{message\.content\} \/>/);
-assert.match(userActions, /onEditUser && \(\s*<button[\s\S]*?t\('Edit & resend'\)/);
+assert.match(userActions, /onEditUser && message\.content && \(\s*<button[\s\S]*?t\('Edit & resend'\)/);
 assert.match(chat, /<CopyButton text=\{message\.content \|\| message\.thinking \|\| ''\}/);
 
 const copyButton = chat.slice(chat.indexOf('const CopyButton'), chat.indexOf('const MessageBubble'));
@@ -54,5 +54,45 @@ assert.equal(imageDownloadName('data:image/jpeg;base64,AA==', 'SD-Turbo-edit-2.p
 assert.equal(imageDownloadName('data:image/png;base64,AA==', '', 'Flux 2 Klein-3'), 'Flux-2-Klein-3.png');
 assert.equal(imageDownloadName('data:image/png;base64,AA==', undefined, 'lemonade-image-1'), 'lemonade-image-1.png');
 assert.equal(imageDownloadName('data:image/png;base64,AA==', '../../evil/name.png', 'x'), '..-..-evil-name.png');
+
+const branchSource = chat.match(/function createConversationBranch\([\s\S]*?\n\}/)?.[0];
+assert.ok(branchSource, 'branch helper exists');
+const branchJs = ts.transpileModule(branchSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+let nextId = 0;
+const createBranch = Function('generateId', 'deriveTitle', branchJs + '\nreturn createConversationBranch;')(
+  () => 'branch-' + ++nextId, messages => messages[0].content,
+);
+const t = (_key, { title }) => 'Branch: ' + title;
+const model = { name: 'first-model' };
+const source = {
+  id: 'original', title: 'Question', model: { name: 'later-model' }, updatedAt: 0,
+  messages: [
+    { role: 'user', content: 'Question', fromBrowserPrompt: true, model },
+    { role: 'assistant', content: 'Answer', model },
+    { role: 'user', content: 'Later' },
+  ],
+};
+const first = createBranch(source, 1, t);
+const second = createBranch(source, 1, t);
+const nested = createBranch(first, 0, t);
+assert.equal(new Set([source.id, first.id, second.id, nested.id]).size, 4);
+assert.deepEqual(first.messages, source.messages.slice(0, 2));
+assert.notEqual(first.messages, source.messages);
+assert.equal(first.model, model);
+assert.equal(first.title, 'Branch: Question');
+assert.equal(nested.title, first.title, 'branch titles do not accumulate prefixes');
+assert.deepEqual(nested.messages, source.messages.slice(0, 1));
+assert.equal(nested.messages[0].fromBrowserPrompt, true, 'imported content retains its tool restrictions');
+first.messages.push({ role: 'user', content: 'New branch message' });
+assert.equal(source.messages[2].content, 'Later');
+assert.equal(second.messages.length, 2);
+assert.equal(createBranch(source, 3, t), null);
+assert.match(chat, /onBranch=\{!isBusy \? \(\) => handleBranchConversation\(i\) : undefined\}/);
+assert.match(chat, /<Icon name="git-branch-plus" size=\{13\} \/> \{t\('Branch conversation'\)\}/);
+assert.match(userActions, /\{branchAction\}/);
+assert.match(chat.slice(chat.indexOf('const displayModel = message.model')), /\{branchAction\}/);
+assert.match(chat, /setConversations\(prev => \[branch, \.\.\.prev\]\);\s*setActiveId\(branch\.id\);/);
 
 console.log('Chat message actions regression checks passed.');
