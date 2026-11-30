@@ -179,7 +179,6 @@ std::vector<std::string> capability_labels(const json& m) {
                           m.contains("function_calling") ||
                           m.contains("architecture") || m.contains("capabilities") ||
                           m.contains("supported_parameters") ||
-                          m.contains("supported_openai_params") ||
                           m.contains("modalities") || m.contains("input_modalities");
     if (!has_meta && m.contains("id") && m["id"].is_string()) {
         // Lowercase for matching: providers without metadata (Together) use
@@ -1330,11 +1329,19 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
             if (!info.supports_temperature) {
                 info.supports_temperature = parse_cloud_temperature(mi);
             }
-            // Derive input modalities from vision when the provider reports no
-            // modalities arrays.
-            if (info.input_modalities.empty() && has_label(info.labels, "vision")) {
-                info.input_modalities = {"text", "image"};
+            // Modalities from the model-info entry fill each empty listing vector.
+            const auto mi_modalities = parse_cloud_modalities(mi);
+            if (info.input_modalities.empty()) {
+                info.input_modalities = mi_modalities.first;
             }
+            if (info.output_modalities.empty()) {
+                info.output_modalities = mi_modalities.second;
+            }
+        }
+        // Derive input modalities from vision when the provider reports no
+        // modalities arrays (listing or model-info).
+        if (info.input_modalities.empty() && has_label(info.labels, "vision")) {
+            info.input_modalities = {"text", "image"};
         }
 
         models.push_back(std::move(info));
