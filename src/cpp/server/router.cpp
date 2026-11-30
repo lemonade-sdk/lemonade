@@ -2601,7 +2601,7 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
                 UnsupportedOperationException("Image generation", device_type_to_string(server->get_device_type()))
             );
         }
-        return image_server->image_generations(request);
+        return image_server->image_generations(request, cancel);
     });
 }
 
@@ -2637,7 +2637,7 @@ json Router::image_edits(const json& request, std::atomic<bool>* cancel) {
                 UnsupportedOperationException("Image editing", device_type_to_string(server->get_device_type()))
             );
         }
-        return image_server->image_edits(request);
+        return image_server->image_edits(request, cancel);
     });
 }
 

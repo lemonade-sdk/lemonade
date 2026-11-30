@@ -636,7 +636,11 @@ json SDServer::responses(const json& /* request */) {
     );
 }
 
-json SDServer::image_generations(const json& request) {
+json SDServer::image_generations(const json& request, std::atomic<bool>* /* cancel */) {
+    // sd-server renders the image inside its own long request, so a cancel can
+    // only stop Lemonade's wait for it: the router hands the request token to
+    // forward_request(), which aborts the HTTP call. Nothing can tell sd-server
+    // to stop, unlike TheNoise, which has a job API for that.
     // sd-server uses OpenAI-compatible format.
     //
     // See PR #1173: https://github.com/leejet/stable-diffusion.cpp/pull/1173
@@ -902,7 +906,8 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
     }
 }
 
-json SDServer::image_edits(const json& request) {
+json SDServer::image_edits(const json& request, std::atomic<bool>* /* cancel */) {
+    // As with image_generations: sd-server has no backend job to cancel.
     // Use sd-server's /v1/images/edits endpoint (EDIT mode).
     // Images are placed into ref_images, which works well with editing models
     // like Qwen-Edit and Flux Klein 4b/9b.

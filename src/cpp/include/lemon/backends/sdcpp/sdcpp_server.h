@@ -37,8 +37,10 @@ public:
     json responses(const json& request) override;
 
     // IImageServer implementation
-    json image_generations(const json& request) override;
-    json image_edits(const json& request) override;
+    json image_generations(const json& request,
+                           std::atomic<bool>* cancel = nullptr) override;
+    json image_edits(const json& request,
+                     std::atomic<bool>* cancel = nullptr) override;
     json image_variations(const json& request) override;
     json video_generations(const json& request,
                            std::atomic<bool>* cancel = nullptr) override;

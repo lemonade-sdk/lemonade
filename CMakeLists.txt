@@ -4111,6 +4111,13 @@ if(BUILD_TESTING AND EXISTS "${_THENOISE_VIDEO_POLL_TEST_SRC}")
     add_cpp_ci_test(TheNoiseVideoPollTest CI ON COMMAND test_thenoise_video_poll)
 endif()
 
+set(_THENOISE_IMAGE_JOBS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_image_jobs.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_IMAGE_JOBS_TEST_SRC}")
+    add_executable(test_thenoise_image_jobs test/cpp/test_thenoise_image_jobs.cpp)
+    target_link_libraries(test_thenoise_image_jobs PRIVATE lemonade-server-core)
+    add_cpp_ci_test(TheNoiseImageJobsTest CI ON COMMAND test_thenoise_image_jobs)
+endif()
+
 set(_THENOISE_MESH_TRANSPORT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_mesh_transport.cpp")
 if(BUILD_TESTING AND EXISTS "${_THENOISE_MESH_TRANSPORT_TEST_SRC}")
     add_executable(test_thenoise_mesh_transport test/cpp/test_thenoise_mesh_transport.cpp)

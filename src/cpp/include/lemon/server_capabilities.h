@@ -96,8 +96,14 @@ public:
 class IImageServer : public virtual ICapability {
 public:
     virtual ~IImageServer() = default;
-    virtual json image_generations(const json& request) = 0;
-    virtual json image_edits(const json& request) = 0;
+    // `cancel` is the job-service interrupt flag, as on IVideoServer. A backend
+    // whose images are rendered by a process it does not own must not treat
+    // abandoning its own HTTP request as a cancel: the flag has to reach the
+    // renderer, and this call must not return until the renderer has stopped.
+    virtual json image_generations(const json& request,
+                                   std::atomic<bool>* cancel = nullptr) = 0;
+    virtual json image_edits(const json& request,
+                             std::atomic<bool>* cancel = nullptr) = 0;
     virtual json image_variations(const json& request) = 0;
 };
 
