@@ -208,6 +208,37 @@ namespace lemon::backends {
         return method;
     }
 
+    // The SHA-256 of a release file backend_versions.json does not pin: GitHub's
+    // digest, or the one the mirror recorded from it in the release's assets.json.
+    static std::string published_sha256(const std::string& source, const std::string& endpoint,
+                                        const std::string& repo, const std::string& tag,
+                                        const std::string& name) {
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto response = mirror
+            ? utils::HttpClient::get(backend_source::release_manifest_url(endpoint, repo, tag))
+            : utils::github_api::get("https://api.github.com/repos/" + repo + "/releases/tags/" + tag);
+        if (response.status_code == 200) {
+            const auto body = json::parse(response.body, nullptr, false);
+            const char* list = mirror ? "files" : "assets";
+            const char* key = mirror ? "sha256" : "digest";
+            if (body.is_object() && body.contains(list) && body[list].is_array()) {
+                for (const auto& file : body[list]) {
+                    if (!file.is_object() || file.value("name", "") != name) continue;
+                    std::string digest = file.contains(key) && file[key].is_string()
+                        ? file[key].get<std::string>() : "";
+                    if (mirror) digest = "sha256:" + digest;
+                    if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
+                        digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
+                        return digest;
+                    }
+                }
+            }
+        }
+        throw std::runtime_error("No published SHA-256 for " + repo + "@" + tag + "/" + name + " on " +
+                                 (mirror ? "the ModelScope mirror" : "GitHub") + " (HTTP " +
+                                 std::to_string(response.status_code) + ")");
+    }
+
     // Resolve a '*' wildcard in a release asset filename to the concrete asset
     // name published for `tag`. Some upstreams embed a component that changes
     // on every build (e.g. the macOS runner version in sd-cpp's Darwin asset:
@@ -811,23 +842,8 @@ namespace lemon::backends {
             auto expected_hash_for = [&](const std::string& name) {
                 const std::string hash =
                     lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
-                if (!release_dir.empty() && hash.empty() && !backend_source::is_modelscope(source)) {
-                    const auto response = utils::github_api::get("https://api.github.com/repos/" + repo +
-                                                                 "/releases/tags/" + expected_version);
-                    if (response.status_code == 200) {
-                        const auto release = json::parse(response.body);
-                        for (const auto& asset : release.at("assets")) {
-                            if (asset.at("name") != name || !asset.contains("digest") ||
-                                !asset["digest"].is_string()) continue;
-                            const auto digest = asset["digest"].get<std::string>();
-                            if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
-                                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
-                                return digest;
-                            }
-                        }
-                    }
-                    throw std::runtime_error("No official SHA-256 for " + repo + "@" + expected_version +
-                                             "/" + name + " (HTTP " + std::to_string(response.status_code) + ")");
+                if (!release_dir.empty() && hash.empty()) {
+                    return published_sha256(source, endpoint, repo, expected_version, name);
                 }
                 return url.empty()
                     ? backend_source::require_pinned_hash(source, hash, repo + "@" + expected_version + "/" + name)
