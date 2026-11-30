@@ -5,7 +5,7 @@
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/model_manager.h"
-#include "lemon/model_registry.h"
+#include <lemon/models/registry_types.h>
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
@@ -20,7 +20,6 @@
 #include <fstream>
 #include <iomanip>
 #include <random>
-#include <regex>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -133,12 +132,12 @@ json VLLMServer::prepare_openai_request(const json& request) {
 }
 
 // Returns quantization_config.quant_method for the model, or empty string.
-// Prefer the Lemonade-managed active snapshot. Hugging Face models retain the
-// historical cache/network fallback; ModelScope models are always loaded from
-// their normalized local snapshot and must never fall back to Hugging Face.
-static std::string detect_quant_method(const std::string& model_id,
+// Prefers the active snapshot, then any snapshot of the repository, then the
+// host's resolve URL; a host without one stops at the snapshot.
+static std::string detect_quant_method(const std::string& repo_id,
                                        const fs::path& local_snapshot,
-                                       RemoteRegistrySource registry_source) {
+                                       RegistryId registry_source,
+                                       const fs::path& cache_root) {
     if (!local_snapshot.empty()) {
         fs::path cfg = local_snapshot / "config.json";
         if (fs::exists(cfg)) {
@@ -150,20 +149,14 @@ static std::string detect_quant_method(const std::string& model_id,
         }
     }
 
-    if (registry_source != RemoteRegistrySource::HuggingFace) {
+    const models::RegistryDescriptor* descriptor = models::descriptor_for(registry_source);
+    if (descriptor == nullptr || descriptor->endpoint_default.empty()) {
         return "";
     }
 
-    // Check the historical HF cache location (fast path).
-    std::string hf_dir = "models--";
-    for (char c : model_id) {
-        if (c == '/') hf_dir += "--";
-        else hf_dir += c;
-    }
-
-    const char* home = std::getenv("HOME");
-    if (home) {
-        fs::path snapshots = fs::path(home) / ".cache" / "huggingface" / "hub" / hf_dir / "snapshots";
+    if (!cache_root.empty()) {
+        fs::path snapshots = cache_root /
+            hf_cache::repo_id_to_cache_dir_name(repo_id, registry_source.str()) / "snapshots";
         if (fs::exists(snapshots)) {
             for (const auto& entry : fs::directory_iterator(snapshots)) {
                 if (!entry.is_directory()) continue;
@@ -178,14 +171,14 @@ static std::string detect_quant_method(const std::string& model_id,
         }
     }
 
-    // Fetch directly from HF only for Hugging Face registrations.
-    std::string url = "https://huggingface.co/" + model_id + "/resolve/main/config.json";
+    const std::string url = descriptor->endpoint_default + "/" + repo_id + "/resolve/" +
+                            descriptor->default_revision + "/config.json";
     auto resp = HttpClient::get(url);
     if (resp.status_code == 200) {
         return parse_quant_method(resp.body);
     }
 
-    LOG(DEBUG, "vLLM") << "Could not fetch config.json for " << model_id
+    LOG(DEBUG, "vLLM") << "Could not fetch config.json for " << repo_id
                        << " (http " << resp.status_code << "); skipping quant detection" << std::endl;
     return "";
 }
@@ -293,47 +286,42 @@ static void configure_vllm_rocm_env(
     env_vars.push_back({"PYTHONPATH", with_prepended_pythonpath(shim_dir)});
 }
 
+// Same check as the bundle's bin/vllm-server, which exits early without these:
+// torch loads libgomp, and Triton links kernel launchers against crti.o.
+static bool host_c_toolchain_missing() {
+#ifdef __linux__
+    auto has = [](const char* name) {
+        for (const char* dir : {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"}) {
+            std::error_code ec;
+            if (fs::exists(fs::path(dir) / name, ec)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return !has("crti.o") || !has("libgomp.so.1");
+#else
+    return false;
+#endif
+}
+
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
     if (backend == "rocm") {
-        params.repo = "lemonade-sdk/vllm-rocm";
-        std::string target_arch =
-            SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
-        if (target_arch.empty()) {
-            throw std::runtime_error(
-                SystemInfo::get_unsupported_backend_error("vllm", "rocm")
-            );
-        }
 #ifdef __linux__
-        // The per-arch override replaces ONLY the builtin default base, so an explicit
-        // vllm.rocm_bin pin is not silently clobbered on an MI300X host.
-        std::string arch_override = SystemInfo::vllm_rocm_version_override(target_arch);
-        std::string default_pin = BackendUtils::get_backend_version("vllm", "rocm");
-        const bool on_builtin_default = version.empty() || version == default_pin;
-        const std::string& effective_version =
-            (!arch_override.empty() && on_builtin_default) ? arch_override : version;
-        // One release per GPU target since 0.19.1 (vllm0.20.1-rocm7.12.0-gfx1151): a bare
-        // base gets the detected suffix appended. An already-suffixed pin is rejected
-        // unless it matches, so a cross-arch pin cannot install against the wrong line.
-        static const std::regex arch_suffix_re("-(gfx[0-9a-fA-FxX]+)$");
-        std::smatch arch_suffix_match;
-        std::string release_tag;
-        if (std::regex_search(effective_version, arch_suffix_match, arch_suffix_re)) {
-            const std::string pinned_arch = arch_suffix_match[1].str();
-            if (pinned_arch != target_arch) {
-                throw std::runtime_error(
-                    "vLLM ROCm pin '" + effective_version + "' targets " + pinned_arch +
-                    " but this host is " + target_arch +
-                    "; pin a " + target_arch +
-                    " release (vllm.rocm_bin) or unset it to use the default.");
-            }
-            release_tag = effective_version;
-        } else {
-            release_tag = effective_version + "-" + target_arch;
+        // AMD publishes one "device-all" bundle for every supported GPU, so the
+        // pin is the bundle's file name without ".tar.gz".
+        if (version.rfind("vllm-portable-", 0) != 0) {
+            throw std::runtime_error(
+                "vLLM ROCm version '" + version + "' is not an AMD vLLM bundle "
+                "(vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. "
+                "Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle.");
         }
-        params.version_override = release_tag;
-        params.filename = release_tag + "-x64.tar.gz";
+        params.filename = version + ".tar.gz";
+        params.url =
+            "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/" +
+            params.filename;
 #else
         throw std::runtime_error("vLLM ROCm is only supported on Linux");
 #endif
@@ -350,6 +338,11 @@ VLLMServer::VLLMServer(const std::string& log_level, ModelManager* model_manager
 
 VLLMServer::~VLLMServer() {
     unload();
+}
+
+static std::string registry_protocol(const RegistryId& source) {
+    const models::RegistryDescriptor* descriptor = models::descriptor_for(source);
+    return descriptor != nullptr ? descriptor->download_protocol : std::string();
 }
 
 void VLLMServer::load(const std::string& model_name,
@@ -372,26 +365,28 @@ void VLLMServer::load(const std::string& model_name,
         throw std::runtime_error("Model checkpoint (registry ID) not found for: " + model_name);
     }
 
-    const RemoteRegistrySource registry_source =
+    const RegistryId registry_source =
         parse_remote_registry_source(model_info.registry_source);
     std::string model_target = model_id;
     fs::path active_snapshot;
+    const fs::path cache_root = model_manager_ != nullptr
+                                    ? path_from_utf8(model_manager_->get_hf_cache_dir())
+                                    : fs::path();
 
-    // vLLM can resolve Hugging Face IDs itself, but it has no native knowledge
-    // of Lemonade's ModelScope cache namespace. Point it at the normalized
-    // active snapshot so it stays offline and uses the exact revision Lemonade
-    // recorded for update checks.
-    if (registry_source == RemoteRegistrySource::ModelScope) {
+    // An engine that cannot resolve the id itself gets the normalized active
+    // snapshot, so it stays offline and uses the exact revision Lemonade recorded
+    // for update checks.
+    if (!vllm::ops()->resolves_download_protocol(registry_protocol(registry_source))) {
         if (model_manager_ == nullptr) {
-            throw std::runtime_error("Model manager is unavailable while resolving ModelScope cache");
+            throw std::runtime_error("Model manager is unavailable while resolving a local snapshot");
         }
         const std::string repo_id = registry_repo_id_from_checkpoint(model_id);
-        const fs::path repo_cache = path_from_utf8(model_manager_->get_hf_cache_dir()) /
+        const fs::path repo_cache = cache_root /
             hf_cache::repo_id_to_cache_dir_name(repo_id, model_info.registry_source);
         active_snapshot = hf_cache::active_snapshot_path(repo_cache);
         if (active_snapshot.empty() || !fs::exists(active_snapshot)) {
             throw std::runtime_error(
-                "ModelScope snapshot is not downloaded or refs/main is invalid for: " + model_name);
+                "Local snapshot is not downloaded or refs/main is invalid for: " + model_name);
         }
         model_target = path_to_utf8(active_snapshot);
     }
@@ -440,7 +435,7 @@ void VLLMServer::load(const std::string& model_name,
     // For AWQ specifically we force the 'awq' kernel because vLLM's default
     // awq_marlin is very slow on consumer GPUs (2 tok/s -> 12 tok/s).
     std::string quant_method = detect_quant_method(
-        model_id, active_snapshot, registry_source);
+        registry_repo_id_from_checkpoint(model_id), active_snapshot, registry_source, cache_root);
     if (quant_method == "awq" && launch_policy.force_awq_kernel) {
         if (!resolved_vllm_args.has_quantization_arg) {
             LOG(DEBUG, "vLLM") << "Detected AWQ; forcing --quantization awq" << std::endl;
@@ -543,6 +538,10 @@ void VLLMServer::load(const std::string& model_name,
         if (needs_gfx1151_cwsr_fix()) {
             err += ". Your kernel may be missing the gfx1151 CWSR fix — "
                    "see https://lemonade-server.ai/gfx1151_linux.html";
+        }
+        if (host_c_toolchain_missing()) {
+            err += ". vLLM needs the system C toolchain: install gcc "
+                   "(e.g. 'sudo apt install gcc' or 'sudo dnf install gcc')";
         }
         throw std::runtime_error(err);
     }
@@ -724,16 +723,18 @@ std::map<std::string, nlohmann::json> parse_vllm_metrics_text(const std::string&
     std::map<std::string, nlohmann::json> telemetry_attrs;
     std::istringstream stream(body);
     std::string line;
+    // vllm:kv_cache_usage_perc is a fraction from 0 to 1 despite its name.
     std::vector<std::pair<std::string, std::string>> keys = {
-        {"vllm:gpu_cache_usage_factor", "llm.vllm.gpu_cache_usage_factor"},
-        {"vllm:cpu_cache_usage_factor", "llm.vllm.cpu_cache_usage_factor"},
+        {"vllm:kv_cache_usage_perc", "llm.vllm.gpu_cache_usage_factor"},
         {"vllm:num_requests_waiting", "llm.vllm.num_requests_waiting"},
-        {"vllm:num_requests_running", "llm.vllm.num_requests_running"},
-        {"vllm:num_requests_swapped", "llm.vllm.num_requests_swapped"}
+        {"vllm:num_requests_running", "llm.vllm.num_requests_running"}
     };
     while (std::getline(stream, line)) {
         for (const auto& [prom_key, span_key] : keys) {
-            if (line.rfind(prom_key, 0) == 0) {
+            // vllm:num_requests_waiting is also a prefix of vllm:num_requests_waiting_by_reason.
+            if (line.rfind(prom_key, 0) == 0 &&
+                (line.size() == prom_key.size() || line[prom_key.size()] == '{' ||
+                 line[prom_key.size()] == ' ' || line[prom_key.size()] == '\t')) {
                 size_t last_space = line.find_last_of(" \t");
                 if (last_space != std::string::npos) {
                     try {
@@ -788,13 +789,20 @@ namespace lemon {
 namespace backends {
 namespace vllm {
 
+class VLLMOps : public BackendOps {
+  public:
+    bool resolves_download_protocol(const std::string& protocol) const override {
+        return protocol == models::download_protocols::hf_hub;
+    }
+};
+
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
     return make_server<VLLMServer>(ctx);
 }
 
 
-const BackendSpec* spec() { return make_spec<VLLMServer>(descriptor, /*split=*/true); }
-const BackendOps* ops() { return default_backend_ops(); }
+const BackendSpec* spec() { return make_spec<VLLMServer>(descriptor); }
+const BackendOps* ops() { return single_ops<VLLMOps>(); }
 }  // namespace vllm
 }  // namespace backends
 }  // namespace lemon

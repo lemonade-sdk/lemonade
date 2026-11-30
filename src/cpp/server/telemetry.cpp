@@ -916,7 +916,7 @@ static std::string format_namespaced_session(const std::string& client, const st
 InferenceSpan::InferenceSpan(const std::string& span_kind, const std::string& name, const std::string& model_name, const nlohmann::json& request_json)
     : span_kind_(span_kind), name_(name), model_name_(model_name), start_time_(std::chrono::steady_clock::now()) {
     // When the caller supplies a valid W3C trace context (gated behind
-    // telemetry.trust_incoming_trace_context in server.cpp), adopt its trace id
+    // telemetry.trust_incoming_trace_context in request_middleware.cpp), adopt its trace id
     // and treat its span id as this span's parent so the request joins the
     // caller's distributed trace. Otherwise start a fresh root trace.
     if (!g_incoming_trace_id.empty()) {
@@ -1502,5 +1502,31 @@ thread_local std::string g_incoming_trace_id;
 thread_local std::string g_incoming_parent_span_id;
 thread_local std::string g_incoming_client_id;
 thread_local std::string g_incoming_session_id;
+thread_local std::string g_current_route_decision;
+
+std::map<std::string, nlohmann::json> route_span_attributes(const std::string& payload) {
+    std::map<std::string, nlohmann::json> attributes;
+    if (payload.empty()) {
+        return attributes;
+    }
+    nlohmann::json route = nlohmann::json::parse(payload, nullptr, /*allow_exceptions=*/false);
+    if (!route.is_object()) {
+        // Telemetry is observational: a malformed payload yields no attributes
+        // rather than disturbing the request it is describing.
+        return attributes;
+    }
+    for (const auto& [key, value] : route.items()) {
+        if (value.is_string() || value.is_number() || value.is_boolean()) {
+            attributes.emplace("llm.route." + key, value);
+        }
+    }
+    return attributes;
+}
+
+void apply_route_attributes(InferenceSpan& span) {
+    for (const auto& [key, value] : route_span_attributes(g_current_route_decision)) {
+        span.set_attribute(key, value);
+    }
+}
 
 } // namespace lemon::telemetry

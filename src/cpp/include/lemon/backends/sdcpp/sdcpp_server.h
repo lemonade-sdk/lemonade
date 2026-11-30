@@ -4,7 +4,7 @@
 
 #include "lemon/wrapped_server.h"
 #include "lemon/server_capabilities.h"
-#include "lemon/model_manager.h"
+#include "lemon/model_manager_types.h"
 #include "lemon/recipe_options.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/backends/backend_utils.h"
@@ -14,9 +14,13 @@
 namespace lemon {
 namespace backends {
 
-class SDServer : public WrappedServer, public IImageServer, public IUpscaleServer {
+class SDServer : public WrappedServer, public IImageServer, public IVideoServer, public IUpscaleServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
+
+    // Devices the installed `backend` build enumerates, as {name, description}
+    // in its runtime order.
+    static std::vector<std::pair<std::string, std::string>> list_devices(const std::string& backend);
 
     explicit SDServer(const std::string& log_level,
                       ModelManager* model_manager,
@@ -36,10 +40,13 @@ public:
     json image_generations(const json& request) override;
     json image_edits(const json& request) override;
     json image_variations(const json& request) override;
+    json video_generations(const json& request,
+                           std::atomic<bool>* cancel = nullptr) override;
 
     std::string upscale_via_cli(
         const std::string& b64_image,
-        const std::string& upscale_model_path) override;
+        const std::string& upscale_model_path,
+        double upscale_factor) override;
 
 private:
     // Precedence and fall-through are documented in build_extra_args().

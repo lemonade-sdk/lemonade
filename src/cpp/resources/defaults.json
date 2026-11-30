@@ -15,6 +15,7 @@
   "auto_evict": false,
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
+  "backend_source": "github",
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -32,6 +33,9 @@
     "prefer_system": false
   },
   "global_timeout": 600,
+  "gufo": {
+    "args": ""
+  },
   "host": "localhost",
   "hrx": {
     "args": "",
@@ -46,6 +50,7 @@
     "backend": "auto",
     "cpu_args": "",
     "cpu_bin": "builtin",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "prefer_system": true,
     "rocm_args": "",
@@ -57,7 +62,12 @@
   "log_level": "info",
   "log_max_file_size_mb": 10,
   "log_max_files": 5,
+  "loom": {
+    "args": "",
+    "hrx_bin": "builtin"
+  },
   "max_loaded_models": 1,
+  "model_catalogs": [],
   "models_dir": "auto",
   "moonshine": {
     "args": "",
@@ -79,6 +89,9 @@
   "port": 13305,
   "rocm_channel": "stable",
   "rocm_install_method": "auto",
+  "rocmfpx": {
+    "args": ""
+  },
   "ryzenai": {
     "server_bin": "builtin"
   },
@@ -127,6 +140,7 @@
   },
   "thenoise": {
     "backend": "auto",
+    "cuda_bin": "builtin",
     "lora_dir": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
@@ -140,6 +154,7 @@
   "trellis": {
     "args": "",
     "backend": "auto",
+    "cuda12_bin": "builtin",
     "cuda_bin": "builtin",
     "rocm_bin": "builtin",
     "vulkan_bin": "builtin"
@@ -155,6 +170,8 @@
     "cpu_args": "",
     "cpu_bin": "builtin",
     "npu_args": "",
-    "npu_bin": "builtin"
+    "npu_bin": "builtin",
+    "rocm_args": "",
+    "vulkan_args": ""
   }
 }

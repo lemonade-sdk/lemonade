@@ -59,7 +59,7 @@ Unless `--weights-vram-mib` is given, the image engine places weights in VRAM up
 
 `--transformer-precision int4-weight-only` (through `amica_args`) loads the bundle's INT4 weight-only transformer from `transformer\int4-weight-only` instead. Its weights are 5.8 GiB, so the whole model (8.4 GiB) fits in VRAM: on the RX 9070 XT it loads in about 12 s and generates a 4-step 256x256 image in about 9 s. AMICA marks this variant unqualified: its images are close to the FP16 transformer's but not identical. GenaiApp does not download its weights by default.
 
-Register the bundle with `image_defaults` that match its size, so clients such as the Lemonade app request that size:
+Register the bundle with `steps`, `width`, and `height` in `recipe_options` that match its size, so clients such as the Lemonade app request that size:
 
 ```json
 {
@@ -68,13 +68,17 @@ Register the bundle with `image_defaults` that match its size, so clients such a
         "checkpoint": "C:\\path\\to\\test\\amica\\mlir\\models\\flux-schnell",
         "recipe": "amica-image",
         "labels": ["image"],
-        "image_defaults": {"steps": 4, "width": 256, "height": 256},
-        "recipe_options": {"amica_args": "--transformer-precision int4-weight-only"}
+        "recipe_options": {
+            "steps": 4,
+            "width": 256,
+            "height": 256,
+            "amica_args": "--transformer-precision int4-weight-only"
+        }
     }
 }
 ```
 
-Leave out `recipe_options` to use the FP16 transformer.
+Leave out `amica_args` to use the FP16 transformer.
 
 `amica-image` uses the `amica` section of `config.json`: the same `amica.dx12_bin` and `amica.args`.
 

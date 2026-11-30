@@ -41,12 +41,23 @@ env:
   # Empty = benchmark the full "hot" llama.cpp model set from the registry
   # (validate_backend_bench.py fetches it live from /api/v1/models). Override per
   # run via the workflow_dispatch model_filter input.
-  # NOTE: gpt-oss-20b-mxfp4-GGUF is known to segfault llama-server (exit 139 —
-  # its checkpoint resolves to the eagle3 draft); it's excluded from the hot set
-  # or will simply be skipped (its crash no longer fails other models).
   DEFAULT_MODEL_FILTER: ""
 
 jobs:
+  dispatch-to-nightly:
+    name: Dispatch to bench-nightly
+    if: github.event_name == 'schedule' || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: |
+          gh workflow run benchmark-regression.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "${{ vars.BENCH_NIGHTLY_BRANCH || 'bench-nightly' }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   # =========================================================================
   # Setup — build the fork matrix dynamically from src/cpp/resources/benchmark_forks.json.
   # Single source of truth: adding a fork (llamacpp fork, vllm fork, ...) to
@@ -55,6 +66,7 @@ jobs:
   # =========================================================================
   setup:
     name: Build fork matrix
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -686,6 +698,7 @@ jobs:
                     "model": model, "scenario": sc["name"],
                     "fork_id": fork_id, "fork_label": data.get("fork_label", fork_id),
                     "fork_repo": data.get("fork_repo", ""), "fork_version": version,
+                    "rocm_version": data.get("rocm_version"),
                     "backend": br.get("backend"),
                     "ctx_size": br.get("ctx_size"),
                     "quant": quant_from_checkpoint(me, data),
@@ -744,7 +757,8 @@ jobs:
                     pp_tps = round(in_tok * 1000.0 / ttft_block["min"], 2)
                   h = history.setdefault(mdl, {}).setdefault(sc["name"], {}).setdefault(fid, [])
                   h.append({
-                    "version": ver, "timestamp": me.get("timestamp", data.get("timestamp")),
+                    "version": ver, "rocm_version": data.get("rocm_version"),
+                    "timestamp": me.get("timestamp", data.get("timestamp")),
                     "tps_mean": round(tps_block["mean"], 2),
                     "tps_p95": round(tps_block.get("p95", 0), 2),
                     "tg_tps": round(tps_block["mean"], 2),

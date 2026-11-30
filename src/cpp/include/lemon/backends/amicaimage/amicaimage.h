@@ -25,11 +25,20 @@ inline const BackendDescriptor descriptor = {
         {"amica_args", "--amica-args", "", "ARGS",
          "Custom arguments to pass to amica-engine (--adapter, --arch, --weights-vram-mib)",
          "AMICA Options"},
+        // GenaiApp fixes a bundle's output size when it prepares the graphs.
+        {"steps", "", 0, "SIZE", "Number of denoising steps (0 = the engine's default)", "AMICA Options"},
+        {"width", "", 0, "SIZE", "Output image width; must match the bundle (0 = the bundle's)", "AMICA Options"},
+        {"height", "", 0, "SIZE", "Output image height; must match the bundle (0 = the bundle's)", "AMICA Options"},
     },
     /*support*/ {
         {"dx12", BackendTier::Experimental, BackendFormat::Native, {"windows"},
          {{"amd_gpu", {"gfx110X", "gfx1150", "gfx1151", "gfx120X"}}},
          "AMD RDNA3/RDNA4 GPUs (DX12)"},
+    },
+    /*about*/ {
+        {"dx12", {"AMD's AMICA runtime, serving precompiled GenaiApp image bundles on AMD GPUs "
+                  "through DirectX 12.",
+                  "AMD", "AMD", "MIT", "https://github.com/AMD-Radeon-ML/amd-mlcompiler"}},
     },
     /*supported_modes*/ {"image"},
     /*required_checkpoints*/ {"main"},

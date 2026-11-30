@@ -53,6 +53,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "auto_evict": false,
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
+  "backend_source": "github",
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -70,6 +71,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "prefer_system": false
   },
   "global_timeout": 600,
+  "gufo": {
+    "args": ""
+  },
   "host": "localhost",
   "hrx": {
     "args": "",
@@ -84,6 +88,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "backend": "auto",
     "cpu_args": "",
     "cpu_bin": "builtin",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "prefer_system": true,
     "rocm_args": "",
@@ -95,7 +100,12 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "log_level": "info",
   "log_max_file_size_mb": 10,
   "log_max_files": 5,
+  "loom": {
+    "args": "",
+    "hrx_bin": "builtin"
+  },
   "max_loaded_models": 1,
+  "model_catalogs": [],
   "models_dir": "auto",
   "moonshine": {
     "args": "",
@@ -117,6 +127,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "port": 13305,
   "rocm_channel": "stable",
   "rocm_install_method": "auto",
+  "rocmfpx": {
+    "args": ""
+  },
   "ryzenai": {
     "server_bin": "builtin"
   },
@@ -165,6 +178,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   },
   "thenoise": {
     "backend": "auto",
+    "cuda_bin": "builtin",
     "lora_dir": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
@@ -178,6 +192,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "trellis": {
     "args": "",
     "backend": "auto",
+    "cuda12_bin": "builtin",
     "cuda_bin": "builtin",
     "rocm_bin": "builtin",
     "vulkan_bin": "builtin"
@@ -193,7 +208,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "cpu_args": "",
     "cpu_bin": "builtin",
     "npu_args": "",
-    "npu_bin": "builtin"
+    "npu_bin": "builtin",
+    "rocm_args": "",
+    "vulkan_args": ""
   }
 }
 ```
@@ -217,7 +234,8 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `extra_models_dir` | string | "" | Secondary directory recursively scanned for GGUF model files. Empty disables extra discovery; existing paths must be readable by `lemond`. See [Imported models](./custom-models.md#imported-models-extra_models_dir) |
 | `models_dir` | string | "auto" | Directory for cached model files. `"auto"` follows `HF_HUB_CACHE` / `HF_HOME` / platform default |
 | `ctx_size` | int | -1 | Default context size for LLM models. Use `-1` for auto-resolution: the server computes the largest context that fits in available device memory using GGUF architecture metadata. Use a positive integer to set an explicit size. |
-| `default_model_source` | string | "huggingface" | Remote registry used to pull checkpoints when a request does not name one (`huggingface` or `modelscope`). Explicit `--source`, a `source`/`registry_source` field, or a provider URL always overrides it. |
+| `default_model_source` | string | "huggingface" | Remote registry policy for checkpoints without a source. Accepts `huggingface`, `modelscope`, or `auto`. |
+| `backend_source` | string | "github" | Where backend binaries are downloaded from: `github` (GitHub Releases) or `modelscope` (the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) mirror on ModelScope, for networks that cannot reach GitHub reliably). See [Downloading backends from ModelScope](#downloading-backends-from-modelscope). |
 | `download_rate_limit` | string | "" | Caps model/backend download speed. Byte rate with curl-style suffixes: `512`, `100K`, `10M`, etc. Use `""` for unlimited download speed. A non-empty value also serializes concurrent transfers. |
 | `offline` | bool | false | Skip model downloads |
 | `auto_check_model_updates` | bool | true | Check downloaded Hugging Face-backed models for updates during server startup. Set to `false` to check only with `lemonade check-updates` or `POST /v1/models/check-updates`. Manual downloads and updates remain enabled. |
@@ -229,9 +247,31 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". See [llama.cpp Backend](./llamacpp.md) for details |
 | `rocm_install_method` | string | "auto" | How to install the bundled ROCm runtime: "auto" (pip wheels, tarball fallback), "wheel" (wheels only), or "tarball" (no Python/pip). See [llama.cpp Backend](./llamacpp.md#choosing-the-rocm-install-method) for details |
 
-FLM manages its own model storage, so it does not persist a registry source with each model. An FLM pull follows the current `default_model_source` unless that request supplies an explicit `--source`; changing the default therefore changes the registry used by later FLM pulls and upgrades.
+Run `lemonade config set default_model_source=auto` to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with `auto` active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.
 
-Both `models_dir` and `extra_models_dir` can be changed at runtime through `POST /internal/set`. Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
+Explicit `--source`, a `source`/`registry_source` field, and provider URLs take precedence. Custom models keep their recorded registry. FLM manages its own storage and follows the current policy for each pull or upgrade without an explicit source.
+
+### Downloading backends from ModelScope
+
+Where GitHub is slow or unreachable, such as in mainland China, set `backend_source` to `modelscope` to download backends and the ROCm runtime from the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) dataset instead of GitHub Releases. It mirrors the files `backend_versions.json` pins, with the same names. Pair it with `default_model_source` so models come from ModelScope too:
+
+```bash
+lemonade config set backend_source=modelscope
+lemonade config set default_model_source=modelscope
+```
+
+`LEMONADE_BACKEND_SOURCE` sets it for the process. For one request, pass `--source` to `lemonade backends install` (`"source"` on `POST /v1/install`), or `--backend-source` to `lemonade load` and `lemonade run` (`"backend_source"` on `POST /v1/load`). With `modelscope`:
+
+- Each file must match the SHA-256 pinned for it in `checksums.modelscope`; a file without one is refused. GitHub downloads do not use these hashes.
+- Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
+- `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
+- `vllm` is published by AMD rather than on GitHub, so it always downloads from AMD's server, still checked against its pinned SHA-256.
+- `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
+- `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
+
+When a pin changes on `main`, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to `checksums.modelscope`. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.
+
+Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 
 ### Backend Configuration
 
@@ -296,6 +336,20 @@ Backend-specific settings are nested under their backend name:
 
 API keys for these providers are **not** stored in `config.json` — they live in `LEMONADE_<PROVIDER>_API_KEY` env vars (persistent) or `lemond` process memory via `POST /v1/cloud/auth` (ephemeral). Manage providers with `lemonade cloud install/uninstall/auth/list` rather than editing this section by hand.
 
+**model_catalogs** — Extra model registries. Array, one object per catalog. A file is read on every rebuild; a fetched document answers from its cached body for a minute after a fetch, so a rebuild caused by a local event (a pull, a delete, a file in the scan directory) costs no round trip. Changing `model_catalogs` asks every origin again:
+
+| Key | Description |
+|-----|-------------|
+| `id` | Stable name: letters, digits, `.`, `_`, `-`. Keys the catalog set, and a fetched body is kept under it. Two entries under one id are refused, the first one kept. |
+| `path` | A JSON file with the same shape as `user_models.json`. Name exactly one of `path` or `url`. |
+| `url` | An HTTP(S) URL serving such a document. One that carries credentials (`@`) is refused. A body that answers once is kept, and an outage lists what the catalog listed last instead of nothing. An edit at the origin appears once the window above passes, or on the next `model_catalogs` change. A document over 8 MB is refused and the last good body is kept; dropping the catalog drops its cached body too. |
+| `required` | True: a catalog that cannot be read fails the build. Default false: it contributes nothing. |
+| `allow_insecure_http` | Needed for an `http://` URL; an `https://` URL never asks for it. |
+
+A configured document yields any name the built-in registry or a registration already holds, so it can add models without taking one over. Any other key is refused with the catalog's name in the complaint, and a refused entry costs only its own catalog.
+
+Set the value with `POST /internal/set` — the model set rebuilds and every connected client sees the change — and see what built the current set with `GET /internal/model-sources`.
+
 **telemetry** — Unified telemetry and tracing configurations:
 
 | Key | Type | Default | Description |
@@ -337,10 +391,10 @@ Lemonade uses a unified telemetry subsystem to trace requests and capture critic
   - For **OpenInference**: Token count is prefixed with `llm.token_count` across all span kinds (`llm.token_count.prompt`, `llm.token_count.completion`, `llm.token_count.total`) alongside legacy keys like `llm.usage.prompt_tokens`.
   - For **OpenTelemetry GenAI**: Token count uses standard fields like `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
 - **Calculated Performance Metrics**: In streaming mode, the server automatically computes and records throughput (`llm.performance.tokens_per_second` / `gen_ai.usage.tokens_per_second` depending on semantic conventions) and prefill latency (`llm.performance.time_to_first_token` / `gen_ai.performance.time_to_first_token`) if not natively returned by the backend (e.g., for vLLM and Cloud models).
-- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`, `llm.vllm.num_requests_swapped`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, `llm.vllm.cpu_cache_usage_factor`) directly to the trace spans.
+- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, from `vllm:kv_cache_usage_perc`) directly to the trace spans.
 - **Reasoning Model Support**: For reasoning models (e.g., DeepSeek models), the server extracts and records `reasoning_content` from the assistant's generation. Any variant thought-termination tags (e.g., `</think|>`) are automatically standardized to the canonical `</think>` tag.
 - **Exporter Retry Backoff**: When retries are enabled (i.e., `max_retries > 0`), the exporter uses an exponential backoff strategy combined with randomized jitter for failed posts. The base retry interval starts at `retry_backoff_base_s` seconds (defaulting to 5), doubling on each subsequent failure (e.g., 5s, 10s, 20s, 40s), up to a maximum cap of 60 seconds. A randomized jitter factor between `0.5` and `1.5` is applied to each calculated delay to prevent a "thundering herd" when the collector recovers. Permanent client errors (`4xx` HTTP status codes, excluding `429 Too Many Requests`) are classified as non-retryable and cause the batch to be dropped immediately to save resources.
-- **OTLP Trace Batching**: Spans are aggregated in an in-memory queue buffer and exported in batches to minimize network overhead and maximize compression efficiency. Batching operates on a dual-trigger system: a batch is immediately serialized and dispatched if it reaches `send_batch_size` (default: `100`), or if `batch_timeout_s` (default: `1.0` second) has elapsed since the oldest span in the batch arrived. All remaining traces are flushed cleanly to the OTel collector upon server shutdown. Users can also trigger a manual flush at any time via the `POST /internal/telemetry/flush` endpoint.
+- **OTLP Trace Batching**: Spans are aggregated in an in-memory queue buffer and exported in batches to minimize network overhead and maximize compression efficiency. Batching operates on a dual-trigger system: a batch is immediately serialized and dispatched if it reaches `send_batch_size` (default: `100`), or if `batch_timeout_s` (default: `1.0` second) has elapsed since the oldest span in the batch arrived. All remaining traces are flushed cleanly to the OTel collector upon server shutdown. Users can also trigger a manual flush at any time via the [`POST /internal/telemetry/flush`](../../api/internal.md#post-internaltelemetryflush) endpoint.
 - **Request Failure Tracing**: Captures request failures directly on the telemetry spans. If a model fails to load, a request is rejected by the router, or a streaming connection encounters an exception or a non-200 HTTP status code from the backend, the span is ended with `Error` status and the specific error message is attached.
 - **Queue Blocking & Thundering Herd Prevention**: To prevent client requests from hanging and to avoid exhausting resources when the telemetry receiver endpoint is down, Lemonade employs a fail-fast mechanism. The exporter memory buffer is strictly bounded to a capacity of `max_queue_capacity` spans (default: `1000`). When full, a head-drop (FIFO) eviction policy is applied to drop the oldest telemetry spans to make room for newer ones, prioritizing current application state. If a telemetry transmission task fails all of its retries and is dropped, the endpoint is marked as **unreachable**. While in this unreachable state, subsequent spans in the transmission queue are attempted only once and immediately dropped without backoff delay if they fail, preventing the telemetry queue from blocking server operations. A single successful span delivery to the endpoint automatically resets the unreachable state and restores normal retry behavior.
 
@@ -493,6 +547,12 @@ When `LEMONADE_API_KEY` is set, the inference and model-management endpoints rej
 The `LEMONADE_ADMIN_API_KEY` environment variable provides elevated access to both regular API endpoints and internal endpoints (`/internal/*`). When set, it takes precedence over `LEMONADE_API_KEY` for client authentication.
 
 `LEMONADE_ADMIN_API_KEY` enables privilege separation between two classes of authenticated clients. Holders of `LEMONADE_API_KEY` can reach the regular API endpoints, while only holders of `LEMONADE_ADMIN_API_KEY` can reach the internal control endpoints (`/internal/*`, e.g. shutdown and configuration). A client presenting only `LEMONADE_API_KEY` cannot reach `/internal/*` if `LEMONADE_ADMIN_API_KEY` is set to a distinct value. If `LEMONADE_ADMIN_API_KEY` is not set, it defaults to the value of `LEMONADE_API_KEY`, so the regular key then also authenticates against `/internal/*` and no privilege separation exists.
+
+Supplying backend command-line arguments (`*_args`) or changing `merge_args` through model loading, background-job load steps, saved model options, registration, or import also requires admin authorization. This includes options inside `recipe_options`, legacy option blocks, and embedded collection model definitions. Clearing saved backend arguments also requires admin authorization. Requests with insufficient privileges return HTTP 403 before changing models or saved options. Regular clients can still load models with arguments already configured by the operator.
+
+Submitting a collection's manifest checkpoint or its registry source also requires admin authorization because the manifest can supply backend arguments, even when resending an unchanged value. Regular clients can still load or pull existing operator-configured collections without these fields; their configured manifest sources remain trusted.
+
+Set different regular and admin keys to separate these permissions. With only the regular key configured, that key authorizes argument overrides too; with neither key configured, no authentication is required. With only an admin key configured, ordinary API operations remain open, but argument overrides require the admin key.
 
 **Authentication Hierarchy:**
 

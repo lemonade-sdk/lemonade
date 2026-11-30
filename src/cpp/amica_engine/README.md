@@ -273,7 +273,7 @@ cd C:\Develop\amd-mlcompiler\test\amica
 
 That leaves the bundle in `test\amica\mlir\models\flux-schnell`. `amica-engine` serves it with no Python: it compiles the component graphs (`text_encoder`, `text_encoder_2`, `transformer`, `vae_decoder`), generates the latent and scheduler graphs GenaiApp would otherwise write, and reads the tokenizers out of the bundle's ONNX tokenizer files. It treats any `--model-dir` that contains `cgc_pipeline.json` as an image bundle.
 
-Register it in `user_models.json`. The size is fixed when GenaiApp prepares the bundle (256x256 by default), so give `image_defaults` that size:
+Register it in `user_models.json`. The size is fixed when GenaiApp prepares the bundle (256x256 by default), so give its `recipe_options` that size:
 
 ```json
 {
@@ -282,7 +282,7 @@ Register it in `user_models.json`. The size is fixed when GenaiApp prepares the 
         "checkpoint": "C:\\Develop\\amd-mlcompiler\\test\\amica\\mlir\\models\\flux-schnell",
         "recipe": "amica-image",
         "labels": ["image"],
-        "image_defaults": {"steps": 4, "width": 256, "height": 256}
+        "recipe_options": {"steps": 4, "width": 256, "height": 256}
     }
 }
 ```
@@ -308,7 +308,7 @@ curl.exe -f -C - -o weights.safetensors `
   https://mkmartifactory.amd.com:8443/artifactory/SW-MLArtfactory-DEV-LOCAL/dxcgc/tests/mlir/models/flux-schnell/transformer/int4-weight-only/weights.safetensors
 ```
 
-and add `"recipe_options": {"amica_args": "--transformer-precision int4-weight-only"}` to the model's `user_models.json` entry.
+and add `"amica_args": "--transformer-precision int4-weight-only"` to the model's `recipe_options` in `user_models.json`.
 
 To run the engine without Lemonade, start it on the bundle and post to `http://127.0.0.1:8090/v1/images/generations`:
 
@@ -341,5 +341,5 @@ To run the engine without Lemonade, start it on the bundle and post to `http://1
 | The load fails with out-of-memory errors, or Windows becomes unresponsive while loading | The weights do not fit. Lower `--weights-vram-mib` if VRAM is short, and free system RAM for the offloaded part (see the table in step 1). |
 | `GPU execution (device removed) failed: HRESULT 0x887A0006` | The GPU hung or was reset. The engine exits and Lemonade reloads the model on the next request. Check the driver, the AMICA build, and VRAM headroom; running on a GPU that does not drive a display (`--adapter`) avoids desktop freezes while investigating. |
 | `... was not found; prepare the bundle with GenaiApp first` | The image bundle lacks a component's `source_fp16act.mlir` or `weights.safetensors`. Run `GenaiApp.ps1 --model flux-schnell` once (step 7). |
-| `this AMICA model generates 256x256 images; size ... is not available` | The request asked for a size the bundle was not prepared for. Set the model's `image_defaults` to the bundle's size. |
+| `this AMICA model generates 256x256 images; size ... is not available` | The request asked for a size the bundle was not prepared for. Set the model's `width` and `height` in `recipe_options` to the bundle's size. |
 | `amica-engine.exe` keeps running after `lemond` was killed | A forced kill skips Lemonade's child cleanup. End it with `taskkill /IM amica-engine.exe /F`. |

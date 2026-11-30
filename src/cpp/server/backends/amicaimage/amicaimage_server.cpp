@@ -28,7 +28,9 @@ void AmicaImageServer::load(const std::string& model_name,
     LOG(INFO, "AMICA") << "Loading image model: " << model_name << std::endl;
     LOG(DEBUG, "AMICA") << "Per-model settings: " << options.to_log_string() << std::endl;
 
-    image_defaults_ = model_info.image_defaults;
+    default_steps_ = options.stored_int_option("steps");
+    default_width_ = options.stored_int_option("width");
+    default_height_ = options.stored_int_option("height");
     port_ = choose_port();
     const ServerCommand command =
         amica::engine_command(model_info, model_name, port_, options.get_option("amica_args"));
@@ -54,14 +56,13 @@ json AmicaImageServer::responses(const json& /* request */) {
 json AmicaImageServer::image_generations(const json& request) {
     json body = request;
     body.erase("model");
-    if (image_defaults_.has_defaults) {
-        if (!body.contains("steps") && !body.contains("num_inference_steps") && image_defaults_.steps > 0) {
-            body["steps"] = image_defaults_.steps;
-        }
-        if (!body.contains("size") && !body.contains("width") && !body.contains("height") &&
-            image_defaults_.width > 0 && image_defaults_.height > 0) {
-            body["size"] = std::to_string(image_defaults_.width) + "x" + std::to_string(image_defaults_.height);
-        }
+    if (!body.contains("steps") && !body.contains("num_inference_steps") &&
+        default_steps_.value_or(0) > 0) {
+        body["steps"] = *default_steps_;
+    }
+    if (!body.contains("size") && !body.contains("width") && !body.contains("height") &&
+        default_width_.value_or(0) > 0 && default_height_.value_or(0) > 0) {
+        body["size"] = std::to_string(*default_width_) + "x" + std::to_string(*default_height_);
     }
     return forward_request("/v1/images/generations", body);
 }

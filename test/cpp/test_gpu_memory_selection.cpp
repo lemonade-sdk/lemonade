@@ -76,8 +76,8 @@ int main() {
     auto rocm0 = select_gpu_memory_pool(
         GpuMemoryVendor::Amd, amd_igpu, two_amd, nvidia, unavailable, "ROCm0");
     check(rocm0.unified && rocm0.total_gb == 8.0 &&
-          rocm0.physical_total_gb == 8.0,
-          "ROCm iGPU pool marks unified physical RAM");
+          rocm0.physical_total_gb == 0.0,
+          "ROCm iGPU pool does not mistake GPU aperture for physical RAM");
 
     auto cuda_list = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "CUDA0,CUDA1"), unavailable, amd, two_nvidia,
@@ -134,7 +134,18 @@ int main() {
     auto bare_rocm = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "ROCm"), amd_igpu, two_amd, nvidia,
         unavailable, "ROCm");
-    check(bare_rocm.total_gb == 8.0, "bare ROCm selects the first AMD pool");
+    check(bare_rocm.total_gb == 16.0 && !bare_rocm.unified,
+          "bare ROCm prefers the AMD dGPU over the iGPU");
+
+    auto hybrid_auto = select_gpu_memory_pool(
+        GpuMemoryVendor::Any, amd_igpu, two_amd, {}, unavailable);
+    check(hybrid_auto.label == "AMD dGPU" && hybrid_auto.total_gb == 16.0,
+          "untargeted AMD iGPU+dGPU host sizes against the dGPU");
+
+    auto igpu_only = select_gpu_memory_pool(
+        GpuMemoryVendor::Any, amd_igpu, {}, {}, unavailable);
+    check(igpu_only.label == "AMD iGPU" && igpu_only.unified && igpu_only.total_gb == 8.0,
+          "untargeted iGPU-only host sizes against the iGPU");
 
     auto lowercase_cuda = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("SYSTEM", "cuda1"), unavailable, amd, two_nvidia,
@@ -145,9 +156,32 @@ int main() {
     GPUInfo amd_igpu_unknown_usage = gpu(2.0, 0.5);
     amd_igpu_unknown_usage.virtual_gb = 6.0;
     auto unknown_usage = select_gpu_memory_pool(
-        GpuMemoryVendor::Amd, amd_igpu_unknown_usage, two_amd, nvidia, unavailable);
+        GpuMemoryVendor::Amd, amd_igpu_unknown_usage, {}, nvidia, unavailable);
     check(unknown_usage.used_gb < 0.0,
           "incomplete unified-memory usage remains unknown");
+
+    GPUInfo amd_igpu_no_carveout = gpu(0.0);
+    amd_igpu_no_carveout.virtual_gb = 16.0;
+    auto no_carveout = select_gpu_memory_pool(
+        GpuMemoryVendor::Any, amd_igpu_no_carveout, {}, {}, unavailable);
+    check(no_carveout.unified && no_carveout.total_gb == 16.0 &&
+          no_carveout.label == "AMD iGPU",
+          "iGPU without a carve-out still exposes its shared pool");
+
+    auto no_carveout_rocm0 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, amd_igpu_no_carveout, two_amd, nvidia, unavailable, "ROCm0");
+    check(no_carveout_rocm0.unified && no_carveout_rocm0.total_gb == 16.0,
+          "iGPU without a carve-out keeps ROCm0");
+
+    GPUInfo strix_halo = gpu(63.8, 18.4);
+    strix_halo.virtual_gb = 47.8;
+    strix_halo.virtual_used_gb = 0.2;
+    auto split_pool = select_gpu_memory_pool(GpuMemoryVendor::Any, strix_halo, {}, {}, unavailable);
+    check(split_pool.unified && split_pool.dedicated_gb == 63.8 &&
+          split_pool.dedicated_used_gb == 18.4 && split_pool.shared_used_gb == 0.2,
+          "iGPU pool carries its carve-out and shared usage separately");
+    check(rocm.dedicated_gb == 0.0 && rocm.dedicated_used_gb < 0.0,
+          "dGPU pool has no carve-out split");
 
     std::vector<GPUInfo> mixed_usage_nvidia{
         gpu(24.0, -1.0, 0), gpu(8.0, 1.0, 1)};
@@ -188,6 +222,31 @@ int main() {
     auto automatic = select_gpu_memory_pool(
         GpuMemoryVendor::Any, unavailable, amd, nvidia, unavailable);
     check(automatic.total_gb == 4.0, "ambiguous target preserves fallback order");
+
+    auto spans = [](const std::string& backend, const std::string& device) {
+        return gpu_memory_spans_amd_heaps(backend, device, {});
+    };
+    check(spans("vulkan", "") &&
+          spans("Vulkan", "Vulkan0") &&
+          spans("nathanw", ""),
+          "Vulkan builds use both AMD iGPU heaps");
+    check(!spans("rocm", "") &&
+          !spans("rocm-stable", "ROCm0") &&
+          !spans("halobox", "") &&
+          !spans("hrx", ""),
+          "ROCm and HRX runtimes do not combine the AMD iGPU heaps");
+    check(spans("system", "Vulkan0") &&
+          !spans("system", "ROCm0") &&
+          !spans("system", ""),
+          "system llama-server combines the heaps only for a named Vulkan device");
+    check(!spans("", "") &&
+          !spans("cuda", "CUDA0") &&
+          !spans("metal", ""),
+          "unknown and non-AMD targets do not combine the heaps");
+    check(!gpu_memory_spans_amd_heaps("vulkan", "", nvidia) &&
+          !gpu_memory_spans_amd_heaps("vulkan", "Vulkan0", nvidia) &&
+          gpu_memory_spans_amd_heaps("vulkan", "", {unavailable}),
+          "an NVIDIA GPU may be the Vulkan device, so the AMD heaps are not combined");
 
     return failures == 0 ? 0 : 1;
 }

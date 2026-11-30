@@ -30,6 +30,11 @@ inline const BackendDescriptor descriptor = {
          {{"amd_gpu", {"gfx110X", "gfx1150", "gfx1151", "gfx120X"}}},
          "AMD RDNA3/RDNA4 GPUs (DX12)"},
     },
+    /*about*/ {
+        {"dx12", {"AMD's AMICA runtime, serving precompiled ChatApp model bundles on AMD GPUs "
+                  "through DirectX 12.",
+                  "AMD", "AMD", "MIT", "https://github.com/AMD-Radeon-ML/amd-mlcompiler"}},
+    },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
     /*default_capabilities*/ {},

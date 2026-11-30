@@ -87,6 +87,7 @@ v1** (pinned in the schema field descriptions):
 | `metadata` | reads a request `metadata` key; **case-sensitive** comparison, value decoded into a comma-split, trimmed **token set** (`equals` raw exact / `any` set-intersection / `exists` presence). A missing, empty, or **whitespace-only** value counts as absent (matches only `exists:false`) |
 | multi-key leaf object | interpreted as implicit **`all`**; e.g. `{"keywords_any":[...],"max_chars":1000}` means both leaves must match |
 | `on_error` (omitted) | default **`match_false`** (fail-open) |
+| `on_truncation` (omitted) | default **`score`**. A score computed from input the backend cut to fit its token window is a *success*, so `on_error` never sees it. `fail` turns the cut into an evaluation failure, and `on_error` then applies. Accepted on the model-backed types, `classifier` and `zero_shot`; both read a token window they can overflow. Registration also refuses it on a `classifier` whose model is a chat LLM, which reports no cut. Under `fail`, a backend that does not report cuts (ort-server before 0.4.0) also fails. The trace's `truncated` is `true`, `false`, or absent for unknown. |
 | `routing.router` desugaring | expansion to one `llm` classifier + identity rules is deterministic and behavior-equivalent across versions |
 
 Anything fancier (token/BM25 keyword matching, a different regex engine,
@@ -135,7 +136,7 @@ caveat as the per-million fields on `/v1/models`.
 |-------|--------|
 | `cost_input_per_million` / `cost_output_per_million` | Typed `ModelInfo` fields when `>= 0` (cloud auto-discovery already populates these); otherwise the same keys in `ModelInfo::extras` for hand-authored entries |
 | `cost_tier` | `extras` only (`"free"` \| `"low"` \| `"medium"` \| `"high"`) |
-| `latency_ms_hint` | `extras` only (local/compute proxy) |
+| `latency_ms_hint` | `extras` only (the author's estimate, in milliseconds) |
 
 No `server_models.json` schema change is required: unrecognized keys already land
 in `extras`. Authors can add e.g. `"cost_tier": "free"` or

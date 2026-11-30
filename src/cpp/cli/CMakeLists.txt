@@ -36,6 +36,14 @@ set(COMMON_SOURCES
     # Compile the provider implementation into the standalone CLI as well; the
     # CLI does not link lemonade-server-core, where this source is otherwise built.
     ../server/model_registry.cpp
+    ../server/models/registry_id.cpp
+    # The CLI resolves --source through the same registry table, which the
+    # repositories fill; without them it would know no hosts.
+    ../server/models/artifact_layout.cpp
+    ../server/models/registry_descriptors.cpp
+    ../server/models/fetchable_repository.cpp
+    ../server/backends/hf_cache_util.cpp
+    ../server/utils/safe_fs.cpp
     agent_launcher.cpp
     agent_config_file.cpp
     junie_profile.cpp
@@ -52,16 +60,19 @@ if(WIN32)
     list(APPEND COMMON_SOURCES
         ../server/utils/platform/path_windows.cpp
         ../server/utils/platform/process_windows.cpp
+        manual_launch_shell_windows.cpp
     )
 elseif(APPLE)
     list(APPEND COMMON_SOURCES
         ../server/utils/platform/path_macos.cpp
         ../server/utils/platform/process_macos.cpp
+        manual_launch_shell_unix.cpp
     )
 elseif(UNIX)
     list(APPEND COMMON_SOURCES
         ../server/utils/platform/path_linux.cpp
         ../server/utils/platform/process_linux.cpp
+        manual_launch_shell_unix.cpp
     )
 endif()
 

@@ -4,8 +4,8 @@
 
 #include "lemon/wrapped_server.h"
 #include "lemon/server_capabilities.h"
-#include "lemon/model_manager.h"
 #include "lemon/backends/backend_utils.h"
+#include <optional>
 #include <string>
 
 namespace lemon {
@@ -33,8 +33,10 @@ public:
     json image_variations(const json& request) override;
 
 private:
-    // The loaded model's image_defaults, applied to what a request leaves out.
-    ImageDefaults image_defaults_;
+    // The loaded model's own steps and size, applied to what a request leaves out.
+    std::optional<int> default_steps_;
+    std::optional<int> default_width_;
+    std::optional<int> default_height_;
 };
 
 namespace amicaimage {

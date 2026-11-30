@@ -14,14 +14,19 @@
 #include "lemon/server_capabilities.h"
 #include "lemon/streaming_proxy.h"
 #include "lemon/error_types.h"
+#include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
 #include "lemon/auto_tune.h"
 #include "telemetry.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <iostream>
+#include <lemon/model_manager.h>
 #include <mutex>
 #include <queue>
+#include <stdexcept>
 #include <thread>
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/global_vram_monitor.h"
@@ -33,6 +38,23 @@
 namespace lemon {
 
 namespace {
+
+// Waits like cv.wait(lock, ready), but in short slices when there is a cancel flag, so
+// a canceled caller stops waiting instead of blocking until another client's load
+// finishes. Returns false when canceled; the load being waited on is not affected.
+template <class Ready>
+bool wait_unless_canceled(std::condition_variable& cv, std::unique_lock<std::mutex>& lock,
+                          Ready ready, std::atomic<bool>* cancel) {
+    if (!cancel) {
+        cv.wait(lock, ready);
+        return true;
+    }
+    while (!ready()) {
+        if (cancel->load()) return false;
+        cv.wait_for(lock, std::chrono::milliseconds(25));
+    }
+    return true;
+}
 
 // RAII: holds a suspend-inhibitor refcount for the duration of one inference,
 // but only when the feature is enabled in config. Released on scope exit so all
@@ -93,6 +115,18 @@ void observe_stream_content(LiveThroughput::Request& live, const json& event) {
         if (event.contains("delta") && event["delta"].is_string())
             live.observe(event["delta"].get_ref<const std::string&>());
     }
+}
+
+// Backends can serve images, videos and meshes, so the IImageServer cast alone
+// is not sufficient. Returns an error to send back, or null to go ahead.
+json reject_video_or_mesh_model(const WrappedServer* server) {
+    const auto type = server->get_model_type();
+    if (type != ModelType::VIDEO && type != ModelType::MESH) {
+        return nullptr;
+    }
+    return ErrorResponse::from_exception(InvalidRequestException(
+        "model '" + server->get_model_name() + "' is a " + model_type_to_string(type) +
+        " model, not an image model"));
 }
 
 } // namespace
@@ -160,6 +194,8 @@ WrappedServer* Router::find_server_by_model_name(const std::string& model_name) 
 std::string Router::resolve_model_name(const std::string& model_name) const {
     return model_name.empty() ? model_name : model_manager_->resolve_model_name(model_name);
 }
+
+std::uint64_t Router::models_generation() const { return model_manager_->models_generation(); }
 
 std::optional<ModelInfo> Router::try_get_model_info(const std::string& model_name) const {
     if (model_name.empty()) {
@@ -374,6 +410,12 @@ void Router::transition_server_residency_locked(
         return;
     }
 
+    if (requested_residency_class == ResidencyClass::RoutingHelper &&
+        server->get_residency_class() == ResidencyClass::Standard &&
+        active_policy_helper_models_.count(server->get_model_name()) == 0) {
+        return;
+    }
+
     if (!is_unmetered_recipe(server->get_recipe_options().get_recipe())) {
         // Admit into the destination pool before changing the live role. Standard
         // admission remains type-wide; helper admission is keyed by model name.
@@ -395,23 +437,26 @@ void Router::transition_server_residency_locked(
 
 bool Router::ensure_loaded_model_residency(
     const std::string& model_name,
-    LoadPurpose load_purpose) {
+    LoadPurpose load_purpose,
+    std::atomic<bool>* cancel) {
     return ensure_loaded_model_residency_canonical(
-        resolve_model_name(model_name), load_purpose);
+        resolve_model_name(model_name), load_purpose, cancel);
 }
 
 bool Router::ensure_loaded_model_residency_canonical(
     const std::string& canonical_model_name,
-    LoadPurpose load_purpose) {
+    LoadPurpose load_purpose,
+    std::atomic<bool>* cancel) {
     const ResidencyClass requested_residency_class =
         residency_class_for_load_purpose(load_purpose);
 
     std::unique_lock<std::mutex> lock(load_mutex_);
-    load_cv_.wait(lock, [&] {
+    const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
         return !is_loading_ &&
                (!exclusive_active_ ||
                 exclusive_owner_ == std::this_thread::get_id());
-    });
+    }, cancel);
+    if (!ready) throw std::runtime_error("load cancelled");
 
     prune_unavailable_servers_locked();
 
@@ -419,22 +464,6 @@ bool Router::ensure_loaded_model_residency_canonical(
         find_server_by_model_name(canonical_model_name);
     if (!existing || !existing->is_backend_alive()) {
         return false;
-    }
-
-    // Refuse to durably promote an already-loaded Standard model into a routing
-    // helper for a policy that no longer needs it. An in-flight request can carry
-    // a copy of a policy that was edited or deleted after it started; without this
-    // guard that stale copy would flip a user-facing Standard model to
-    // RoutingHelper, bypassing every stale-helper check in load_model() and
-    // stranding it since reconcile ignored it while it was still Standard. Checking
-    // the needed-set directly (not pinning) keeps a pin from letting an obsolete
-    // policy override the current role. The backend stays resident and still serves
-    // the old request as Standard.
-    if (requested_residency_class == ResidencyClass::RoutingHelper &&
-        existing->get_residency_class() != ResidencyClass::RoutingHelper &&
-        !is_needed_helper_locked(canonical_model_name)) {
-        existing->update_access_time();
-        return true;
     }
 
     transition_server_residency_locked(
@@ -452,6 +481,123 @@ void Router::reconcile_routing_helpers(const std::set<std::string>& needed_helpe
         needed.insert(resolve_model_name(model));
     }
     apply_routing_helper_reconcile(std::move(needed), generation);
+}
+
+Router::RoutingHelperLease::RoutingHelperLease(
+    Router* router, std::set<std::string> model_names)
+    : router_(router), model_names_(std::move(model_names)) {}
+
+Router::RoutingHelperLease::~RoutingHelperLease() {
+    reset();
+}
+
+Router::RoutingHelperLease::RoutingHelperLease(
+    RoutingHelperLease&& other) noexcept
+    : router_(other.router_), model_names_(std::move(other.model_names_)) {
+    other.router_ = nullptr;
+}
+
+Router::RoutingHelperLease& Router::RoutingHelperLease::operator=(
+    RoutingHelperLease&& other) noexcept {
+    if (this != &other) {
+        reset();
+        router_ = other.router_;
+        model_names_ = std::move(other.model_names_);
+        other.router_ = nullptr;
+    }
+    return *this;
+}
+
+void Router::RoutingHelperLease::reset() noexcept {
+    if (router_) {
+        router_->release_transient_routing_helpers(model_names_);
+        router_ = nullptr;
+        model_names_.clear();
+    }
+}
+
+Router::RoutingHelperLease Router::lease_transient_routing_helpers(
+    const std::vector<std::string>& model_names) {
+    std::set<std::string> canonical_models;
+    for (const auto& model : model_names) {
+        canonical_models.insert(resolve_model_name(model));
+    }
+
+    return lease_transient_routing_helpers_canonical(std::move(canonical_models));
+}
+
+Router::RoutingHelperLease Router::lease_transient_routing_helpers_canonical(
+    std::set<std::string> canonical_models) {
+    if (canonical_models.empty()) {
+        return {};
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(load_mutex_);
+        for (const auto& model : canonical_models) {
+            ++transient_helper_refcounts_[model];
+            WrappedServer* server = find_server_by_model_name(model);
+            if (server && server->get_residency_class() == ResidencyClass::RoutingHelper) {
+                server->clear_pending_stale();
+            }
+        }
+        rebuild_needed_helper_models_locked();
+    }
+
+    return RoutingHelperLease(this, std::move(canonical_models));
+}
+
+void Router::release_transient_routing_helpers(
+    const std::set<std::string>& model_names) noexcept {
+    try {
+        std::vector<std::string> no_longer_needed;
+        std::shared_ptr<RoutingHelperReclaimExecutor> executor;
+        {
+            std::unique_lock<std::mutex> lock(load_mutex_);
+            for (const auto& model : model_names) {
+                auto it = transient_helper_refcounts_.find(model);
+                if (it == transient_helper_refcounts_.end()) {
+                    continue;
+                }
+                if (--it->second == 0) {
+                    transient_helper_refcounts_.erase(it);
+                    if (active_policy_helper_models_.count(model) == 0) {
+                        no_longer_needed.push_back(model);
+                    }
+                }
+            }
+            rebuild_needed_helper_models_locked();
+
+            if (!is_loading_ &&
+                (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id())) {
+                prune_stale_routing_helpers_locked();
+            } else {
+                executor = reclaim_executor_;
+            }
+        }
+
+        if (executor) {
+            for (const auto& model : no_longer_needed) {
+                executor->post(model);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG(ERROR, "Router") << "Failed to release transient routing helpers: "
+                              << e.what() << std::endl;
+    } catch (...) {
+        LOG(ERROR, "Router") << "Failed to release transient routing helpers"
+                              << std::endl;
+    }
+}
+
+void Router::rebuild_needed_helper_models_locked() {
+    // Reconciliation and active transient leases share one authoritative needed set.
+    needed_helper_models_ = active_policy_helper_models_;
+    for (const auto& [model, refcount] : transient_helper_refcounts_) {
+        if (refcount > 0) {
+            needed_helper_models_.insert(model);
+        }
+    }
 }
 
 void Router::apply_routing_helper_reconcile(std::set<std::string> needed, uint64_t generation) {
@@ -473,7 +619,8 @@ void Router::apply_routing_helper_reconcile(std::set<std::string> needed, uint64
     // (see load_model) — closing the load-versus-policy-change race without a
     // timer. Deferring the publish behind the wait below would let that load
     // commit an already-obsolete helper.
-    needed_helper_models_ = std::move(needed);
+    active_policy_helper_models_ = std::move(needed);
+    rebuild_needed_helper_models_locked();
 
     // Only the eviction pass must wait for a quiet slot: evict_server mutates
     // loaded_servers_ and blocks on request drain, neither of which is safe to
@@ -501,7 +648,8 @@ void Router::prune_stale_routing_helpers_locked() {
 
     for (auto* server : stale) {
         LOG(INFO, "Router") << "Routing helper " << server->get_model_name()
-                            << " referenced by no active policy, evicting" << std::endl;
+                            << " referenced by no policy or validation request, evicting"
+                            << std::endl;
         evict_server(server);
     }
 }
@@ -559,7 +707,7 @@ void Router::reclaim_stale_helper_if_idle(const std::string& model_name) {
         if (server->try_evict_if_idle()) {
             server->clear_pending_stale();
             LOG(INFO, "Router") << "Routing helper " << model_name
-                                << " released and referenced by no active policy, evicting"
+                                << " released and referenced by no policy or validation request, evicting"
                                 << std::endl;
             evict_server(server);
             return;
@@ -599,6 +747,18 @@ bool Router::routing_helper_no_longer_needed(const std::string& canonical_model_
         return false;
     }
     return !is_needed_helper_locked(canonical_model_name);
+}
+
+bool Router::should_skip_nuclear_retry_for_transient_helper_locked(
+    const std::string& canonical_model_name,
+    ResidencyClass requested_residency_class) const {
+    if (requested_residency_class != ResidencyClass::RoutingHelper) {
+        return false;
+    }
+
+    auto transient = transient_helper_refcounts_.find(canonical_model_name);
+    return active_policy_helper_models_.count(canonical_model_name) == 0 &&
+           transient != transient_helper_refcounts_.end() && transient->second > 0;
 }
 
 bool Router::has_npu_server() const {
@@ -849,18 +1009,30 @@ void Router::load_model(const std::string& model_name,
                         std::optional<bool> pinned,
                         LoadPurpose load_purpose,
                         std::atomic<bool>* cancel_flag) {
+    if (!is_router_collection_recipe(model_info.recipe) &&
+        has_label(model_info.labels, "on-demand")) {
+        throw ModelLoadRefusedException("On-demand models do not support persistent loading");
+    }
     const std::string canonical_model_name = resolve_model_name(model_name);
     const ResidencyClass requested_residency_class =
         residency_class_for_load_purpose(load_purpose);
     RecipeOptions effective_options = resolve_effective_options(model_info, options);
 
+    if (const auto* ops = backends::ops_for(model_info.recipe)) {
+        const std::string refusal = ops->validate_load(model_info);
+        if (!refusal.empty()) {
+            throw ModelLoadRefusedException(refusal);
+        }
+    }
+
     // LOAD SERIALIZATION STRATEGY (from spec: point #2 in Additional Considerations)
     std::unique_lock<std::mutex> lock(load_mutex_);
 
-    load_cv_.wait(lock, [&] {
+    const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
         return !is_loading_
                && (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
-    });
+    }, cancel_flag);
+    if (!ready) throw std::runtime_error("load cancelled");
 
     is_loading_ = true;
 
@@ -890,15 +1062,16 @@ void Router::load_model(const std::string& model_name,
         // reconcile). Cheap and non-blocking; runs before every load path.
         prune_stale_routing_helpers_locked();
 
-        // If this load is itself for a routing helper the active policies no
-        // longer reference, abandon it now — before any destructive side effect
+        // If no policy or request lease needs this helper, abandon the load
+        // before any destructive side effect
         // (NPU/FLM eviction, capacity making room, or the nuclear retry below).
         // Committing it would only be undone at load-completion anyway.
         if (routing_helper_no_longer_needed(canonical_model_name,
                                             requested_residency_class, final_pinned)) {
             LOG(INFO, "Router") << "Skipping load of routing helper "
                                 << canonical_model_name
-                                << "; referenced by no active policy" << std::endl;
+                                << "; referenced by no policy or validation request"
+                                << std::endl;
             is_loading_ = false;
             load_cv_.notify_all();
             return;
@@ -951,6 +1124,35 @@ void Router::load_model(const std::string& model_name,
         // Determine model type and device
         ModelType model_type = model_info.type;
         DeviceType device_type = model_info.device;
+
+        // A host-exclusive backend shares the machine with no other local model:
+        // loading it evicts them all, and loading any other local model evicts it.
+        // Cloud models hold no local memory and stay.
+        if (!is_unmetered_recipe(model_info.recipe)) {
+            const bool exclusive_load =
+                slot_policy_for_recipe(model_info.recipe) == SlotPolicy::ExclusiveHost;
+            std::vector<std::pair<WrappedServer*, std::string>> displaced;
+            for (const auto& server : loaded_servers_) {
+                if (!server->is_backend_alive()) continue;
+                const std::string recipe = server->get_recipe_options().get_recipe();
+                const SlotPolicy policy = slot_policy_for_recipe(recipe);
+                if (policy == SlotPolicy::Unmetered) continue;
+                if (!exclusive_load && policy != SlotPolicy::ExclusiveHost) continue;
+                const std::string reason =
+                    (exclusive_load ? model_info.recipe : recipe) + " requires the machine to itself";
+                if (should_reject_residency_displacement(requested_residency_class,
+                                                         server->get_residency_class())) {
+                    throw RouterResidencyConflictException(canonical_model_name,
+                                                           server->get_model_name(), reason);
+                }
+                displaced.emplace_back(server.get(), reason);
+            }
+            for (const auto& [server, reason] : displaced) {
+                LOG(INFO, "Router") << reason << ", evicting: " << server->get_model_name()
+                                    << std::endl;
+                evict_server(server);
+            }
+        }
 
         // NPU EXCLUSIVITY CHECK — driven by the backend's slot policy (descriptor).
         //   ExclusiveNpu (ryzenai-llm, whisper-on-npu): lock the entire NPU,
@@ -1028,6 +1230,7 @@ void Router::load_model(const std::string& model_name,
             }
             case SlotPolicy::Standard:
             case SlotPolicy::Unmetered:
+            case SlotPolicy::ExclusiveHost:
                 break;
         }
 
@@ -1044,11 +1247,6 @@ void Router::load_model(const std::string& model_name,
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
         int64_t auto_ctx = resolve_auto_ctx_size(effective_options, model_info);
         const bool ctx_size_auto = auto_ctx != -2;
-        if (auto_ctx == AUTO_CTX_NO_CAPACITY) {
-            throw std::runtime_error(
-                "Not enough free memory to load " + canonical_model_name +
-                " with automatic context sizing. Free memory or choose a smaller model.");
-        }
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
             effective_options.set_option("ctx_size", auto_ctx);
@@ -1109,6 +1307,11 @@ void Router::load_model(const std::string& model_name,
             load_success = false;
             unrecoverable_config = true;
             LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
+        } catch (const std::invalid_argument& e) {
+            error_message = e.what();
+            load_success = false;
+            unrecoverable_config = true;
+            LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
         } catch (const std::exception& e) {
             error_message = e.what();
             load_success = false;
@@ -1123,12 +1326,12 @@ void Router::load_model(const std::string& model_name,
             // A policy change may have dropped this helper while its backend was
             // starting (the load ran with load_mutex_ released). Now that we hold
             // the lock again, validate against the authoritative needed set so a
-            // helper no active policy references is never committed.
+            // helper no policy or request lease needs is never committed.
             if (routing_helper_no_longer_needed(canonical_model_name,
                                                 requested_residency_class,
                                                 new_server->is_pinned())) {
                 LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                          << " no longer referenced by any active policy; "
+                          << " no longer needed by any policy or request lease; "
                           << "discarding freshly loaded backend" << std::endl;
                 new_server->unload();
                 is_loading_ = false;
@@ -1186,10 +1389,19 @@ void Router::load_model(const std::string& model_name,
             if (routing_helper_no_longer_needed(canonical_model_name,
                                                 requested_residency_class, final_pinned)) {
                 LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                          << " no longer referenced by any active policy; "
+                          << " no longer needed by any policy or request lease; "
                           << "abandoning nuclear retry" << std::endl;
                 load_cv_.notify_all();
                 return;
+            }
+
+            if (should_skip_nuclear_retry_for_transient_helper_locked(
+                    canonical_model_name, requested_residency_class)) {
+                LOG(ERROR, "Router") << "Transient routing helper "
+                                      << canonical_model_name
+                                      << " failed to load; preserving resident models"
+                                      << std::endl;
+                throw std::runtime_error(error_message);
             }
 
             // Nuclear option: evict all models and retry
@@ -1197,6 +1409,17 @@ void Router::load_model(const std::string& model_name,
                       << "evicting all models and retrying..." << std::endl;
 
             evict_all_servers();
+
+            // The eviction freed memory the first auto-tune could not count.
+            if (ctx_size_auto) {
+                effective_options.set_option("ctx_size", -1);
+                const int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                if (retry_ctx > 0) {
+                    LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << retry_ctx
+                                        << " for the retry" << std::endl;
+                    effective_options.set_option("ctx_size", retry_ctx);
+                }
+            }
 
             // Mark loading again for retry
             is_loading_ = true;
@@ -1230,7 +1453,7 @@ void Router::load_model(const std::string& model_name,
                                                     requested_residency_class,
                                                     retry_server->is_pinned())) {
                     LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                              << " no longer referenced by any active policy; "
+                              << " no longer needed by any policy or request lease; "
                               << "discarding freshly loaded backend" << std::endl;
                     retry_server->unload();
                     is_loading_ = false;
@@ -1485,7 +1708,7 @@ RecipeOptions Router::resolve_effective_options(const ModelInfo& model_info,
 
     const json model_json = model_info.recipe_options.to_json();
     const json model_defaults_json =
-        model_manager_->get_model_default_options(model_info).to_json();
+        model_manager_->options(model_info.model_name)["defaults"];
     const json arch_json = arch_opts.to_json();
     const json backend_defaults_json = default_opt.to_json();
     const json merge_value = effective.get_option("merge_args");
@@ -1816,6 +2039,7 @@ void Router::execute_streaming(const std::string& request_body, httplib::DataSin
 json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
     std::string requested_model = request.value("model", "");
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "chat.completions", requested_model, request);
+    if (span) telemetry::apply_route_attributes(*span);
 
     std::optional<WrappedServer::RequestCancelScope> cancel_scope;
     if (cancel) {
@@ -1940,6 +2164,7 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
 json Router::completion(const json& request) {
     std::string requested_model = request.value("model", "");
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "completions", requested_model, request);
+    if (span) telemetry::apply_route_attributes(*span);
 
     try {
         WrappedServer* active_server = nullptr;
@@ -2112,11 +2337,40 @@ json Router::reranking(const json& request) {
 }
 
 json Router::classify(const json& request) {
+    return json(classifier_inference(
+        request, "classify", false, [&](WrappedServer* server) -> nlohmann::ordered_json {
+        auto classification_server = dynamic_cast<IClassificationServer*>(server);
+        if (!classification_server) {
+            return ErrorResponse::from_exception(
+                UnsupportedOperationException("Classification", device_type_to_string(server->get_device_type()))
+            );
+        }
+        return classification_server->classify(request);
+    }));
+}
+
+nlohmann::ordered_json Router::systemone(const nlohmann::ordered_json& request) {
+    return classifier_inference(
+        json(request), "systemone", true, [&](WrappedServer* server) -> nlohmann::ordered_json {
+        auto systemone_server = dynamic_cast<ISystemOneServer*>(server);
+        if (!systemone_server) {
+            return ErrorResponse::from_exception(
+                UnsupportedOperationException("SystemOne", device_type_to_string(server->get_device_type()))
+            );
+        }
+        return systemone_server->systemone(request);
+    });
+}
+
+nlohmann::ordered_json Router::classifier_inference(
+        const json& request, const std::string& operation, bool report_usage,
+        const std::function<nlohmann::ordered_json(WrappedServer*)>& call) {
     std::string requested_model = request.value("model", "");
-    std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("CLASSIFIER", "classify", requested_model, request);
+    std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("CLASSIFIER", operation, requested_model, request);
 
     try {
-        json response = execute_inference(request, [&](WrappedServer* server) {
+        nlohmann::ordered_json response = execute_inference(
+            request, [&](WrappedServer* server) -> nlohmann::ordered_json {
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
                 span->set_attribute("classifier.backend", identity.recipe);
@@ -2124,13 +2378,7 @@ json Router::classify(const json& request) {
                 span->set_attribute("classifier.checkpoint", identity.checkpoint);
                 span->set_attribute("classifier.recipe", identity.recipe);
             }
-            auto classification_server = dynamic_cast<IClassificationServer*>(server);
-            if (!classification_server) {
-                return ErrorResponse::from_exception(
-                    UnsupportedOperationException("Classification", device_type_to_string(server->get_device_type()))
-                );
-            }
-            return classification_server->classify(request);
+            return call(server);
         });
 
         if (span) {
@@ -2141,8 +2389,14 @@ json Router::classify(const json& request) {
                 }
                 span->end_with_error(error_msg);
             } else {
-                // Label scores classify user content; keep them out of telemetry.
-                span->end_with_success(nlohmann::json::object(), "");
+                // Scores and answers judge user content; keep them out of telemetry.
+                nlohmann::json usage_payload = nlohmann::json::object();
+                if (report_usage && response.contains("usage") && response["usage"].is_object() &&
+                    response["usage"].contains("input_tokens") &&
+                    response["usage"]["input_tokens"].is_number_integer()) {
+                    usage_payload["prompt_tokens"] = response["usage"]["input_tokens"].get<int>();
+                }
+                span->end_with_success(usage_payload, "");
             }
         }
         return response;
@@ -2331,8 +2585,16 @@ AudioFormatMetadata Router::audio_speech_format_metadata(
                       : AudioFormatMetadata{};
 }
 
-json Router::image_generations(const json& request) {
+json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
+    std::optional<WrappedServer::RequestCancelScope> cancel_scope;
+    if (cancel) {
+        cancel_scope.emplace(utils::RequestCancelToken{cancel});
+    }
     return execute_inference(request, [&](WrappedServer* server) {
+        json rejected = reject_video_or_mesh_model(server);
+        if (!rejected.is_null()) {
+            return rejected;
+        }
         auto image_server = dynamic_cast<IImageServer*>(server);
         if (!image_server) {
             return ErrorResponse::from_exception(
@@ -2343,8 +2605,32 @@ json Router::image_generations(const json& request) {
     });
 }
 
-json Router::image_edits(const json& request) {
+json Router::video_generations(const json& request, std::atomic<bool>* cancel) {
     return execute_inference(request, [&](WrappedServer* server) {
+        if (server->get_model_type() != ModelType::VIDEO) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "model '" + server->get_model_name() + "' is not a video model"));
+        }
+        auto video_server = dynamic_cast<IVideoServer*>(server);
+        if (!video_server) {
+            return ErrorResponse::from_exception(
+                UnsupportedOperationException("Video generation", device_type_to_string(server->get_device_type()))
+            );
+        }
+        return video_server->video_generations(request, cancel);
+    });
+}
+
+json Router::image_edits(const json& request, std::atomic<bool>* cancel) {
+    std::optional<WrappedServer::RequestCancelScope> cancel_scope;
+    if (cancel) {
+        cancel_scope.emplace(utils::RequestCancelToken{cancel});
+    }
+    return execute_inference(request, [&](WrappedServer* server) {
+        json rejected = reject_video_or_mesh_model(server);
+        if (!rejected.is_null()) {
+            return rejected;
+        }
         auto image_server = dynamic_cast<IImageServer*>(server);
         if (!image_server) {
             return ErrorResponse::from_exception(
@@ -2355,8 +2641,16 @@ json Router::image_edits(const json& request) {
     });
 }
 
-json Router::image_variations(const json& request) {
+json Router::image_variations(const json& request, std::atomic<bool>* cancel) {
+    std::optional<WrappedServer::RequestCancelScope> cancel_scope;
+    if (cancel) {
+        cancel_scope.emplace(utils::RequestCancelToken{cancel});
+    }
     return execute_inference(request, [&](WrappedServer* server) {
+        json rejected = reject_video_or_mesh_model(server);
+        if (!rejected.is_null()) {
+            return rejected;
+        }
         auto image_server = dynamic_cast<IImageServer*>(server);
         if (!image_server) {
             return ErrorResponse::from_exception(
@@ -2602,6 +2896,7 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
     std::string requested_model = request_json.value("model", "");
 
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "chat.completions", requested_model, request_json);
+    if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
     bool hide_outputs = false;
@@ -2758,6 +3053,7 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
     std::string requested_model = request_json.value("model", "");
 
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "completions", requested_model, request_json);
+    if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
     bool hide_outputs = false;
@@ -2875,6 +3171,7 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
     std::string requested_model = request_json.value("model", "");
 
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "responses", requested_model, request_json);
+    if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
     bool hide_outputs = false;

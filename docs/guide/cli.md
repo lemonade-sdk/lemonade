@@ -197,7 +197,7 @@ lemonade pull user.MyModel --checkpoint main org/model:Q4_0 --recipe llamacpp --
 | Option | Description | Required |
 |--------|-------------|----------|
 | `MODEL_OR_CHECKPOINT` | Registered model name, or `owner/repo[:variant]` Hugging Face/ModelScope checkpoint | Yes |
-| `--source` | Remote registry for checkpoint pulls: `huggingface` or `modelscope`; when omitted, the server's configured `default_model_source` applies. Direct hub URLs are auto-detected | No |
+| `--source` | Remote registry for checkpoint pulls: <!-- BEGIN GENERATED: cli-pull-source-values -->`huggingface` or `modelscope`<!-- END GENERATED: cli-pull-source-values -->; when omitted, the server's configured `default_model_source` applies. Direct hub URLs are auto-detected | No |
 | `--alias ALIAS` | Add an alias for the model being registered or pulled. | No |
 | `--checkpoint TYPE CHECKPOINT` | Manual registration: add a checkpoint entry. Repeat for multi-component models such as `main` + `mmproj` or `main` + `vae`. | No |
 | `--recipe RECIPE` | Manual registration: recipe to associate with the new `user.*` model (`llamacpp`, `flm`, `ryzenai-llm`, `vllm`, `whispercpp`, `sd-cpp`, `kokoro`, `collection.omni`) | No |
@@ -284,7 +284,6 @@ The JSON file must contain the following fields:
 |-------|------|-------------|
 | `labels` | array | Array of label strings (e.g., `["reasoning", "coding"]`) |
 | `recipe_options` | object | Recipe-specific options (e.g., `{"ctx-size": 8192, "llamacpp": "vulkan"}`) |
-| `image_defaults` | object | Image generation defaults for image models |
 | `size` | string | Model size description |
 
 **Notes:**
@@ -367,6 +366,7 @@ The following options apply to all model loads:
 | `--pinned` | Pin the model in memory to prevent auto-eviction under capacity limits. | `false` |
 | `--save-options` | Persist the supplied recipe options in `recipe_options.json` for future loads. | `false` |
 | `--merge-args` / `--no-merge-args` | Merge global and model arguments when loading the model (if `false`, per-model replaces global entirely). | `true` |
+| `--backend-source SOURCE` | If this load installs a backend, download it from `github` or `modelscope`. Not saved. | the server's `backend_source` |
 
 ### Recipe-Specific Options
 
@@ -389,6 +389,12 @@ The following options are available depending on the recipe being used:
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--hrx-args ARGS` | Custom arguments to pass to the HRX llama-server | `""` |
 
+#### Loom (`loom` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+
 #### Whisper.cpp (`whispercpp` recipe)
 
 | Option | Description | Default |
@@ -407,6 +413,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--sdcpp BACKEND` | SD.cpp backend to use | Auto-detected |
+| `--sdcpp-device DEVICES` | GPU to use: ROCm0, CUDA1, Vulkan0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 | `--sdcpp-args ARGS` | Custom arguments to pass to sd-server (must not conflict with managed args) | `""` |
 
 #### FastFlowLM NPU (`flm` recipe)
@@ -430,11 +437,12 @@ The following options are available depending on the recipe being used:
 | `--vllm BACKEND` | vLLM backend to use | Auto-detected |
 | `--vllm-args ARGS` | Custom arguments to pass to vllm-server | `""` |
 
-#### TheNoise ROCm (`thenoise` recipe)
+#### TheNoise (`thenoise` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--thenoise BACKEND` | TheNoise backend to use | Auto-detected |
+| `--thenoise-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 
 #### DwarfStar4 (`ds4` recipe)
 
@@ -443,16 +451,38 @@ The following options are available depending on the recipe being used:
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--ds4-args ARGS` | Custom arguments to pass to ds4-server | `""` |
 
+#### ROCm FPX (`rocmfpx` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--rocmfpx-args ARGS` | Custom arguments to pass to the ROCm FPX llama-server | `""` |
+
+#### Halogen (`halogen` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+
+#### Gufo (`gufo` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+
 #### ThinkSound (`thinksound` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--thinksound-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--thinksound BACKEND` | ThinkSound backend to use | Auto-detected |
 
 #### ACE-Step (`acestep` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--acestep-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--acestep BACKEND` | ACE-Step backend to use | Auto-detected |
 
 #### ONNX Runtime (`onnxruntime` recipe)
@@ -465,6 +495,7 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--trellis-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--trellis BACKEND` | Trellis backend to use | Auto-detected |
 | `--trellis-args ARGS` | Custom arguments to pass to trellis-server | `""` |
 
@@ -472,6 +503,7 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--openmoss-device DEVICES` | GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically | `""` |
 | `--openmoss BACKEND` | OpenMOSS TTS backend to use | Auto-detected |
 
 #### AMICA DX12 (`amica` recipe)
@@ -619,12 +651,13 @@ lemonade update-models Gemma-4-E4B-it -w
 
 ## Options for backends
 
-The `backends` command lists supported recipes and their backends. Use `--all` to list all available backends or use the `install` and `uninstall` subcommands to manage them:
+The `backends` command lists supported recipes and their backends. Use `--all` to list all available backends, `info` to learn what one is and who made it, or the `install` and `uninstall` subcommands to manage them:
 
 ```bash
 lemonade backends
 lemonade backends --all
-lemonade backends install SPEC [--force]
+lemonade backends info SPEC
+lemonade backends install SPEC [--force] [--source SOURCE]
 lemonade backends uninstall SPEC
 ```
 
@@ -632,14 +665,17 @@ lemonade backends uninstall SPEC
 |--------|-------------|
 | `lemonade backends` | List supported recipes and backends |
 | `lemonade backends --all` | List all available recipes and backends |
+| `lemonade backends info SPEC` | Show a backend's description, author, publisher, license, project page and status. Format: `recipe:backend` (e.g., `llamacpp:nathanw`) |
 | `lemonade backends install SPEC` | Install a backend. Format: `recipe:backend` (e.g., `llamacpp:vulkan`) |
 | `lemonade backends uninstall SPEC` | Uninstall a backend. Format: `recipe:backend` (e.g., `llamacpp:cpu`) |
 | `lemonade backends install SPEC --force` | Bypass hardware filtering and attempt the install anyway |
+| `lemonade backends install SPEC --source SOURCE` | Download this install from `github` or `modelscope`, overriding the server's `backend_source` for this install only |
 
 **Notes:**
 - Supported backends depend on your system and the recipe
 - Use `lemonade backends --all` to list all available recipes and backends
 - Each backend lists its tier and format. See [Backend Tiers and Formats](../api/lemonade.md#backend-tiers-and-formats) for what each value means.
+- A backend's author wrote the engine; its publisher builds what Lemonade installs. They differ when, for example, `lemonade-sdk` builds ggml-org's llama.cpp for ROCm, or Donato Capitella (kyuz0) packages NathanW's llama.cpp fork as a container image.
 
 **Examples:**
 
@@ -649,6 +685,9 @@ lemonade backends
 
 # List all available recipes and backends
 lemonade backends --all
+
+# See what the nathanw llamacpp backend is and who made it
+lemonade backends info llamacpp:nathanw
 
 # Install Vulkan backend for llamacpp
 lemonade backends install llamacpp:vulkan
@@ -661,6 +700,9 @@ lemonade backends install flm:npu
 
 # Install an otherwise filtered backend
 lemonade backends install llamacpp:rocm --force
+
+# Install a backend from the ModelScope mirror without changing the config
+lemonade backends install llamacpp:vulkan --source modelscope
 ```
 
 ## Options for launch
@@ -926,7 +968,7 @@ lemonade bench [options] MODEL_NAME [MODEL_NAME ...]
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--backend BACKEND` | Backend to test (e.g., `vulkan`, `metal`, `cpu`). Repeat for multiple backends. | All installed backends |
-| `--ctx-size SIZE` | Context size to test. Repeat for multiple sizes. | Model's default context size |
+| `--ctx-size SIZE` | Context size to test. Repeat for multiple sizes. | Model default, raised per scenario when a context target requires more |
 | `--runs N` | Number of measurement runs per scenario | `3` |
 | `--warmup N` | Number of warmup runs per scenario (not included in stats) | `0` |
 | `--scenarios NAME\|CATEGORY` | Scenario name(s) or category (e.g. `chat`, `coding`, `long-context`). Use `all` to include every scenario. Repeat for multiple. | All scenarios except `long-context` |
@@ -934,6 +976,8 @@ lemonade bench [options] MODEL_NAME [MODEL_NAME ...]
 | `--scenario-dir DIR` | Load all `.json` scenario files from a directory | — |
 | `--json` | Output results as JSON instead of a table | Table output |
 | `--output FILE` | Write results to file (in addition to stdout) | — |
+| `--submit` | Submit results to the Lemonade benchmark service (implies `--json`). Cannot be combined with `--compare` | False |
+| `--submit-file FILE` | Submit an already-saved benchmark JSON file. Cannot be combined with `--compare` | — |
 | `--compare FILE` | Compare results against a previously saved JSON file | — |
 | `--auto-pull` | Automatically pull the model if not downloaded | False |
 | `--no-memory` | Disable VRAM/RAM tracking | Tracking enabled |
@@ -950,6 +994,10 @@ lemonade bench [options] MODEL_NAME [MODEL_NAME ...]
 **Timestamp behavior:**
 - Top-level `timestamp` is the command invocation time.
 - Each per-model result includes its own `timestamp` for when that model run started.
+
+**Submitting results:**
+
+`--submit` uploads the run to the Lemonade benchmark service and `--submit-file` uploads a benchmark JSON saved earlier with `--output`. The service answers with an id; `bench` prints a link to it so you can claim the results to your [bench.lemonade-server.ai](https://bench.lemonade-server.ai) account. Submission progress goes to stderr, so `--submit --json > results.json` still captures clean JSON.
 
 ### Scenario Files
 
@@ -976,7 +1024,7 @@ The optional `context` block generates large input contexts by repeating a fille
 | `target_tokens` | int | Target token count (~4 chars per token for English) |
 | `position` | string | Where to place the question relative to filler: `"end"` (default), `"start"`, or `"middle"` |
 
-When `context` is present, the user message content is replaced with the expanded text. The question (extracted from the user message) is positioned relative to the filler according to `position`.
+When `context` is present, the user message content is replaced with the expanded text. The question (extracted from the user message) is positioned relative to the filler according to `position`. Without an explicit `--ctx-size`, bench rounds the target up to a suitable context size for that scenario. With an explicit `--ctx-size` sweep, scenarios needing more context are skipped at smaller sizes. Token counts are approximate and depend on the model tokenizer. If server-managed context selection is explicitly requested, the effective size may be unknown until the model is loaded.
 
 #### Default Scenarios
 

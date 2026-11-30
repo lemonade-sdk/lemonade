@@ -4,15 +4,16 @@
 
 #include "lemon/wrapped_server.h"
 #include "lemon/server_capabilities.h"
-#include "lemon/model_manager.h"
+#include "lemon/model_manager_types.h"
 #include "lemon/recipe_options.h"
 #include "lemon/backends/backend_utils.h"
+#include <mutex>
 #include <string>
 
 namespace lemon {
 namespace backends {
 
-class TheNoiseServer : public WrappedServer, public IImageServer, public IUpscaleServer {
+class TheNoiseServer : public WrappedServer, public IImageServer, public IVideoServer, public IUpscaleServer, public IModel3DServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
@@ -35,21 +36,22 @@ public:
     json image_edits(const json& request) override;
     json image_variations(const json& request) override;
 
+    // IVideoServer implementation
+    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr) override;
+
+    void model_3d_generations(const json& request, httplib::DataSink& sink) override;
+
     std::string upscale_via_cli(
         const std::string& b64_image,
-        const std::string& upscale_model_path) override;
+        const std::string& upscale_model_path,
+        double upscale_factor) override;
 
 private:
-    // image_defaults from the currently loaded model's server_models.json entry.
-    // Applied when a request doesn't specify size / steps / cfg_scale / etc.
-    ImageDefaults image_defaults_;
+    std::mutex mesh_request_mutex_;
 
-    // Build the /text2image request body. Precedence: request -> image_defaults_
-    // -> recipe_options_.
     nlohmann::json build_request(const nlohmann::json& request) const;
 
-    // Resolve the output size from `size: "WxH"`, `width`/`height`, or
-    // image_defaults. Returns "" if nothing can be resolved.
+    // Returns "" when no size is named anywhere.
     std::string resolve_size(const nlohmann::json& request) const;
 };
 

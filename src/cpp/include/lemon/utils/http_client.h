@@ -1,5 +1,8 @@
 #pragma once
 
+#include <lemon/utils/cancel_token.h>
+#include <lemon/utils/http_security_policy.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,8 +21,7 @@ namespace utils {
 struct HttpResponse {
     int status_code = 0;
     std::string body;
-    // Response headers, names lowercased. Populated by post(); other verbs
-    // leave this empty.
+    // Response headers, names lowercased.
     std::map<std::string, std::string> headers;
 
     // Transport status from libcurl. For non-streaming callers this remains
@@ -67,40 +69,13 @@ public:
         : HttpClientException(curl_code, message) {}
 };
 
-// Cancellation state for a non-streaming request. The flag is an atomic a
-// caller may share; the checker is a predicate consulted on each curl progress
-// tick, which is how a client disconnect aborts an in-flight transfer.
-struct RequestCancelToken {
-    std::atomic<bool>* flag = nullptr;
-    std::function<bool()> should_cancel = nullptr;
-
-    bool cancelled() const {
-        return (flag != nullptr && flag->load()) ||
-               (should_cancel != nullptr && should_cancel());
-    }
-};
+// The cancellation state lives in utils/cancel_token.h, where the model
+// transfer path can name it without naming HTTP.
+using RequestCancelToken = CancelToken;
 
 // Progress callback returns bool: true = continue, false = cancel download
 using ProgressCallback = std::function<bool(size_t downloaded, size_t total)>;
 using StreamCallback = std::function<bool(const char* data, size_t length)>;
-
-// Trust boundary for outgoing HTTP requests. Selects which URL schemes are
-// allowed for the initial request and, for request types that follow redirects,
-// which schemes are allowed for redirect targets.
-enum class HttpSecurityPolicy {
-    // External hosts (Hugging Face, GitHub, release CDNs). Require https for the
-    // initial request and every redirect hop; bound the redirect chain. This is
-    // the default so untrusted destinations are HTTPS-only unless a caller opts
-    // out for a specific trust boundary.
-    ExternalHttpsOnly,
-    // Lemonade-managed backends reached over loopback http://127.0.0.1. Require
-    // http and never follow redirects.
-    TrustedLoopback,
-    // User-configured plaintext endpoints that explicitly opted in via
-    // allow_insecure_http. Permit http and https; when redirects are enabled,
-    // bound the redirect chain.
-    AllowInsecureHttp,
-};
 
 // Download configuration options
 struct DownloadOptions {
@@ -114,6 +89,7 @@ struct DownloadOptions {
     int no_progress_timeout = 0;       // Seconds without byte progress before aborting; 0 uses the default timeout
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
+    bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
 
     // Optional content verification. expected_hash accepts plain hex or
     // prefixed values like "sha256:<hex>", "sha1:<hex>", or
@@ -150,10 +126,15 @@ public:
     }
 
     // Simple GET request. timeout_seconds=0 (default) uses default_timeout_seconds_.
+    // max_body_bytes > 0 aborts and throws once the response grows past it.
+    // follow_redirects=false pins the request to its original host.
     static HttpResponse get(const std::string& url,
                            const std::map<std::string, std::string>& headers = {},
                            long timeout_seconds = 0,
-                           HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly);
+                           HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
+                           size_t max_body_bytes = 0,
+                           const RequestCancelToken& cancel = {},
+                           bool follow_redirects = true);
 
     // Simple POST request. Redirects are never followed.
     // timeout_seconds=0 uses default_timeout_seconds_, as in get(); pass
@@ -199,18 +180,33 @@ public:
         std::map<std::string, std::string>* out_response_headers = nullptr);
 
     // Download file to disk with automatic retry and resume support
+    // Verifies a file against an expected digest using the same algorithm
+    // parsing and digests as download_file, so a transfer that does not go over
+    // HTTP can still honour a manifest hash. Returns true when the file matches
+    // or nothing was expected; `error` describes a mismatch or a malformed
+    // expectation.
+    static bool verify_file_digest(const std::string& path,
+                                   const std::string& algorithm,
+                                   const std::string& value,
+                                   std::string& error);
+
+    // A cancelled token stops the transfer between attempts and on the next
+    // progress tick; the partial file survives for a later resume.
     static DownloadResult download_file(const std::string& url,
                                         const std::string& output_path,
                                         ProgressCallback callback = nullptr,
                                         const std::map<std::string, std::string>& headers = {},
                                         const DownloadOptions& options = DownloadOptions(),
-                                        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly);
+                                        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
+                                        const CancelToken& cancel = CancelToken());
 
-    // Check if URL is reachable. Redirects are never followed.
+    // Check if URL is reachable. Redirects are never followed; with accept_redirect,
+    // a 3xx answer also counts as reachable.
     static bool is_reachable(
         const std::string& url,
         int timeout_seconds = 5,
-        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly);
+        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
+        bool accept_redirect = false);
 
 private:
     static std::atomic<long> default_timeout_seconds_;
@@ -224,7 +220,8 @@ private:
                                            const std::map<std::string, std::string>& headers,
                                            const DownloadOptions& options,
                                            bool initial_range_request,
-                                           HttpSecurityPolicy policy);
+                                           HttpSecurityPolicy policy,
+                                           const CancelToken& cancel);
 };
 
 // Creates a throttled progress callback that prints at most once per second.
