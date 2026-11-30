@@ -251,10 +251,223 @@ int main() {
     }
 
     {
+        // LiteLLM-style max_input_tokens is read as the context window.
+        nlohmann::json litellm_entry = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"max_output_tokens", 32768}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(litellm_entry);
+        r.check(limits.first == 1015808, "LiteLLM: reads max_input_tokens as context");
+        r.check(limits.second == 32768, "LiteLLM: reads max_output_tokens");
+    }
+
+    {
+        // max_input_tokens is lower priority than explicit context keys.
+        nlohmann::json explicit_ctx = {
+            {"id", "provider/model"},
+            {"context_window", 262144},
+            {"max_input_tokens", 229376}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(explicit_ctx);
+        r.check(limits.first == 262144, "explicit context_window beats max_input_tokens");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
         r.check(limits.first == 0 && limits.second == 0, "missing limits -> 0, 0");
+    }
+
+    {
+        // OpenRouter-style reasoning.supported_efforts.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning", {{"supported_efforts", nlohmann::json::array({"low", "medium", "high"})}}}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "medium" && efforts[2] == "high",
+                "OpenRouter: reads reasoning.supported_efforts");
+    }
+
+    {
+        // Flat supported_efforts, case-insensitive, deduped.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supported_efforts", nlohmann::json::array({"Low", "HIGH", "low", "bogus"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "flat supported_efforts: normalises case, dedupes, drops unknown tiers");
+    }
+
+    {
+        // LiteLLM-style supports_<tier>_reasoning_effort flags.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supports_reasoning", true},
+            {"supports_low_reasoning_effort", true},
+            {"supports_high_reasoning_effort", true},
+            {"supports_none_reasoning_effort", false}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "LiteLLM: reads supports_<tier>_reasoning_effort flags (canonical order, booleans only)");
+    }
+
+    {
+        // LiteLLM-style reasoning_effort_levels array.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "high" && efforts[2] == "max",
+                "LiteLLM: reads reasoning_effort_levels array");
+    }
+
+    {
+        // No reasoning metadata -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.empty(), "missing reasoning metadata -> empty");
+    }
+
+    {
+        // OpenRouter-style architecture modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})},
+                              {"output_modalities", nlohmann::json::array({"text"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[0] == "text" && modalities.first[1] == "image" &&
+                    modalities.second.size() == 1 && modalities.second[0] == "text",
+                "OpenRouter: reads architecture.input/output_modalities");
+    }
+
+    {
+        // LiteLLM-style modalities.input/output, with speech normalised to audio.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"modalities", {{"input", nlohmann::json::array({"text", "speech"})},
+                             {"output", nlohmann::json::array({"audio"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "audio" &&
+                    modalities.second.size() == 1,
+                "LiteLLM: reads modalities.input/output, normalises speech -> audio");
+    }
+
+    {
+        // Top-level input_modalities/output_modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"input_modalities", nlohmann::json::array({"text", "video"})},
+            {"output_modalities", nlohmann::json::array({"text"})}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "video" &&
+                    modalities.second.size() == 1,
+                "top-level input/output_modalities");
+    }
+
+    {
+        // Missing modalities -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.empty() && modalities.second.empty(), "missing modalities -> empty");
+    }
+
+    {
+        // Temperature support from supported_parameters / supported_openai_params.
+        nlohmann::json with_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"temperature", "top_p"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp), "supported_parameters with temperature -> true");
+
+        nlohmann::json with_temp2 = {
+            {"id", "provider/model"},
+            {"supported_openai_params", nlohmann::json::array({"temperature"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp2), "supported_openai_params with temperature -> true");
+
+        nlohmann::json without_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"top_p"})}
+        };
+        r.check(!CloudServer::parse_cloud_temperature(without_temp), "supported_parameters without temperature -> false");
+
+        nlohmann::json bare = {{"id", "provider/model"}};
+        r.check(!CloudServer::parse_cloud_temperature(bare), "missing supported_parameters -> false");
+    }
+
+    {
+        // /v1/model/info envelope: data array with model_name + model_info.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {
+                    {"model_name", "Inkling-2-Mini"},
+                    {"litellm_params", {{"model", "openai/Inkling-2-Mini-Prime-oQ4e-mtp"}}},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})},
+                        {"context_window", 1048576},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                },
+                {
+                    {"model_name", "Qwen3.8-Flash-Next"},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "medium", "xhigh"})},
+                        {"context_window", 262144},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                }
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 2, "model/info: indexes 2 entries");
+        r.check(index.count("Inkling-2-Mini") == 1, "model/info: indexes by model_name");
+        r.check(index.at("Inkling-2-Mini").at("context_window").get<int>() == 1048576,
+                "model/info: carries model_info fields");
+        r.check(index.at("Qwen3.8-Flash-Next").at("context_window").get<int>() == 262144,
+                "model/info: second entry carries its own fields");
+    }
+
+    {
+        // Bare top-level array shape.
+        nlohmann::json body = nlohmann::json::array({
+            {{"model_name", "m1"}, {"model_info", {{"context_window", 100}}}}
+        });
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("m1") == 1, "model/info: accepts bare array");
+    }
+
+    {
+        // Entries missing model_name or model_info are skipped.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "ok"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "no-info"}},
+                {{"model_info", {{"context_window", 100}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("ok") == 1,
+                "model/info: skips entries missing model_name or model_info");
+    }
+
+    {
+        // Shape mismatch -> empty map.
+        nlohmann::json body = {{"object", "list"}};
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.empty(), "model/info: shape mismatch -> empty map");
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
