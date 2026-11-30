@@ -131,6 +131,28 @@ public:
     /// JSON entry. Returns {max_context_window, max_output_tokens}.
     static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m);
 
+    /// Parse the reasoning effort tiers a provider reports for a model,
+    /// normalised to lowercase ("none", "minimal", "low", "medium", "high",
+    /// "xhigh", "max", "ultra"). Reads OpenRouter-style reasoning.supported_efforts
+    /// and supported_efforts, plus LiteLLM-style supports_<tier>_reasoning_effort
+    /// flags. Empty when the provider reports none.
+    static std::vector<std::string> parse_cloud_reasoning_efforts(const nlohmann::json& m);
+
+    /// Parse input/output modalities from a provider's model JSON entry.
+    /// Reads architecture.input_modalities/output_modalities (OpenRouter),
+    /// modalities.input/output, and top-level input_modalities/output_modalities.
+    /// Returns {input, output}; each is empty when the provider doesn't report it.
+    static std::pair<std::vector<std::string>, std::vector<std::string>> parse_cloud_modalities(const nlohmann::json& m);
+
+    /// Whether the provider reports the model accepts a "temperature" parameter
+    /// (supported_parameters / supported_openai_params containing "temperature").
+    static bool parse_cloud_temperature(const nlohmann::json& m);
+
+    /// Parse a /v1/model/info response into a map from model_name to the
+    /// model_info object. Accepts the OpenAI-style envelope {"data": [...]}
+    /// and a bare top-level array. Returns an empty map on any shape mismatch.
+    static std::map<std::string, nlohmann::json> parse_model_info_index(const nlohmann::json& body);
+
 private:
     struct ResolvedCreds {
         std::string api_key;
