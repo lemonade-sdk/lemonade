@@ -1624,7 +1624,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
             }
 
             bool version_known = !installed_version.empty() && installed_version != "unknown";
-            bool has_expected = def.recipe != "loom" && !expected_version.empty();
+            bool has_expected = !expected_version.empty();
             bool latest_pin = is_bin_pinned_to_latest(def.recipe, def.backend);
             bool needs_update;
 

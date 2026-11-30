@@ -2,6 +2,7 @@
 
 #include "lemon/backends/loom/loom.h"
 #include "lemon/utils/custom_args.h"
+#include "lemon/utils/version_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -170,6 +171,29 @@ SdkRelease sdk_release(const json& config, const json& info) {
     if (versions.size() > 1) throw std::runtime_error("Loom package has conflicting SDK versions and no pin");
     // Loom's sdk_pin.py assigns pre-pin packages to the 0.1.0 release.
     return parse_release({{"hrx_loom", versions.empty() ? "0.1.0" : *versions.begin()}});
+}
+
+bool supports_card(const json& card) {
+    const auto it = card.find("schema_version");
+    return it != card.end() && it->is_number_integer() && it->get<int>() >= 1 &&
+           it->get<int>() <= kCardSchemaVersion;
+}
+
+std::vector<std::string> sdk_tags_newest_first(const json& refs) {
+    std::vector<std::string> tags;
+    if (!refs.is_object() || !refs.contains("tags") || !refs["tags"].is_array()) return tags;
+    for (const auto& tag : refs["tags"]) {
+        const auto name = tag.is_object() ? string_field(tag, "name") : "";
+        if (name.size() > 1 && name[0] == 'v' && std::isdigit(static_cast<unsigned char>(name[1]))) {
+            tags.push_back(name);
+        }
+    }
+    // A release sorts before its candidates: "v0.3.0" before "v0.3.0rc1".
+    std::stable_sort(tags.begin(), tags.end(), [](const std::string& a, const std::string& b) {
+        const auto va = utils::Version::parse(a), vb = utils::Version::parse(b);
+        return vb < va || (va == vb && a.size() < b.size());
+    });
+    return tags;
 }
 
 bool is_contained_relative_path(const std::string& path) {

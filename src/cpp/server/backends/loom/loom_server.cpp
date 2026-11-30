@@ -133,6 +133,7 @@ bool snapshot_ready(const fs::path& dir) {
     try {
         if (!fs::is_regular_file(dir / loom::kCardFile, ec)) return false;
         const json card = read_json_file(dir / loom::kCardFile);
+        if (!loom::supports_card(card)) return false;
         const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
         for (const auto& path : loom::program_files(card)) {
             if (!fs::is_regular_file(dir / utils::path_from_utf8(path), ec)) return false;
@@ -202,6 +203,45 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
     return ref;
 }
 
+bool listing_card_supported(const models::FetchableRepository& repository,
+                            const models::RepoListing& listing) {
+    const auto response = utils::HttpClient::get(
+        repository.file_url({listing.repo_id, listing.revision, loom::kCardFile}),
+        repository.auth_headers());
+    if (response.status_code != 200) {
+        throw std::runtime_error(listing.repo_id + " has no readable " + loom::kCardFile + " (HTTP " +
+                                 std::to_string(response.status_code) + ")");
+    }
+    return loom::supports_card(json::parse(response.body, nullptr, false));
+}
+
+// The default branch, unless its card is newer than this Lemonade reads: then
+// the newest SDK tag whose card it does.
+models::RepoListing supported_listing(const models::FetchableRepository& repository,
+                                      const std::string& repo_id) {
+    models::RepoListing listing = repository.list(repo_id);
+    if (listing_card_supported(repository, listing)) return listing;
+
+    std::string endpoint = utils::get_environment_variable_utf8("HF_ENDPOINT");
+    if (endpoint.empty()) endpoint = models::huggingface_descriptor().endpoint_default;
+    const auto refs = utils::HttpClient::get(
+        huggingface_repository_api_url(endpoint, repo_id, "") + "/refs",
+        repository.auth_headers());
+    if (refs.status_code == 200) {
+        for (const auto& tag : loom::sdk_tags_newest_first(json::parse(refs.body, nullptr, false))) {
+            listing = repository.list(repo_id, tag);
+            if (listing_card_supported(repository, listing)) {
+                LOG(INFO, "Loom") << repo_id << "'s default branch has a newer card format than "
+                                  << "Lemonade reads; using its " << tag << " tag" << std::endl;
+                return listing;
+            }
+        }
+    }
+    throw std::runtime_error(repo_id + " needs a newer Lemonade: its card format is newer than " +
+                             "schema_version " + std::to_string(loom::kCardSchemaVersion) +
+                             " and no SDK tag has a supported card");
+}
+
 // Pulls a bundle repository into its Hugging Face snapshot, with the origin
 // files its lock pins beside the card, reusing any copy the cache already holds.
 class BundleFetcher {
@@ -216,7 +256,7 @@ public:
           target_(std::move(target)) {}
 
     void run() {
-        const models::RepoListing listing = repository_->list(repo_id_);
+        const models::RepoListing listing = supported_listing(*repository_, repo_id_);
         const models::Placement placement{
             utils::path_to_utf8(hf_cache_root() / repository_->cache_dir_name(repo_id_)),
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id, ""};
@@ -556,6 +596,11 @@ public:
         const models::ArtifactRef ref =
             bundle_ref(info.checkpoint(), ctx.fetch->download_source_for(info));
         BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel).run();
+    }
+
+    models::RepoListing latest_listing(const models::FetchableRepository& repository,
+                                       const std::string& repo_id) const override {
+        return supported_listing(repository, repo_id);
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {

@@ -13,6 +13,7 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/utils/version_utils.h"
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -520,21 +521,27 @@ namespace lemon::backends {
         return find_executable_in_dir(install_dir, binary_name);
     }
 
+    // Loom installs one folder per SDK release; report the newest.
     static std::string installed_directory(const BackendSpec& spec, const std::string& backend) {
         const auto dir = BackendUtils::get_install_directory(spec.recipe, backend);
-        if (spec.recipe != "loom" || backend != "hrx" || fs::is_regular_file(fs::path(dir) / "version.txt")) {
-            return dir;
-        }
+        if (spec.recipe != "loom" || backend != "hrx") return dir;
+        std::string newest = dir;
+        utils::Version newest_version = utils::Version::parse("");
         std::error_code ec;
         const auto releases = BackendUtils::get_install_directory("loom", "releases");
         for (fs::directory_iterator it(releases, ec), end; !ec && it != end; it.increment(ec)) {
             const auto& path = it->path();
-            if (path.extension() != ".staging" && path.extension() != ".old" &&
-                fs::is_regular_file(path / "version.txt", ec) && !find_executable_in_dir(path.string(), spec.binary).empty()) {
-                return path.string();
+            std::string tag;
+            std::ifstream(path / "version.txt") >> tag;
+            const auto version = utils::Version::parse(tag);
+            if (path.extension() != ".staging" && path.extension() != ".old" && !version.empty() &&
+                (newest_version.empty() || newest_version < version) &&
+                !find_executable_in_dir(path.string(), spec.binary).empty()) {
+                newest = path.string();
+                newest_version = version;
             }
         }
-        return dir;
+        return newest;
     }
 
     std::string BackendUtils::get_backend_binary_path(const BackendSpec& spec, const std::string& backend) {

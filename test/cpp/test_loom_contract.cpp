@@ -442,6 +442,19 @@ void check_sdk_release() {
     }
 }
 
+void check_card_format() {
+    check("A card at the supported schema is read", loom::supports_card(kCard));
+    check("A newer card schema is not read",
+          !loom::supports_card({{"schema_version", loom::kCardSchemaVersion + 1}}));
+    check("A card without a schema is not read", !loom::supports_card({{"model", json::object()}}));
+    const json refs = {{"tags", {{{"name", "v0.2.0"}}, {{"name", "v0.3.0rc1"}}, {{"name", "v0.10.0"}},
+                                 {{"name", "v0.3.0"}}, {{"name", "latest"}}, {{"name", "v"}}}}};
+    check("SDK tags are tried newest first, a release before its candidates",
+          loom::sdk_tags_newest_first(refs) ==
+              std::vector<std::string>({"v0.10.0", "v0.3.0", "v0.3.0rc1", "v0.2.0"}));
+    check("A refs listing without tags offers no fallback", loom::sdk_tags_newest_first({}).empty());
+}
+
 void check_installer_contract() {
 #if defined(_WIN32)
     const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
@@ -540,6 +553,7 @@ public:
 
     static json card() {
         return json::parse(R"({
+          "schema_version": 1,
           "model": {"id": "Fixture/Model"},
           "programs": {"source": {
             "inputs": [{"path": "program/prepare.loom", "data": ["weights.loom"]}],
@@ -694,6 +708,15 @@ void check_cache_layout() {
         check("A legacy SDK marker does not hide a missing file", !FixtureHub::downloaded());
     }
     {
+        FixtureHub hub("loom_newer_card");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        json card = FixtureHub::card();
+        card["schema_version"] = loom::kCardSchemaVersion + 1;
+        FixtureHub::write(hub.snapshot() / "model.json", card.dump());
+        check("A snapshot with a newer card format is not downloaded", !FixtureHub::downloaded());
+    }
+    {
         FixtureHub hub("loom_snapshot_choice");
         const std::string older(40, '5');
         const std::string newer(40, '6');
@@ -736,6 +759,7 @@ int main() {
         check_card_metadata();
         check_installer_contract();
         check_sdk_release();
+        check_card_format();
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();

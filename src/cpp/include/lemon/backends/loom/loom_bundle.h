@@ -26,6 +26,13 @@ struct SdkRelease {
 
 SdkRelease sdk_release(const json& config, const json& info);
 
+// Newest model.json schema_version this Lemonade reads.
+inline constexpr int kCardSchemaVersion = 1;
+bool supports_card(const json& card);
+// The SDK tags of a Hugging Face refs listing, newest first. loom-fun tags a
+// bundle's last revision for an SDK when its default branch moves to the next.
+std::vector<std::string> sdk_tags_newest_first(const json& refs);
+
 // Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
 inline constexpr const char* kStrixHaloTarget = "strix-halo";
 inline constexpr const char* kRadeonR9700Target = "radeon-r9700";

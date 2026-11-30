@@ -740,35 +740,24 @@ std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease
     if (!external.empty()) return external;
 
     const auto* spec = backends::try_get_spec_for_recipe("loom");
-    const std::string legacy = BackendUtils::get_install_directory("loom", "hrx");
-    const bool canonical = release.tag == "v" + release.version;
-    const std::string key = canonical ? release.tag : release.tag + "@" + release.version;
+    const std::string key = release.tag == "v" + release.version ? release.tag : release.tag + "@" + release.version;
     const std::string dir = (fs::path(BackendUtils::get_install_directory("loom", "releases")) / key).string();
-    const auto cached = [release, spec, legacy, dir, canonical] {
-        for (const auto& path : {dir, legacy}) {
-            if (path == legacy && !canonical) continue;
-            if (read_version_file(fs::path(path) / "version.txt") == release.tag) {
-                const auto exe = BackendUtils::find_executable_in_install_dir(path, spec->binary);
-                if (!exe.empty()) return exe;
-            }
-        }
-        return std::string();
+    const auto cached = [release, spec, dir] {
+        return read_version_file(fs::path(dir) / "version.txt") == release.tag
+            ? BackendUtils::find_executable_in_install_dir(dir, spec->binary)
+            : std::string();
     };
     if (const auto exe = cached(); !exe.empty()) return exe;
 
-    auto install = [this, release, spec, dir, legacy, canonical, cached](DownloadProgressCallback progress,
-                                                                         utils::CancelToken) {
+    auto install = [this, release, spec, dir, cached](DownloadProgressCallback progress, utils::CancelToken) {
         std::lock_guard<std::mutex> guard(install_mutex("loom", "hrx"));
         if (!cached().empty()) return;
         if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
             throw std::runtime_error("Loom SDK " + release.tag + " is missing and executable downloads are disabled");
         }
-        const auto legacy_tag = read_version_file(fs::path(legacy) / "version.txt");
-        const bool use_default_dir = canonical && release.tag == get_version_from_config("loom", "hrx") &&
-                                     (legacy_tag.empty() || legacy_tag == release.tag);
         const auto params = spec->install_params_fn("hrx", release.version);
         BackendUtils::install_from_github(*spec, release.tag, params.repo, params.filename, "hrx",
-                                          progress, params.archive_subdir, "", use_default_dir ? legacy : dir);
+                                          progress, params.archive_subdir, "", dir);
         SystemInfoCache::invalidate_recipes();
     };
     if (download_manager_) {
@@ -788,6 +777,15 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
                                      std::atomic<bool>* cancel) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Installing " << recipe << ":" << resolved_backend << std::endl;
+
+    // Each Loom model installs the SDK release its card names on load, so
+    // Lemonade pins none; an explicit install takes the newest release.
+    if (recipe == "loom" && resolved_backend == "hrx") {
+        const auto* spec = backends::try_get_spec_for_recipe(recipe);
+        const std::string tag = fetch_latest_github_tag(spec->install_params_fn("hrx", "").repo, true);
+        (void)ensure_loom_release({tag.rfind('v', 0) == 0 ? tag.substr(1) : tag, tag}, cancel);
+        return;
+    }
 
     if (!progress_cb && download_manager_ && resolved_backend != "system") {
         const std::string name = recipe + ":" + resolved_backend;
