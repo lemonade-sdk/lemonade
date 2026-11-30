@@ -9,6 +9,7 @@
 #include <vector>
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/runtime_config.h"
+#include "lemon/server/router_dispatch.h"
 #include "lemon/streaming_proxy.h"
 #include "lemon/utils/conversation_fingerprint.h"
 #include "lemon/wrapped_server.h"
@@ -66,11 +67,82 @@ static void check_map_empty(const char* name, const std::map<std::string, nlohma
 }
 
 
+static void test_route_span_attributes() {
+    using lemon::telemetry::route_span_attributes;
+
+    check_bool("route attributes: empty payload emits nothing",
+               route_span_attributes("").empty(), true);
+    check_bool("route attributes: malformed JSON emits nothing",
+               route_span_attributes("{not json").empty(), true);
+    check_bool("route attributes: non-object payload emits nothing",
+               route_span_attributes("[1,2,3]").empty(), true);
+
+    auto attrs = route_span_attributes(
+        R"({"collection":"user.RouterKit","to":"Qwen3-8B-GGUF",)"
+        R"("matched_rule":"code-remote","default_used":false,)"
+        R"("cost_tier":"free","cost_input_per_million":0.15})");
+
+    check_eq("route attributes: collection is namespaced under llm.route",
+             attrs.count("llm.route.collection") ? attrs.at("llm.route.collection").get<std::string>() : "<missing>",
+             "user.RouterKit");
+    check_eq("route attributes: selected candidate",
+             attrs.count("llm.route.to") ? attrs.at("llm.route.to").get<std::string>() : "<missing>",
+             "Qwen3-8B-GGUF");
+    check_eq("route attributes: matched rule",
+             attrs.count("llm.route.matched_rule") ? attrs.at("llm.route.matched_rule").get<std::string>() : "<missing>",
+             "code-remote");
+    check_bool("route attributes: default_used keeps its false value",
+               attrs.count("llm.route.default_used") && attrs.at("llm.route.default_used") == false, true);
+    check_eq("route attributes: flattened cost_tier",
+             attrs.count("llm.route.cost_tier") ? attrs.at("llm.route.cost_tier").get<std::string>() : "<missing>",
+             "free");
+    check_bool("route attributes: flattened per-million price stays numeric",
+               attrs.count("llm.route.cost_input_per_million") &&
+                   attrs.at("llm.route.cost_input_per_million").is_number() &&
+                   attrs.at("llm.route.cost_input_per_million").get<double>() == 0.15, true);
+
+    // A span attribute is a scalar, so a nested member is skipped rather than
+    // stringified into something no backend can filter on.
+    auto nested = route_span_attributes(R"({"to":"m","trace":[{"rule":"r"}],"outputs":{"a":1}})");
+    check_bool("route attributes: nested array is skipped", nested.count("llm.route.trace") == 0, true);
+    check_bool("route attributes: nested object is skipped", nested.count("llm.route.outputs") == 0, true);
+    check_bool("route attributes: scalars alongside nested members still emit",
+               nested.count("llm.route.to") == 1, true);
+}
+
+static void test_route_span_payload_flattens_estimated_cost() {
+    lemon::RouterDispatchResult result;
+    result.requested_model = "user.RouterKit";
+    result.selected_model = "Qwen3-8B-GGUF";
+    result.decision.route_to = "Qwen3-8B-GGUF";
+    result.decision.matched_rule = "code-remote";
+    result.decision.default_used = false;
+    result.decision.outputs = nlohmann::json{
+        {"estimated_cost",
+         {{"cost_tier", "low"}, {"cost_input_per_million", 0.15}, {"to", "shadowed"},
+          {"breakdown", {{"input", 1}}}}}};
+
+    const nlohmann::json payload = lemon::route_span_payload(result);
+    check_eq("route payload: decision's own to is kept",
+             payload.value("to", std::string("<missing>")), "Qwen3-8B-GGUF");
+    check_eq("route payload: cost_tier flattened from estimated_cost",
+             payload.value("cost_tier", std::string("<missing>")), "low");
+    check_bool("route payload: price flattened from estimated_cost",
+               payload.contains("cost_input_per_million") &&
+                   payload.at("cost_input_per_million") == 0.15, true);
+    check_bool("route payload: nested cost member is skipped", payload.contains("breakdown"), false);
+    check_bool("route payload: no estimated_cost emits only the decision",
+               lemon::route_span_payload(lemon::RouterDispatchResult{}).size() == 4, true);
+}
+
 int main() {
     using lemon::telemetry::hex_to_bytes;
     using lemon::telemetry::standardize_thinking;
 
     std::printf("=== RUNNING TELEMETRY HELPERS C++ TESTS ===\n");
+
+    test_route_span_attributes();
+    test_route_span_payload_flattens_estimated_cost();
 
     // --- hex_to_bytes tests ---
     check_eq("hex_to_bytes: empty string", hex_to_bytes(""), "");
@@ -124,36 +196,35 @@ int main() {
         check_map_empty("parse_vllm_metrics_text: empty body", res);
     }
     {
-        // 2. Valid gauges without labels
+        // 2. Gauges without labels
         std::string prometheus_data =
-            "# HELP vllm:gpu_cache_usage_factor GPU KV cache usage factor.\n"
-            "# TYPE vllm:gpu_cache_usage_factor gauge\n"
-            "vllm:gpu_cache_usage_factor 0.45\n"
-            "# HELP vllm:cpu_cache_usage_factor CPU KV cache usage factor.\n"
-            "vllm:cpu_cache_usage_factor 0.12\n"
+            "# HELP vllm:kv_cache_usage_perc KV-cache usage. 1 means 100 percent usage.\n"
+            "# TYPE vllm:kv_cache_usage_perc gauge\n"
+            "vllm:kv_cache_usage_perc 0.45\n"
             "vllm:num_requests_waiting 5\n"
-            "vllm:num_requests_running 2\n"
-            "vllm:num_requests_swapped 1\n";
+            "vllm:num_requests_running 2\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
-        check_double("parse_vllm_metrics_text: gpu_cache_usage_factor", res, "llm.vllm.gpu_cache_usage_factor", 0.45);
-        check_double("parse_vllm_metrics_text: cpu_cache_usage_factor", res, "llm.vllm.cpu_cache_usage_factor", 0.12);
+        check_double("parse_vllm_metrics_text: kv_cache_usage_perc", res, "llm.vllm.gpu_cache_usage_factor", 0.45);
         check_double("parse_vllm_metrics_text: num_requests_waiting", res, "llm.vllm.num_requests_waiting", 5.0);
         check_double("parse_vllm_metrics_text: num_requests_running", res, "llm.vllm.num_requests_running", 2.0);
-        check_double("parse_vllm_metrics_text: num_requests_swapped", res, "llm.vllm.num_requests_swapped", 1.0);
     }
     {
-        // 3. Gauges with labels
+        // 3. Labeled gauges in the order vLLM 0.20 exports them
         std::string prometheus_data =
-            "vllm:gpu_cache_usage_factor{model=\"some_model\"} 0.75\n"
-            "vllm:num_requests_waiting{model=\"some_model\"} 12\n";
+            "vllm:num_requests_running{engine=\"0\",model_name=\"some_model\"} 3.0\n"
+            "vllm:num_requests_waiting{engine=\"0\",model_name=\"some_model\"} 12.0\n"
+            "vllm:num_requests_waiting_by_reason{engine=\"0\",model_name=\"some_model\",reason=\"capacity\"} 12.0\n"
+            "vllm:num_requests_waiting_by_reason{engine=\"0\",model_name=\"some_model\",reason=\"deferred\"} 0.0\n"
+            "vllm:kv_cache_usage_perc{engine=\"0\",model_name=\"some_model\"} 0.75\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
-        check_double("parse_vllm_metrics_text labeled: gpu_cache_usage_factor", res, "llm.vllm.gpu_cache_usage_factor", 0.75);
-        check_double("parse_vllm_metrics_text labeled: num_requests_waiting", res, "llm.vllm.num_requests_waiting", 12.0);
+        check_double("parse_vllm_metrics_text labeled: num_requests_running", res, "llm.vllm.num_requests_running", 3.0);
+        check_double("parse_vllm_metrics_text labeled: num_requests_waiting ignores waiting_by_reason", res, "llm.vllm.num_requests_waiting", 12.0);
+        check_double("parse_vllm_metrics_text labeled: kv_cache_usage_perc", res, "llm.vllm.gpu_cache_usage_factor", 0.75);
     }
     {
         // 4. Malformed input
         std::string prometheus_data =
-            "vllm:gpu_cache_usage_factor\n"
+            "vllm:kv_cache_usage_perc\n"
             "vllm:num_requests_waiting abc\n"
             "vllm:num_requests_running 1.5 2.5\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
@@ -161,7 +232,7 @@ int main() {
 
         auto it_gpu = res.find("llm.vllm.gpu_cache_usage_factor");
         bool gpu_missing = (it_gpu == res.end());
-        std::printf("[%s] parse_vllm_metrics_text malformed: gpu_cache_usage_factor is skipped\n", gpu_missing ? "PASS" : "FAIL");
+        std::printf("[%s] parse_vllm_metrics_text malformed: kv_cache_usage_perc is skipped\n", gpu_missing ? "PASS" : "FAIL");
         if (!gpu_missing) ++g_failures;
 
         auto it_wait = res.find("llm.vllm.num_requests_waiting");

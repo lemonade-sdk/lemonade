@@ -27,7 +27,13 @@ struct CPUInfo : DeviceInfo {
 
 struct GPUInfo : DeviceInfo {
     int index = -1;  // Physical device index, when available
-    std::string uuid;  // NVIDIA only: stable GPU UUID from nvidia-smi (preferred for CUDA_VISIBLE_DEVICES)
+    // NVIDIA: UUID from nvidia-smi, for CUDA_VISIBLE_DEVICES. AMD on Linux: the ROCr
+    // agent UUID, for ROCR_VISIBLE_DEVICES.
+    std::string uuid;
+    // AMD only: the ordinal HIP gives this GPU, which need not follow the order of
+    // devices.amd_gpu (iGPU first). -1 when it could not be determined.
+    int hip_index = -1;
+    std::string pci_bus_id;  // AMD only: "0000:c3:00.0", when known
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
@@ -144,12 +150,6 @@ public:
     // rocm_asset_families map in backend_versions.json. ISAs absent from the map
     // (and values already in family form) are returned unchanged.
     static std::string rocm_asset_family(const std::string& arch);
-
-    // AMD ships CDNA-dcgpu (gfx942) vLLM wheels on a different cadence than RDNA, so no
-    // single tag covers both; returns vllm.rocm_arch_overrides[family], or empty for the
-    // default pin. Beware: vLLM release tags use the raw ISA (gfx942), unlike
-    // therock.url_mapping, which maps it to gfx94X-dcgpu.
-    static std::string vllm_rocm_version_override(const std::string& asset_family);
 
     // When set non-empty on the calling thread, get_rocm_arch() returns this
     // value instead of probing hardware, so backend asset URLs can be resolved
