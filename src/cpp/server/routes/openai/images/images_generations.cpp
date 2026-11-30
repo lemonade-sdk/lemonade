@@ -71,7 +71,7 @@ public:
             "response_format": "b64_json"
         })");
         s.examples = {example};
-        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kImageBackendError},
+        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kImageBackendError, kImageBackendOverloaded},
                                 image_route_exception_errors(), ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;
         s.request_format = RequestFormat::Json;
