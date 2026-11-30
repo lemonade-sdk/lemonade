@@ -850,9 +850,8 @@ test.describe('Lemonade UI — Feature Parity', () => {
       if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
       return route.fallback();
     });
-    await page.route('**/api/v1/load', route => {
-      loads.push(route.request().postDataJSON() as Record<string, unknown>);
-      return route.fulfill({ json: { status: 'ok' } });
+    await mockCompletedModelLoadJobs(page, params => {
+      loads.push(params);
     });
 
     await page.goto('/');
@@ -910,7 +909,7 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await row('Flux-2-Klein-4B-TheNoise').click();
     expect(loads).toHaveLength(0);
     await page.getByRole('button', { name: 'Load Flux-2-Klein-4B-TheNoise', exact: true }).click();
-    await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
+    await expect.poll(() => loads[0]?.model).toBe('Flux-2-Klein-4B-TheNoise');
   });
 
   test('13c2 — engine variants preserve declared companion checkpoints', async ({ page }) => {
