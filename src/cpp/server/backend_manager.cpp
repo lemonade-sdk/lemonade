@@ -4,6 +4,7 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
@@ -727,6 +728,60 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
             final_params.url};
 }
 
+std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::string& backend) {
+    std::lock_guard<std::mutex> guard(install_locks_mutex_);
+    return install_locks_[recipe + ":" + backend];
+}
+
+std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,
+                                                std::atomic<bool>* cancel) {
+    using backends::BackendUtils;
+    const std::string external = BackendUtils::find_external_backend_binary("loom", "hrx");
+    if (!external.empty()) return external;
+
+    const auto* spec = backends::try_get_spec_for_recipe("loom");
+    const std::string legacy = BackendUtils::get_install_directory("loom", "hrx");
+    const bool canonical = release.tag == "v" + release.version;
+    const std::string key = canonical ? release.tag : release.tag + "@" + release.version;
+    const std::string dir = (fs::path(BackendUtils::get_install_directory("loom", "releases")) / key).string();
+    const auto cached = [release, spec, legacy, dir, canonical] {
+        for (const auto& path : {dir, legacy}) {
+            if (path == legacy && !canonical) continue;
+            if (read_version_file(fs::path(path) / "version.txt") == release.tag) {
+                const auto exe = BackendUtils::find_executable_in_install_dir(path, spec->binary);
+                if (!exe.empty()) return exe;
+            }
+        }
+        return std::string();
+    };
+    if (const auto exe = cached(); !exe.empty()) return exe;
+
+    auto install = [this, release, spec, dir, legacy, canonical, cached](DownloadProgressCallback progress,
+                                                                         utils::CancelToken) {
+        std::lock_guard<std::mutex> guard(install_mutex("loom", "hrx"));
+        if (!cached().empty()) return;
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Loom SDK " + release.tag + " is missing and executable downloads are disabled");
+        }
+        const auto legacy_tag = read_version_file(fs::path(legacy) / "version.txt");
+        const bool use_default_dir = canonical && release.tag == get_version_from_config("loom", "hrx") &&
+                                     (legacy_tag.empty() || legacy_tag == release.tag);
+        const auto params = spec->install_params_fn("hrx", release.version);
+        BackendUtils::install_from_github(*spec, release.tag, params.repo, params.filename, "hrx",
+                                          progress, params.archive_subdir, "", use_default_dir ? legacy : dir);
+        SystemInfoCache::invalidate_recipes();
+    };
+    if (download_manager_) {
+        const std::string name = "loom:hrx@" + key;
+        download_manager_->run_tracked("backend:" + name, "backend", name,
+                                       backend_source::carry_to_worker(install), cancel);
+    } else {
+        install(nullptr, {});
+    }
+    if (const auto exe = cached(); !exe.empty()) return exe;
+    throw std::runtime_error("Missing loom-serve after installing " + release.tag);
+}
+
 void BackendManager::install_backend(const std::string& recipe, const std::string& backend,
                                      bool force,
                                      DownloadProgressCallback progress_cb,
@@ -751,12 +806,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    std::mutex* install_lock;
-    {
-        std::lock_guard<std::mutex> guard(install_locks_mutex_);
-        install_lock = &install_locks_[recipe + ":" + resolved_backend];
-    }
-    std::lock_guard<std::mutex> serialized_install(*install_lock);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
 
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
@@ -1047,7 +1097,9 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
-    std::string install_dir = backends::BackendUtils::get_install_directory(spec->recipe, resolved_backend);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    const auto install_dir = backends::BackendUtils::get_install_directory(
+        spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
     if (fs::exists(install_dir)) {
         // On Windows, antivirus scanning or indexing can briefly lock files after extraction.

@@ -489,6 +489,23 @@ namespace lemon::backends {
         return find_executable_in_dir(install_dir, binary_name);
     }
 
+    static std::string installed_directory(const BackendSpec& spec, const std::string& backend) {
+        const auto dir = BackendUtils::get_install_directory(spec.recipe, backend);
+        if (spec.recipe != "loom" || backend != "hrx" || fs::is_regular_file(fs::path(dir) / "version.txt")) {
+            return dir;
+        }
+        std::error_code ec;
+        const auto releases = BackendUtils::get_install_directory("loom", "releases");
+        for (fs::directory_iterator it(releases, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            if (path.extension() != ".staging" && path.extension() != ".old" &&
+                fs::is_regular_file(path / "version.txt", ec) && !find_executable_in_dir(path.string(), spec.binary).empty()) {
+                return path.string();
+            }
+        }
+        return dir;
+    }
+
     std::string BackendUtils::get_backend_binary_path(const BackendSpec& spec, const std::string& backend) {
         if (backend == "system") {
             // Check if binary exists in PATH
@@ -515,7 +532,7 @@ namespace lemon::backends {
             return exe_path;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         exe_path = find_executable_in_install_dir(install_dir, spec.binary);
 
         if (!exe_path.empty()) {
@@ -549,7 +566,7 @@ namespace lemon::backends {
             resolved_backend = "rocm-" + channel;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         return get_version_file(install_dir);
     }
 
@@ -669,14 +686,15 @@ namespace lemon::backends {
                                            const std::string& backend,
                                            DownloadProgressCallback progress_cb,
                                            const std::string& archive_subdir,
-                                           const std::string& url) {
+                                           const std::string& url,
+                                           const std::string& release_dir) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
         bool needs_install = exe_path.empty();
 
         if (needs_install) {
-            install_dir = get_install_directory(spec.recipe, backend);
+            install_dir = release_dir.empty() ? get_install_directory(spec.recipe, backend) : release_dir;
             version_file = get_version_file(install_dir);
 
             // Check if already installed with correct version
@@ -793,6 +811,24 @@ namespace lemon::backends {
             auto expected_hash_for = [&](const std::string& name) {
                 const std::string hash =
                     lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
+                if (!release_dir.empty() && hash.empty() && !backend_source::is_modelscope(source)) {
+                    const auto response = utils::github_api::get("https://api.github.com/repos/" + repo +
+                                                                 "/releases/tags/" + expected_version);
+                    if (response.status_code == 200) {
+                        const auto release = json::parse(response.body);
+                        for (const auto& asset : release.at("assets")) {
+                            if (asset.at("name") != name || !asset.contains("digest") ||
+                                !asset["digest"].is_string()) continue;
+                            const auto digest = asset["digest"].get<std::string>();
+                            if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
+                                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
+                                return digest;
+                            }
+                        }
+                    }
+                    throw std::runtime_error("No official SHA-256 for " + repo + "@" + expected_version +
+                                             "/" + name + " (HTTP " + std::to_string(response.status_code) + ")");
+                }
                 return url.empty()
                     ? backend_source::require_pinned_hash(source, hash, repo + "@" + expected_version + "/" + name)
                     : backend_source::require_url_hash(hash, url);

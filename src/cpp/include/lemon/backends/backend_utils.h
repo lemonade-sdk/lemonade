@@ -126,7 +126,8 @@ namespace lemon::backends {
                                         const std::string& backend,
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
-                                        const std::string& url = "");
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

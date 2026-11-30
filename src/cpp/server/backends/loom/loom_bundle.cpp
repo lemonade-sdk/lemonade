@@ -111,6 +111,31 @@ bool is_repo_id_char(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.';
 }
 
+bool published_sdk(const json& pin) {
+    const auto source = string_field(pin, "source");
+    return !string_field(pin, "hrx_loom").empty() &&
+           (source == "pypi" || (source == "release" && !string_field(pin, "wheel_sha256").empty()));
+}
+
+SdkRelease parse_release(const json& pin) {
+    const auto source = pin.value("source", std::string("pypi"));
+    if (source != "pypi" && source != "release") {
+        throw std::runtime_error("Loom SDK source '" + source + "' is not a published release");
+    }
+    const auto version = string_field(pin, "hrx_loom");
+    const auto branch = source == "release" ? string_field(pin, "branch") : "";
+    const auto tag = branch.empty() ? "v" + version : branch;
+    const auto safe = [](const std::string& value) {
+        return !value.empty() && std::isalnum(static_cast<unsigned char>(value.front())) &&
+               value.back() != '.' && value.find("..") == std::string::npos &&
+               std::all_of(value.begin(), value.end(), [](char c) { return is_repo_id_char(c) || c == '+'; });
+    };
+    if (!safe(version) || !std::isdigit(static_cast<unsigned char>(version.front())) || !safe(tag)) {
+        throw std::runtime_error("Invalid Loom SDK release version or tag");
+    }
+    return {version, tag};
+}
+
 PresetLimits execution_limits(const json& preset) {
     PresetLimits limits;
     if (!preset.is_object()) return limits;
@@ -128,6 +153,24 @@ PresetLimits execution_limits(const json& preset) {
 }
 
 }  // namespace
+
+SdkRelease sdk_release(const json& config, const json& info) {
+    if (config.contains("sdk") && !config["sdk"].empty()) return parse_release(config["sdk"]);
+    const json::json_pointer generator("/generator/hrx_loom"), package("/versions/package/hrx_loom");
+    if (config.contains(generator) && published_sdk(config.at(generator))) return parse_release(config.at(generator));
+    if (info.contains(package) && published_sdk(info.at(package))) return parse_release(info.at(package));
+    std::set<std::string> versions;
+    if (info.contains("sources")) {
+        for (const auto& run : info.at("sources")) {
+            if (run.contains("hrx_loom") && published_sdk(run.at("hrx_loom"))) {
+                versions.insert(string_field(run.at("hrx_loom"), "hrx_loom"));
+            }
+        }
+    }
+    if (versions.size() > 1) throw std::runtime_error("Loom package has conflicting SDK versions and no pin");
+    // Loom's sdk_pin.py assigns pre-pin packages to the 0.1.0 release.
+    return parse_release({{"hrx_loom", versions.empty() ? "0.1.0" : *versions.begin()}});
+}
 
 bool is_contained_relative_path(const std::string& path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string::npos ||
