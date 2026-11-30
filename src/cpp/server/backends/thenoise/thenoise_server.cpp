@@ -567,6 +567,10 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
                              std::chrono::milliseconds poll_interval) {
     constexpr long control_timeout = 5;
     constexpr int max_control_failures = 3;
+    // Mesh decoding/finishing can temporarily block the backend's status API.
+    // Tolerate about a minute of poll timeouts without lengthening each poll
+    // or changing the cancel-delivery failure limit.
+    const int max_poll_failures = kind == "mesh" ? 12 : max_control_failures;
     constexpr auto cancel_grace = std::chrono::minutes(5);
     const auto canceled = [&] { return cancel.cancelled(); };
     const auto error = [&](const std::string& message, int status = 0) {
@@ -724,7 +728,7 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
             }
             poll_failures = 0;
         } catch (const std::exception& e) {
-            if (!is_backend_alive() || ++poll_failures >= max_control_failures) {
+            if (!is_backend_alive() || ++poll_failures >= max_poll_failures) {
                 return lost_job(e.what());
             }
         }

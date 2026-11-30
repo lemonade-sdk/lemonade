@@ -174,7 +174,10 @@ int main() {
         if (mode == 19 || mode == 20) {
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
-        if (mode == 6 || mode == 7) {
+        if (mode == 23 && polls <= 3) {
+            res.status = 503;
+            res.set_content(R"({"error":"temporarily unavailable"})", "application/json");
+        } else if (mode == 6 || mode == 7) {
             cancel = true;
             // Acknowledging the cancel must not release the inference slot.
             if (cancels == 0 || polls < 3) {
@@ -271,6 +274,18 @@ int main() {
     const int before_failed_job = downloads.load();
     check("terminal failure keeps backend warm", status(generate(model)) == 502 &&
           downloads == before_failed_job && model.is_backend_alive() && stops == 0);
+
+    {
+        int transient_stops = 0;
+        FakeMeshModel transient_model(port, transient_stops);
+        mode = 23;
+        const int before_submit = calls.load();
+        const int before_download = downloads.load();
+        check("mesh survives three consecutive poll failures", generate(transient_model) == glb &&
+              calls == before_submit + 1 && polls == 4 && cancels == 0 &&
+              downloads == before_download + 1 && transient_model.is_backend_alive() &&
+              transient_stops == 0);
+    }
 
     mode = 6;
     {
