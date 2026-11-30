@@ -329,6 +329,11 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
     int64_t ctx = find_first_positive(
         cap_scopes,
         {"context_length", "max_context_length", "context_window", "max_context_window"});
+    // max_model_len (vLLM-style, used by oMLX and other vLLM-compatible providers)
+    // is a fallback: only consulted when no existing key is positive.
+    if (ctx <= 0) {
+        ctx = find_first_positive(cap_scopes, {"max_model_len"});
+    }
     int64_t max_out = find_first_positive(
         cap_scopes,
         {"max_completion_tokens", "max_output_tokens", "max_tokens"});
