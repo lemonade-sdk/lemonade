@@ -16,6 +16,8 @@
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
+#include "../usage_log.h"
+
 namespace lemon {
 
 using json = nlohmann::json;
@@ -77,6 +79,7 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
             if (value.contains("otlp") && value["otlp"].is_object() && value["otlp"].contains("endpoint")) {
                 LOG(INFO, "Server") << "Telemetry endpoint changed to: " << config.telemetry_otlp_endpoint() << std::endl;
             }
+            if (value.contains("usage_log")) usage::start();
         }
     } else if (value.is_object()) {
         // Nested backend section change (llamacpp / whispercpp / sdcpp / ryzenai / kokoro).

@@ -1963,7 +1963,8 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 std::string text_output = "";
 
                 std::vector<telemetry::ToolCall> tool_calls;
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     std::string reasoning_output = "";
                     if (choice.contains("message")) {
@@ -2016,7 +2017,6 @@ json Router::completion(const json& request) {
     if (span) telemetry::apply_route_attributes(*span);
 
     try {
-        // The server can be unloaded once execute_inference releases it.
         std::string metrics_url;
         std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
@@ -2050,7 +2050,8 @@ json Router::completion(const json& request) {
                 nlohmann::json usage_payload = usage_and_speed(response, *span);
                 std::string text_output = "";
 
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     if (choice.contains("text") && choice["text"].is_string()) {
                         text_output = choice["text"].get<std::string>();
@@ -2383,7 +2384,6 @@ json Router::responses(const json& request) {
     std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "responses", requested_model, request);
 
     try {
-        // The server can be unloaded once execute_inference releases it.
         std::string metrics_url;
         std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
@@ -2424,7 +2424,7 @@ json Router::responses(const json& request) {
                 }
 
                 telemetry::end_llm_span_async(span, metrics_url, metrics_parser, StreamingProxy::usage_payload(perf),
-                                              responses_output_text(response));
+                                              span->wants_content() ? responses_output_text(response) : "");
             }
         }
         return response;
@@ -2801,11 +2801,11 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
-    bool hide_thinking = false;
+    bool hide_outputs = !span || !span->wants_content();
+    bool hide_thinking = hide_outputs;
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
-        hide_thinking = config->telemetry_hide_thinking();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
+        hide_thinking = hide_thinking || config->telemetry_hide_thinking();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -2957,9 +2957,9 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -3074,9 +3074,9 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();

@@ -35,17 +35,17 @@ namespace lemon::usage {
 #ifdef _WIN32
 namespace {
 
-// Replaces the file's ACL with one that grants only the server's user, so a log in a
-// shared folder does not inherit read access for other users.
-bool make_owner_only(HANDLE file) {
+// An ACL that grants only the server's user, so a log in a shared folder does not
+// inherit read access for other users. Free it with LocalFree.
+PACL owner_only_acl() {
     HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
     DWORD len = 0;
     GetTokenInformation(token, TokenUser, nullptr, 0, &len);
     std::vector<BYTE> user(len);
     bool ok = len > 0 && GetTokenInformation(token, TokenUser, user.data(), len, &len);
     CloseHandle(token);
-    if (!ok) return false;
+    if (!ok) return nullptr;
 
     EXPLICIT_ACCESSW access{};
     access.grfAccessPermissions = FILE_ALL_ACCESS;
@@ -55,11 +55,8 @@ bool make_owner_only(HANDLE file) {
     access.Trustee.TrusteeType = TRUSTEE_IS_USER;
     access.Trustee.ptstrName = reinterpret_cast<LPWSTR>(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid);
     PACL acl = nullptr;
-    if (SetEntriesInAclW(1, &access, nullptr, &acl) != ERROR_SUCCESS) return false;
-    DWORD rc = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                               nullptr, nullptr, acl, nullptr);
-    LocalFree(acl);
-    return rc == ERROR_SUCCESS;
+    if (SetEntriesInAclW(1, &access, nullptr, &acl) != ERROR_SUCCESS) return nullptr;
+    return acl;
 }
 
 } // namespace
@@ -69,19 +66,38 @@ void LogFile::open(const fs::path& path) {
     close();
     std::string name = utils::path_to_utf8(path);
 #ifdef _WIN32
+    PACL acl = owner_only_acl();
+    SECURITY_DESCRIPTOR sd{};
+    bool sd_ok = acl && InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+                 SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
+                 SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+    if (!sd_ok) {
+        if (acl) LocalFree(acl);
+        throw std::runtime_error("refusing to write to " + name + ": cannot make it private");
+    }
+    // A new file gets the ACL as it is created, so no other process can open it first.
+    SECURITY_ATTRIBUTES sa{sizeof(sa), &sd, FALSE};
     // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + name);
+                           &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        LocalFree(acl);
+        throw std::runtime_error("cannot open " + name);
+    }
     BY_HANDLE_FILE_INFORMATION info{};
     bool safe = GetFileInformationByHandle(h, &info) &&
                 !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
                 info.nNumberOfLinks == 1;
+    // An existing file keeps its old ACL on open, so it is replaced here.
+    bool private_ok = safe && SetSecurityInfo(h, SE_FILE_OBJECT,
+                                              DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                              nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+    LocalFree(acl);
     if (!safe) {
         CloseHandle(h);
         throw std::runtime_error("refusing to write to " + name + ": not a regular file");
     }
-    if (!make_owner_only(h)) {
+    if (!private_ok) {
         CloseHandle(h);
         throw std::runtime_error("refusing to write to " + name + ": cannot make it private");
     }
@@ -367,6 +383,10 @@ UsageLog::UsageLog(std::function<UsageLogOptions()> options, size_t queue_capaci
       retention_interval_(retention_interval), retry_interval_(retry_interval) {}
 
 UsageLog::~UsageLog() {
+    stop();
+}
+
+void UsageLog::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = true;
@@ -396,7 +416,7 @@ static size_t approx_bytes(const nlohmann::ordered_json& record) {
 void UsageLog::push(nlohmann::ordered_json record) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (failed_) return;
+        if (failed_ || stop_) return;
         size_t bytes = approx_bytes(record);
         if (queue_.size() >= capacity_ || queued_bytes_ + bytes > max_queue_bytes_) {
             ++dropped_;
@@ -425,7 +445,8 @@ uint64_t UsageLog::disk_usage_bytes() const {
 void UsageLog::run() {
     // Apply retention and seed disk_usage_bytes() before the first record arrives.
     try {
-        prune(options_());
+        auto opts = options_();
+        if (opts.enabled) prune(opts);
     } catch (const std::exception& e) {
         LOG(WARNING, "UsageLog") << "Usage log retention check failed: " << e.what() << std::endl;
     }
@@ -462,7 +483,7 @@ void UsageLog::run() {
                 auto opts = options_();
                 for (const auto& record : batch) write(opts, record);
                 if (dropped > 0) write(opts, {{"dropped", dropped}});
-                prune(opts);
+                if (opts.enabled) prune(opts);
             } catch (const std::exception& e) {
                 LOG(WARNING, "UsageLog") << "Usage log paused after write failure: " << e.what() << std::endl;
                 file_.close();
@@ -540,7 +561,8 @@ UsageLogOptions options_from_config() {
     UsageLogOptions opts;
     auto* config = RuntimeConfig::global();
     if (!config) return opts;
-    opts.dir = config->telemetry_usage_log_path();
+    opts.enabled = config->telemetry_usage_log_enabled();
+    opts.dir =config->telemetry_usage_log_path();
     if (opts.dir.empty()) opts.dir = utils::path_to_utf8(utils::path_from_utf8(utils::get_config_dir()) / "usage");
     int max_mb = config->telemetry_usage_log_max_size_mb();
     int max_days = config->telemetry_usage_log_max_days();
@@ -549,10 +571,20 @@ UsageLogOptions options_from_config() {
     return opts;
 }
 
-UsageLog& instance() {
+UsageLog& unstarted_instance() {
     static UsageLog log(options_from_config);
-    static std::once_flag started;
-    std::call_once(started, [] { log.start(); });
+    return log;
+}
+
+std::once_flag g_start_once;
+std::atomic<bool> g_started{false};
+
+UsageLog& instance() {
+    UsageLog& log = unstarted_instance();
+    std::call_once(g_start_once, [&log] {
+        log.start();
+        g_started = true;
+    });
     return log;
 }
 
@@ -581,8 +613,12 @@ nlohmann::json status() {
     return s;
 }
 
+void start() {
+    if (enabled()) instance();
+}
+
 void shutdown() {
-    if (enabled()) instance().flush();
+    if (g_started) unstarted_instance().stop();
 }
 
 } // namespace lemon::usage

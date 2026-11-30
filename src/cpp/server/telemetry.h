@@ -33,6 +33,8 @@ public:
     void cancel();
     // Fixes the usage record's end time, so later metrics collection does not count as inference time.
     void mark_completed();
+    // False when only token counts will be recorded, so callers can skip collecting the output.
+    bool wants_content() const { return wants_content_; }
 
 
 
@@ -48,6 +50,7 @@ private:
     std::string session_id_;
     std::string client_ip_;
     bool stream_ = false;
+    bool wants_content_ = true;
     std::optional<int> aborted_chunks_;
     std::chrono::steady_clock::time_point start_time_;
     std::optional<std::chrono::steady_clock::time_point> completed_time_;

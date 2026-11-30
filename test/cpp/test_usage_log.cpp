@@ -282,6 +282,33 @@ static void test_idle_worker_applies_retention() {
     check("age: retention runs with no new records", !fs::exists(dir / "usage-2020-01-01.jsonl"));
 }
 
+static void test_disabled_log_deletes_nothing() {
+    auto dir = fresh_dir("age_disabled");
+    fs::create_directories(dir);
+    std::ofstream(dir / "usage-2020-01-01.jsonl") << "{}\n";
+    auto opts = roomy(dir);
+    opts.max_days = 1;
+    opts.enabled = false;
+    UsageLog log([&] { return opts; }, 10000, std::chrono::milliseconds(20));
+    log.start();
+    log.flush();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    check("lifecycle: disabled log keeps expired files", fs::exists(dir / "usage-2020-01-01.jsonl"));
+}
+
+static void test_stop_writes_queue_then_drops() {
+    auto dir = fresh_dir("stop");
+    UsageLog log([&] { return roomy(dir); });
+    log.push(record_on("2026-09-28", 0));
+    log.push(record_on("2026-09-28", 1));
+    log.start();
+    log.stop();
+    log.push(record_on("2026-09-28", 2));
+    log.flush();
+    check("lifecycle: stop writes queued records and drops later ones",
+          read_lines(dir / "usage-2026-09-28.jsonl").size() == 2);
+}
+
 #ifndef _WIN32
 static void test_existing_directory_keeps_permissions() {
     auto dir = fresh_dir("perms_existing");
@@ -534,6 +561,8 @@ int main() {
     test_prunes_files_older_than_max_days();
     test_prunes_single_expired_file();
     test_idle_worker_applies_retention();
+    test_disabled_log_deletes_nothing();
+    test_stop_writes_queue_then_drops();
 #ifndef _WIN32
     test_existing_directory_keeps_permissions();
     test_created_directory_is_private();

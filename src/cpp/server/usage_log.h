@@ -43,6 +43,8 @@ struct UsageLogOptions {
     std::string dir;
     uint64_t max_total_bytes = 0;
     int max_days = 0;
+    // While false, queued records are still written but no files are deleted.
+    bool enabled = true;
 };
 
 // A daily log opened for appending. The log directory is configurable and may be
@@ -85,6 +87,8 @@ public:
     ~UsageLog();
 
     void start();
+    // Writes what is queued and ends the worker; later records are dropped.
+    void stop();
     void push(nlohmann::ordered_json record);
     void flush();
     bool failed() const;
@@ -123,6 +127,8 @@ bool enabled();
 bool content_enabled();
 void record(const UsageEvent& event);
 nlohmann::json status();
+// Starts the worker when the log is enabled, so retention runs before the first request.
+void start();
 void shutdown();
 
 } // namespace lemon::usage

@@ -915,6 +915,13 @@ static std::string format_namespaced_session(const std::string& client, const st
     return trunc_client + "/" + trunc_session;
 }
 
+// When no exporter or listener wants the span, it exists only for the usage log and
+// building its attributes from the prompt and output would be wasted work.
+static bool exports_spans() {
+    auto* config = RuntimeConfig::global();
+    return (config && config->telemetry_enabled()) || has_span_listeners();
+}
+
 InferenceSpan::InferenceSpan(const std::string& span_kind, const std::string& name, const std::string& model_name, const nlohmann::json& request_json)
     : span_kind_(span_kind), name_(name), model_name_(model_name), start_time_(std::chrono::steady_clock::now()) {
     // When the caller supplies a valid W3C trace context (gated behind
@@ -944,8 +951,11 @@ InferenceSpan::InferenceSpan(const std::string& span_kind, const std::string& na
     }
     client_ip_ = g_client_ip;
     stream_ = request_json.contains("stream") && request_json["stream"].is_boolean() && request_json["stream"].get<bool>();
+    wants_content_ = exports_spans() || usage::content_enabled();
 
-    if (span_kind_ == "LLM") {
+    if (!wants_content_) {
+        // Only token counts and timings are recorded.
+    } else if (span_kind_ == "LLM") {
         if (request_json.contains("messages") && request_json["messages"].is_array()) {
             request_dump_ = truncate_string(request_json["messages"].dump(), max_len);
             for (const auto& msg : request_json["messages"]) {
@@ -1128,13 +1138,6 @@ UsageCounts read_usage_counts(const nlohmann::json& usage) {
     c.input = count("prompt_tokens_total");
     if (c.input < 0) c.input = c.prompt;
     return c;
-}
-
-// When no exporter or listener wants the span, it exists only for the usage log and
-// building its attributes from the prompt and output would be wasted work.
-bool exports_spans() {
-    auto* config = RuntimeConfig::global();
-    return (config && config->telemetry_enabled()) || has_span_listeners();
 }
 
 } // namespace
