@@ -47,7 +47,7 @@ OLLAMA_BASE_URL = f"http://localhost:{PORT}"
 TOOL_CALLING_LLAMA_ARGS = "--reasoning-format none"
 JSON_SCHEMA_FORMAT = {
     "type": "object",
-    "properties": {"colour": {"type": "string"}},
+    "properties": {"colour": {"type": "string", "maxLength": 32}},
     "required": ["colour"],
 }
 
@@ -674,26 +674,29 @@ class OllamaTests(ServerTestBase):
         """Test /api/generate sends `system` to the model."""
         self.ensure_model_pulled()
 
-        def prompt_tokens(extra):
+        # Any system prompt moves the request onto the chat path, which adds template
+        # tokens on its own, so compare two system prompts rather than none against one.
+        def prompt_tokens(system):
             response = requests.post(
                 f"{OLLAMA_BASE_URL}/api/generate",
                 json={
                     "model": ENDPOINT_TEST_MODEL,
                     "prompt": "Hello, how are you?",
+                    "system": system,
                     "stream": False,
                     "options": {"num_predict": 5},
-                    **extra,
                 },
                 timeout=TIMEOUT_MODEL_OPERATION,
             )
             self.assertEqual(response.status_code, 200, response.text)
             return response.json()["prompt_eval_count"]
 
-        without_system = prompt_tokens({})
-        with_system = prompt_tokens(
-            {"system": "You are a pirate. Answer every question like a pirate would."}
+        short_system = prompt_tokens("Be brief.")
+        long_system = prompt_tokens(
+            "You are a pirate. Answer every question like a pirate would, with plenty "
+            "of nautical slang, and end every answer by naming your ship."
         )
-        self.assertGreater(with_system, without_system)
+        self.assertGreater(long_system, short_system)
 
     def test_014b_generate_applies_format_schema(self):
         """Test /api/generate constrains the reply to a `format` JSON schema."""
