@@ -4,6 +4,9 @@ inputs:
   install-path:
     description: 'Path where Lemonade Server should be installed'
     required: true
+  uninstall-existing:
+    description: 'Remove a previous MSI registration before installing.'
+    default: 'true'
   artifact-name:
     description: 'Name of the artifact to download'
     required: false
@@ -18,20 +21,10 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: .
 
-    - name: Install Lemonade Server
+    - name: Remove previous MSI registration
+      if: inputs.uninstall-existing == 'true'
       shell: PowerShell
       run: |
-        $installPath = "${{ inputs.install-path }}"
-        $logPath = "$((Get-Location).Path)\lemonade-msi-install.log"
-        Write-Host "Installing Lemonade Server to: $installPath" -ForegroundColor Cyan
-        Write-Host "Log file will be at: $logPath" -ForegroundColor Gray
-
-        if (-not (Test-Path "lemonade-server-minimal.msi")) {
-            Write-Host "ERROR: lemonade-server-minimal.msi not found in current directory!" -ForegroundColor Red
-            Get-ChildItem
-            exit 1
-        }
-
         # If this MSI's ProductCode is already registered (leftover from a prior
         # job on a shared runner), msiexec runs in maintenance mode and ignores
         # INSTALLDIR, leaving nothing at the requested path. Uninstall by file
@@ -70,6 +63,20 @@ runs:
                 Get-Content $uninstallLogPath
                 Write-Host "=== End MSI Uninstall Log ===" -ForegroundColor Yellow
             }
+            exit 1
+        }
+
+    - name: Install Lemonade Server
+      shell: PowerShell
+      run: |
+        $installPath = "${{ inputs.install-path }}"
+        $logPath = "$((Get-Location).Path)\lemonade-msi-install.log"
+        Write-Host "Installing Lemonade Server to: $installPath" -ForegroundColor Cyan
+        Write-Host "Log file will be at: $logPath" -ForegroundColor Gray
+
+        if (-not (Test-Path "lemonade-server-minimal.msi")) {
+            Write-Host "ERROR: lemonade-server-minimal.msi not found in current directory!" -ForegroundColor Red
+            Get-ChildItem
             exit 1
         }
 

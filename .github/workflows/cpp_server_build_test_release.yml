@@ -1221,15 +1221,6 @@ jobs:
           }
 
       - uses: actions/checkout@v5
-        with:
-          clean: true
-          fetch-depth: 0
-
-      - name: Setup & sanitize Windows CI environment
-        uses: ./.github/actions/setup-windows-ci-env
-        with:
-          matrix-name: ${{ matrix.name }}
-          preserve-runner-hf-home: 'true'
 
       - name: Setup Python and virtual environment
         uses: ./.github/actions/setup-venv
@@ -1241,14 +1232,15 @@ jobs:
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
         with:
-          install-path: ${{ env.LEMONADE_INSTALL_PATH }}
+          install-path: ${{ runner.temp }}\lemonade
+          uninstall-existing: 'false'
 
       - name: Install FLM backend for FLM wrapped-server tests
         if: ${{ runner.os == 'Windows' && contains(matrix.suites, '--wrapped-server flm') }}
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
           Write-Host "Installing FLM backend for CI inference tests..." -ForegroundColor Cyan
           & $lemonadeExe backends install flm:npu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1256,12 +1248,11 @@ jobs:
       - name: Run tests
         shell: PowerShell
         env:
-          HF_HOME: ${{ env.HF_HOME }}
           SUITES: ${{ matrix.suites }}
         run: |
           $ErrorActionPreference = "Stop"
           $venvPython = ".\.venv\Scripts\python.exe"
-          $serverExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
+          $serverExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
 
           # An unreadable suite list must fail loudly.
           # An empty list would walk zero suites and report success without testing anything.
@@ -1354,10 +1345,6 @@ jobs:
         uses: ./.github/actions/capture-server-logs
         with:
           artifact-name: server-logs-exe-${{ matrix.name }}
-
-      - name: Teardown Windows CI environment
-        if: always()
-        uses: ./.github/actions/teardown-windows-ci-env
 
 
   test-deb-inference:
@@ -1656,12 +1643,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Setup & sanitize Windows CI environment
-        uses: ./.github/actions/setup-windows-ci-env
-        with:
-          matrix-name: devlab-${{ matrix.name }}
-          preserve-runner-hf-home: 'true'
-
       - name: Setup Python and virtual environment
         uses: ./.github/actions/setup-venv
         with:
@@ -1672,13 +1653,14 @@ jobs:
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
         with:
-          install-path: ${{ env.LEMONADE_INSTALL_PATH }}
+          install-path: ${{ runner.temp }}\lemonade
+          uninstall-existing: 'false'
 
       - name: Install the backend
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
           & $lemonadeExe backends
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $lemonadeExe backends install ${{ matrix.install }}
@@ -1688,7 +1670,7 @@ jobs:
         shell: PowerShell
         run: |
           $ErrorActionPreference = "Stop"
-          $lemonadeExe = Join-Path $env:LEMONADE_INSTALL_PATH "bin\lemonade.exe"
+          $lemonadeExe = Join-Path $env:RUNNER_TEMP "lemonade\bin\lemonade.exe"
           & .\.venv\Scripts\python.exe test/${{ matrix.script }} ${{ matrix.extra_args }} --cli-binary $lemonadeExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -1697,10 +1679,6 @@ jobs:
         uses: ./.github/actions/capture-server-logs
         with:
           artifact-name: server-logs-exe-devlab-${{ matrix.name }}
-
-      - name: Teardown Windows CI environment
-        if: always()
-        uses: ./.github/actions/teardown-windows-ci-env
 
   # llamacpp:nathanw's image runs llama-server on the CPU when it finds no GPU,
   # so hosted runners can drive each container tool end to end on every PR.
