@@ -53,7 +53,7 @@ static void test_messages_system_first(TestResult& r) {
             "prompt without media stays a plain string");
 }
 
-static void test_messages_without_system(TestResult& r) {
+static void test_messages_without_system_prompt(TestResult& r) {
     const json messages = ollama_generate_messages("", "Hello", json());
     r.check(messages.size() == 1 && messages[0].value("role", "") == "user",
             "no system message when system is empty");
@@ -80,7 +80,7 @@ int main() {
     test_format_schema(r);
     test_format_nothing(r);
     test_messages_system_first(r);
-    test_messages_without_system(r);
+    test_messages_without_system_prompt(r);
     test_messages_with_media(r);
 
     printf("\n%d passed, %d failed\n", r.passed, r.failed);
