@@ -80,7 +80,7 @@ The following options are available for all commands:
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--host HOST` | Server host address | `127.0.0.1` |
+| `--host HOST` | Server host address, or the name or node id of a device in your Lemonade Nexus mesh (see [Target a mesh device](#target-a-mesh-device)) | `127.0.0.1` |
 | `--port PORT` | Server port number | `13305` |
 | `--api-key KEY` | API key for authentication | None |
 | `--discovery` / `--no-discovery` | Enable or disable auto-discovery of local server via UDP beacon | Enabled |
@@ -89,6 +89,19 @@ These options can also be set via environment variables:
 - `LEMONADE_HOST` for `--host`
 - `LEMONADE_PORT` for `--port`
 - `LEMONADE_API_KEY` or `LEMONADE_ADMIN_API_KEY` for `--api-key`
+
+### Target a mesh device
+
+When this computer is on a [Lemonade Nexus mesh](mesh.md), `--host` also takes the name or node id of another Lemonade server in your group. Every command then runs against that device: `lemonade --host gaming-pc list` lists its models, and `lemonade --host gaming-pc launch pi` runs Pi on them. `lemonade scan` lists the names under **Nexus hosts**.
+
+The CLI reads the value in this order:
+
+1. An IP address, a value with a dot or a colon (a domain name, a URL or `host:port`), or `localhost` is a plain server address. It is never looked up as a device.
+2. Any other value is first looked up as a device. The CLI asks the Lemonade server on this computer (`127.0.0.1`, the `--port` or the discovered port) for its mesh status. A unique device name or node id becomes that device's mesh port URL, `https://<device>.<group>.lo.<base>:13306`, on this computer; the mesh port forwards every request over the mesh to that device's server. This computer's own device name selects the local server.
+3. A name that several devices share is refused; the message lists their node ids. A device that is in your group but offline, not a Lemonade server, or not one this device may connect to is refused too, with the devices that are available.
+4. Otherwise the value is a plain hostname, as before: the local server is not running, its mesh is off, its mesh port is not running, or no device has that name.
+
+The mesh port does not forward `--api-key` to the device, so the device's server must accept requests from this device without one, or carry the key in the mesh port selection.
 
 **Examples:**
 
@@ -688,7 +701,6 @@ lemonade launch [AGENT] [--model MODEL_NAME] [options]
 |-----------------|-------------|----------|
 | `AGENT` | Agent name to launch. Supported agents: `claude`, `codex`, `opencode`, `pi`, `junie`. If omitted, you will be prompted to select one. | No |
 | `--model MODEL_NAME` | Model name to launch with. If omitted, you will be prompted to select one. | No |
-| `--device DEVICE` | Run the agent on another device of your Lemonade Nexus mesh. `DEVICE` is the device's name or node id. The model list, the model load and the agent's requests go through this server's mesh port (13306) to that device's server, so the model loads and runs there. | No |
 | `--directory DIR` | Remote recipes directory used only if you choose recipe import at prompt | No |
 | `--recipe-file FILE` | Remote recipe JSON filename used only if you choose recipe import at prompt | No |
 | `--agent-args ARGS` | Custom arguments to pass directly to the launched agent process | `""` |
@@ -712,7 +724,8 @@ Pi-only options:
 - `--directory` and `--recipe-file` are only used for remote recipe import at prompt time.
 - For local recipe files, run `lemonade import <LOCAL_RECIPE_JSON>` first, then launch with the imported model id.
 - `--api-key` is propagated to the launched agent process.
-- `--device` reads this server's `GET /v1/nexus/status` and picks the device from the mesh port's URL list, which names this server and every online Lemonade server it may connect to. Launch then targets `https://<device>.<group>.lo.<base>:13306` on this machine; the mesh port forwards every request to that device's server over the mesh. The mesh must be on and the device must be online, run Lemonade Server and be one this device may connect to; otherwise launch stops and lists the devices that are available. The mesh port does not forward `--api-key` to the device, so the device's server must accept requests from this device without one, or carry the key in the mesh port selection.
+- To run the agent on another device of your Lemonade Nexus mesh, pass the device's name or node id as the global `--host`, for example `lemonade --host "Gaming PC" launch pi`. The model list, the model load and the agent's requests then go through this computer's mesh port to that device's server, so the model loads and runs there. See [Target a mesh device](#target-a-mesh-device).
+- Every agent receives the server URL with the scheme the CLI resolved: `https://` for an `https://` host or a mesh device, `http://` otherwise.
 - For `codex`, launch now injects a Lemonade model provider by default so host/port settings are honored.
 - `--provider` is accepted only by `lemonade launch codex` and is passed directly to Codex as `model_provider`; provider resolution/errors are handled by Codex.
 - To customize recipe options (e.g. context size) for the launched model, configure them ahead of time with `lemonade load <model> ... --save-options`, or with `lemonade config set`.
@@ -873,7 +886,7 @@ With `--json`, stdout is a JSON array of provider objects (the same `cloud.provi
 
 ## Options for scan
 
-The `scan` command scans for network beacons on the local network. Beacons are UDP broadcasts sent by Lemonade Server instances to announce their presence. This command listens for these beacons and displays any discovered servers:
+The `scan` command scans for network beacons on the local network. Beacons are UDP broadcasts sent by Lemonade Server instances to announce their presence. This command listens for these beacons and displays any discovered servers. It then lists the Lemonade servers of your Lemonade Nexus mesh under **Nexus hosts**:
 
 ```bash
 lemonade scan [options]
@@ -888,6 +901,15 @@ lemonade scan [options]
 - Each beacon must contain `service`, `hostname`, and `url` fields in JSON format
 - Duplicate beacons (same URL) are automatically filtered out
 - The scan runs for the specified duration, collecting all beacons during that time
+- **Nexus hosts** comes from the mesh status of the Lemonade server on this computer. Each line gives a device's name, node id, whether it is this device, online or offline, and its mesh port URL when this device can reach it. Use the name or node id as `--host` with any command (see [Target a mesh device](#target-a-mesh-device)). When the mesh is off, the mesh port is not running, or the local server cannot be read, the section says so instead.
+
+```
+Nexus hosts:
+  - Laptop (self0001): this device, online, https://laptop.g1.lo.example.io:13306
+  - Gaming PC (gpu00001): online, https://gaming-pc.g1.lo.example.io:13306
+  - Mac mini (mini0001): offline
+Target one with: lemonade --host "Gaming PC" <command>
+```
 
 **Examples:**
 

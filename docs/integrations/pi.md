@@ -109,13 +109,15 @@ Download an image model first, for example `lemonade pull SD-Turbo-GGUF`. `--cod
 
 ## Use Case 3: Run the model on another device of your mesh
 
-When this machine is on a Lemonade Nexus mesh, Pi can use a model that another device of the group serves, for example a gaming PC with a larger GPU:
+When this machine is on a Lemonade Nexus mesh, Pi can use a model that another device of the group serves, for example a gaming PC with a larger GPU. `lemonade scan` lists the devices under **Nexus hosts**; pass one as the global `--host`:
 
 ```bash
-lemonade launch pi --device "Gaming PC" --model Qwen3.5-35B-A3B-GGUF
+lemonade scan --duration 1
+lemonade --host "Gaming PC" list
+lemonade --host "Gaming PC" launch pi --model Qwen3.5-35B-A3B-GGUF
 ```
 
-`--device` takes the device's name or node id. Launch asks the local server which devices its mesh port can reach, then targets that device's mesh port name, `https://gaming-pc.<group>.lo.<base>:13306`, on this machine. The mesh port forwards every request over the mesh to the device's own server: the model list comes from that device, the model loads there, and Pi's `models.json` gets that URL as the provider's `baseUrl`. If the device is offline, does not run Lemonade Server, or is not one this device may connect to, launch stops and lists the devices that are available.
+`--host` takes the device's name or node id. The CLI asks the local Lemonade server which devices its mesh port can reach, then targets that device's mesh port name, `https://gaming-pc.<group>.lo.<base>:13306`, on this machine. The mesh port forwards every request over the mesh to the device's own server: the model list comes from that device, the model loads there, and Pi's `models.json` gets that URL as the provider's `baseUrl`. If the device is offline, does not run Lemonade Server, or is not one this device may connect to, the command stops and lists the devices that are available. See [Target a mesh device](../guide/cli.md#target-a-mesh-device) for how `--host` tells a device name from a server address.
 
 ## Images and tool calling
 

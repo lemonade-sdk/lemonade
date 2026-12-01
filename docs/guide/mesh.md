@@ -65,18 +65,21 @@ No API key is needed unless that computer sets `LEMONADE_API_KEY`. Then enter
 that key in the device's row in **Settings > Accounts**; it stays in this app
 session.
 
-## Run an agent on another device
+## Use another device from the command line
 
-`lemonade launch` takes `--device` with the device's name or node id:
+`lemonade scan` lists the Lemonade servers of your mesh under **Nexus hosts**.
+Pass a device's name or node id as `--host` to run any command against it:
 
 ```bash
-lemonade launch pi --device "Gaming PC" --model Qwen3.5-35B-A3B-GGUF
+lemonade scan --duration 1
+lemonade --host "Gaming PC" list
+lemonade --host "Gaming PC" launch pi --model Qwen3.5-35B-A3B-GGUF
 ```
 
 The model loads and runs on that device. The requests go through this
 computer's mesh port (`127.0.0.1:13306`), which names every reachable Lemonade
 server as `https://<device>.<group>.lo.<base>:13306`. Any OpenAI-compatible
-client can use that URL. See [Options for launch](cli.md#options-for-launch).
+client can use that URL. See [Target a mesh device](cli.md#target-a-mesh-device).
 
 ## Manage devices and access
 
@@ -113,8 +116,9 @@ key** when the server waits for your key after a restart.
 | **Connecting to this device’s server…** | The mesh path to that device is still forming. Wait a few seconds; the list refreshes by itself. |
 | **This device is not allowed to connect to that device.** | Ask an admin to grant your device **Connect** access on that device. |
 | **Cannot reach that device's server through the mesh** | The device is offline or Lemonade Server is not running there. Check it on that device. |
-| **The mesh is off on this server** (`lemonade launch --device`) | Enable the mesh in **Settings > Accounts** on this computer first. |
-| **No device in your group is named ...** (`lemonade launch --device`) | The message lists the devices that are reachable now. Use one of those names or node ids. |
+| **The mesh is off on this device** (`lemonade scan`) | Enable the mesh in **Settings > Accounts** on this computer first. |
+| **More than one device is named ...** (`lemonade --host`) | The message lists their node ids. Pass the node id of the one you want. |
+| **The device ... is in your group but is offline, not a Lemonade server, or not one this device may connect to** (`lemonade --host`) | The message lists the devices that are reachable now. Use one of those names or node ids. |
 | **This network was founded again** | The network's servers were rebuilt. Forget the old account in the app, then join again with a new invitation. |
 
 ## See also
