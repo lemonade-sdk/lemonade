@@ -445,13 +445,16 @@ static void test_configure_tcp_keepalive(TestResult& r) {
 
 #ifndef _WIN32
 static void test_raise_open_file_limit(TestResult& r) {
+    // launchd's default soft limit, which the server must raise.
+    constexpr rlim_t kLoweredSoftLimit = 256;
+    const auto ceiling = static_cast<rlim_t>(lemon::utils::kOpenFileLimitCeiling);
     struct rlimit original {};
     if (getrlimit(RLIMIT_NOFILE, &original) != 0) {
         r.fail("raise_open_file_limit: getrlimit failed");
         return;
     }
     struct rlimit lowered = original;
-    lowered.rlim_cur = std::min<rlim_t>(256, original.rlim_max);
+    lowered.rlim_cur = std::min(kLoweredSoftLimit, original.rlim_max);
     if (setrlimit(RLIMIT_NOFILE, &lowered) != 0) {
         r.fail("raise_open_file_limit: could not lower the soft limit for the test");
         return;
@@ -462,8 +465,8 @@ static void test_raise_open_file_limit(TestResult& r) {
     struct rlimit raised {};
     const bool read_back = getrlimit(RLIMIT_NOFILE, &raised) == 0;
     rlim_t expected = original.rlim_max;
-    if (expected == RLIM_INFINITY || expected > 65536) {
-        expected = 65536;
+    if (expected == RLIM_INFINITY || expected > ceiling) {
+        expected = ceiling;
     }
 #if defined(__APPLE__)
     if (expected > OPEN_MAX) {

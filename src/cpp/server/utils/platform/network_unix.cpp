@@ -22,31 +22,38 @@
 
 namespace lemon::utils {
 
+namespace {
+constexpr const char* kLogTag = "Server";
+constexpr const char* kLogGetRlimitFailed = "getrlimit(RLIMIT_NOFILE) failed: ";
+constexpr const char* kLogSetRlimitFailed = "setrlimit(RLIMIT_NOFILE, ";
+constexpr const char* kLogCallFailed = ") failed: ";
+}
+
 bool configure_tcp_keepalive(socket_t sock) {
     int opt = 1;
     bool ok = true;
     if (setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &opt, sizeof(opt)) != 0) {
-        LOG(DEBUG, "Server") << "setsockopt(SO_KEEPALIVE) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+        LOG(DEBUG, kLogTag) << "setsockopt(SO_KEEPALIVE) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
         ok = false;
     }
 #ifdef LEMON_TCP_KEEPIDLE
     int idle = 15;
     if (setsockopt(sock, IPPROTO_TCP, LEMON_TCP_KEEPIDLE, &idle, sizeof(idle)) != 0) {
-        LOG(DEBUG, "Server") << "setsockopt(LEMON_TCP_KEEPIDLE) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+        LOG(DEBUG, kLogTag) << "setsockopt(LEMON_TCP_KEEPIDLE) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
         ok = false;
     }
 #endif
 #ifdef TCP_KEEPINTVL
     int interval = 5;
     if (setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) != 0) {
-        LOG(DEBUG, "Server") << "setsockopt(TCP_KEEPINTVL) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+        LOG(DEBUG, kLogTag) << "setsockopt(TCP_KEEPINTVL) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
         ok = false;
     }
 #endif
 #ifdef TCP_KEEPCNT
     int count = 3;
     if (setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) != 0) {
-        LOG(DEBUG, "Server") << "setsockopt(TCP_KEEPCNT) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+        LOG(DEBUG, kLogTag) << "setsockopt(TCP_KEEPCNT) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
         ok = false;
     }
 #endif
@@ -139,13 +146,13 @@ bool is_tcp_listener_active(int family, const std::string& host_ip, int port) {
 std::size_t raise_open_file_limit() {
     struct rlimit limit {};
     if (getrlimit(RLIMIT_NOFILE, &limit) != 0) {
-        LOG(DEBUG, "Server") << "getrlimit(RLIMIT_NOFILE) failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+        LOG(DEBUG, kLogTag) << kLogGetRlimitFailed << std::strerror(errno) << " (" << errno << ")" << std::endl;
         return 0;
     }
-    constexpr rlim_t kOpenFileCeiling = 65536;
+    constexpr auto ceiling = static_cast<rlim_t>(kOpenFileLimitCeiling);
     rlim_t target = limit.rlim_max;
-    if (target == RLIM_INFINITY || target > kOpenFileCeiling) {
-        target = kOpenFileCeiling;
+    if (target == RLIM_INFINITY || target > ceiling) {
+        target = ceiling;
     }
 #if defined(__APPLE__)
     // Darwin refuses a soft limit above OPEN_MAX even when the hard limit is unlimited.
@@ -159,8 +166,8 @@ std::size_t raise_open_file_limit() {
     if (target != RLIM_INFINITY && target > limit.rlim_cur) {
         limit.rlim_cur = target;
         if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
-            LOG(DEBUG, "Server") << "setrlimit(RLIMIT_NOFILE, " << static_cast<unsigned long long>(target)
-                                 << ") failed: " << std::strerror(errno) << " (" << errno << ")" << std::endl;
+            LOG(DEBUG, kLogTag) << kLogSetRlimitFailed << static_cast<unsigned long long>(target)
+                                 << kLogCallFailed << std::strerror(errno) << " (" << errno << ")" << std::endl;
         }
     }
     if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {

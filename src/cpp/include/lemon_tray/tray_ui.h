@@ -81,6 +81,8 @@ private:
     std::string http_post(const std::string& endpoint, const std::string& body = "");
     httplib::Client make_client(const std::string& host, int port, bool is_ssl) const;
     httplib::Client make_client() const;
+    // The Authorization header for lemond, from LEMONADE_ADMIN_API_KEY or LEMONADE_API_KEY; empty when neither is set.
+    httplib::Headers api_key_headers() const;
 
     // Data fetchers
     std::optional<std::vector<LoadedModelInfo>> fetch_server_state();
