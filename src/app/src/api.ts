@@ -6,6 +6,7 @@
 
 import type { RecipeOptions } from './modelConfiguration';
 import { COLLECTION_IMAGE_SIZE } from './features/collections/collectionImageConfig';
+import { NEXUS_PEER_AUTHORIZATION_HEADER } from './features/nexus/protocol';
 
 function detectDefaultBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location) {
@@ -1155,7 +1156,7 @@ class LemonadeAPI {
     const credential = auth === 'admin' ? this.adminApiKey : auth === 'api' ? this.apiKey : '';
     if (credential) h['Authorization'] = `Bearer ${credential}`;
     if (this._peerApiKey && this._peerRelayBase && url.startsWith(`${this._peerRelayBase}/`)) {
-      h['X-Lemonade-Peer-Authorization'] = `Bearer ${this._peerApiKey}`;
+      h[NEXUS_PEER_AUTHORIZATION_HEADER] = `Bearer ${this._peerApiKey}`;
     }
 
     if (includeSessionHeaders && this.sessionHeadersEnabled) {

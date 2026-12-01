@@ -1,8 +1,13 @@
 import { isNexusGrantList, isOneOf, nexusRequest, type NexusGrant } from './nexus';
+import { NEXUS_ROUTES } from './protocol';
 
 export const NEXUS_TREE_KINDS = ['group', 'node'] as const;
 export type NexusTreeKind = typeof NEXUS_TREE_KINDS[number];
 const isNexusTreeKind = isOneOf(NEXUS_TREE_KINDS);
+// lemond's nexus_access::NodeType names. `node_type` stays open: an entry is read for its
+// kind, and only an endpoint can hold a role.
+export const NEXUS_NODE_TYPE = { root: 'root', customer: 'customer', endpoint: 'endpoint' } as const;
+export const NEXUS_TREE_ROOT_ID = 'root';
 export interface NexusTreeEntry {
   id: string;
   parent_id: string;
@@ -19,13 +24,17 @@ export interface NexusTreeEntry {
   access_known: boolean;
   assignments: { management_pubkey: string; permissions: NexusGrant[] }[];
 }
+const TREE_ENTRY_FLAGS = ['can_add_group', 'can_rename', 'can_manage', 'access_known'] as const satisfies readonly (keyof NexusTreeEntry)[];
+const INVALID_GROUP_DATA = 'The server returned invalid group data. Update the server and try again.';
+// Keys arrive as `ed25519:` prefixed base64url or as plain base64; both name the same key.
+const KEY_ALGORITHM_PREFIX = /^ed25519:/;
 
 export interface NexusTreeBranch { parent: NexusTreeEntry; children: NexusTreeEntry[] }
 export type NexusTreeBranches = Record<string, NexusTreeBranch>;
 export interface NexusTreeRow { entry: NexusTreeEntry; depth: number; position: number; siblings: number; ancestorLines: boolean[] }
 
 export function nexusKeysEqual(left: string, right: string): boolean {
-  const canonical = (key: string) => key.replace(/^ed25519:/, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  const canonical = (key: string) => key.replace(KEY_ALGORITHM_PREFIX, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
   return Boolean(canonical(left)) && canonical(left) === canonical(right);
 }
 
@@ -74,16 +83,16 @@ export function readNexusTreeBranch(value: unknown): NexusTreeBranch {
       && isNexusGrantList(assignment.permissions))
     && typeof entry.node_type === 'string' && typeof entry.management_pubkey === 'string'
     && typeof entry.tunnel_ip === 'string' && typeof entry.is_inference === 'boolean'
-    && ['can_add_group', 'can_rename', 'can_manage', 'access_known'].every(key => typeof entry[key as keyof NexusTreeEntry] === 'boolean');
+    && TREE_ENTRY_FLAGS.every(key => typeof entry[key] === 'boolean');
   if (!branch || !entryValid(branch.parent) || branch.parent.kind !== 'group' || !Array.isArray(branch.children)
     || branch.children.some(entry => !entryValid(entry) || entry.parent_id !== branch.parent.id)) {
-    throw new Error('The server returned invalid group data. Update the server and try again.');
+    throw new Error(INVALID_GROUP_DATA);
   }
   return branch;
 }
-export const getNexusTreeBranch = async (id?: string) => readNexusTreeBranch(await nexusRequest(id ? `tree/${encodeURIComponent(id)}/children` : 'tree'));
-export const createNexusGroup = (id: string, name: string) => nexusRequest<{ node_id: string }>(`tree/${encodeURIComponent(id)}/groups`, { name });
-export const renameNexusGroup = (id: string, name: string) => nexusRequest(`tree/${encodeURIComponent(id)}/rename`, { name });
-export const moveNexusNode = (id: string, parentId: string) => nexusRequest(`tree/${encodeURIComponent(id)}/move`, { parent_id: parentId });
-export const saveNexusGroupPermissions = (id: string, memberId: string, admin: boolean, permissions: NexusGrant[]) =>
-  nexusRequest<NexusTreeBranch>(`tree/${encodeURIComponent(id)}/permissions`, { member_node_id: memberId, admin, permissions });
+export const getNexusTreeBranch = async (id?: string) => readNexusTreeBranch(await nexusRequest(id ? NEXUS_ROUTES.treeChildren(id) : NEXUS_ROUTES.tree));
+export const createNexusGroup = (id: string, name: string) => nexusRequest<{ node_id: string }>(NEXUS_ROUTES.treeGroups(id), { name });
+export const renameNexusGroup = (id: string, name: string) => nexusRequest(NEXUS_ROUTES.treeRename(id), { name });
+export const moveNexusNode = (id: string, parentId: string) => nexusRequest(NEXUS_ROUTES.treeMove(id), { parent_id: parentId });
+export const saveNexusGroupPermissions = (id: string, memberId: string, admin: boolean, permissions: readonly NexusGrant[]) =>
+  nexusRequest<NexusTreeBranch>(NEXUS_ROUTES.treePermissions(id), { member_node_id: memberId, admin, permissions });
