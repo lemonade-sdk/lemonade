@@ -860,7 +860,7 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
             config.api_key.empty() ? "lemonade" : config.api_key;
         // Junie's profile baseUrl is the full endpoint, not an API root.
         const std::string junie_base_url =
-            lemon_tray::build_agent_server_base_url(config.host, config.port) +
+            lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) +
             "/v1/chat/completions";
         std::string junie_error;
         if (!lemon_cli::sync_junie_model_file(junie_base_url,
@@ -890,10 +890,8 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
     const std::string config_api_key =
         (config.agent == "pi" || !config.api_key.empty()) ? config.api_key : "lemonade";
 
-    // Only pi's config follows the server's scheme; the other agents still get http.
     const std::string base_url =
-        lemon_tray::build_agent_server_base_url(
-            config.host, config.port, config.agent == "pi" && config.is_ssl) + "/v1";
+        lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) + "/v1";
 
     // Pi's config references the key launch exports, so starting pi on a
     // config that still points at another server would send it this key.
@@ -1046,8 +1044,8 @@ static int handle_launch_command(lemonade::LemonadeClient& client, CliConfig& co
     launch_options.codex_model_provider = config.codex_model_provider;
 
     // Build agent config
-    if (!lemon_tray::build_agent_config(config.agent, config.host, config.port, config.model,
-                                         config.api_key, launch_options,
+    if (!lemon_tray::build_agent_config(config.agent, config.host, config.port, config.is_ssl,
+                                         config.model, config.api_key, launch_options,
                                          agent_config, config_error)) {
         LOG(ERROR, "AgentBuilder") << "Failed to build agent config: " << config_error << std::endl;
         return 1;
