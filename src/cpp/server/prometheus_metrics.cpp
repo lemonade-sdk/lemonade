@@ -253,9 +253,9 @@ private:
     std::set<std::string> described_;
 };
 
-std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
-                                               const std::string& prefix,
-                                               std::set<std::string>& described_backend_metrics) {
+std::string rewrite_backend_help_or_type_line(const std::string& line,
+                                              const std::string& prefix,
+                                              std::set<std::string>& described_backend_metrics) {
     const bool is_help = line.rfind("# HELP ", 0) == 0;
     const bool is_type = line.rfind("# TYPE ", 0) == 0;
     if (!is_help && !is_type) {
@@ -343,10 +343,10 @@ double get_memory_usage_gb() {
     return -1.0;
 }
 
-void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
-                                     const json& model,
-                                     const std::map<std::string, std::string>& labels,
-                                     std::set<std::string>& described_backend_metrics) {
+void append_backend_metrics(PrometheusBuilder& metrics,
+                            const json& model,
+                            const std::map<std::string, std::string>& labels,
+                            std::set<std::string>& described_backend_metrics) {
     const auto* desc = backends::descriptor_for(model.value("recipe", ""));
     if (desc == nullptr || !desc->exposes_prometheus_metrics) {
         return;
@@ -372,7 +372,8 @@ void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
                     if (!line.empty() && line.back() == '\r') {
                         line.pop_back();
                     }
-                    std::string rewritten = rewrite_llamacpp_help_or_type_line(line, desc->prometheus_metrics_prefix, described_backend_metrics);
+                    std::string rewritten = rewrite_backend_help_or_type_line(
+                        line, desc->prometheus_metrics_prefix, described_backend_metrics);
                     if (rewritten.empty()) {
                         rewritten = rewrite_backend_metric_sample(line, labels, desc->prometheus_metrics_prefix);
                     }
@@ -473,7 +474,7 @@ std::string build_prometheus_metrics(Router& router, const SystemMetrics& system
             {"device", model.value("device", "")},
             {"recipe", model.value("recipe", "")}
         };
-        append_llamacpp_backend_metrics(metrics, model, labels, described_backend_metrics);
+        append_backend_metrics(metrics, model, labels, described_backend_metrics);
     }
 
     json max_models = router.get_max_model_limits();

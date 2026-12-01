@@ -164,7 +164,7 @@ static void test_backend_metric_sample_labels() {
              "model_name=\"M\",recipe=\"llamacpp\"} 1");
 
     check_eq("backend sample: blanks after = still let a colliding label be renamed",
-             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels),
+             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_x{exported_device=\"a\",kind=\"b\",device=\"gpu\",model_name=\"M\","
              "recipe=\"llamacpp\"} 1");
 
@@ -183,15 +183,16 @@ static void test_backend_metric_prefix() {
                                                   "vllm"),
              "lemonade_vllm_num_requests_waiting{engine=\"0\",model_name=\"M\"} 3");
 
-    bool all_llamacpp = true;
-    for (const auto* desc : lemon::backends::all_descriptors()) {
-        if (desc->exposes_prometheus_metrics && desc->prometheus_metrics_prefix != "llamacpp") {
-            std::printf("      %s exports under %s\n", desc->recipe.c_str(), desc->prometheus_metrics_prefix.c_str());
-            all_llamacpp = false;
+    bool unchanged = true;
+    for (const std::string recipe : {"llamacpp", "gufo", "llamacpp-hrx", "rocmfpx"}) {
+        const auto* desc = lemon::backends::descriptor_for(recipe);
+        if (desc == nullptr || !desc->exposes_prometheus_metrics || desc->prometheus_metrics_prefix != "llamacpp") {
+            std::printf("      %s no longer exports lemonade_llamacpp_* metrics\n", recipe.c_str());
+            unchanged = false;
         }
     }
-    check_bool("backend metrics: every backend scraped today keeps the lemonade_llamacpp_ names", all_llamacpp,
-               true);
+    check_bool("backend metrics: backends scraped before the prefix existed keep the lemonade_llamacpp_ names",
+               unchanged, true);
 }
 
 int main() {
