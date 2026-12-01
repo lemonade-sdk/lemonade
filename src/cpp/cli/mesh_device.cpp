@@ -62,10 +62,26 @@ bool resolve_mesh_device(const nlohmann::json& status, const std::string& wanted
         return false;
     }
     for (const auto& candidate : devices) {
-        if (lower(candidate.device_name) == name || lower(candidate.node_id) == name || url_label(candidate.url) == name) {
+        if (lower(candidate.node_id) == name) {
             device = candidate;
             return true;
         }
+    }
+    std::vector<const MeshDevice*> named;
+    for (const auto& candidate : devices) {
+        if (lower(candidate.device_name) == name || url_label(candidate.url) == name) named.push_back(&candidate);
+    }
+    if (named.size() == 1) {
+        device = *named.front();
+        return true;
+    }
+    if (named.size() > 1) {
+        error = "More than one device is named " + wanted + ":";
+        for (const auto* candidate : named) {
+            error += (candidate == named.front() ? " " : ", ") + candidate->device_name + " (" + candidate->node_id + ")";
+        }
+        error += ". Pass the node id of the one you want instead.";
+        return false;
     }
     std::string available;
     for (const auto& candidate : devices) {

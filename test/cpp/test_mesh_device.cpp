@@ -64,6 +64,26 @@ int main() {
     check("this server is found and marked as itself",
           lemon_cli::resolve_mesh_device(status, "Laptop", device, error) && device.self);
 
+    auto twins = status_with_port(true);
+    twins["mesh_port"]["urls"].push_back(
+        {{"node_id", "gpu00002"}, {"device_name", "Gaming PC"}, {"url", "https://gaming-pc-2.g1.lo.example.io:13306"}, {"self", false}});
+    error.clear();
+    check("two devices with one name are refused and both node ids are listed",
+          !lemon_cli::resolve_mesh_device(twins, "gaming pc", device, error) &&
+              error.find("More than one device is named gaming pc") == 0 &&
+              error.find("Gaming PC (gpu00001)") != std::string::npos && error.find("Gaming PC (gpu00002)") != std::string::npos &&
+              error.find("node id") != std::string::npos);
+    check("a node id picks one of the devices that share a name",
+          lemon_cli::resolve_mesh_device(twins, "gpu00002", device, error) && device.url == "https://gaming-pc-2.g1.lo.example.io:13306");
+    check("a unique name still resolves next to the shared one",
+          lemon_cli::resolve_mesh_device(twins, "Laptop", device, error) && device.node_id == "self0001");
+
+    auto decoy = status_with_port(true);
+    decoy["mesh_port"]["urls"].push_back(
+        {{"node_id", "mini0002"}, {"device_name", "gpu00001"}, {"url", "https://gpu00001.g1.lo.example.io:13306"}, {"self", false}});
+    check("an exact node id beats a device named like it",
+          lemon_cli::resolve_mesh_device(decoy, "gpu00001", device, error) && device.node_id == "gpu00001" && device.device_name == "Gaming PC");
+
     error.clear();
     check("an offline member is named as such, with the devices that are available",
           !lemon_cli::resolve_mesh_device(status, "Mac mini", device, error) &&

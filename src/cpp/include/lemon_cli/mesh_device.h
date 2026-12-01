@@ -23,8 +23,11 @@ struct MeshDevice {
 /// Empty when the mesh is off or the mesh port is not running.
 std::vector<MeshDevice> mesh_devices(const nlohmann::json& status);
 
-/// Finds the device `wanted` names: its device name (case-insensitive), its node id,
-/// or the host label of its mesh port URL.
+/// Finds the device `wanted` names. A `wanted` equal to a node id (case-insensitive)
+/// wins over every name. Otherwise `wanted` is matched, case-insensitively, against
+/// each device name and the host label of its mesh port URL, and the match must be
+/// unique: when several devices share the name, resolution fails and `error` lists
+/// them with their node ids.
 bool resolve_mesh_device(const nlohmann::json& status, const std::string& wanted, MeshDevice& device,
                          std::string& error);
 
