@@ -33,7 +33,9 @@ export interface NexusSignInInput {
 export interface NexusAccountService {
   disconnect: (session: VerifiedNexusAccount) => Promise<void>;
   inspect: () => Promise<NexusAccountInspection>;
-  resume: () => Promise<VerifiedNexusAccount | undefined>;
+  // `'starting'`: lemond is enabled with a device key but its mesh is not up yet, so the
+  // caller asks again later; `undefined`: nothing to resume from this page.
+  resume: () => Promise<VerifiedNexusAccount | 'starting' | undefined>;
   signIn: (input: NexusSignInInput) => Promise<VerifiedNexusAccount>;
   refresh: (session: VerifiedNexusAccount) => Promise<VerifiedNexusAccount>;
   invite: (session: VerifiedNexusAccount, role?: Exclude<NexusMemberRole, 'administrator'>) => Promise<NexusInvite>;
@@ -143,7 +145,10 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
       const status = await controller.request<NexusStatus>('status');
       // A passkey device verifies its user when Mesh is enabled; a device key has nothing
       // to verify, so a server that is set up, unlocked and on its mesh is simply picked up.
-      if (!status.available || !status.enabled || status.locked || !status.mesh_up || !usesNexusDeviceKey(status)) return undefined;
+      if (!status.available || !status.enabled || !usesNexusDeviceKey(status)) return undefined;
+      // lemond unlocks a device key and joins by itself after it starts, so a locked or
+      // still-joining mesh is asked again rather than given up on.
+      if (status.locked || !status.mesh_up) return 'starting';
       const session = verifyAccountReply(await controller.request('account'), controller.source, undefined, status.device_name || '');
       await currentController(controller.source);
       return session;
@@ -230,3 +235,27 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
 }
 
 export const nexusAccountService = createNexusAccountService();
+
+export const NEXUS_RESUME_RETRY_MS = 5000;
+export function nexusErrorIsTransient(error: unknown): boolean {
+  return (error instanceof NexusRequestError && (error.retryable || error.status === 429 || error.status >= 500))
+    || error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError');
+}
+// After an update the installer starts lemond and opens the page together, so the page
+// often loads before lemond answers or has joined its mesh. Asks until the account is
+// verified, lemond has nothing to resume, or the returned function stops it.
+export function resumeNexusAccount(service: Pick<NexusAccountService, 'resume'>, onFound: (found: VerifiedNexusAccount) => void,
+  retryMs = NEXUS_RESUME_RETRY_MS): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function again() { if (!stopped) timer = setTimeout(attempt, retryMs); }
+  function attempt() {
+    void service.resume().then(found => {
+      if (stopped) return;
+      if (found === 'starting') again();
+      else if (found) onFound(found);
+    }).catch(error => { if (nexusErrorIsTransient(error)) again(); });
+  }
+  attempt();
+  return () => { stopped = true; clearTimeout(timer); };
+}

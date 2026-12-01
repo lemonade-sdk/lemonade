@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import { friendlyErrorMessage } from '../../api';
 import { NexusAccountInviteDialog, NexusDeleteAccountDialog, NexusJoinNetworkDialog, NexusSignInDialog } from '../../components/NexusSignInDialog';
 import { NexusPasskeyDialog } from '../../components/NexusPasskeyDialog';
-import { nexusAccountService, type NexusAccountService, type VerifiedNexusAccount } from './accountSession';
-import { clearNexusNetwork, NexusRequestError, refreshNexus, useNexusNetwork, type NexusMembership } from './nexus';
+import { nexusAccountService, nexusErrorIsTransient, resumeNexusAccount, type NexusAccountService, type VerifiedNexusAccount } from './accountSession';
+import { clearNexusNetwork, refreshNexus, useNexusNetwork, type NexusMembership } from './nexus';
 import type { NexusRole } from './routePermissions';
 
 export interface NexusAccount {
@@ -78,16 +78,15 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
   const [avatarSaving, setAvatarSaving] = useState(false);
   const origin = useRef<HTMLElement | null>(null);
   const network = useNexusNetwork(Boolean(session) || dialog === 'signin');
+  const resumed = Boolean(session);
   useEffect(() => {
-    let stopped = false;
-    service.resume().then(found => {
-      if (stopped || !found) return;
+    if (resumed) return;
+    return resumeNexusAccount(service, found => {
       generation.current += 1;
       setSession(current => current || found);
       void refreshNexus();
-    }).catch(() => {});
-    return () => { stopped = true; };
-  }, [service]);
+    });
+  }, [service, resumed]);
   const restoreFocus = () => window.requestAnimationFrame(() => {
     const target = origin.current?.isConnected ? origin.current : document.querySelector<HTMLElement>('.nexus-account-trigger');
     target?.focus({ preventScroll: true });
@@ -134,8 +133,7 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
         }
       } catch (error) {
         if (!stopped && !disconnecting.current && revision === generation.current && imageRevision === avatarGeneration.current) {
-          if ((error instanceof NexusRequestError && (error.retryable || error.status === 429 || error.status >= 500))
-              || error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')) {
+          if (nexusErrorIsTransient(error)) {
             setNotice('reconnecting');
             return;
           }

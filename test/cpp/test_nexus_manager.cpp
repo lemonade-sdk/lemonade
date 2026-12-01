@@ -773,6 +773,43 @@ void check_peer_headers(const std::function<void(bool, const char*)>& check) {
     ingress.stop(); ingress_worker.join();
 }
 
+// The environment points the SDK at 127.0.0.1:9; an out-of-range port makes every
+// Session start fail before any network use.
+void check_startup_enable_retry(const std::filesystem::path& root, const std::function<void(bool, const char*)>& check) {
+    const auto saved_enabled = [&](const char* name) {
+        const auto data = root / name;
+        std::filesystem::create_directories(data / "nexus");
+        std::ofstream saved(data / "nexus" / "preferences.json");
+        saved << R"({"enabled":true})";
+        return data;
+    };
+    const auto started = [](const lemon::NexusManager& manager) { return !manager.status().value("public_key", std::string()).empty(); };
+    const auto wait_for_start = [&](const lemon::NexusManager& manager, std::chrono::seconds limit) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        while (!started(manager) && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return started(manager);
+    };
+    set_environment("LEMONADE_NEXUS_PORT", "70000");
+    lemon::NexusManager manager(saved_enabled("startup-retry").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    const auto failed = manager.status();
+    check(failed.at("enabled") == true && failed.at("mesh_up") == false && !started(manager) &&
+          failed.value("error", std::string()).find("server port") != std::string::npos,
+          "A saved preference whose session cannot start keeps the mesh enabled and reports the failure");
+    set_environment("LEMONADE_NEXUS_PORT", "9");
+    check(wait_for_start(manager, std::chrono::seconds(20)), "The supervisor starts the session once it can");
+    check(manager.status().at("enabled") == true && manager.status().value("error", std::string("x")).empty(),
+          "A started session clears the startup failure");
+    manager.stop();
+
+    set_environment("LEMONADE_NEXUS_PORT", "70000");
+    lemon::NexusManager withdrawn(saved_enabled("startup-retry-disabled").string(), listener_policy, listener_policy, 0, nullptr, kSystemRole);
+    withdrawn.disable();
+    set_environment("LEMONADE_NEXUS_PORT", "9");
+    check(!wait_for_start(withdrawn, std::chrono::seconds(7)) && withdrawn.status().at("enabled") == false,
+          "disable() withdraws the pending startup retry");
+    withdrawn.stop();
+}
+
 void check_status_fields(const std::filesystem::path& root, const std::function<void(bool, const char*)>& check) {
     lemon::ServerContext ctx;
     lemon::RouteRegistry registry;
@@ -1624,6 +1661,7 @@ int main() {
         check_mesh_ingress_routes(check);
         check_listener_isolation(root, check);
         check_status_fields(root, check);
+        check_startup_enable_retry(root, check);
 #if defined(__linux__)
         check_user_mode_fails_closed(root, check);
 #endif

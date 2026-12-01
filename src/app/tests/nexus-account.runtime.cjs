@@ -4,7 +4,7 @@ const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true }, fileName: filename,
 }).outputText, filename);
-const { createNexusAccountService, verifyAccountReply, verifyAvatarReply } = require('../src/features/nexus/accountSession.ts');
+const { createNexusAccountService, nexusErrorIsTransient, resumeNexusAccount, verifyAccountReply, verifyAvatarReply } = require('../src/features/nexus/accountSession.ts');
 const storage = new Map();
 global.localStorage = { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value) };
 const source = 'http://127.0.0.1:13305';
@@ -19,6 +19,7 @@ let meshUp = false;
 let refuseMembership = false;
 let deletePending = false;
 let avatarError = false;
+let offline = null;
 let reply = {
   id: 'cluster', member_id: 'identity', device_node_id: 'this-device', role: 'admin',
   devices: [{node_id:'this-device',device_name:'Workstation',permissions_known:true,is_admin:true,is_online:true,permissions:['admin']},
@@ -27,6 +28,7 @@ let reply = {
 };
 const request = async (path, body) => {
   calls.push({path,body});
+  if (offline) throw offline;
   if (path === 'status') return { available:true,enabled:true,registered,unlock,locked:!meshUp,mesh_up:meshUp,status:meshUp?'running':'locked',members:[] };
   if (path === 'account') return structuredClone(reply);
   if (path === 'account/avatar') {
@@ -192,9 +194,33 @@ const input = { action:'create',deviceName:'Workstation',source };
   const resumed = await service.resume();
   assert.equal(resumed.account.id, 'cluster');
   assert.deepEqual(calls.map(call => call.path), ['status','account']);
-  meshUp = false; assert.equal(await service.resume(), undefined);
+  meshUp = false; assert.equal(await service.resume(), 'starting', 'a device-key server that is still joining is asked again');
   meshUp = true; unlock = 'passkey'; assert.equal(await service.resume(), undefined);
   unlock = 'device_key'; local = false; assert.equal(await service.resume(), undefined);
   local = true;
+  // A page that loads while lemond is unreachable or still joining keeps asking until the
+  // mesh is up; a page with nothing to resume, or a request lemond refuses, asks once.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 80));
+  const statusCalls = () => calls.filter(call => call.path === 'status').length;
+  let found;
+  calls.length = 0; meshUp = false; offline = new TypeError('fetch failed');
+  const stop = resumeNexusAccount(service, session => { found = session; }, 5);
+  await settle();
+  assert.equal(found, undefined); assert.ok(calls.length >= 2, 'an unreachable lemond is asked again');
+  offline = null; calls.length = 0; await settle();
+  assert.equal(found, undefined); assert.ok(statusCalls() >= 2, 'a joining mesh is asked again');
+  meshUp = true; await settle();
+  assert.equal(found.account.id, 'cluster', 'the account is picked up once the mesh is up');
+  const asked = calls.length; await settle(); assert.equal(calls.length, asked, 'asking stops once the account is found');
+  stop();
+  found = undefined; calls.length = 0; unlock = 'passkey';
+  const stopPasskey = resumeNexusAccount(service, session => { found = session; }, 5);
+  await settle(); stopPasskey();
+  assert.equal(found, undefined); assert.equal(statusCalls(), 1, 'a passkey device is asked once');
+  unlock = 'device_key'; calls.length = 0; offline = new Error('API key required');
+  const stopRefused = resumeNexusAccount(service, session => { found = session; }, 5);
+  await settle(); stopRefused(); offline = null;
+  assert.equal(found, undefined); assert.equal(calls.length, 1, 'a refused request is not repeated');
+  assert.ok(nexusErrorIsTransient(new TypeError('fetch failed')) && !nexusErrorIsTransient(new Error('API key required')));
   console.log('Nexus account flow and synced images: verification, create/join/return, membership join/leave, deletion, replace/remove, stale writes, errors, account/source isolation, permissions and non-secret labels passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

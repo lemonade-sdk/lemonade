@@ -262,6 +262,7 @@ private:
     struct Session;
     void supervise();
     void persist_enabled_locked();
+    void retry_startup_enable_locked(const std::string& error);
     void update_snapshot_locked(const json& snapshot);
     void emit_locked(nexus_access::EventType type, const json& data);
     void handle(const httplib::Request& req, httplib::Response& res, nexus_access::Operation operation, bool remote,
@@ -289,6 +290,10 @@ private:
     std::condition_variable wake_;
     bool enabled_{false};
     bool stopping_{false};
+    // Set while the saved "enabled" preference could not be applied: supervise() calls
+    // enable() again at this time, with backoff, until it succeeds or disable() withdraws it.
+    std::optional<std::chrono::steady_clock::time_point> startup_retry_at_;
+    std::chrono::seconds startup_retry_delay_{};
     json snapshot_ = {{"status", nexus_access::name(nexus_access::SessionStatus::Disabled)}, {"locked", true},
         {"mesh_up", false}, {"members", json::array()}};
     json active_invite_ = nullptr;

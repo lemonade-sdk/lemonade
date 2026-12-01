@@ -2758,7 +2758,10 @@ NexusManager::NexusManager(const std::string& config_dir,
     auto saved = json::parse(input, nullptr, false);
     if (saved.is_object() && saved.value("enabled", false)) {
         std::string error;
-        enable(error);
+        if (!enable(error)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            retry_startup_enable_locked(error);
+        }
     }
     worker_ = std::thread(&NexusManager::supervise, this);
 }
@@ -2826,6 +2829,15 @@ void NexusManager::persist_enabled_locked() {
     std::error_code ec;
     if (!utils::atomic_replace_file(temporary, root / "preferences.json", ec)) throw std::runtime_error("Cannot save Nexus preferences: " + ec.message());
 }
+void NexusManager::retry_startup_enable_locked(const std::string& error) {
+    enabled_ = true;
+    startup_retry_delay_ = startup_retry_at_ ? std::min(startup_retry_delay_ * 2, kRetryDelayMax) : kRetryDelayInitial;
+    startup_retry_at_ = std::chrono::steady_clock::now() + startup_retry_delay_;
+    update_snapshot_locked({{"status", nexus_access::name(SessionStatus::Locked)}, {"locked", true}, {"mesh_up", false},
+        {"members", json::array()}, {"error", error}});
+    LOG(WARNING, kLogTag) << "The mesh is enabled but cannot start: " << error << "; next attempt in "
+                          << startup_retry_delay_.count() << " s" << std::endl;
+}
 bool NexusManager::enable(std::string& error) {
     // A new Session discovers the bootstrap server and loads the identity, which is
     // network I/O, so it is built under session_mutex_ alone (every writer of session_
@@ -2843,12 +2855,13 @@ bool NexusManager::enable(std::string& error) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (fresh) session_ = std::move(fresh);
         enabled_ = true;
+        startup_retry_at_.reset();
         persist_enabled_locked();
         update_snapshot_locked(snapshot);
         return true;
     } catch (const std::exception& e) {
         std::lock_guard<std::mutex> lock(mutex_);
-        enabled_ = false;
+        if (!startup_retry_at_) enabled_ = false;
         failed = std::move(session_);
         error = e.what();
         snapshot_["error"] = error;
@@ -2859,6 +2872,7 @@ void NexusManager::disable() {
     std::lock_guard<std::mutex> session_lock(session_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     enabled_ = false;
+    startup_retry_at_.reset();
     session_.reset();
     active_invite_ = nullptr;
     update_snapshot_locked({{"status", nexus_access::name(SessionStatus::Disabled)}, {"locked", true}, {"mesh_up", false},
@@ -2921,6 +2935,18 @@ void NexusManager::update_snapshot_locked(const json& snapshot) {
 
 void NexusManager::supervise() {
     while (true) {
+        std::optional<std::chrono::steady_clock::time_point> retry_at;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!stopping_ && !session_) retry_at = startup_retry_at_;
+        }
+        if (retry_at && std::chrono::steady_clock::now() >= *retry_at) {
+            std::string error;
+            if (!enable(error)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!stopping_) retry_startup_enable_locked(error);
+            }
+        }
         {
             std::lock_guard<std::mutex> session_lock(session_mutex_);
             bool active = false;
