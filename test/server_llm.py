@@ -564,13 +564,19 @@ class LLMTests(ServerTestBase):
             extra_body=get_extra_body("chat"),
         )
 
-        message = completion.choices[0].message
+        choice = completion.choices[0]
+        message = choice.message
         tool_calls = getattr(message, "tool_calls", None)
         self.assertIsNotNone(
             tool_calls,
             f"Response should have tool_calls; content was {message.content!r}",
         )
         self.assertEqual(len(tool_calls), 1)
+        self.assertEqual(
+            choice.finish_reason,
+            "tool_calls",
+            f"finish_reason should be 'tool_calls', got {choice.finish_reason!r}",
+        )
 
     @skip_if_unsupported("tool_calls_streaming")
     def test_013_chat_completions_with_tool_calls_streaming(self):
