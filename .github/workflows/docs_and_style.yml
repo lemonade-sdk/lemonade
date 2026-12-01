@@ -136,6 +136,8 @@ jobs:
         run: |
           pip install requests openai
           python -m unittest test.test_registry_throttle_retry -v
+      - name: Run the macOS pkg postinstall unit tests
+        run: python -m unittest test.test_macos_pkg_postinstall -v
 
       - name: Run pre-commit on the changed files
         # Scoped to what the change touches; running repo-wide would fail on drift that
