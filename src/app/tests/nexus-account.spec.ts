@@ -116,11 +116,20 @@ test('a failed image save preserves the current image', async ({ page }) => {
   await expect(page.locator('.nexus-account-trigger img')).toHaveAttribute('src', saved!);
 });
 
-test('older meshes keep Enable Mesh working and explain the profile update requirement', async ({ page }) => {
+test('older meshes keep Enable Mesh working and hide the profile image controls', async ({ page }) => {
   await setupNexusAccount(page, {avatarUnsupported: true});
   await enableNexusMesh(page);
-  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toBeDisabled();
-  await expect(page.getByText('This mesh needs a Nexus server update to sync profile images.')).toBeVisible();
+  await expect(page.locator('.nexus-page .nexus-account-summary .nexus-avatar')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toHaveCount(0);
+  await expect(page.locator('.nexus-account-summary').getByRole('status')).toHaveCount(0);
+});
+
+test('a device without write access sees the account image but no image controls', async ({ page }) => {
+  await setupNexusAccount(page, {readOnly: true});
+  await enableNexusMesh(page);
+  await expect(page.locator('.nexus-page .nexus-account-summary .nexus-avatar')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toHaveCount(0);
+  await expect(page.locator('.nexus-account-summary').getByRole('status')).toHaveCount(0);
 });
 
 test('a late image-save response cannot restore a signed-out account', async ({ page }) => {

@@ -5,6 +5,7 @@ import { Icon, IconName } from './Icon';
 import GlobalModelSettingsPanel from './GlobalModelSettingsPanel';
 import McpPanel from './McpPanel';
 import { NexusAccountPage } from './NexusAccount';
+import { LEMONADE_RELEASES_URL, openExternal } from '../externalLinks';
 import WorkspaceSectionRail from './WorkspaceSectionRail';
 import { WORKSPACE_NAVIGATION, type ConnectSection } from '../features/navigation/workspaceNavigation';
 import {
@@ -28,7 +29,7 @@ interface ConnectViewProps {
 
 const HELP_LINKS: { label: string; href: string; icon: IconName; description: string }[] = [
   { label: 'Documentation', href: 'https://lemonade-server.ai/docs/', icon: 'book-open', description: 'Setup, APIs, and integration guides.' },
-  { label: 'Release notes', href: 'https://github.com/lemonade-sdk/lemonade/releases', icon: 'newspaper', description: 'Latest packaged changes and tags.' },
+  { label: 'Release notes', href: LEMONADE_RELEASES_URL, icon: 'newspaper', description: 'Latest packaged changes and tags.' },
   { label: 'GitHub', href: 'https://github.com/lemonade-sdk/lemonade', icon: 'github', description: 'Source, issues, and pull requests.' },
   { label: 'Discord', href: 'https://discord.gg/5xXzkMu8Zk', icon: 'discord', description: 'Community support and discussion.' },
 ];
@@ -304,16 +305,6 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
     } finally {
       setSavingDirectories(false);
     }
-  };
-
-  const openExternal = (url?: string) => {
-    if (!url) return;
-    const hostApi = (window as unknown as { api?: { openExternal?: (url: string) => void } }).api;
-    if (hostApi?.openExternal) {
-      hostApi.openExternal(url);
-      return;
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const section = WORKSPACE_NAVIGATION.connect.sections.find(item => item.id === activeSection)

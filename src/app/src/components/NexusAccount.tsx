@@ -101,13 +101,13 @@ function AvatarPicker({ errorId, onError }: { errorId: string; onError: (error: 
 
 function AccountSummary() {
   const { t } = useI18n();
-  const { account, avatarNotice, source } = useNexusAccount();
+  const { account, avatarNotice, onAvatarChange, source } = useNexusAccount();
   const [error, setError] = useState<string>();
   const errorId = useId();
   useEffect(() => { setError(undefined); }, [account?.id]);
   return <div>
     <div className="nexus-account-summary">
-      {account ? <AvatarPicker key={account.id} errorId={errorId} onError={setError} /> : <AccountAvatar />}
+      {account && onAvatarChange ? <AvatarPicker key={account.id} errorId={errorId} onError={setError} /> : <AccountAvatar />}
       <div className="nexus-account-summary__details">
         {account ? <>
           <span className="nexus-account-summary__kind">{t('This device')}</span>
@@ -117,11 +117,7 @@ function AccountSummary() {
           </div>
           <span className="nexus-account-status nexus-account-status--signed-in"><Icon name="check" size={14} />{t('Mesh enabled')}</span>
         </> : <div className="nexus-account-summary__name"><strong>{t('Mesh disabled')}</strong></div>}
-        {account && avatarNotice && <p className="nexus-hint" role="status">{t(avatarNotice === 'unsupported'
-          ? 'This mesh needs a Nexus server update to sync profile images.' : avatarNotice === 'pending'
-            ? 'Connect a device with this profile image to download it.' : avatarNotice === 'readonly'
-            ? 'You can view this account image. Changing it requires write access.'
-            : 'Profile images are temporarily unavailable. Try again shortly.')}</p>}
+        {account && avatarNotice === 'pending' && <p className="nexus-hint" role="status">{t('Connect a device with this profile image to download it.')}</p>}
       </div>
     </div>
     {account && source && !isLoopbackUrl(source) && <p className="nexus-server-target"><span>{t('Managing server')}</span><strong>{new URL(source).origin}</strong></p>}

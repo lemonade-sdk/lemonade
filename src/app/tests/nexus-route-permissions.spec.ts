@@ -103,8 +103,13 @@ test('missing, malformed and unavailable policies never display guessed permissi
   await panel.locator(':scope > summary').click();
   response.status = 404; response.body = { error: 'Not found' };
   await panel.locator(':scope > summary').click();
-  await expect(panel.getByRole('alert')).toContainText('Update this server to view route permissions.');
+  await expect(panel.getByRole('alert')).toContainText('Update Lemonade on this server to view route permissions.');
   await expect(panel.getByRole('radio')).toHaveCount(0);
+  const opened: string[] = [];
+  await page.exposeFunction('recordOpenedUrl', (url: string) => { opened.push(url); });
+  await page.evaluate(() => { window.open = ((url: string | URL) => { (window as any).recordOpenedUrl(String(url)); return null; }) as typeof window.open; });
+  await panel.getByRole('button', { name: 'Get the update', exact: true }).click();
+  expect(opened).toEqual(['https://github.com/lemonade-sdk/lemonade/releases']);
   response.status = 200; response.body = {};
   await panel.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(panel.getByRole('alert')).toContainText('invalid route permission list');
