@@ -4106,6 +4106,7 @@ if(BUILD_TESTING AND EXISTS "${_MESH_DEVICE_TEST_SRC}")
     add_executable(test_mesh_device
         test/cpp/test_mesh_device.cpp
         src/cpp/cli/mesh_device.cpp
+        src/cpp/server/utils/url_utils.cpp
     )
     target_include_directories(test_mesh_device PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
     target_link_libraries(test_mesh_device PRIVATE nlohmann_json::nlohmann_json)

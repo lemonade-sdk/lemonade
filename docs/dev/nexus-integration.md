@@ -34,7 +34,7 @@ the federation records the answer as `is_inference` on the device node.
 | `lemond` | `src/cpp/server/nexus_manager.cpp`, `src/cpp/include/lemon/nexus_manager.h` | `NexusManager` owns the SDK client, the supervisor thread, the extra listeners and the `/v1/nexus/` routes. The `nexus_access` namespace holds the pure rules (listener access, catalog, role presets, identity source, relay targets). `src/cpp/server/server.cpp` wires it to the route registry and `RequestMiddleware`. |
 | Route families | `RouteRegistry::add(route, RouteFamily::Inference)`, `RouteSpec::family` | Every API route names a family with the `RouteFamily` enum in `src/cpp/include/lemon/server/route_family.h`, so a route cannot be registered without one. Startup fails on two families that claim one method and URL. |
 | GUI | `src/app/src/features/nexus/`, `src/app/src/components/Nexus*.tsx` | **Settings > Accounts** (section id `nexus`; the old `devices-and-mesh` route resolves to it): account menu, **Enable Mesh** dialog, mesh panel, tree, route permissions. The chat composer lists the mesh's Lemonade servers as hosts. |
-| CLI | `src/cpp/cli/main.cpp` (`apply_mesh_device`), `src/cpp/cli/mesh_device.cpp` | `lemonade launch --device` resolves a device from `GET /v1/nexus/status` and targets its mesh port URL. |
+| CLI | `src/cpp/cli/main.cpp` (`resolve_host`), `src/cpp/cli/mesh_device.cpp` | A `--host` that names a mesh device resolves it from the local server's `GET /v1/nexus/status` and targets its mesh port URL for every command; `lemonade scan` prints the **Nexus hosts** section from the same status. |
 | Tray | `src/cpp/tray/tray_ui.cpp` (`LEMONADE_TRAY_NEXUS_CARRIER`), `src/cpp/include/lemon/nexus_user_key.h` | On macOS and Linux the tray delivers the signed-in user's identity to a `lemond` in `handoff` mode. |
 
 ## Listeners and ports
@@ -237,10 +237,12 @@ reports it in `mesh_port.error`.
 `ln_mesh_port_set_selection`. `"auto"` with a `peer_key` answers 400; a missing
 device 404, a device this one may not connect to 403, and a stopped port 409.
 
-`lemonade launch --device` matches a device by name, node id or URL label in
-`status.mesh_port.urls` and points the agent at that URL
-(`lemon_cli::resolve_mesh_device`); otherwise it stops and lists the reachable
-devices.
+A CLI `--host` without a dot or colon (and not `localhost`) is first matched as
+a device by name, node id or URL label in `status.mesh_port.urls`
+(`lemon_cli::resolve_mesh_device`, `lemon_cli::resolve_host_target`). A match
+replaces host, port and scheme with that URL for the whole command; a shared
+name or an unreachable member stops the command with the reachable devices;
+anything else leaves the value as a plain hostname.
 
 ## Control API
 

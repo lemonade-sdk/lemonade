@@ -26,11 +26,13 @@ bool agent_needs_config_sync(const std::string& agent);
 // Build normalized origin for agent endpoints (e.g. http://localhost:13305).
 std::string build_agent_server_base_url(const std::string& host, int port, bool is_ssl = false);
 
-// Build launcher configuration for a supported agent.
+// Build launcher configuration for a supported agent. `is_ssl` selects the scheme
+// of every server URL the agent receives.
 // Returns true on success, false if agent is unknown.
 bool build_agent_config(const std::string& agent,
                         const std::string& host,
                         int port,
+                        bool is_ssl,
                         const std::string& model,
                         const std::string& api_key,
                         const AgentLaunchOptions& launch_options,
