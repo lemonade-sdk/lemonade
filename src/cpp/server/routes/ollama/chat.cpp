@@ -82,10 +82,6 @@ const RouteArg kOptions{"options", ArgIn::JsonBody, {{"type", "object"}}, false,
                         "`frequency_penalty`. These keys are also accepted at the top level, where they win. "
                         "`num_ctx` sets the context size when this request loads the model, unless "
                         "`ctx_size` is sent. Other keys are ignored."};
-const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
-                       Support::Partial,
-                       "`json` constrains the reply to a JSON object. A JSON schema is accepted but not "
-                       "applied."};
 const RouteArg kThink{"think", ArgIn::JsonBody,
                       {{"type", json::array({"boolean", "string"})},
                        {"enum", json::array({true, false, "low", "medium", "high", "max"})}},
@@ -179,9 +175,9 @@ json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) 
         openai_req[generation::kTools.name] = req.arg(generation::kTools);
     }
 
-    if (req.has(kFormat) && req.arg(kFormat).is_string() &&
-        req.arg(kFormat).get<std::string>() == "json") {
-        openai_req[openai::chat::kResponseFormat.name] = {{"type", "json_object"}};
+    json response_format = ollama_response_format(req.arg(ollama::kFormat));
+    if (!response_format.is_null()) {
+        openai_req[openai::chat::kResponseFormat.name] = response_format;
     }
 
     if (req.has(kThink)) {
@@ -358,7 +354,7 @@ public:
             "with two NDJSON lines: the whole message, then the final line.",
         };
         s.args = {
-            gateway::kModel, kMessages, ollama::kStream, kOptions, generation::kTools, kFormat,
+            gateway::kModel, kMessages, ollama::kStream, kOptions, generation::kTools, ollama::kFormat,
             kThink, ollama::kKeepAlive, model_loading::kCtxSize
         };
 

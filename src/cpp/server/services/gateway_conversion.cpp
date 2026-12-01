@@ -182,6 +182,44 @@ void map_ollama_options(const json& options, const json& ollama_request, json& o
     }
 }
 
+json ollama_response_format(const json& format) {
+    if (format.is_string() && format.get<std::string>() == "json") {
+        return {{"type", "json_object"}};
+    }
+    if (format.is_object()) {
+        return {
+            {"type", "json_schema"},
+            {"json_schema", {{"name", "response"}, {"schema", format}}}
+        };
+    }
+    return nullptr;
+}
+
+json ollama_generate_messages(const std::string& system, const std::string& prompt, const json& media) {
+    json messages = json::array();
+    if (!system.empty()) {
+        messages.push_back({{"role", "system"}, {"content", system}});
+    }
+
+    if (!media.is_array() || media.empty()) {
+        messages.push_back({{"role", "user"}, {"content", prompt}});
+        return messages;
+    }
+
+    json content = json::array();
+    if (!prompt.empty()) {
+        content.push_back({{"type", "text"}, {"text", prompt}});
+    }
+    for (const auto& item : media) {
+        content.push_back({
+            {"type", "image_url"},
+            {"image_url", {{"url", "data:image/png;base64," + item.get<std::string>()}}}
+        });
+    }
+    messages.push_back({{"role", "user"}, {"content", content}});
+    return messages;
+}
+
 const RouteError kGatewayModelNotLoaded{
     404, "",
     "`model` fails to load for any reason other than a residency conflict, such as naming no "
