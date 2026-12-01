@@ -66,7 +66,8 @@ global.fetch = async (url, init = {}) => {
   assert.deepEqual(workspaceRouteFromPath('connect/devices-and-mesh'), { workspace: 'connect', section: 'nexus' }, 'existing Nexus links keep working');
   const api = require('../src/api.ts').default;
   const nexus = require('../src/features/nexus/nexus.ts');
-  const lemond = fs.readFileSync(path.join(__dirname, '../../cpp/server/nexus_manager.cpp'), 'utf8');
+  const lemond = ['../../cpp/server/nexus_manager.cpp', '../../cpp/include/lemon/server/route_family.h']
+    .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
   const lemondNames = type => lemond.match(new RegExp(`std::string_view name\\(${type} [^)]*\\) \\{\\s*switch[^{]*\\{([\\s\\S]*?)\\n    \\}`))[1]
     .match(/return "[^"]+"/g).map(item => item.slice(8, -1));
   assert.deepEqual([...nexus.NEXUS_PERMISSIONS], lemondNames('Permission'), 'the tree permissions and their order follow nexus_access::Permission');
