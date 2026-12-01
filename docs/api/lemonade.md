@@ -2214,7 +2214,7 @@ The names, types, labels and help text are defined by the `metrics.describe(...)
 
 ### llama.cpp Backend Metrics
 
-Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A failed backend scrape does not fail the response.
+Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A backend label with the same name as one of those, such as `device`, is renamed `exported_device`, as Prometheus does. A failed backend scrape does not fail the response.
 
 ### Example
 
