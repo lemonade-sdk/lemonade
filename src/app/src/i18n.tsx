@@ -94,7 +94,7 @@ const ZH_CN: Record<string, string> = {
   "Connecting to this device’s server…": "正在连接此设备的服务器…",
   "This device is offline.": "此设备已离线。",
   "No chat models on this device": "此设备上没有聊天模型",
-  "That server requires an API key. Enter it in Settings > Devices & mesh.": "该服务器需要 API 密钥。请在“设置 > 设备与 mesh”中输入。",
+  "That server requires an API key. Enter it in Settings > Accounts.": "该服务器需要 API 密钥。请在“设置 > 账户”中输入。",
   "No other Lemonade servers in this mesh yet.": "此 mesh 中还没有其他 Lemonade 服务器。",
   "API key (only if that computer sets one)": "API 密钥（仅当该计算机设置了密钥时）",
   "How to use {name} from other apps": "如何在其他应用中使用 {name}",

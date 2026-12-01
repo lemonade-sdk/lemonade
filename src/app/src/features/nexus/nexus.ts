@@ -331,7 +331,7 @@ const MESSAGES = {
   hostTimeout: 'The device did not answer in time.',
   hostUnreachable: 'Could not reach this device\'s server.',
   hostRequestFailed: (status: number) => `Request failed (${status}).`,
-  peerApiKey: 'That server requires an API key. Enter it in Settings > Devices & mesh.',
+  peerApiKey: 'That server requires an API key. Enter it in Settings > Accounts.',
   peerPermission: 'That Lemonade server does not allow this device to use its models. Ask the network administrator for access.',
   connectHome: 'Could not connect to this device’s server.',
   connectServer: 'Could not connect to the selected Lemonade server.',
