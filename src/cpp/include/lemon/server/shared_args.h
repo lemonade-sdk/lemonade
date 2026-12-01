@@ -50,6 +50,7 @@ extern const RouteArg kModel;
 namespace ollama {
 extern const RouteArg kStream;
 extern const RouteArg kKeepAlive;
+extern const RouteArg kFormat;
 } // namespace ollama
 
 namespace ollama::embed {
@@ -64,6 +65,7 @@ namespace backend_routes {
 extern const RouteArg kRecipe;
 extern const RouteArg kBackend;
 extern const RouteArg kAllowInsecureHttp;
+extern const RouteArg kSource;
 } // namespace backend_routes
 
 namespace downloads {

@@ -96,6 +96,17 @@ RequestMiddleware::RequestMiddleware(RuntimeConfig* config, const RouteRegistry*
         : api_key_;
 }
 
+bool RequestMiddleware::is_admin_request(const httplib::Request& req) const {
+    if (admin_api_key_.empty()) {
+        return true;
+    }
+    if (!req.has_header("Authorization") ||
+        req.get_header_value("Authorization").size() < 7) {
+        return false;
+    }
+    return httplib::get_bearer_token_auth(req) == admin_api_key_;
+}
+
 void RequestMiddleware::install(httplib::Server& server, bool mesh_ingress) {
     server.set_pre_routing_handler([this, mesh_ingress](const httplib::Request& req, httplib::Response& res) {
         return pre_route(req, res, mesh_ingress);
@@ -197,6 +208,7 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
                                                                  httplib::Response& res, bool mesh_ingress) {
     telemetry::g_request_start_time = std::chrono::steady_clock::now();
     telemetry::g_current_auth_token = "";
+    telemetry::g_client_ip = req.remote_addr;
     if (req.has_header("X-Client-Session-Id")) {
         telemetry::g_current_client_session_id = req.get_header_value("X-Client-Session-Id");
     } else {
@@ -218,6 +230,7 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
         }
     }
 
+    telemetry::g_current_route_decision.clear();
     telemetry::g_incoming_client_id.clear();
     telemetry::g_incoming_session_id.clear();
 

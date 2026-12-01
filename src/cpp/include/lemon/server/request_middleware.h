@@ -21,6 +21,8 @@ public:
     // X-Nexus-* peer headers are trusted; every other listener drops them.
     void install(httplib::Server& server, bool mesh_ingress = false);
 
+    bool is_admin_request(const httplib::Request& req) const;
+
     bool api_key_set() const { return !api_key_.empty(); }
     bool admin_api_key_set() const { return !admin_api_key_.empty(); }
 

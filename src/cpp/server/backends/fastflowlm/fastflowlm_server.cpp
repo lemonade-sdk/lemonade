@@ -8,6 +8,7 @@
 #include "lemon/backends/systemone_classify.h"
 #include "lemon/audio_types.h"
 #include "lemon/model_manager.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/error_types.h"
 #include "lemon/utils/process_manager.h"
@@ -173,51 +174,23 @@ void FastFlowLMServer::load(const std::string& model_name,
             "\nVisit " + DRIVER_INSTALL_URL + " for driver installation instructions.");
     }
 
-    if (model_manager_ == nullptr) {
-        throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
-                                 model_info.checkpoint());
+    // Resolving the source can wait on a registry probe in auto mode, so an installed
+    // model must load without it.
+    const auto installed = fastflowlm::flm_installed_checkpoints();
+    if (!do_not_upgrade ||
+        std::find(installed.begin(), installed.end(), model_info.checkpoint()) == installed.end()) {
+        if (model_manager_ == nullptr) {
+            throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
+                                     model_info.checkpoint());
+        }
+        const RegistryId source = model_manager_->download_source_for(model_info);
+        download_model(model_info.checkpoint(), do_not_upgrade, source);
     }
-    const RegistryId source = model_manager_->download_source_for(model_info);
-
-    download_model(model_info.checkpoint(), do_not_upgrade, source);
 
     port_ = choose_port();
 
-    // Bind to localhost only for security
-    std::vector<std::string> args;
-    if (model_type_ == ModelType::TRANSCRIPTION) {
-        args = {
-            "serve",
-            "--asr", "1",
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    } else if (model_type_ == ModelType::EMBEDDING) {
-        args = {
-            "serve",
-            "--embed", "1",
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    } else if (model_type_ == ModelType::CLASSIFICATION) {
-        args = {
-            "serve",
-            "--decision", model_info.checkpoint(),
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    } else {
-        args = {
-            "serve",
-            model_info.checkpoint(),
-            "--ctx-len", std::to_string(ctx_size),
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    }
-
-    args.insert(args.end(), flm_arg_resolution.args.begin(), flm_arg_resolution.args.end());
-    args.push_back("--quiet");
+    auto args = build_flm_serve_args(model_type_, model_info.checkpoint(),
+                                      ctx_size, port_, flm_arg_resolution);
 
     LOG(INFO, "FastFlowLM") << "Starting flm-server..." << std::endl;
     LOG(INFO, "ProcessManager") << "Starting process: \"" << flm_path << "\"";
@@ -282,7 +255,13 @@ json FastFlowLMServer::embeddings(const json& request) {
             UnsupportedOperationException("Embeddings", "FLM " + model_type_to_string(model_type_) + " model")
         );
     }
-    return forward_request("/v1/embeddings", request);
+    // FLM validates the requested model tag (and older versions reject any name
+    // other than the loaded one), so forward the flm checkpoint (e.g.
+    // "embed-gemma:300m") rather than lemonade's model id ("...-FLM"), exactly
+    // like chat_completions/completions above. Fixes #3889.
+    json modified_request = request;
+    modified_request["model"] = checkpoint_;
+    return forward_request("/v1/embeddings", modified_request);
 }
 
 json FastFlowLMServer::audio_transcriptions(const json& request) {
@@ -456,10 +435,32 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
     try {
         json request = json::parse(request_body);
         request["model"] = checkpoint_;
+        // FLM reports token usage on a stream only when asked. When the usage log
+        // needs it and the client did not ask, Lemonade asks and drops the extra chunk.
+        bool injected_usage = false;
+        auto* config = RuntimeConfig::global();
+        if (sse && config && config->telemetry_usage_log_enabled() &&
+            (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
+            json& stream_options = request["stream_options"];
+            if (!stream_options.is_object()) {
+                stream_options = json::object();
+            }
+            if (!stream_options.value("include_usage", false)) {
+                stream_options["include_usage"] = true;
+                injected_usage = true;
+            }
+        }
         std::string modified_body = request.dump();
 
-        WrappedServer::forward_streaming_request(endpoint, modified_body, sink, sse,
+        if (!injected_usage) {
+            WrappedServer::forward_streaming_request(endpoint, modified_body, sink, sse,
+                                                     timeout_seconds, telemetry_callback);
+            return;
+        }
+        UsageChunkFilter filter(sink);
+        WrappedServer::forward_streaming_request(endpoint, modified_body, filter.sink(), sse,
                                                  timeout_seconds, telemetry_callback);
+        filter.finish();
     } catch (const json::exception& e) {
         // If JSON parsing fails, forward original request
         WrappedServer::forward_streaming_request(endpoint, request_body, sink, sse,

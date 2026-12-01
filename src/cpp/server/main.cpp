@@ -11,12 +11,14 @@
 #include <lemon/utils/path_utils.h>
 #include <lemon/version.h>
 #include "telemetry.h"
+#include "usage_log.h"
 
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <string>
 #include <thread>
 
 #if defined(__GLIBC__)
@@ -206,6 +208,7 @@ int main(int argc, char** argv) {
         configure_application_logging(config->log_level(), LoggingMode::direct_server, rot_cfg);
 
         utils::set_models_dir(config->models_dir());
+        usage::start();
 
         // Service managers start lemond with a small descriptor limit (launchd: 256).
         // Raise it before the listeners, worker pools and backends start opening

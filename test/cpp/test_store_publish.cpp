@@ -499,7 +499,7 @@ static void test_a_write_during_a_rebuild_survives_it() {
         manager.register_user_model("user.Raced",
                                     json{{"model_name", "user.Raced"},
                                          {"recipe", "llamacpp"},
-                                         {"checkpoint", "org/raced:main.gguf"}});
+                                         {"checkpoint", "org/raced:main.gguf"}}, "", /*allow_backend_args=*/true);
     });
     const bool answered =
         registration.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
@@ -536,7 +536,7 @@ static void test_the_commit_publishes_the_filter_reasons() {
     // is the one that stays published.
     ModelInfo present = manager.get_model_info("Present-Model");
     present.recipe_options = RecipeOptions("llamacpp", json{{"ctx_size", 1024}});
-    manager.replace_options("Present-Model", present.recipe_options.to_json());
+    manager.replace_options("Present-Model", present.recipe_options.to_json(), /*allow_backend_args=*/true);
     check("a patch to one row keeps the table of what the host cannot run",
           !manager.get_model_filter_reason("Absent-Model").empty());
 }
@@ -627,7 +627,7 @@ static void test_the_published_names_follow_the_set() {
 
     manager.register_user_model("user.Alpha", json{{"model_name", "user.Alpha"},
                                                    {"recipe", "llamacpp"},
-                                                   {"checkpoint", "someone/Alpha:main.gguf"}});
+                                                   {"checkpoint", "someone/Alpha:main.gguf"}}, "", /*allow_backend_args=*/true);
     manager.get_supported_models();  // the registration invalidated the set
     check("the registration wins the bare name",
           manager.resolve_model_name("Alpha") == "user.Alpha");
@@ -647,13 +647,13 @@ static void test_a_write_seeds_from_what_readers_hold() {
 
     manager.register_user_model("user.Gamma", json{{"model_name", "user.Gamma"},
                                                    {"recipe", "llamacpp"},
-                                                   {"checkpoint", "org/gamma:main.gguf"}});
+                                                   {"checkpoint", "org/gamma:main.gguf"}}, "", /*allow_backend_args=*/true);
     manager.get_supported_models();  // the registration invalidated the set
     check("the registration is in the published set", manager.model_exists("user.Gamma"));
 
     ModelInfo alpha = manager.get_model_info("Alpha");
     alpha.recipe_options = RecipeOptions("llamacpp", json{{"ctx_size", 2048}});
-    manager.replace_options("Alpha", alpha.recipe_options.to_json());  // one row changes
+    manager.replace_options("Alpha", alpha.recipe_options.to_json(), /*allow_backend_args=*/true);  // one row changes
     check("a patch to one row leaves the rest of the set published",
           manager.model_exists("Alpha") && manager.model_exists("Beta") &&
               manager.model_exists("user.Gamma"));
@@ -718,6 +718,25 @@ static void test_a_download_moves_its_row() {
     check("going the other way marks it absent", !f.store.read()->find("Alpha")->downloaded);
     check("and the context it read from disk goes with the bytes",
           f.store.read()->find("Alpha")->max_context_window == 0);
+}
+
+static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
+    Fixture f;
+    ModelInfo cloud = row("Nimbus");
+    cloud.recipe = "cloud";
+    cloud.downloaded = true;
+    cloud.checkpoints["main"] = "org/Nimbus:main.gguf";
+    cloud.max_context_window = 1048576;
+    cloud.max_output_tokens = 16384;
+    publish(f.store, {{"Nimbus", cloud}});
+
+    const std::uint64_t generation = f.store.generation();
+    check("a cloud model reports itself downloaded",
+          f.store.is_downloaded(f.artifacts, "Nimbus"));
+    check("the check does not publish a correction",
+          f.store.generation() == generation);
+    check("and its discovered context window survives the check",
+          f.store.read()->find("Nimbus")->max_context_window == 1048576);
 }
 
 static void test_a_model_that_is_not_here() {
@@ -870,6 +889,7 @@ int run() {
     store_patch::test_two_components_landing_together();
     store_patch::test_what_a_delete_takes_and_leaves();
     store_patch::test_options_land_on_the_live_row();
+    store_patch::test_a_cloud_row_is_never_corrected_to_not_downloaded();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
@@ -946,7 +966,7 @@ static void register_model(ModelManager& manager,
                            const std::string& checkpoint) {
     manager.register_user_model(name, json{{"model_name", name},
                                            {"recipe", recipe},
-                                           {"checkpoint", checkpoint}});
+                                           {"checkpoint", checkpoint}}, "", /*allow_backend_args=*/true);
 }
 
 static void test_registration_publishes(ModelManager& manager) {
@@ -1017,7 +1037,7 @@ static void test_in_place_update_publishes(ModelManager& manager) {
         return;
     }
 
-    manager.replace_options("user.Options", json{{key, json(4096)}});
+    manager.replace_options("user.Options", json{{key, json(4096)}}, /*allow_backend_args=*/true);
 
     check("an in-place update publishes to readers",
           manager.get_model_info("user.Options").recipe_options.get_option(key) == json(4096));

@@ -15,6 +15,7 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include <lemon/utils/aixlog.hpp>
+#include <curl/curl.h>
 #include <cstdlib>
 #include <filesystem>
 #include <set>
@@ -87,6 +88,7 @@ void TrellisServer::load(const std::string& model_name,
         backend = supported.backends[0];
     }
     RuntimeConfig::validate_backend_choice("trellis", backend);
+    const bool is_cuda = backend.rfind("cuda", 0) == 0;
     const std::string exe_path = resolve_binary_path(backend);
 
     port_ = choose_port();
@@ -128,12 +130,12 @@ void TrellisServer::load(const std::string& model_name,
                 BackendUtils::get_therock_lib_paths(arch));
         }
         prepend_loader_path(dirs);
-    } else if (backend.rfind("cuda", 0) == 0) {
+    } else if (is_cuda) {
         prepend_loader_path("");
-        BackendUtils::apply_cuda_env_vars(env_vars, "trellis-server");
     }
 
     LOG(INFO, "trellis-server") << "Starting " << exe_path << " on port " << port_ << std::endl;
+
     ServerCommand command;
     command.program = exe_path;
     command.args = std::move(args);
@@ -191,12 +193,8 @@ void TrellisServer::model_3d_generations(const json& request, httplib::DataSink&
             get_base_url() + "/generate",
             fields,
             1800,
-            utils::HttpSecurityPolicy::TrustedLoopback);
-        if (resp.curl_code != 0) {
-            LOG(ERROR, "trellis-server") << "generation transport error: " << resp.curl_error << std::endl;
-            fail("generation transport error: " + resp.curl_error);
-            return;
-        }
+            utils::HttpSecurityPolicy::TrustedLoopback,
+            current_request_cancel_context());
         if (resp.status_code < 200 || resp.status_code >= 300) {
             LOG(ERROR, "trellis-server") << "generation failed (HTTP " << resp.status_code
                                          << "): " << resp.body << std::endl;
@@ -204,6 +202,27 @@ void TrellisServer::model_3d_generations(const json& request, httplib::DataSink&
             return;
         }
         sink.write(resp.body.data(), resp.body.size());
+    } catch (const utils::HttpClientCancellationException& e) {
+        LOG(WARNING, "trellis-server") << "3D generation cancelled: " << e.what() << std::endl;
+        fail(e.what());
+    } catch (const utils::HttpClientException& e) {
+        const int code = e.curl_code();
+        const bool disconnected = code == CURLE_COULDNT_CONNECT ||
+                                  code == CURLE_GOT_NOTHING ||
+                                  code == CURLE_SEND_ERROR ||
+                                  code == CURLE_RECV_ERROR ||
+                                  code == CURLE_PARTIAL_FILE;
+        if (disconnected || !is_backend_alive()) {
+            LOG(WARNING, "trellis-server") << "3D backend connection lost: " << e.what()
+                                           << "; requesting reload" << std::endl;
+            if (!was_watchdog_triggered()) {
+                request_backend_reset_from_watchdog(
+                    "TRELLIS 3D backend connection lost: " + std::string(e.what()));
+            }
+            throw BackendStreamRetryableReset(get_watchdog_reset_reason());
+        }
+        LOG(ERROR, "trellis-server") << "model_3d_generations failed: " << e.what() << std::endl;
+        fail(e.what());
     } catch (const std::exception& e) {
         LOG(ERROR, "trellis-server") << "model_3d_generations failed: " << e.what() << std::endl;
         fail(e.what());

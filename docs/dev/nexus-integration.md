@@ -148,7 +148,7 @@ headers.
 
 | Family | Routes |
 | --- | --- |
-| `inference` | Chat, completions, responses, embeddings, audio, image, 3D, classify, rerank and tokenize routes; the Anthropic and Ollama compatibility routes; model list and detail reads; health, stats and system-info reads |
+| `inference` | Chat, completions, responses, embeddings, audio, image, video, 3D, classify, rerank and tokenize routes; the Anthropic and Ollama compatibility routes; model list and detail reads; health, stats and system-info reads |
 | `mcp` | `/mcp` |
 | `models_manage` | pull, delete, load, unload, register, options writes, downloads, and the Ollama model-management routes |
 | `backends` | install, uninstall, cloud auth |

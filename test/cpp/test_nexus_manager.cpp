@@ -33,6 +33,7 @@ void register_lemonade_inference_routes(RouteRegistry& registry, ServerContext& 
 void register_lemonade_backends_routes(RouteRegistry& registry, ServerContext& ctx);
 void register_lemonade_system_routes(RouteRegistry& registry, ServerContext& ctx);
 void register_lemonade_jobs_routes(RouteRegistry& registry, ServerContext& ctx);
+void register_lemonade_videos_routes(RouteRegistry& registry, ServerContext& ctx);
 void register_llamacpp_routes(RouteRegistry& registry, ServerContext& ctx);
 void register_router_routes(RouteRegistry& registry, ServerContext& ctx);
 void register_internal_routes(RouteRegistry& registry, ServerContext& ctx);
@@ -474,6 +475,7 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
     lemon::register_lemonade_backends_routes(real, ctx);
     lemon::register_lemonade_system_routes(real, ctx);
     lemon::register_lemonade_jobs_routes(real, ctx);
+    lemon::register_lemonade_videos_routes(real, ctx);
     lemon::register_llamacpp_routes(real, ctx);
     lemon::register_router_routes(real, ctx);
     lemon::register_internal_routes(real, ctx);
@@ -489,8 +491,8 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
         ++per_family[family];
         if (route.value("prefixes", std::string()) == "Internal") known = known && family == "internal";
     }
-    check(all.size() == 87 && known, "Every lemond route has one of the known families");
-    check(per_family["inference"] == 35 && per_family["models_manage"] == 18 && per_family["internal"] == 15 && per_family["jobs"] == 7 &&
+    check(all.size() == 91 && known, "Every lemond route has one of the known families");
+    check(per_family["inference"] == 39 && per_family["models_manage"] == 18 && per_family["internal"] == 15 && per_family["jobs"] == 7 &&
           per_family["backends"] == 5 && per_family["system"] == 3 && per_family["mcp"] == 2 && per_family["management"] == 2,
           "The family assignment matches the documented table");
     bool status_reads_in_inference = true;

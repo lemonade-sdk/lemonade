@@ -7,8 +7,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/vllm/vllm_server.h"
+#include "lemon/prometheus_metrics.h"
 #include "lemon/runtime_config.h"
+#include "lemon/server/router_dispatch.h"
 #include "lemon/streaming_proxy.h"
 #include "lemon/utils/conversation_fingerprint.h"
 #include "lemon/wrapped_server.h"
@@ -66,11 +69,140 @@ static void check_map_empty(const char* name, const std::map<std::string, nlohma
 }
 
 
+static void test_route_span_attributes() {
+    using lemon::telemetry::route_span_attributes;
+
+    check_bool("route attributes: empty payload emits nothing",
+               route_span_attributes("").empty(), true);
+    check_bool("route attributes: malformed JSON emits nothing",
+               route_span_attributes("{not json").empty(), true);
+    check_bool("route attributes: non-object payload emits nothing",
+               route_span_attributes("[1,2,3]").empty(), true);
+
+    auto attrs = route_span_attributes(
+        R"({"collection":"user.RouterKit","to":"Qwen3-8B-GGUF",)"
+        R"("matched_rule":"code-remote","default_used":false,)"
+        R"("cost_tier":"free","cost_input_per_million":0.15})");
+
+    check_eq("route attributes: collection is namespaced under llm.route",
+             attrs.count("llm.route.collection") ? attrs.at("llm.route.collection").get<std::string>() : "<missing>",
+             "user.RouterKit");
+    check_eq("route attributes: selected candidate",
+             attrs.count("llm.route.to") ? attrs.at("llm.route.to").get<std::string>() : "<missing>",
+             "Qwen3-8B-GGUF");
+    check_eq("route attributes: matched rule",
+             attrs.count("llm.route.matched_rule") ? attrs.at("llm.route.matched_rule").get<std::string>() : "<missing>",
+             "code-remote");
+    check_bool("route attributes: default_used keeps its false value",
+               attrs.count("llm.route.default_used") && attrs.at("llm.route.default_used") == false, true);
+    check_eq("route attributes: flattened cost_tier",
+             attrs.count("llm.route.cost_tier") ? attrs.at("llm.route.cost_tier").get<std::string>() : "<missing>",
+             "free");
+    check_bool("route attributes: flattened per-million price stays numeric",
+               attrs.count("llm.route.cost_input_per_million") &&
+                   attrs.at("llm.route.cost_input_per_million").is_number() &&
+                   attrs.at("llm.route.cost_input_per_million").get<double>() == 0.15, true);
+
+    // A span attribute is a scalar, so a nested member is skipped rather than
+    // stringified into something no backend can filter on.
+    auto nested = route_span_attributes(R"({"to":"m","trace":[{"rule":"r"}],"outputs":{"a":1}})");
+    check_bool("route attributes: nested array is skipped", nested.count("llm.route.trace") == 0, true);
+    check_bool("route attributes: nested object is skipped", nested.count("llm.route.outputs") == 0, true);
+    check_bool("route attributes: scalars alongside nested members still emit",
+               nested.count("llm.route.to") == 1, true);
+}
+
+static void test_route_span_payload_flattens_estimated_cost() {
+    lemon::RouterDispatchResult result;
+    result.requested_model = "user.RouterKit";
+    result.selected_model = "Qwen3-8B-GGUF";
+    result.decision.route_to = "Qwen3-8B-GGUF";
+    result.decision.matched_rule = "code-remote";
+    result.decision.default_used = false;
+    result.decision.outputs = nlohmann::json{
+        {"estimated_cost",
+         {{"cost_tier", "low"}, {"cost_input_per_million", 0.15}, {"to", "shadowed"},
+          {"breakdown", {{"input", 1}}}}}};
+
+    const nlohmann::json payload = lemon::route_span_payload(result);
+    check_eq("route payload: decision's own to is kept",
+             payload.value("to", std::string("<missing>")), "Qwen3-8B-GGUF");
+    check_eq("route payload: cost_tier flattened from estimated_cost",
+             payload.value("cost_tier", std::string("<missing>")), "low");
+    check_bool("route payload: price flattened from estimated_cost",
+               payload.contains("cost_input_per_million") &&
+                   payload.at("cost_input_per_million") == 0.15, true);
+    check_bool("route payload: nested cost member is skipped", payload.contains("breakdown"), false);
+    check_bool("route payload: no estimated_cost emits only the decision",
+               lemon::route_span_payload(lemon::RouterDispatchResult{}).size() == 4, true);
+}
+
+static void test_backend_metric_sample_labels() {
+    const std::map<std::string, std::string> lemonade_labels = {
+        {"device", "gpu"}, {"model_name", "M"}, {"recipe", "llamacpp"}};
+
+    check_eq("backend sample: a backend label Lemonade also sets becomes exported_<name>",
+             lemon::rewrite_backend_metric_sample(
+                 "avalon:memory_bytes{tier=\"disk\",device=\"ROCm0\",kind=\"dense_weights\"} 43867958784",
+                 lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_avalon_memory_bytes{tier=\"disk\",exported_device=\"ROCm0\","
+             "kind=\"dense_weights\",device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 43867958784");
+
+    check_eq("backend sample: labels without a collision are unchanged",
+             lemon::rewrite_backend_metric_sample("llamacpp:prompt_tokens_total{slot=\"0\"} 10", lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_prompt_tokens_total{slot=\"0\",device=\"gpu\",model_name=\"M\","
+             "recipe=\"llamacpp\"} 10");
+
+    check_eq("backend sample: a sample without labels gets Lemonade's",
+             lemon::rewrite_backend_metric_sample("llamacpp:requests_processing 1", lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_requests_processing{device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 1");
+
+    check_eq("backend sample: a label value that mentions a label name is not renamed",
+             lemon::rewrite_backend_metric_sample(
+                 "x{note=\"a,device=\\\"b\\\"\",device=\"c\"} 1", lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_x{note=\"a,device=\\\"b\\\"\",exported_device=\"c\",device=\"gpu\","
+             "model_name=\"M\",recipe=\"llamacpp\"} 1");
+
+    check_eq("backend sample: blanks after = still let a colliding label be renamed",
+             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_x{exported_device=\"a\",kind=\"b\",device=\"gpu\",model_name=\"M\","
+             "recipe=\"llamacpp\"} 1");
+
+    check_eq("backend sample: an exported_ name that also collides gains another prefix",
+             lemon::rewrite_backend_metric_sample(
+                 "x{device=\"a\",exported_device=\"b\"} 1", lemonade_labels, "llamacpp"),
+             "lemonade_llamacpp_x{exported_exported_device=\"a\",exported_device=\"b\",device=\"gpu\","
+             "model_name=\"M\",recipe=\"llamacpp\"} 1");
+}
+
+static void test_backend_metric_prefix() {
+    const std::map<std::string, std::string> lemonade_labels = {{"model_name", "M"}};
+
+    check_eq("backend sample: the prefix names the metric and is stripped from the backend's name",
+             lemon::rewrite_backend_metric_sample("vllm:num_requests_waiting{engine=\"0\"} 3", lemonade_labels,
+                                                  "vllm"),
+             "lemonade_vllm_num_requests_waiting{engine=\"0\",model_name=\"M\"} 3");
+
+    bool unchanged = true;
+    for (const std::string recipe : {"llamacpp", "gufo", "llamacpp-hrx", "rocmfpx"}) {
+        const auto* desc = lemon::backends::descriptor_for(recipe);
+        if (desc == nullptr || !desc->exposes_prometheus_metrics || desc->prometheus_metrics_prefix != "llamacpp") {
+            std::printf("      %s no longer exports lemonade_llamacpp_* metrics\n", recipe.c_str());
+            unchanged = false;
+        }
+    }
+    check_bool("backend metrics: backends scraped before the prefix existed keep the lemonade_llamacpp_ names",
+               unchanged, true);
+}
+
 int main() {
     using lemon::telemetry::hex_to_bytes;
     using lemon::telemetry::standardize_thinking;
 
     std::printf("=== RUNNING TELEMETRY HELPERS C++ TESTS ===\n");
+
+    test_route_span_attributes();
+    test_route_span_payload_flattens_estimated_cost();
 
     // --- hex_to_bytes tests ---
     check_eq("hex_to_bytes: empty string", hex_to_bytes(""), "");
@@ -124,36 +256,35 @@ int main() {
         check_map_empty("parse_vllm_metrics_text: empty body", res);
     }
     {
-        // 2. Valid gauges without labels
+        // 2. Gauges without labels
         std::string prometheus_data =
-            "# HELP vllm:gpu_cache_usage_factor GPU KV cache usage factor.\n"
-            "# TYPE vllm:gpu_cache_usage_factor gauge\n"
-            "vllm:gpu_cache_usage_factor 0.45\n"
-            "# HELP vllm:cpu_cache_usage_factor CPU KV cache usage factor.\n"
-            "vllm:cpu_cache_usage_factor 0.12\n"
+            "# HELP vllm:kv_cache_usage_perc KV-cache usage. 1 means 100 percent usage.\n"
+            "# TYPE vllm:kv_cache_usage_perc gauge\n"
+            "vllm:kv_cache_usage_perc 0.45\n"
             "vllm:num_requests_waiting 5\n"
-            "vllm:num_requests_running 2\n"
-            "vllm:num_requests_swapped 1\n";
+            "vllm:num_requests_running 2\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
-        check_double("parse_vllm_metrics_text: gpu_cache_usage_factor", res, "llm.vllm.gpu_cache_usage_factor", 0.45);
-        check_double("parse_vllm_metrics_text: cpu_cache_usage_factor", res, "llm.vllm.cpu_cache_usage_factor", 0.12);
+        check_double("parse_vllm_metrics_text: kv_cache_usage_perc", res, "llm.vllm.gpu_cache_usage_factor", 0.45);
         check_double("parse_vllm_metrics_text: num_requests_waiting", res, "llm.vllm.num_requests_waiting", 5.0);
         check_double("parse_vllm_metrics_text: num_requests_running", res, "llm.vllm.num_requests_running", 2.0);
-        check_double("parse_vllm_metrics_text: num_requests_swapped", res, "llm.vllm.num_requests_swapped", 1.0);
     }
     {
-        // 3. Gauges with labels
+        // 3. Labeled gauges in the order vLLM 0.20 exports them
         std::string prometheus_data =
-            "vllm:gpu_cache_usage_factor{model=\"some_model\"} 0.75\n"
-            "vllm:num_requests_waiting{model=\"some_model\"} 12\n";
+            "vllm:num_requests_running{engine=\"0\",model_name=\"some_model\"} 3.0\n"
+            "vllm:num_requests_waiting{engine=\"0\",model_name=\"some_model\"} 12.0\n"
+            "vllm:num_requests_waiting_by_reason{engine=\"0\",model_name=\"some_model\",reason=\"capacity\"} 12.0\n"
+            "vllm:num_requests_waiting_by_reason{engine=\"0\",model_name=\"some_model\",reason=\"deferred\"} 0.0\n"
+            "vllm:kv_cache_usage_perc{engine=\"0\",model_name=\"some_model\"} 0.75\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
-        check_double("parse_vllm_metrics_text labeled: gpu_cache_usage_factor", res, "llm.vllm.gpu_cache_usage_factor", 0.75);
-        check_double("parse_vllm_metrics_text labeled: num_requests_waiting", res, "llm.vllm.num_requests_waiting", 12.0);
+        check_double("parse_vllm_metrics_text labeled: num_requests_running", res, "llm.vllm.num_requests_running", 3.0);
+        check_double("parse_vllm_metrics_text labeled: num_requests_waiting ignores waiting_by_reason", res, "llm.vllm.num_requests_waiting", 12.0);
+        check_double("parse_vllm_metrics_text labeled: kv_cache_usage_perc", res, "llm.vllm.gpu_cache_usage_factor", 0.75);
     }
     {
         // 4. Malformed input
         std::string prometheus_data =
-            "vllm:gpu_cache_usage_factor\n"
+            "vllm:kv_cache_usage_perc\n"
             "vllm:num_requests_waiting abc\n"
             "vllm:num_requests_running 1.5 2.5\n";
         auto res = lemon::backends::parse_vllm_metrics_text(prometheus_data);
@@ -161,7 +292,7 @@ int main() {
 
         auto it_gpu = res.find("llm.vllm.gpu_cache_usage_factor");
         bool gpu_missing = (it_gpu == res.end());
-        std::printf("[%s] parse_vllm_metrics_text malformed: gpu_cache_usage_factor is skipped\n", gpu_missing ? "PASS" : "FAIL");
+        std::printf("[%s] parse_vllm_metrics_text malformed: kv_cache_usage_perc is skipped\n", gpu_missing ? "PASS" : "FAIL");
         if (!gpu_missing) ++g_failures;
 
         auto it_wait = res.find("llm.vllm.num_requests_waiting");
@@ -225,6 +356,194 @@ int main() {
             check_int("extract_telemetry: responses prompt from input", tel.prompt_tokens, 30);
             check_int("extract_telemetry: responses cached via input_tokens_details", tel.cache_tokens, 12);
             check_int("extract_telemetry: responses output_tokens", tel.output_tokens, 40);
+            check_bool("extract_telemetry: responses usage sets tokens_reported", tel.tokens_reported, true);
+        }
+        {
+            nlohmann::json responses_body = nlohmann::json::parse(
+                "{\"object\": \"response\", \"error\": null, \"output\": []}");
+            auto tel = lemon::StreamingProxy::extract_telemetry(responses_body);
+            check_bool("extract_telemetry: responses without usage leaves tokens_reported false",
+                       tel.tokens_reported, false);
+        }
+
+        // 1a'. accumulate_telemetry across a stream: content chunks counted, usage flags reporting
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [{\"delta\": {\"content\": \"Hel\"}}]}"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [{\"delta\": {\"content\": \"lo\"}}]}"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [{\"delta\": {}, \"finish_reason\": \"stop\"}]}"), tel);
+            check_int("accumulate_telemetry: counts content chunks", tel.output_chunks, 2);
+            check_bool("accumulate_telemetry: no usage yet", tel.tokens_reported, false);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [], \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": 2}}"), tel);
+            check_bool("accumulate_telemetry: usage marks tokens reported", tel.tokens_reported, true);
+            check_int("accumulate_telemetry: usage output tokens", tel.output_tokens, 2);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"type\": \"response.output_text.delta\", \"delta\": \"Hi\"}"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"type\": \"response.completed\", \"response\": {\"usage\": {\"input_tokens\": 9, \"output_tokens\": 4}}}"), tel);
+            check_int("accumulate_telemetry: responses delta counted", tel.output_chunks, 1);
+            check_bool("accumulate_telemetry: responses usage reported", tel.tokens_reported, true);
+            check_int("accumulate_telemetry: responses input tokens", tel.input_tokens, 9);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [], \"usage\": {\"prompt_tokens\": 7}}"), tel);
+            auto usage = lemon::StreamingProxy::usage_payload(tel);
+            check_int("usage_payload: reported input kept", usage.value("prompt_tokens", -1), 7);
+            check_bool("usage_payload: unreported output left out", usage.contains("completion_tokens"), false);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"timings\": {\"prompt_n\": 5, \"predicted_n\": 0}}"), tel);
+            auto usage = lemon::StreamingProxy::usage_payload(tel);
+            check_int("usage_payload: reported zero output kept", usage.value("completion_tokens", -1), 0);
+            check_bool("usage_payload: nothing reported is empty",
+                       lemon::StreamingProxy::usage_payload(lemon::StreamingProxy::TelemetryData{}).empty(), true);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"choices\": [{\"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"{\\\"q\\\"\"}}]}}]}"), tel);
+            check_int("accumulate_telemetry: tool call chunks count as output", tel.output_chunks, 1);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"type\": \"response.output_item.added\", \"item\": {\"type\": \"function_call\"}}"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"type\": \"response.function_call_arguments.delta\", \"delta\": \"{\\\"q\\\"\"}"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                "{\"type\": \"response.function_call_arguments.delta\", \"delta\": \":1}\"}"), tel);
+            check_int("accumulate_telemetry: responses function call argument deltas count as output",
+                      tel.output_chunks, 2);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.reasoning_text.delta", "delta": "thinking"})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.reasoning_text.delta", "delta": ""})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.reasoning_summary_text.delta", "delta": "plan"})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.in_progress"})"), tel);
+            check_int("accumulate_telemetry: non-empty responses reasoning deltas count as output",
+                      tel.output_chunks, 2);
+        }
+        {
+            lemon::StreamingProxy::TelemetryData tel;
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.output_text.delta", "delta": {"text": " world"}})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": "response.output_text.delta", "delta": {"text": ""}})"), tel);
+            lemon::StreamingProxy::accumulate_telemetry(nlohmann::json::parse(
+                R"({"type": null, "delta": "x"})"), tel);
+            check_int("accumulate_telemetry: object-form responses text deltas count as output",
+                      tel.output_chunks, 1);
+        }
+        // A null or malformed count is skipped without hiding the counts next to it.
+        {
+            auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(
+                R"({"usage": {"prompt_tokens": null, "completion_tokens": 2}})"));
+            check_bool("extract_telemetry: null input count not reported", tel.input_reported, false);
+            check_bool("extract_telemetry: sibling output count reported", tel.output_reported, true);
+            check_int("extract_telemetry: sibling output count kept", tel.output_tokens, 2);
+            auto usage = lemon::StreamingProxy::usage_payload(tel);
+            check_bool("usage_payload: null input count left out", usage.contains("prompt_tokens"), false);
+        }
+        {
+            auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(
+                R"({"usage": {"prompt_tokens": "7", "input_tokens": 5, "output_tokens": 0}})"));
+            check_int("extract_telemetry: falls back to a valid input_tokens", tel.input_tokens, 5);
+            check_int("extract_telemetry: reported zero output kept", tel.output_tokens, 0);
+            check_bool("extract_telemetry: reported zero output flagged", tel.output_reported, true);
+        }
+        {
+            auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(
+                R"({"timings": {"prompt_n": null, "predicted_n": 4, "prompt_ms": null, "cache_n": 0}})"));
+            check_bool("extract_telemetry: null prompt_n not reported", tel.input_reported, false);
+            check_int("extract_telemetry: predicted_n kept beside a null prompt_n", tel.output_tokens, 4);
+            check_int("extract_telemetry: reported zero cache kept", tel.cache_tokens, 0);
+        }
+        {
+            auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(
+                R"({"timings": {"cache_n": 32}})"));
+            auto usage = lemon::StreamingProxy::usage_payload(tel);
+            check_int("usage_payload: cache count reported alone is kept", usage.value("cached_tokens", -1), 32);
+            check_bool("usage_payload: cache alone adds no input count", usage.contains("prompt_tokens"), false);
+        }
+        // UsageChunkFilter: drops the usage-only chunk Lemonade asked for, relays everything else.
+        {
+            std::string relayed;
+            bool done = false;
+            httplib::DataSink out;
+            out.write = [&relayed](const char* d, size_t n) { relayed.append(d, n); return true; };
+            out.is_writable = []() { return true; };
+            out.done = [&done]() { done = true; };
+            lemon::UsageChunkFilter filter(out);
+            const std::string content = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+            const std::string usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\r\n\r\n";
+            const std::string final_with_usage =
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":2}}\n\n";
+            const std::string stream = ": ping\n\n" + content + usage + final_with_usage + "data: [DONE]\n\n";
+            // Split mid-line to cover chunk boundaries.
+            filter.sink().write(stream.data(), 20);
+            filter.sink().write(stream.data() + 20, stream.size() - 20);
+            filter.sink().done();
+            check_eq("UsageChunkFilter: only the usage-only chunk is removed", relayed,
+                     ": ping\n\n" + content + final_with_usage + "data: [DONE]\n\n");
+            check_bool("UsageChunkFilter: done is passed through", done, true);
+        }
+        {
+            std::string relayed;
+            httplib::DataSink out;
+            out.write = [&](const char* data, size_t len) { relayed.append(data, len); return true; };
+            out.done = []() {};
+            lemon::UsageChunkFilter filter(out);
+            const std::string stream =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\r\r"
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7}}\r\r"
+                "data: [DONE]\r\r";
+            for (char c : stream) filter.sink().write(&c, 1);
+            filter.sink().done();
+            check_eq("UsageChunkFilter: CR-only framing drops just the usage-only chunk", relayed,
+                     "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n");
+        }
+        {
+            using lemon::UsageChunkFilter;
+            check_bool("UsageChunkFilter: usage without choices is usage-only",
+                       UsageChunkFilter::is_usage_only_line(
+                           "data: {\"object\":\"chat.completion.chunk\",\"usage\":{\"prompt_tokens\":36}}"),
+                       true);
+            check_bool("UsageChunkFilter: content chunk with usage null is kept",
+                       UsageChunkFilter::is_usage_only_line(
+                           "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}],\"usage\":null}"),
+                       false);
+            check_bool("UsageChunkFilter: usage on a chunk with text is kept",
+                       UsageChunkFilter::is_usage_only_line(
+                           "data: {\"choices\":[{\"index\":0,\"text\":\" and\",\"finish_reason\":null}],"
+                           "\"usage\":{\"completion_tokens\":6}}"),
+                       false);
+            check_bool("UsageChunkFilter: content chunk without usage is kept",
+                       UsageChunkFilter::is_usage_only_line(
+                           "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}"),
+                       false);
+        }
+        {
+            auto tel = lemon::StreamingProxy::extract_telemetry(nlohmann::json::parse(
+                "{\"usage\": {\"prompt_tokens\": 17, \"completion_tokens\": 1, "
+                "\"prefill_duration_ttft\": 0.368, \"decoding_speed_tps\": 60.86}}"));
+            check_bool("extract_telemetry: FLM non-streaming TTFT", std::abs(tel.time_to_first_token - 0.368) < 1e-9, true);
+            check_bool("extract_telemetry: FLM non-streaming decode speed", std::abs(tel.tokens_per_second - 60.86) < 1e-9, true);
         }
 
         // 1b. Cached tokens from usage.prompt_tokens_details (OpenAI-wire)
@@ -485,6 +804,38 @@ int main() {
         }
     }
 
+    // TTFT stops at the first output text, not at a leading status event (Responses API).
+    {
+        httplib::Server svr;
+        svr.Post("/stream", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content_provider("text/event-stream", [](size_t, httplib::DataSink& sink) {
+                const std::string created = "data: {\"type\":\"response.created\"}\n\n";
+                const std::string delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+                const std::string done = "data: [DONE]\n\n";
+                sink.write(created.data(), created.size());
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                sink.write(delta.data(), delta.size());
+                sink.write(done.data(), done.size());
+                sink.done();
+                return true;
+            });
+        });
+        int port = svr.bind_to_any_port("127.0.0.1");
+        std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+        svr.wait_until_ready();
+
+        httplib::DataSink sink;
+        sink.write = [](const char*, size_t) { return true; };
+        sink.done = []() {};
+        double ttft = -1;
+        lemon::StreamingProxy::forward_sse_stream(
+            "http://127.0.0.1:" + std::to_string(port) + "/stream", "{}", sink,
+            [&ttft](const lemon::StreamingProxy::TelemetryData& tel) { ttft = tel.time_to_first_token; }, 5);
+        svr.stop();
+        server_thread.join();
+        check_bool("forward_sse_stream: TTFT waits for first output text", ttft >= 0.25, true);
+    }
+
     // --- InferenceSpan session ID resolution tests ---
     std::printf("===========================================\n");
     {
@@ -688,6 +1039,9 @@ int main() {
                    measured.to_json()["time_to_first_token"].is_null()
                        && measured.to_json()["tokens_per_second"].is_null(), true);
     }
+
+    test_backend_metric_sample_labels();
+    test_backend_metric_prefix();
 
     std::printf("===========================================\n");
     if (g_failures > 0) {

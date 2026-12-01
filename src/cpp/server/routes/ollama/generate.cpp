@@ -3,7 +3,6 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/model_manager.h"
-#include "lemon/model_types.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/gateway_conversion.h"
@@ -35,10 +34,46 @@ const RouteArg kCfgScale{"cfg_scale", ArgIn::JsonBody, {{"type", "number"}}, fal
                          "Image models only: classifier-free guidance scale. Defaults to the model's own."};
 const RouteArg kSeed{"seed", ArgIn::JsonBody, {{"type", "integer"}}, false, Support::Available,
                      "Random seed for reproducible output."};
-const RouteArg kSystem{"system", ArgIn::JsonBody, {{"type", "string"}}, false, Support::NotAvailable,
-                       "System prompt. Ignored."};
-const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
-                       Support::NotAvailable, "Output format constraint. Ignored."};
+const RouteArg kSystem{"system", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
+                       "System prompt. Not used by image models."};
+
+const RouteError kNotGenerateModel{400, "",
+                                   "`model` is any model other than an LLM or an image generation "
+                                   "model, such as an embedding, transcription or upscaling model, "
+                                   "which is checked before it loads"};
+
+const RouteArg kImages{"images", ArgIn::JsonBody, {{"type", "array"}, {"items", {{"type", "string"}}}}, false,
+                       Support::Available,
+                       "Base64-encoded images, or WAV audio, for models that take them. A request "
+                       "with `images` runs as a one-message chat, as in Ollama, so the model's chat "
+                       "template applies."};
+
+// A text completion has nowhere to put media or a system prompt, and llama-server only
+// constrains chat replies through response_format, so those requests run as a chat, as in
+// Ollama.
+bool runs_as_chat(const RouteRequest& req) {
+    return (req.has(kImages) && !req.arg(kImages).empty()) ||
+           !req.value(kSystem, std::string()).empty() ||
+           !ollama_response_format(req.arg(ollama::kFormat)).is_null();
+}
+
+json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) {
+    json openai_req;
+    openai_req[model_loading::kModel.name] = canonical_model_name(ctx, req.value(gateway::kModel, ""));
+    openai_req[openai::chat::kMessages.name] = ollama_generate_messages(
+        req.value(kSystem, std::string()), req.value(kPrompt, std::string()), req.arg(kImages));
+
+    map_ollama_options(req.arg(kOptions), req.body, openai_req);
+
+    json response_format = ollama_response_format(req.arg(ollama::kFormat));
+    if (!response_format.is_null()) {
+        openai_req[openai::chat::kResponseFormat.name] = response_format;
+    }
+
+    openai_req[common::kStream.name] = false;
+
+    return openai_req;
+}
 
 json convert_ollama_to_openai_completion(ServerContext& ctx, const RouteRequest& req) {
     json openai_req;
@@ -163,6 +198,7 @@ ordered_json generate_response_schema(bool line) {
         }
     })");
     if (line) {
+        schema["title"] = "Line";
         schema["description"] = "Each line carries the next piece of text with `done: false`. When "
                                 "the text ends, a line with `done: true` and the real `done_reason` "
                                 "follows, then a last `done: true` line with the token counts and "
@@ -190,10 +226,12 @@ public:
             "instead.";
         s.notes = {
             "Image generation never streams.",
+            "A request with `system` or `format` runs as a chat, as in Ollama, so the model's chat "
+            "template applies.",
         };
         s.args = {
-            gateway::kModel, kPrompt, ollama::kStream, kOptions, kWidth, kHeight, kSteps, kCfgScale,
-            kSeed, ollama::kKeepAlive, model_loading::kCtxSize, kSystem, kFormat
+            gateway::kModel, kPrompt, kImages, ollama::kStream, kOptions, kWidth, kHeight, kSteps, kCfgScale,
+            kSeed, ollama::kKeepAlive, model_loading::kCtxSize, kSystem, ollama::kFormat
         };
 
         RouteResponse full;
@@ -202,7 +240,8 @@ public:
 
         RouteResponse stream;
         stream.format = ResponseFormat::JsonLines;
-        stream.schema = generate_response_schema(true);
+        stream.schema = {{"description", "One JSON object per line."}, {"oneOf", ordered_json::array({
+            generate_response_schema(true), ollama_stream_error_schema()})}};
 
         s.responses = {full, stream};
 
@@ -227,7 +266,7 @@ public:
         })");
 
         s.examples = {full_example, stream_example};
-        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid}, gateway_load_errors(),
+        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kNotGenerateModel}, gateway_load_errors(),
                                 {kOllamaBackendError, ApiRoute::kUnexpectedException}});
         s.request_format = RequestFormat::Json;
         return s;
@@ -256,23 +295,28 @@ public:
                 return;
             }
 
+            auto output = ollama_registered_output(*ctx_.model_manager, model);
+            if (output == OllamaOutput::Nothing) {
+                write_plain_error(res, kNotGenerateModel, "\"" + model + "\" does not support generate");
+                return;
+            }
+
             if (!gateway_ensure_loaded(*ctx_.model_loader, model,
                                        gateway_load_options(req.arg(kOptions), req.arg(model_loading::kCtxSize)),
                                        ErrorFormat::Plain, res)) {
                 return;
             }
 
-            auto model_info = ctx_.model_manager->get_model_info(model);
-            ModelType model_type = get_model_type_from_labels(model_info.labels);
-
-            if (model_type == ModelType::IMAGE) {
+            if (output == OllamaOutput::Image) {
                 generate_image(*ctx_.router, req, res, model);
                 return;
             }
 
             bool stream = req.value(ollama::kStream, true);
+            bool as_chat = runs_as_chat(req);
 
-            auto openai_req = convert_ollama_to_openai_completion(ctx_, req);
+            auto openai_req = as_chat ? convert_ollama_to_openai_chat(ctx_, req)
+                                      : convert_ollama_to_openai_completion(ctx_, req);
 
             if (stream) {
                 LOG(INFO, "OllamaApi") << "POST /api/generate - Streaming (model: " << model << ")" << std::endl;
@@ -280,27 +324,10 @@ public:
                 openai_req[common::kStream.name] = true;
                 req.body = openai_req;
                 Router* router = ctx_.router;
-                stream_response(req, res, [router, model](const std::string& body, httplib::DataSink& sink) {
+                stream_response(req, res, [router, model, as_chat](const std::string& body, httplib::DataSink& sink) {
                     stream_sse_to_ndjson(body, sink,
                         [&model](const json& openai_chunk) -> json {
-                            json ollama_chunk = {
-                                {"model", model}, {"created_at", "2024-01-01T00:00:00Z"},
-                                {"done", false}
-                            };
-                            if (openai_chunk.contains("choices") && !openai_chunk["choices"].empty()) {
-                                const auto& choice = openai_chunk["choices"][0];
-                                if (choice.contains("text"))
-                                    ollama_chunk["response"] = choice["text"];
-                                else if (choice.contains("delta") && choice["delta"].contains("content"))
-                                    ollama_chunk["response"] = choice["delta"]["content"];
-                                else
-                                    ollama_chunk["response"] = "";
-                                if (choice.contains("finish_reason") && !choice["finish_reason"].is_null()) {
-                                    ollama_chunk["done"] = true;
-                                    ollama_chunk["done_reason"] = choice["finish_reason"];
-                                }
-                            }
-                            return ollama_chunk;
+                            return ollama_generate_chunk(openai_chunk, model);
                         },
                         [&model](int prompt_eval_count, int eval_count) -> json {
                             return {
@@ -312,14 +339,19 @@ public:
                                 {"eval_count", eval_count}, {"eval_duration", 0}
                             };
                         },
-                        [router](const std::string& openai_body, httplib::DataSink& s) {
-                            router->completion_stream(openai_body, s);
+                        [router, as_chat](const std::string& openai_body, httplib::DataSink& s) {
+                            if (as_chat) {
+                                router->chat_completion_stream(openai_body, s);
+                            } else {
+                                router->completion_stream(openai_body, s);
+                            }
                         });
                 }, "application/x-ndjson");
             } else {
                 LOG(INFO, "OllamaApi") << "POST /api/generate - Non-streaming (model: " << model << ")" << std::endl;
 
-                auto openai_response = ctx_.router->completion(openai_req);
+                auto openai_response = as_chat ? ctx_.router->chat_completion(openai_req)
+                                               : ctx_.router->completion(openai_req);
 
                 if (write_ollama_backend_error(openai_response, res)) return;
 
@@ -331,7 +363,12 @@ public:
 
                 if (openai_response.contains("choices") && !openai_response["choices"].empty()) {
                     const auto& choice = openai_response["choices"][0];
-                    ollama_res["response"] = choice.value("text", "");
+                    if (choice.contains("message") && choice["message"].contains("content") &&
+                        choice["message"]["content"].is_string()) {
+                        ollama_res["response"] = choice["message"]["content"];
+                    } else {
+                        ollama_res["response"] = choice.value("text", "");
+                    }
                 } else {
                     ollama_res["response"] = "";
                 }

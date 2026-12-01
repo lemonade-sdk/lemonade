@@ -27,6 +27,20 @@ The decision is reported on the response:
   For streaming responses it is attached to the first SSE event. Its per-condition `trace` is included
   only when the request sets **`route_trace: true`**.
 
+When the selected candidate has [cost metadata](../guide/configuration/custom-models.md#cost-metadata),
+the decision's `outputs` carries it as `estimated_cost`, with whichever of `cost_tier`,
+`cost_input_per_million`, `cost_output_per_million` and `latency_ms_hint` the model sets:
+
+```json
+"outputs": {
+  "estimated_cost": {"cost_tier": "low", "cost_input_per_million": 0.15}
+}
+```
+
+The figures are the model author's, not a bill. A candidate
+without cost metadata adds nothing, and an `estimated_cost` set in the matched rule's own `outputs`
+is kept as written. `POST /v1/routing/validate` does not add it.
+
 See [Router Policies](../dev/router-policy.md) for authoring the policy.
 
 <!-- BEGIN GENERATED: router.routing_validate -->
@@ -49,7 +63,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 Validation is structural: every `candidates` entry, `default_model`, rule `route_to` and classifier model must be listed in `components`. Component names are not looked up in the model registry, so a policy can be tested before its candidates are downloaded, and registration's model-type checks, such as whether a `semantic_similarity` model can embed, do not run.
 
-Deterministic conditions (`keywords_any`, `regex`, `min_chars`, `metadata`, etc.) are evaluated locally. Model-backed conditions (`semantic_similarity`, `classifier`, `zero_shot` and `llm`, including `routing.router`) may load and run their models. A model failure follows the classifier's `on_error` policy (`match_false` by default), so routing continues to a later rule or to `default_model`. A residency conflict is the exception: when the classifier model cannot be resident alongside the models already loaded, the request returns 409 and no decision is made, because the policy cannot run on this machine in this combination.
+Deterministic conditions (`keywords_any`, `regex`, `min_chars`, `metadata`, etc.) are evaluated locally. Model-backed conditions (`semantic_similarity`, `classifier`, `zero_shot` and `llm`, including `routing.router`) may load and run their models. A helper loaded only for this validation is released when evaluation ends; an already resident Standard model keeps its existing residency, while helpers retained by user pins or registered routing policies remain resident. A model failure follows the classifier's `on_error` policy (`match_false` by default), so routing continues to a later rule or to `default_model`. A residency conflict is the exception: when the classifier model cannot be resident alongside the models already loaded, the request returns 409 and no decision is made, because the policy cannot run on this machine in this combination.
 
 The example below uses explicit `routing.rules`, so its `normalized_policy` comes back unchanged. The `routing.router` shorthand is expanded into an `llm` classifier plus one rule per candidate, so a `routing` block written as:
 
