@@ -1619,8 +1619,6 @@ void relay_failed(httplib::Response& res, const std::string& node_id, const std:
 }
 
 bool relay_retryable(const std::string& reason) {
-    // libcurl's texts for a connection that was refused, reset or closed before an answer;
-    // a timeout or an HTTP answer is not among them.
     for (const char* text : kRelayRetryableReasons) {
         if (reason.find(text) != std::string::npos) return true;
     }
@@ -1657,9 +1655,8 @@ void relay_http(uint16_t port, const std::string& node_id, const std::string& pa
         const auto request = json::parse(body, nullptr, false);
         streamed = request.is_object() && request.value(field::stream, false);
     }
-    // A request whose connection was refused, reset or closed before any answer never
-    // reached the device's server, or that server closed before it read the request;
-    // a read and a POST (a model load, a chat) are both repeated then.
+    // A POST is repeated as well: every kRelayRetryableReasons failure happened before
+    // the device's server read the request.
     for (size_t attempt = 0;; ++attempt) {
         const auto url = nexus_user_key::loopback_url(port) + path;
         RelayFailure failure;
