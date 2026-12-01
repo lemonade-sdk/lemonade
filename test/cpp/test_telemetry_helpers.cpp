@@ -7,6 +7,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/prometheus_metrics.h"
 #include "lemon/runtime_config.h"
@@ -143,35 +144,55 @@ static void test_backend_metric_sample_labels() {
     check_eq("backend sample: a backend label Lemonade also sets becomes exported_<name>",
              lemon::rewrite_backend_metric_sample(
                  "avalon:memory_bytes{tier=\"disk\",device=\"ROCm0\",kind=\"dense_weights\"} 43867958784",
-                 lemonade_labels),
+                 lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_avalon_memory_bytes{tier=\"disk\",exported_device=\"ROCm0\","
              "kind=\"dense_weights\",device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 43867958784");
 
     check_eq("backend sample: labels without a collision are unchanged",
-             lemon::rewrite_backend_metric_sample("llamacpp:prompt_tokens_total{slot=\"0\"} 10", lemonade_labels),
+             lemon::rewrite_backend_metric_sample("llamacpp:prompt_tokens_total{slot=\"0\"} 10", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_prompt_tokens_total{slot=\"0\",device=\"gpu\",model_name=\"M\","
              "recipe=\"llamacpp\"} 10");
 
     check_eq("backend sample: a sample without labels gets Lemonade's",
-             lemon::rewrite_backend_metric_sample("llamacpp:requests_processing 1", lemonade_labels),
+             lemon::rewrite_backend_metric_sample("llamacpp:requests_processing 1", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_requests_processing{device=\"gpu\",model_name=\"M\",recipe=\"llamacpp\"} 1");
 
     check_eq("backend sample: a label value that mentions a label name is not renamed",
              lemon::rewrite_backend_metric_sample(
-                 "x{note=\"a,device=\\\"b\\\"\",device=\"c\"} 1", lemonade_labels),
+                 "x{note=\"a,device=\\\"b\\\"\",device=\"c\"} 1", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_x{note=\"a,device=\\\"b\\\"\",exported_device=\"c\",device=\"gpu\","
              "model_name=\"M\",recipe=\"llamacpp\"} 1");
 
     check_eq("backend sample: blanks after = still let a colliding label be renamed",
-             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels),
+             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_x{exported_device=\"a\",kind=\"b\",device=\"gpu\",model_name=\"M\","
              "recipe=\"llamacpp\"} 1");
 
     check_eq("backend sample: an exported_ name that also collides gains another prefix",
              lemon::rewrite_backend_metric_sample(
-                 "x{device=\"a\",exported_device=\"b\"} 1", lemonade_labels),
+                 "x{device=\"a\",exported_device=\"b\"} 1", lemonade_labels, "llamacpp"),
              "lemonade_llamacpp_x{exported_exported_device=\"a\",exported_device=\"b\",device=\"gpu\","
              "model_name=\"M\",recipe=\"llamacpp\"} 1");
+}
+
+static void test_backend_metric_prefix() {
+    const std::map<std::string, std::string> lemonade_labels = {{"model_name", "M"}};
+
+    check_eq("backend sample: the prefix names the metric and is stripped from the backend's name",
+             lemon::rewrite_backend_metric_sample("vllm:num_requests_waiting{engine=\"0\"} 3", lemonade_labels,
+                                                  "vllm"),
+             "lemonade_vllm_num_requests_waiting{engine=\"0\",model_name=\"M\"} 3");
+
+    bool unchanged = true;
+    for (const std::string recipe : {"llamacpp", "gufo", "llamacpp-hrx", "rocmfpx"}) {
+        const auto* desc = lemon::backends::descriptor_for(recipe);
+        if (desc == nullptr || !desc->exposes_prometheus_metrics || desc->prometheus_metrics_prefix != "llamacpp") {
+            std::printf("      %s no longer exports lemonade_llamacpp_* metrics\n", recipe.c_str());
+            unchanged = false;
+        }
+    }
+    check_bool("backend metrics: backends scraped before the prefix existed keep the lemonade_llamacpp_ names",
+               unchanged, true);
 }
 
 int main() {
@@ -1020,6 +1041,7 @@ int main() {
     }
 
     test_backend_metric_sample_labels();
+    test_backend_metric_prefix();
 
     std::printf("===========================================\n");
     if (g_failures > 0) {
