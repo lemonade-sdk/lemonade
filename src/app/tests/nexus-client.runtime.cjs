@@ -245,8 +245,8 @@ global.fetch = async (url, init = {}) => {
   assert.equal(nexus.nexusServerUnavailable(up, device({ is_inference: true })), 'offline', 'a server with no reported state counts as offline');
   assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: servers }), { state: 'connected', label: '1 server online' });
   assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: servers.map(d => d.node_id === 'gpu' ? { ...d, connection_type: 'relay' } : d.node_id === 'cpu' ? { ...d, connection_type: 'p2p' } : d) }), { state: 'connected', label: '{count} servers online', count: 2 });
-  assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: servers.slice(1) }), { state: 'connected', label: 'Connecting…' });
-  assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: [servers[1]].map(d => ({ ...d, is_online: false })) }), { state: 'connected', label: 'Servers offline' });
+  assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: servers.slice(1) }), { state: 'connecting', label: 'Connecting…' }, 'servers still connecting do not read as online');
+  assert.deepEqual(nexus.nexusMeshSummary({ ...up, members: [servers[1]].map(d => ({ ...d, is_online: false })) }), { state: 'offline', label: 'Servers offline' }, 'offline servers do not read as online');
   assert.deepEqual(nexus.nexusMeshSummary(up), { state: 'connected', label: 'No servers yet' });
   assert.deepEqual(nexus.nexusMeshSummary(up, 'Cannot reach the server'), { state: 'offline', label: 'Offline' });
   assert.deepEqual(nexus.nexusMeshSummary({ ...up, locked: true, mesh_up: false }), { state: 'locked', label: 'Locked' });

@@ -194,7 +194,8 @@ export function nexusMeshSummary(status: NexusStatus | null | undefined, error?:
     if (online === 1) return { state: 'connected', label: '1 server online' };
     if (online) return { state: 'connected', label: '{count} servers online', count: online };
     if (!servers.length) return { state: 'connected', label: 'No servers yet' };
-    return { state: 'connected', label: servers.some(device => nexusDeviceConnection(status, device) === 'connecting') ? 'Connecting…' : 'Servers offline' };
+    return servers.some(device => nexusDeviceConnection(status, device) === 'connecting')
+      ? { state: 'connecting', label: 'Connecting…' } : { state: 'offline', label: 'Servers offline' };
   }
   if (status.status === 'joining' || status.status === 'starting') return { state: 'connecting', label: 'Connecting…' };
   return { state: 'offline', label: 'Offline' };

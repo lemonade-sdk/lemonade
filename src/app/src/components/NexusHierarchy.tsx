@@ -197,7 +197,7 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
             if (movedTo) { await load(movedTo); setExpanded(current => new Set(current).add(movedTo)); }
             setNotice(message);
           }} />}
-          <details className="nexus-tree-identifiers"><summary>{t('Technical details')}</summary><dl className="nexus-tree-facts"><div><dt>{t('Node ID')}</dt><dd>{selected.id}</dd></div><div><dt>{t('Parent group')}</dt><dd>{selected.parent_id || '—'}</dd></div></dl></details>
+          <details className="nexus-tree-identifiers"><summary><Icon name="chevron-right" size={14} /><span>{t('Technical details')}</span></summary><dl className="nexus-tree-facts"><div><dt>{t('Node ID')}</dt><dd>{selected.id}</dd></div><div><dt>{t('Parent group')}</dt><dd>{selected.parent_id || '—'}</dd></div></dl></details>
           {notice && <p className="nexus-tree-notice" role="status">{notice}</p>}
         </div>}
       </div> : <div className="nexus-compact">
@@ -393,17 +393,17 @@ function DeviceManagement({ entry, entries, status, service, onSaved }: {
     finally { setBusy(false); }
   };
   return <div className="nexus-group-management nexus-device-management">
-    {homeMember && <div className="nexus-device-role">
-      <label htmlFor={`${id}-role`}>{t('Role in this group')}</label>
+    {homeMember && <div className="form-field nexus-device-role">
+      <label className="form-field__label" htmlFor={`${id}-role`}>{t('Role in this group')}</label>
       <select id={`${id}-role`} className="input" value={role} disabled={busy} onChange={event => { if (isNexusMemberRole(event.target.value)) void changeRole(event.target.value); }}>
         <option value="user">{t('User')}</option>
         <option value="moderator">{t('Moderator')}</option>
         <option value="administrator">{t('Administrator')}</option>
       </select>
-      <p className="nexus-hint">{t('User and Moderator can list models and chat on the group’s servers. Administrator manages the group.')}</p>
+      <span className="form-field__hint">{t('User and Moderator can list models and chat on the group’s servers. Administrator manages the group.')}</span>
     </div>}
     {!self && <details className="nexus-device-access" open>
-      <summary>{t('Device access')}</summary>
+      <summary><Icon name="chevron-right" size={16} /><span>{t('Device access')}</span></summary>
       <p className="nexus-hint">{t('Who can see this device and connect to it.')}</p>
       {loadingAccess && <p role="status">{t('Loading…')}</p>}
       {accessError && <p className="nexus-error" role="alert">{accessError}</p>}
