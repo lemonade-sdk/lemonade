@@ -37,9 +37,9 @@ namespace lemon {
 namespace {
 using json = nlohmann::json;
 using namespace std::chrono_literals;
-// The /api/v1 prefix of the older routes is legacy and new routes do not take it, so
-// there is no alias.
-constexpr const char* nexus_prefix = "/v1/nexus/";
+namespace field = nexus_access::field;
+namespace query = nexus_access::query;
+using nexus_access::kNexusPrefix;
 constexpr const char* kLogTag = "Nexus";
 constexpr const char* kSdkLogTag = "Nexus SDK";
 constexpr const char* kJsonContentType = "application/json";
@@ -110,6 +110,7 @@ constexpr const char* kMsgChooseRole = "Choose the administrator, moderator or u
 using nexus_access::AvatarState;
 using nexus_access::ConnectionType;
 using nexus_access::EventType;
+using nexus_access::HttpMethod;
 using nexus_access::NodeType;
 using nexus_access::Operation;
 using nexus_access::Permission;
@@ -185,15 +186,15 @@ Role role_from(const std::string& text) {
 json permissions_for(const json& assignments, const std::string& key) {
     if (!assignments.is_array()) return json::array();
     for (const auto& entry : assignments) {
-        if (entry.is_object() && nexus_access::same_key(text(entry, "management_pubkey"), key)) {
-            return string_list(entry.value("permissions", json::array()));
+        if (entry.is_object() && nexus_access::same_key(text(entry, field::management_pubkey), key)) {
+            return string_list(entry.value(field::permissions, json::array()));
         }
     }
     return json::array();
 }
 json find_member(const json& members, const std::string& node_id) {
     for (const auto& member : members) {
-        if (member.value("node_id", "") == node_id) return member;
+        if (member.value(field::node_id, "") == node_id) return member;
     }
     return nullptr;
 }
@@ -204,7 +205,7 @@ void reply_json(httplib::Response& res, int status, const json& body) {
     res.set_content(body.dump(), kJsonContentType);
 }
 void reply_error(httplib::Response& res, int status, const std::string& message) {
-    reply_json(res, status, json{{"error", message}});
+    reply_json(res, status, json{{field::error, message}});
 }
 
 std::string multipart_body(const httplib::MultipartFormData& form, const std::string& boundary) {
@@ -261,7 +262,7 @@ public:
         if (!finished) return true;
         if (!failure.empty()) {
             auto payload = ErrorResponse::create(failure, ErrorType::BACKEND_ERROR);
-            payload["error"]["status_code"] = 502;
+            payload[field::error][field::status_code] = 502;
             const auto event = "event: error\ndata: " + payload.dump() + "\n\n";
             sink.write(event.data(), event.size());
         }
@@ -565,32 +566,44 @@ std::string_view name(Operation operation) {
     return {};
 }
 
+std::string_view name(HttpMethod method) {
+    switch (method) {
+    case HttpMethod::Get: return "GET";
+    case HttpMethod::Post: return "POST";
+    }
+    return {};
+}
+
+namespace {
+constexpr std::array<NexusRoute, 41> kNexusRouteTable = {{
+    {HttpMethod::Get, "status", Operation::Status}, {HttpMethod::Get, "passkey/challenge", Operation::PasskeyChallenge},
+    {HttpMethod::Get, "key/handoff", Operation::KeyHandoff}, {HttpMethod::Get, "devices", Operation::Devices},
+    {HttpMethod::Get, "members", Operation::Members}, {HttpMethod::Get, "join/status", Operation::JoinStatus},
+    {HttpMethod::Get, "events", Operation::Events}, {HttpMethod::Get, "tree", Operation::Tree}, {HttpMethod::Get, "account", Operation::Account},
+    {HttpMethod::Get, "selection", Operation::Selection}, {HttpMethod::Get, "memberships", Operation::Memberships},
+    {HttpMethod::Get, "route-permissions", Operation::RoutePermissions},
+    {HttpMethod::Post, "enable", Operation::Enable}, {HttpMethod::Post, "disable", Operation::Disable},
+    {HttpMethod::Post, "passkey/register", Operation::PasskeyRegister}, {HttpMethod::Post, "passkey/unlock", Operation::PasskeyUnlock},
+    {HttpMethod::Post, "key/unlock", Operation::KeyUnlock}, {HttpMethod::Post, "invites", Operation::Invites},
+    {HttpMethod::Post, "invites/cancel", Operation::InvitesCancel}, {HttpMethod::Post, "join", Operation::Join},
+    {HttpMethod::Post, "egress", Operation::Egress}, {HttpMethod::Post, "lock", Operation::Lock}, {HttpMethod::Post, "device", Operation::Device},
+    {HttpMethod::Post, "device/check", Operation::DeviceCheck}, {HttpMethod::Post, "account/avatar", Operation::AccountAvatar},
+    {HttpMethod::Post, "selection", Operation::Selection}, {HttpMethod::Post, "invites/accept", Operation::InvitesAccept},
+    {HttpMethod::Post, "account/delete", Operation::AccountDelete}, {HttpMethod::Post, "forget", Operation::Forget},
+    {HttpMethod::Post, "devices/{node_id}/remove", Operation::DevicesRemove},
+    {HttpMethod::Get, "devices/{node_id}/access", Operation::DevicesAccess},
+    {HttpMethod::Post, "devices/{node_id}/access", Operation::DevicesAccess},
+    {HttpMethod::Post, "members/{node_id}/role", Operation::MembersRole},
+    {HttpMethod::Post, "members/{node_id}/permissions", Operation::MembersPermissions},
+    {HttpMethod::Post, "memberships/{node_id}/leave", Operation::MembershipsLeave},
+    {HttpMethod::Get, "tree/{node_id}/children", Operation::TreeChildren},
+    {HttpMethod::Post, "tree/{node_id}/groups", Operation::TreeGroups}, {HttpMethod::Post, "tree/{node_id}/rename", Operation::TreeRename},
+    {HttpMethod::Post, "tree/{node_id}/permissions", Operation::TreePermissions},
+    {HttpMethod::Post, "tree/{node_id}/invites", Operation::TreeInvites}, {HttpMethod::Post, "tree/{node_id}/move", Operation::TreeMove}}};
+}
+
 const std::vector<NexusRoute>& nexus_routes() {
-    static const std::vector<NexusRoute> routes = {
-        {"GET", "status", Operation::Status}, {"GET", "passkey/challenge", Operation::PasskeyChallenge},
-        {"GET", "key/handoff", Operation::KeyHandoff}, {"GET", "devices", Operation::Devices},
-        {"GET", "members", Operation::Members}, {"GET", "join/status", Operation::JoinStatus},
-        {"GET", "events", Operation::Events}, {"GET", "tree", Operation::Tree}, {"GET", "account", Operation::Account},
-        {"GET", "selection", Operation::Selection}, {"GET", "memberships", Operation::Memberships},
-        {"GET", "route-permissions", Operation::RoutePermissions},
-        {"POST", "enable", Operation::Enable}, {"POST", "disable", Operation::Disable},
-        {"POST", "passkey/register", Operation::PasskeyRegister}, {"POST", "passkey/unlock", Operation::PasskeyUnlock},
-        {"POST", "key/unlock", Operation::KeyUnlock}, {"POST", "invites", Operation::Invites},
-        {"POST", "invites/cancel", Operation::InvitesCancel}, {"POST", "join", Operation::Join},
-        {"POST", "egress", Operation::Egress}, {"POST", "lock", Operation::Lock}, {"POST", "device", Operation::Device},
-        {"POST", "device/check", Operation::DeviceCheck}, {"POST", "account/avatar", Operation::AccountAvatar},
-        {"POST", "selection", Operation::Selection}, {"POST", "invites/accept", Operation::InvitesAccept},
-        {"POST", "account/delete", Operation::AccountDelete}, {"POST", "forget", Operation::Forget},
-        {"POST", "devices/{node_id}/remove", Operation::DevicesRemove},
-        {"GET", "devices/{node_id}/access", Operation::DevicesAccess},
-        {"POST", "devices/{node_id}/access", Operation::DevicesAccess},
-        {"POST", "members/{node_id}/role", Operation::MembersRole},
-        {"POST", "members/{node_id}/permissions", Operation::MembersPermissions},
-        {"POST", "memberships/{node_id}/leave", Operation::MembershipsLeave},
-        {"GET", "tree/{node_id}/children", Operation::TreeChildren},
-        {"POST", "tree/{node_id}/groups", Operation::TreeGroups}, {"POST", "tree/{node_id}/rename", Operation::TreeRename},
-        {"POST", "tree/{node_id}/permissions", Operation::TreePermissions},
-        {"POST", "tree/{node_id}/invites", Operation::TreeInvites}, {"POST", "tree/{node_id}/move", Operation::TreeMove}};
+    static const std::vector<NexusRoute> routes(kNexusRouteTable.begin(), kNexusRouteTable.end());
     return routes;
 }
 
@@ -618,37 +631,37 @@ bool grants(const json& permissions, const std::string& permission) {
 json account_summary(const json& members, const std::string& group_id,
                      const std::string& node_id, const std::string& identity_id) {
     const auto self = find_member(members, node_id);
-    if (group_id.empty() || identity_id.empty() || self.is_null() || !self.value("permissions_known", false)) {
+    if (group_id.empty() || identity_id.empty() || self.is_null() || !self.value(field::permissions_known, false)) {
         throw NexusError(409, "Account membership could not be verified. Refresh the network and try again.");
     }
-    const auto permissions = self.value("permissions", json::array());
+    const auto permissions = self.value(field::permissions, json::array());
     const auto moderator = role_permissions(Role::Moderator);
     // Until Nexus stores named roles, only the complete preset identifies a moderator.
     const bool is_moderator = std::all_of(moderator.begin(), moderator.end(),
         [&](const json& permission) { return contains(permissions, permission.get<std::string>()); });
-    const auto role = self.value("is_admin", false) ? Role::Administrator : is_moderator ? Role::Moderator : Role::User;
-    return {{"id", group_id}, {"member_id", identity_id}, {"device_node_id", node_id}, {"role", name(role)}};
+    const auto role = self.value(field::is_admin, false) ? Role::Administrator : is_moderator ? Role::Moderator : Role::User;
+    return {{field::id, group_id}, {field::member_id, identity_id}, {field::device_node_id, node_id}, {field::role, name(role)}};
 }
 
 json account_avatar(const json& value, const std::string& group_id) {
-    if (!value.is_object() || value.value("group_id", json()) != group_id ||
-        !value.contains("revision") || !value["revision"].is_number_integer() ||
-        (!value["revision"].is_number_unsigned() && value["revision"].get<int64_t>() < 0) ||
-        value["revision"].get<uint64_t>() > kMaxSafeInteger ||
-        !value.contains("image") || (!value["image"].is_null() && !value["image"].is_string()) ||
-        !value.contains("can_write") || !value["can_write"].is_boolean() ||
-        (value.contains("pending") && (!value["pending"].is_boolean() ||
-            (value["pending"].get<bool>() && !value["image"].is_null())))) {
+    if (!value.is_object() || value.value(field::group_id, json()) != group_id ||
+        !value.contains(field::revision) || !value[field::revision].is_number_integer() ||
+        (!value[field::revision].is_number_unsigned() && value[field::revision].get<int64_t>() < 0) ||
+        value[field::revision].get<uint64_t>() > kMaxSafeInteger ||
+        !value.contains(field::image) || (!value[field::image].is_null() && !value[field::image].is_string()) ||
+        !value.contains(field::can_write) || !value[field::can_write].is_boolean() ||
+        (value.contains(field::pending) && (!value[field::pending].is_boolean() ||
+            (value[field::pending].get<bool>() && !value[field::image].is_null())))) {
         throw NexusError(502, "The network returned invalid account image data");
     }
-    if (value["image"].is_string()) {
-        const auto& image = value["image"].get_ref<const std::string&>();
+    if (value[field::image].is_string()) {
+        const auto& image = value[field::image].get_ref<const std::string&>();
         if (image.size() > kMaxAvatarImageBytes || image.rfind(kPngDataUrlPrefix, 0) != 0) {
             throw NexusError(502, "The network returned an invalid profile image");
         }
     }
-    return {{"state", name(AvatarState::Ready)}, {"revision", value["revision"]},
-        {"image", value["image"]}, {"can_write", value["can_write"]}, {"pending", value.value("pending", false)}};
+    return {{field::state, name(AvatarState::Ready)}, {field::revision, value[field::revision]},
+        {field::image, value[field::image]}, {field::can_write, value[field::can_write]}, {field::pending, value.value(field::pending, false)}};
 }
 
 json tree_path(const std::string& id, const std::string& root_id,
@@ -666,14 +679,14 @@ json tree_path(const std::string& id, const std::vector<std::string>& root_ids,
             throw NexusError(400, "Invalid group hierarchy");
         }
         auto node = fetch(current);
-        if (!node.is_object() || text(node, "id") != current) throw NexusError(502, "The network returned an invalid node");
-        const auto type = parse_node_type(text(node, "type"));
+        if (!node.is_object() || text(node, field::id) != current) throw NexusError(502, "The network returned an invalid node");
+        const auto type = parse_node_type(text(node, field::type));
         if (!path.empty() && type != NodeType::Customer && type != NodeType::Root) {
             throw NexusError(400, "Only groups can contain other nodes");
         }
         path.push_back(node);
         if (std::find(root_ids.begin(), root_ids.end(), current) != root_ids.end()) return path;
-        current = text(node, "parent_id");
+        current = text(node, field::parent_id);
     }
     throw NexusError(403, "That node is outside your group or its hierarchy is too deep");
 }
@@ -706,8 +719,8 @@ bool selection_key_allowed(const std::string& target, const std::string& peer_ke
 std::optional<bool> load_pin_request(bool mesh_peer, const json& pinned, RecipeOptions& options,
                                      std::set<std::string>& masked_saved_keys) {
     if (mesh_peer) {
-        options.remove_option("pinned");
-        masked_saved_keys.erase("pinned");
+        options.remove_option(field::pinned);
+        masked_saved_keys.erase(field::pinned);
         return std::nullopt;
     }
     if (pinned.is_boolean()) return pinned.get<bool>();
@@ -751,11 +764,11 @@ void for_each_catalog_claim(const nlohmann::ordered_json& routes,
                             const std::function<void(const std::string&, const std::string&, const std::string&, const CatalogClaim&)>& visit) {
     static const char* const quad_prefixes[] = {"/api/v0/", "/api/v1/", "/v0/", "/v1/"};
     for (const auto& route : routes) {
-        const auto id = route.value("id", std::string());
-        const auto family = route.value("family", std::string());
+        const auto id = route.value(field::id, std::string());
+        const auto family = route.value(field::family, std::string());
         if (!valid_route_family(family)) throw std::logic_error("Route '" + id + "' has no valid route policy family");
-        const auto prefixes = route.value("prefixes", std::string());
-        for (const auto& path_item : route.at("paths")) {
+        const auto prefixes = route.value(field::prefixes, std::string());
+        for (const auto& path_item : route.at(field::paths)) {
             const auto path = path_item.get<std::string>();
             std::vector<std::string> urls;
             if (prefixes == "Quad") {
@@ -772,7 +785,7 @@ void for_each_catalog_claim(const nlohmann::ordered_json& routes,
                 claim.exact = parameter == std::string::npos;
                 claim.url = claim.exact ? url : url.substr(0, parameter);
                 while (claim.exact && claim.url.size() > 1 && claim.url.back() == '/') claim.url.pop_back();
-                for (const auto& method : route.at("methods")) visit(family, id, method.get<std::string>(), claim);
+                for (const auto& method : route.at(field::methods)) visit(family, id, method.get<std::string>(), claim);
             }
         }
     }
@@ -793,15 +806,15 @@ nlohmann::ordered_json service_catalog(const nlohmann::ordered_json& routes, con
     nlohmann::ordered_json current_methods = nlohmann::ordered_json::array();
     const auto family_routes = [&](const std::string& family) -> nlohmann::ordered_json& {
         for (auto& item : families) {
-            if (item.at("name") == family) return item["routes"];
+            if (item.at(field::name) == family) return item[field::routes];
         }
-        families.push_back({{"name", family}, {"routes", nlohmann::ordered_json::array()}});
-        return families.back()["routes"];
+        families.push_back({{field::name, family}, {field::routes, nlohmann::ordered_json::array()}});
+        return families.back()[field::routes];
     };
     const auto flush = [&] {
         if (!current_methods.empty()) {
-            family_routes(current_family).push_back({{"methods", current_methods},
-                {current_key.rfind("path ", 0) == 0 ? "path" : "prefix", current_key.substr(current_key.find(' ') + 1)}});
+            family_routes(current_family).push_back({{field::methods, current_methods},
+                {current_key.rfind("path ", 0) == 0 ? field::path : field::prefix, current_key.substr(current_key.find(' ') + 1)}});
         }
         current_methods = nlohmann::ordered_json::array();
     };
@@ -824,14 +837,14 @@ nlohmann::ordered_json service_catalog(const nlohmann::ordered_json& routes, con
         current_methods.push_back(method);
     });
     flush();
-    family_routes(std::string(name(RouteFamily::Management))).push_back({{"methods", {"GET", "POST"}}, {"prefix", nexus_prefix}});
-    return {{"version", catalog_version(lemond_version)},
-        {"app", {{"name", "lemonade"}, {"version", lemond_version}}},
-        {"families", families}};
+    family_routes(std::string(name(RouteFamily::Management))).push_back({{field::methods, {"GET", "POST"}}, {field::prefix, kNexusPrefix}});
+    return {{field::version, catalog_version(lemond_version)},
+        {field::app, {{field::name, "lemonade"}, {field::version, lemond_version}}},
+        {field::families, families}};
 }
 
 std::string ingress_denied_log_line(const json& event) {
-    const auto field = [&](const char* key, size_t limit = 256) {
+    const auto column = [&](const char* key, size_t limit = 256) {
         std::string value;
         const auto it = event.is_object() ? event.find(key) : event.end();
         if (it == event.end()) return std::string("-");
@@ -851,9 +864,9 @@ std::string ingress_denied_log_line(const json& event) {
         }
         return value.empty() ? std::string("-") : value;
     };
-    return "Nexus route policy: " + field("kind", 32) + " " + field("method", 16) + " " + field("path") + " from " +
-        field("peer_node_id", 128) + " (family " + field("family", 64) + ", needs " + field("required") + ", catalog " +
-        field("catalog_version", 32) + ")";
+    return "Nexus route policy: " + column(field::kind, 32) + " " + column(field::method, 16) + " " + column(field::path) + " from " +
+        column(field::peer_node_id, 128) + " (family " + column(field::family, 64) + ", needs " + column(field::required) + ", catalog " +
+        column(field::catalog_version, 32) + ")";
 }
 
 const std::vector<std::string> kPeerHeaders = {kPeerNodeHeader, kPeerKeyHeader, kPeerPermissionsHeader, kFamilyHeader,
@@ -886,33 +899,33 @@ bool invite_code(const std::string& code) {
 }
 
 json tree_entry(const json& node, const std::string& self_key, bool ancestor_admin) {
-    const auto type = parse_node_type(text(node, "type"));
+    const auto type = parse_node_type(text(node, field::type));
     const bool group = type == NodeType::Customer || type == NodeType::Root;
-    const auto assignments = node.value("assignments", json::array());
+    const auto assignments = node.value(field::assignments, json::array());
     const auto permissions = permissions_for(assignments, self_key);
     const bool admin = ancestor_admin || contains(permissions, Permission::Admin);
     const bool access_known = grants(permissions, Permission::EditNode);
-    return {{"id", text(node, "id")}, {"parent_id", text(node, "parent_id")},
-        {"name", text(node, "hostname")}, {"kind", name(group ? TreeKind::Group : TreeKind::Node)},
-        {"node_type", text(node, "type")}, {"tunnel_ip", text(node, "tunnel_ip")},
-        {"is_inference", flag(node, "is_inference")}, {"management_pubkey", text(node, "mgmt_pubkey")},
-        {"permissions", permissions}, {"can_add_group", group && (admin || grants(permissions, Permission::AddChild))},
-        {"can_rename", group && (admin || grants(permissions, Permission::EditNode))},
-        {"can_manage", group && admin && access_known}, {"access_known", access_known}, {"is_admin", admin},
-        {"assignments", access_known ? assignments : json::array()}};
+    return {{field::id, text(node, field::id)}, {field::parent_id, text(node, field::parent_id)},
+        {field::name, text(node, field::hostname)}, {field::kind, name(group ? TreeKind::Group : TreeKind::Node)},
+        {field::node_type, text(node, field::type)}, {field::tunnel_ip, text(node, field::tunnel_ip)},
+        {field::is_inference, flag(node, field::is_inference)}, {field::management_pubkey, text(node, field::mgmt_pubkey)},
+        {field::permissions, permissions}, {field::can_add_group, group && (admin || grants(permissions, Permission::AddChild))},
+        {field::can_rename, group && (admin || grants(permissions, Permission::EditNode))},
+        {field::can_manage, group && admin && access_known}, {field::access_known, access_known}, {field::is_admin, admin},
+        {field::assignments, access_known ? assignments : json::array()}};
 }
 
 json merge_members(const json& group, const json& children, const json& peers,
                    const std::string& self_key, const std::string& self_node_id, const json& mesh_peers,
                    const json& network) {
-    const auto group_acl = group.value("assignments", json::array());
+    const auto group_acl = group.value(field::assignments, json::array());
     // The federation returns a node's full assignment list only to callers with edit_node on it.
     const bool group_acl_known = grants(permissions_for(group_acl, self_key), Permission::EditNode);
-    const auto creator = text(group, "mgmt_pubkey");
+    const auto creator = text(group, field::mgmt_pubkey);
     const auto network_entry = [&](const std::string& id) {
         if (network.is_array()) {
             for (const auto& device : network) {
-                if (device.is_object() && text(device, "node_id") == id) return device;
+                if (device.is_object() && text(device, field::node_id) == id) return device;
             }
         }
         return json::object();
@@ -920,7 +933,7 @@ json merge_members(const json& group, const json& children, const json& peers,
     const auto peer_entry = [&](const std::string& id) {
         if (peers.is_array()) {
             for (const auto& candidate : peers) {
-                if (candidate.is_object() && text(candidate, "node_id") == id) return candidate;
+                if (candidate.is_object() && text(candidate, field::node_id) == id) return candidate;
             }
         }
         return json::object();
@@ -928,16 +941,16 @@ json merge_members(const json& group, const json& children, const json& peers,
     const auto connection_type = [&](const std::string& id, bool self, const json& peer) {
         auto type = self ? ConnectionType::Local : ConnectionType::Unknown;
         // Discovery endpoints are candidates; only the dataplane knows the active path.
-        if (!self && flag(peer, "is_online") && mesh_peers.is_array()) {
+        if (!self && flag(peer, field::is_online) && mesh_peers.is_array()) {
             for (const auto& connection : mesh_peers) {
-                if (!connection.is_object() || text(connection, "node_id") != id || !flag(connection, "is_online")) continue;
-                if (connection.value("last_rx", int64_t{0}) > 0 || connection.value("last_handshake", int64_t{0}) > 0) {
-                    if (connection.contains("path")) {
-                        const auto path = text(connection, "path");
+                if (!connection.is_object() || text(connection, field::node_id) != id || !flag(connection, field::is_online)) continue;
+                if (connection.value(field::last_rx, int64_t{0}) > 0 || connection.value(field::last_handshake, int64_t{0}) > 0) {
+                    if (connection.contains(field::path)) {
+                        const auto path = text(connection, field::path);
                         if (path == "relay") type = ConnectionType::Relay;
                         else if (path == "lan" || path == "direct") type = ConnectionType::P2p;
-                    } else if (!text(connection, "relay_endpoint").empty()) type = ConnectionType::Relay;
-                    else if (!text(connection, "endpoint").empty()) type = ConnectionType::P2p;
+                    } else if (!text(connection, field::relay_endpoint).empty()) type = ConnectionType::Relay;
+                    else if (!text(connection, field::endpoint).empty()) type = ConnectionType::P2p;
                 }
                 break;
             }
@@ -945,46 +958,46 @@ json merge_members(const json& group, const json& children, const json& peers,
         return name(type);
     };
     const auto latency = [](const json& peer) {
-        return peer.contains("latency_ms") && peer["latency_ms"].is_number() ? peer["latency_ms"].get<double>() : 0.0;
+        return peer.contains(field::latency_ms) && peer[field::latency_ms].is_number() ? peer[field::latency_ms].get<double>() : 0.0;
     };
     json members = json::array();
     if (!children.is_array()) return members;
     std::set<std::string> listed;
     for (const auto& child : children) {
-        if (!child.is_object() || parse_node_type(text(child, "type")) != NodeType::Endpoint) continue;
-        const auto id = text(child, "id");
+        if (!child.is_object() || parse_node_type(text(child, field::type)) != NodeType::Endpoint) continue;
+        const auto id = text(child, field::id);
         if (id.empty()) continue;
         listed.insert(id);
-        const auto key = text(child, "mgmt_pubkey");
+        const auto key = text(child, field::mgmt_pubkey);
         const bool self = id == self_node_id;
         const bool permissions_known = group_acl_known || self;
         const auto permissions = permissions_known ? permissions_for(group_acl, key) : json::array();
         const bool owner = same_key(key, creator);
-        const auto device_acl = child.value("assignments", json::array());
+        const auto device_acl = child.value(field::assignments, json::array());
         const auto own_device = permissions_for(device_acl, self_key);
         const bool access_known = grants(own_device, Permission::EditNode);
         json access = json::array();
         if (access_known && device_acl.is_array()) {
             for (const auto& entry : device_acl) {
                 if (!entry.is_object()) continue;
-                access.push_back({{"management_pubkey", text(entry, "management_pubkey")},
-                    {"permissions", string_list(entry.value("permissions", json::array()))}});
+                access.push_back({{field::management_pubkey, text(entry, field::management_pubkey)},
+                    {field::permissions, string_list(entry.value(field::permissions, json::array()))}});
             }
         }
         const auto peer = peer_entry(id);
         const auto listed_device = network_entry(id);
-        members.push_back({{"node_id", id}, {"device_name", text(child, "hostname")},
-            {"tunnel_ip", text(child, "tunnel_ip")}, {"management_pubkey", key},
-            {"permissions", ordered(permissions)}, {"permissions_known", permissions_known},
-            {"is_admin", permissions_known ? contains(permissions, Permission::Admin) : owner}, {"is_owner", owner},
-            {"is_inference", flag(child, "is_inference")},
-            {"access", access}, {"access_known", access_known},
-            {"can_remove", !self && grants(own_device, Permission::DeleteNode)},
-            {"is_online", self || flag(peer, "is_online")},
-            {"connection_type", connection_type(id, self, peer)},
-            {"latency_ms", latency(peer)},
-            {"member", false}, {"group_role", "home"},
-            {"can_connect", self || flag(listed_device, "can_connect")}, {"can_connect_known", self || network.is_array()}});
+        members.push_back({{field::node_id, id}, {field::device_name, text(child, field::hostname)},
+            {field::tunnel_ip, text(child, field::tunnel_ip)}, {field::management_pubkey, key},
+            {field::permissions, ordered(permissions)}, {field::permissions_known, permissions_known},
+            {field::is_admin, permissions_known ? contains(permissions, Permission::Admin) : owner}, {field::is_owner, owner},
+            {field::is_inference, flag(child, field::is_inference)},
+            {field::access, access}, {field::access_known, access_known},
+            {field::can_remove, !self && grants(own_device, Permission::DeleteNode)},
+            {field::is_online, self || flag(peer, field::is_online)},
+            {field::connection_type, connection_type(id, self, peer)},
+            {field::latency_ms, latency(peer)},
+            {field::member, false}, {field::group_role, "home"},
+            {field::can_connect, self || flag(listed_device, field::can_connect)}, {field::can_connect_known, self || network.is_array()}});
     }
     // Devices outside this group's children: members that joined it from their own
     // networks, and the devices of networks this identity joined. Their permissions and
@@ -992,23 +1005,23 @@ json merge_members(const json& group, const json& children, const json& peers,
     if (network.is_array()) {
         for (const auto& device : network) {
             if (!device.is_object()) continue;
-            const auto id = text(device, "node_id");
+            const auto id = text(device, field::node_id);
             if (id.empty() || id == self_node_id || !listed.insert(id).second) continue;
             const auto peer = peer_entry(id);
-            const auto role = text(device, "group_role");
-            members.push_back({{"node_id", id}, {"device_name", text(device, "device_name")},
-                {"tunnel_ip", text(device, "tunnel_ip")}, {"management_pubkey", text(device, "mgmt_pubkey")},
-                {"permissions", json::array()}, {"permissions_known", false},
-                {"is_admin", flag(device, "admin")}, {"is_owner", false},
-                {"is_inference", flag(device, "is_inference")},
-                {"access", json::array()}, {"access_known", false},
-                {"can_remove", false},
-                {"is_online", flag(peer, "is_online")},
-                {"connection_type", connection_type(id, false, peer)},
-                {"latency_ms", latency(peer)},
-                {"member", flag(device, "member")}, {"group_role", role.empty() ? "home" : role},
-                {"group_id", text(device, "group_id")},
-                {"can_connect", flag(device, "can_connect")}, {"can_connect_known", true}});
+            const auto role = text(device, field::group_role);
+            members.push_back({{field::node_id, id}, {field::device_name, text(device, field::device_name)},
+                {field::tunnel_ip, text(device, field::tunnel_ip)}, {field::management_pubkey, text(device, field::mgmt_pubkey)},
+                {field::permissions, json::array()}, {field::permissions_known, false},
+                {field::is_admin, flag(device, field::admin)}, {field::is_owner, false},
+                {field::is_inference, flag(device, field::is_inference)},
+                {field::access, json::array()}, {field::access_known, false},
+                {field::can_remove, false},
+                {field::is_online, flag(peer, field::is_online)},
+                {field::connection_type, connection_type(id, false, peer)},
+                {field::latency_ms, latency(peer)},
+                {field::member, flag(device, field::member)}, {field::group_role, role.empty() ? "home" : role},
+                {field::group_id, text(device, field::group_id)},
+                {field::can_connect, flag(device, field::can_connect)}, {field::can_connect_known, true}});
         }
     }
     return members;
@@ -1018,20 +1031,20 @@ json device_access(const json& members, const std::string& device_id, const std:
     const auto target = find_member(members, device_id);
     if (target.is_null()) return nullptr;
     const auto self = find_member(members, self_node_id);
-    const bool can_manage = self.is_object() && self.value("is_admin", false);
-    const bool access_known = target.value("access_known", false);
+    const bool can_manage = self.is_object() && self.value(field::is_admin, false);
+    const bool access_known = target.value(field::access_known, false);
     json rows = json::array();
     for (const auto& member : members) {
-        const auto id = member.value("node_id", "");
+        const auto id = member.value(field::node_id, "");
         if (id == device_id || id == self_node_id) continue;
-        const auto permissions = permissions_for(target.value("access", json::array()), member.value("management_pubkey", ""));
-        rows.push_back({{"node_id", id}, {"device_name", member.value("device_name", "")},
-            {"is_admin", member.value("is_admin", false)},
-            {"see", grants(permissions, Permission::Read)}, {"connect", grants(permissions, Permission::ConnectPrivate)},
-            {"editable", can_manage && access_known && !contains(permissions, Permission::Admin)}});
+        const auto permissions = permissions_for(target.value(field::access, json::array()), member.value(field::management_pubkey, ""));
+        rows.push_back({{field::node_id, id}, {field::device_name, member.value(field::device_name, "")},
+            {field::is_admin, member.value(field::is_admin, false)},
+            {field::see, grants(permissions, Permission::Read)}, {field::connect, grants(permissions, Permission::ConnectPrivate)},
+            {field::editable, can_manage && access_known && !contains(permissions, Permission::Admin)}});
     }
-    return {{"node_id", device_id}, {"device_name", target.value("device_name", "")},
-        {"access_known", access_known}, {"can_manage", can_manage}, {"members", rows}};
+    return {{field::node_id, device_id}, {field::device_name, target.value(field::device_name, "")},
+        {field::access_known, access_known}, {field::can_manage, can_manage}, {field::members, rows}};
 }
 
 json group_permissions(const json& requested, bool admin) {
@@ -1074,7 +1087,7 @@ std::pair<int, std::string> assignment_error(const std::string& reason) {
 
 uint64_t newer_tier1_epoch(const json& membership, uint64_t saved) {
     if (!membership.is_object()) return 0;
-    const auto epoch = membership.find("epoch");
+    const auto epoch = membership.find(field::epoch);
     if (epoch == membership.end() || !epoch->is_number_integer() ||
         (!epoch->is_number_unsigned() && epoch->get<int64_t>() < 0)) return 0;
     const auto value = epoch->get<uint64_t>();
@@ -1082,7 +1095,7 @@ uint64_t newer_tier1_epoch(const json& membership, uint64_t saved) {
 }
 
 bool session_dropped(const json& mesh_status) {
-    return mesh_status.is_object() && mesh_status.value("needs_rejoin", false);
+    return mesh_status.is_object() && mesh_status.value(field::needs_rejoin, false);
 }
 
 IdentitySource identity_source(const ProcessRole& role) {
@@ -1131,10 +1144,10 @@ std::string account_file_tag(const std::string& pubkey) {
 
 json account_for_key(const json& previous, const json& archived, const std::string& pubkey) {
     json next = archived.is_object() ? archived : json::object();
-    for (const char* name : {"server", "genesis_pubkey", "tier1_epoch", "tier1_chain", "device_name", "mesh_udp_port"}) {
+    for (const char* name : {field::server, field::genesis_pubkey, field::tier1_epoch, field::tier1_chain, field::device_name, field::mesh_udp_port}) {
         if (!next.contains(name) && previous.is_object() && previous.contains(name)) next[name] = previous.at(name);
     }
-    next["public_key"] = pubkey;
+    next[field::public_key] = pubkey;
     return next;
 }
 
@@ -1142,7 +1155,7 @@ std::string mesh_transport_failure(bool started, int port, const json& mesh_stat
     if (!started) return "Could not start the mesh transport";
     int bound = 0;
     if (mesh_status.is_object()) {
-        const auto it = mesh_status.find("dataplane_port");
+        const auto it = mesh_status.find(field::dataplane_port);
         if (it != mesh_status.end() && it->is_number_integer()) bound = it->get<int>();
     }
     if (port != 0 && bound != port) {
@@ -1152,14 +1165,14 @@ std::string mesh_transport_failure(bool started, int port, const json& mesh_stat
 }
 
 AccountMatch account_match(const json& account, const std::string& pubkey, const std::string& user_id) {
-    if (!account.is_object() || !account.contains("user_id") || account.at("user_id") == user_id) return AccountMatch::Own;
-    return account.value("public_key", std::string{}) == pubkey ? AccountMatch::Conflict : AccountMatch::Stale;
+    if (!account.is_object() || !account.contains(field::user_id) || account.at(field::user_id) == user_id) return AccountMatch::Own;
+    return account.value(field::public_key, std::string{}) == pubkey ? AccountMatch::Conflict : AccountMatch::Stale;
 }
 
 std::string stale_account_file(const json& account) {
-    const auto key = account.is_object() ? account.value("public_key", std::string{}) : std::string{};
+    const auto key = account.is_object() ? account.value(field::public_key, std::string{}) : std::string{};
     if (!key.empty()) return "account-" + account_file_tag(key) + ".json";
-    const auto user = account.is_object() ? account.value("user_id", std::string{}) : std::string{};
+    const auto user = account.is_object() ? account.value(field::user_id, std::string{}) : std::string{};
     const auto tag = account_file_tag(user);
     return "account-user-" + (tag.empty() ? std::string("unknown") : tag) + ".json";
 }
@@ -1213,15 +1226,15 @@ bool remote_operation(Operation operation) {
 }
 
 bool nexus_request(const httplib::Request& req) {
-    return req.path.rfind(nexus_prefix, 0) == 0;
+    return req.path.rfind(kNexusPrefix, 0) == 0;
 }
 
 bool administers_tree(const json& path, const std::string& key) {
     if (key.empty() || !path.is_array()) return false;
     for (const auto& node : path) {
-        for (const auto& entry : node.value("assignments", json::array())) {
-            if (same_key(text(entry, "management_pubkey"), key) &&
-                contains(entry.value("permissions", json::array()), Permission::Admin)) return true;
+        for (const auto& entry : node.value(field::assignments, json::array())) {
+            if (same_key(text(entry, field::management_pubkey), key) &&
+                contains(entry.value(field::permissions, json::array()), Permission::Admin)) return true;
         }
     }
     return false;
@@ -1240,23 +1253,23 @@ std::pair<int, std::string> service_access(const json& permissions, RouteFamily 
 }
 
 json route_permissions(const nlohmann::ordered_json& routes) {
-    json result = {{"roles", json::array()}, {"routes", json::array()}};
+    json result = {{field::roles, json::array()}, {field::routes, json::array()}};
     for (const auto role : kRoles) {
-        result["roles"].push_back({{"id", name(role)}, {"permissions", role_permissions(role)}});
+        result[field::roles].push_back({{field::id, name(role)}, {field::permissions, role_permissions(role)}});
     }
     const auto append = [&](const std::string& family, const std::string& method, const json& paths, bool management) {
         json allowed = json::array();
         const auto known = parse_family(family);
-        for (const auto& role : result["roles"]) {
-            if (known && service_access(role.at("permissions"), *known, management).first == 0) allowed.push_back(role.at("id"));
+        for (const auto& role : result[field::roles]) {
+            if (known && service_access(role.at(field::permissions), *known, management).first == 0) allowed.push_back(role.at(field::id));
         }
-        result["routes"].push_back({{"family", family}, {"method", method}, {"paths", paths}, {"roles", allowed}});
+        result[field::routes].push_back({{field::family, family}, {field::method, method}, {field::paths, paths}, {field::roles, allowed}});
     };
     for (const auto& route : routes) {
-        if (route.value("prefixes", "") == "Internal") continue;
-        for (const auto& path : route.at("paths")) {
+        if (route.value(field::prefixes, "") == "Internal") continue;
+        for (const auto& path : route.at(field::paths)) {
             auto single = route;
-            single["paths"] = nlohmann::ordered_json::array({path});
+            single[field::paths] = nlohmann::ordered_json::array({path});
             std::map<std::string, json> paths_by_method;
             for_each_catalog_claim(nlohmann::ordered_json::array({single}),
                 [&](const std::string&, const std::string&, const std::string& method, const CatalogClaim& claim) {
@@ -1264,12 +1277,13 @@ json route_permissions(const nlohmann::ordered_json& routes) {
                     if (paths.is_null()) paths = json::array();
                     paths.push_back(claim.raw);
                 });
-            for (const auto& entry : paths_by_method) append(route.at("family"), entry.first, entry.second, false);
+            for (const auto& entry : paths_by_method) append(route.at(field::family), entry.first, entry.second, false);
         }
     }
     for (const auto& route : nexus_routes()) {
         if (!remote_operation(route.operation)) continue;
-        append(std::string(name(RouteFamily::Management)), route.method, json::array({nexus_prefix + std::string(route.path)}), true);
+        append(std::string(name(RouteFamily::Management)), std::string(name(route.method)),
+            json::array({kNexusPrefix + std::string(route.path)}), true);
     }
     return result;
 }
@@ -1315,15 +1329,15 @@ std::pair<int, std::string> relay_target(const json& members, const std::string&
     if (node_id == self_node_id) return {400, "Use this device directly instead of relaying to it"};
     const auto target = find_member(members, node_id);
     if (target.is_null()) return {404, kMsgNotInGroup};
-    if (!target.value("is_inference", false)) return {409, "That device is not a Lemonade server"};
+    if (!target.value(field::is_inference, false)) return {409, "That device is not a Lemonade server"};
     // The federation forwards mesh packets only between devices that may connect, so a
     // refused device would also time out; the clear refusal comes first. Without the
     // network list the flag is unknown and the online state decides.
-    if (target.value("can_connect_known", false) && !target.value("can_connect", false)) {
+    if (target.value(field::can_connect_known, false) && !target.value(field::can_connect, false)) {
         return {409, "This device is not allowed to connect to that device. Ask an admin to grant it Connect access."};
     }
-    if (!target.value("is_online", false)) return {409, "That device is offline or not reachable from this device"};
-    auto address = target.value("tunnel_ip", "");
+    if (!target.value(field::is_online, false)) return {409, "That device is offline or not reachable from this device"};
+    auto address = target.value(field::tunnel_ip, "");
     if (const auto slash = address.find('/'); slash != std::string::npos) address.resize(slash);
     if (address.empty()) return {409, "That device has no mesh address"};
     return {0, address};
@@ -1348,7 +1362,7 @@ void relay_failed(httplib::Response& res, const std::string& node_id, const std:
     LOG(WARNING, kLogTag) << "Relay to " << node_id << " failed: " << method << " " << path.substr(0, path.find('?'))
                           << ": " << failure.detail << std::endl;
     res.status = failure.status;
-    res.set_content(json{{"error", failure.error}, {"detail", failure.detail}}.dump(), kJsonContentType);
+    res.set_content(json{{field::error, failure.error}, {field::detail, failure.detail}}.dump(), kJsonContentType);
 }
 }
 
@@ -1390,7 +1404,7 @@ void relay_http(uint16_t port, const std::string& node_id, const std::string& pa
             headers["Content-Type"] = req.has_header("Content-Type") ? req.get_header_value("Content-Type") : kJsonContentType;
         }
         const auto request = json::parse(body, nullptr, false);
-        streamed = request.is_object() && request.value("stream", false);
+        streamed = request.is_object() && request.value(field::stream, false);
     }
     // A request whose connection was refused, reset or closed before any answer never
     // reached the device's server, or that server closed before it read the request;
@@ -1473,7 +1487,7 @@ bool genesis_discovery_short(const std::string& message) {
 }
 SdkFailure sdk_failure(int code, const json& reply, int rejected_status) {
     const auto fallback = "Network request failed (SDK error " + std::to_string(code) + ")";
-    const auto message = reply.is_object() ? reply.value("error", fallback) : fallback;
+    const auto message = reply.is_object() ? reply.value(field::error, fallback) : fallback;
     if (message == "rate limited" || message == "too many requests") return {429, "The network is busy. Try again shortly.", true};
     if (genesis_discovery_short(message)) {
         return {502, message + ". Check that the network's DNS names its servers and that this device reaches them over HTTPS, "
@@ -1484,7 +1498,7 @@ SdkFailure sdk_failure(int code, const json& reply, int rejected_status) {
     if (code == LN_ERR_CONNECT || federation_unreachable(message)) return {503, message, true};
     const int status = code == LN_ERR_AUTH ? 403 : code == LN_ERR_NOT_FOUND ? 404 : code == LN_ERR_REJECTED ? rejected_status : 502;
     SdkFailure failure{status, message, false};
-    failure.identity_revoked = reply.is_object() && reply.value("identity_revoked", false);
+    failure.identity_revoked = reply.is_object() && reply.value(field::identity_revoked, false);
     return failure;
 }
 // The vendored SDK (UPSTREAM.json) carries the route policy interface; the SDK
@@ -1588,19 +1602,19 @@ struct NexusManager::Session {
         if (public_port < 1 || public_port > kMaxPort) throw NexusError(400, "Invalid Nexus server port");
         // The servers' certificates name their own FQDNs, not the network apex, so
         // without a configured host the bootstrap server comes from DNS discovery.
-        if (host.empty()) host = account.value("server", std::string{});
+        if (host.empty()) host = account.value(field::server, std::string{});
         if (host.empty()) {
             char* out = nullptr;
             const auto code = ln_discover_servers(domain.c_str(), region.c_str(), static_cast<uint16_t>(public_port), &out);
             std::unique_ptr<char, decltype(&ln_free)> owned(out, ln_free);
             const auto found = out ? json::parse(out, nullptr, false) : json();
-            const auto servers = found.is_object() ? found.value("servers", json::array()) : json::array();
+            const auto servers = found.is_object() ? found.value(field::servers, json::array()) : json::array();
             if (code != LN_OK || servers.empty() || !servers.front().is_object()) {
                 throw NexusError(503, "No network server found for " + region + ".seip." + domain +
-                                          (found.is_object() ? ": " + found.value("error", std::string{}) : std::string{}));
+                                          (found.is_object() ? ": " + found.value(field::error, std::string{}) : std::string{}));
             }
-            host = servers.front().value("host", std::string{});
-            account["server"] = host;
+            host = servers.front().value(field::host, std::string{});
+            account[field::server] = host;
             persist();
         }
         withdraw_client();
@@ -1623,7 +1637,7 @@ struct NexusManager::Session {
             std::unique_ptr<char, decltype(&ln_free)> owned(event_json, ln_free);
             const auto event = event_json ? json::parse(event_json, nullptr, false) : json();
             const auto line = nexus_access::ingress_denied_log_line(event.is_object() ? event : json::object());
-            if (event.is_object() && event.value("kind", "") == "denied") LOG(WARNING, kLogTag) << line << std::endl;
+            if (event.is_object() && event.value(field::kind, "") == "denied") LOG(WARNING, kLogTag) << line << std::endl;
             else LOG(INFO, kLogTag) << line << std::endl;
         }, nullptr);
         load_revoked_key();
@@ -1638,7 +1652,7 @@ struct NexusManager::Session {
                 throw NexusError(400, "LEMONADE_NEXUS_GENESIS_PUBKEY is not a base64 Ed25519 public key");
             }
             genesis_key_set = true;
-        } else if (const auto pinned = account.value("genesis_pubkey", std::string{}); !pinned.empty()) {
+        } else if (const auto pinned = account.value(field::genesis_pubkey, std::string{}); !pinned.empty()) {
             if (ln_set_genesis_key(client.get(), pinned.c_str(), 0) != LN_OK) {
                 throw NexusError(500, "Saved Genesis key is invalid; restore account.json");
             }
@@ -1710,7 +1724,7 @@ struct NexusManager::Session {
         if (!loaded) {
             error = "The device key store is not available: " + nexus_user_key::store_failure_text(code);
             error_retryable = false;
-            LOG(WARNING, kLogTag) << error << " (backend " << identity_store.value("backend", "unknown") << ")" << std::endl;
+            LOG(WARNING, kLogTag) << error << " (backend " << identity_store.value(field::backend, "unknown") << ")" << std::endl;
             store_retry_at = std::chrono::steady_clock::now() + store_retry_delay;
             store_retry_delay = std::min(store_retry_delay * 2, kRetryDelayMax);
             return;
@@ -1726,13 +1740,13 @@ struct NexusManager::Session {
         throw NexusError(409, error.empty() ? "This device has no identity yet" : error);
     }
     void switch_account(const std::string& key) {
-        const auto bound = account.value("public_key", std::string{});
+        const auto bound = account.value(field::public_key, std::string{});
         if (bound == key) return;
         if (bound.empty()) {
             // A file from before public_key was recorded belongs to an unknown key. The
             // federation's user_id tells whose it is at the first authentication.
-            if (account.contains("user_id")) return;
-            account["public_key"] = key;
+            if (account.contains(field::user_id)) return;
+            account[field::public_key] = key;
             persist();
             return;
         }
@@ -1767,11 +1781,11 @@ struct NexusManager::Session {
         return name.empty() ? "My Lemonade device" : name;
     }
     std::string device_name() const {
-        const auto named = account.value("device_name", std::string{});
+        const auto named = account.value(field::device_name, std::string{});
         return named.empty() ? machine_name() : named;
     }
     int mesh_udp_port() const {
-        const auto it = account.find("mesh_udp_port");
+        const auto it = account.find(field::mesh_udp_port);
         return it != account.end() && it->is_number_integer() ? it->get<int>() : 0;
     }
     void persist() { write_json(root / kAccountFile, account); }
@@ -1842,13 +1856,13 @@ struct NexusManager::Session {
     std::filesystem::path revoked_key_path() const { return root / "revoked-key.json"; }
     void remember_revoked_key(const std::string& key) {
         revoked_pubkey = key;
-        write_json(revoked_key_path(), json{{"public_key", key}});
+        write_json(revoked_key_path(), json{{field::public_key, key}});
     }
     void load_revoked_key() {
         std::ifstream input(revoked_key_path());
         if (!input) return;
         const auto saved = json::parse(input, nullptr, false);
-        if (saved.is_object()) revoked_pubkey = saved.value("public_key", std::string{});
+        if (saved.is_object()) revoked_pubkey = saved.value(field::public_key, std::string{});
     }
     void forget_revoked_key() {
         revoked_pubkey.clear();
@@ -1860,7 +1874,7 @@ struct NexusManager::Session {
     void ensure_genesis_key() {
         if (genesis_key_set) return;
         const auto found = sdk_call([&](auto out) { return ln_discover_genesis_key(client.get(), "[]", out); });
-        account["genesis_pubkey"] = found.at("genesis_pubkey");
+        account[field::genesis_pubkey] = found.at(field::genesis_pubkey);
         persist();
         genesis_key_set = true;
     }
@@ -1868,38 +1882,38 @@ struct NexusManager::Session {
         require_identity();
         ensure_genesis_key();
         auto result = sdk_call([&](auto out) { return ln_auth_ed25519(client.get(), out); });
-        const auto user_id = result.at("user_id").get<std::string>();
+        const auto user_id = result.at(field::user_id).get<std::string>();
         switch (nexus_access::account_match(account, pubkey, user_id)) {
         case nexus_access::AccountMatch::Conflict: throw NexusError(403, "Account does not belong to this device identity");
         case nexus_access::AccountMatch::Stale: replace_account(nexus_access::stale_account_file(account), pubkey); break;
         case nexus_access::AccountMatch::Own: break;
         }
-        account["user_id"] = user_id;
-        if (account.value("public_key", std::string{}) != pubkey) {
-            account["public_key"] = pubkey;
+        account[field::user_id] = user_id;
+        if (account.value(field::public_key, std::string{}) != pubkey) {
+            account[field::public_key] = pubkey;
             persist();
         }
         return result;
     }
     bool key_unlock() const {
-        return nexus_access::parse_unlock_method(account.value("unlock", std::string{})) == UnlockMethod::DeviceKey;
+        return nexus_access::parse_unlock_method(account.value(field::unlock, std::string{})) == UnlockMethod::DeviceKey;
     }
-    bool has_network() const { return account.value("joined", false); }
+    bool has_network() const { return account.value(field::joined, false); }
     // Accounts written before `joined` was recorded always joined on their first unlock.
     void note_legacy_join() {
-        if (!account.contains("joined") && (key_unlock() || account.contains("credential_id"))) account["joined"] = true;
+        if (!account.contains(field::joined) && (key_unlock() || account.contains(field::credential_id))) account[field::joined] = true;
     }
     void unlock_with_key(bool defer_join, bool replace_passkey = false) {
         require_identity();
-        const bool passkey = account.contains("credential_id");
+        const bool passkey = account.contains(field::credential_id);
         if (passkey && !replace_passkey) throw NexusError(409, "This device unlocks with its passkey");
         authenticate_identity();
         if (passkey) {
-            account.erase("credential_id");
+            account.erase(field::credential_id);
             LOG(INFO, kLogTag) << "Device key replaces the registered passkey of " << pubkey << std::endl;
         }
         if (passkey || !key_unlock()) {
-            account["unlock"] = nexus_access::name(UnlockMethod::DeviceKey);
+            account[field::unlock] = nexus_access::name(UnlockMethod::DeviceKey);
             persist();
         }
         hold_locked = false;
@@ -1911,8 +1925,8 @@ struct NexusManager::Session {
     json private_call(const char* method, const std::string& path, const std::string& body = "") {
         auto value = sdk_call([&](auto out) { return ln_private_api_call(client.get(), method, path.c_str(), body.c_str(), out); });
         // The private API returns refusals as a JSON body rather than an SDK error code.
-        if (value.is_object() && value.contains("error")) {
-            const auto reason = text(value, "error");
+        if (value.is_object() && value.contains(field::error)) {
+            const auto reason = text(value, field::error);
             if (reason.rfind("no ", 0) == 0 && reason.find("permission") != std::string::npos) {
                 throw NexusError(403, "This device does not have permission for that change");
             }
@@ -1924,7 +1938,7 @@ struct NexusManager::Session {
     }
 
     json read_avatar() {
-        const auto state = [](AvatarState value) { return json{{"state", nexus_access::name(value)}}; };
+        const auto state = [](AvatarState value) { return json{{field::state, nexus_access::name(value)}}; };
         if (!avatar_configured) return state(AvatarState::Unavailable);
         char* output = nullptr;
         const auto code = ln_account_avatar_get(client.get(), &output);
@@ -1943,12 +1957,12 @@ struct NexusManager::Session {
         std::unique_ptr<char, decltype(&ln_free)> owned(output, ln_free);
         if (code == LN_OK) return;
         const auto reply = output ? json::parse(output, nullptr, false) : json();
-        const auto refusal = nexus_access::assignment_error(reply.is_object() ? text(reply, "error") : "");
+        const auto refusal = nexus_access::assignment_error(reply.is_object() ? text(reply, field::error) : "");
         throw NexusError(refusal.first, refusal.second);
     }
     bool group_admin() const {
         const auto self = find_member(devices, node_id);
-        return self.is_object() && self.value("is_admin", false);
+        return self.is_object() && self.value(field::is_admin, false);
     }
     json group_children() {
         auto children = private_call("GET", kTreeChildrenApi + group_id);
@@ -1965,27 +1979,27 @@ struct NexusManager::Session {
         // A node outside this device's group may sit under a group this identity entered
         // through an invite. The federation still checks every permission.
         std::vector<std::string> roots{group_id};
-        const auto listed = memberships().value("memberships", json::array());
+        const auto listed = memberships().value(field::memberships, json::array());
         for (const auto& membership : listed.is_array() ? listed : json::array()) {
-            if (const auto root = text(membership, "node_id"); !root.empty()) roots.push_back(root);
+            if (const auto root = text(membership, field::node_id); !root.empty()) roots.push_back(root);
         }
         return nexus_access::tree_path(id, roots, fetch);
     }
     json memberships() {
         auto result = sdk_call([&](auto out) { return ln_memberships_list(client.get(), out); }, 409);
-        if (!result.is_object() || (result.contains("memberships") && !result["memberships"].is_array())) {
+        if (!result.is_object() || (result.contains(field::memberships) && !result[field::memberships].is_array())) {
             throw NexusError(502, "The network returned invalid memberships");
         }
         return result;
     }
     json create_invite(const std::string& target, const json& body, const json& held, bool admin) {
-        const auto ttl = body.value("ttl_sec", kInviteTtlMaxSeconds);
+        const auto ttl = body.value(field::ttl_sec, kInviteTtlMaxSeconds);
         if (ttl < kInviteTtlMinSeconds || ttl > kInviteTtlMaxSeconds) throw NexusError(400, "Invite lifetime must be 60 to 600 seconds");
-        json requested = body.contains("permissions") ? body["permissions"] : json();
-        if (body.contains("role")) {
+        json requested = body.contains(field::permissions) ? body[field::permissions] : json();
+        if (body.contains(field::role)) {
             if (!requested.is_null()) throw NexusError(400, "Send a role or a list of permissions, not both");
-            if (!body["role"].is_string()) throw NexusError(400, "Send role as a string");
-            requested = nexus_access::role_permissions(role_from(body["role"].get<std::string>()));
+            if (!body[field::role].is_string()) throw NexusError(400, "Send role as a string");
+            requested = nexus_access::role_permissions(role_from(body[field::role].get<std::string>()));
         } else if (requested.is_null()) {
             // The federation's own default predates route families and would leave the
             // new device without svc:inference, so the user preset is the default here.
@@ -2015,12 +2029,12 @@ struct NexusManager::Session {
     json describe_tree_node(const json& path) {
         bool ancestor_admin = false;
         for (size_t i = 1; i < path.size(); ++i) {
-            ancestor_admin = ancestor_admin || contains(permissions_for(path[i].value("assignments", json::array()), pubkey), Permission::Admin);
+            ancestor_admin = ancestor_admin || contains(permissions_for(path[i].value(field::assignments, json::array()), pubkey), Permission::Admin);
         }
         return nexus_access::tree_entry(path.front(), pubkey, ancestor_admin);
     }
     static bool group_entry(const json& entry) {
-        return nexus_access::parse_tree_kind(text(entry, "kind")) == TreeKind::Group;
+        return nexus_access::parse_tree_kind(text(entry, field::kind)) == TreeKind::Group;
     }
     json tree_children(const std::string& id) {
         const auto path = scoped_tree_path(id);
@@ -2030,16 +2044,16 @@ struct NexusManager::Session {
         if (!children.is_array()) throw NexusError(502, "The network returned invalid children");
         json entries = json::array();
         for (const auto& child : children) {
-            if (text(child, "parent_id") != id || text(child, "id").empty()) throw NexusError(502, "The network returned an invalid hierarchy");
+            if (text(child, field::parent_id) != id || text(child, field::id).empty()) throw NexusError(502, "The network returned an invalid hierarchy");
             auto child_path = path;
             child_path.insert(child_path.begin(), child);
             entries.push_back(describe_tree_node(child_path));
         }
-        return {{"parent", parent}, {"children", entries}};
+        return {{field::parent, parent}, {field::children, entries}};
     }
     void refresh_devices() {
         const auto own = private_call("GET", kTreeNodeApi + node_id);
-        group_id = own.at("parent_id").get<std::string>();
+        group_id = own.at(field::parent_id).get<std::string>();
         const auto group = private_call("GET", kTreeNodeApi + group_id);
         const auto children = group_children();
         const auto peers = sdk_call([&](auto out) { return ln_mesh_peers(client.get(), out); });
@@ -2053,12 +2067,12 @@ struct NexusManager::Session {
             LOG(WARNING, kLogTag) << "Cannot list the network devices: " << e.what() << std::endl;
         }
         auto next = nexus_access::merge_members(group, children, peers, pubkey, node_id,
-            mesh_status().value("peers", json::array()), network);
+            mesh_status().value(field::peers, json::array()), network);
         for (auto it = egress_ips.begin(); it != egress_ips.end();) {
             const auto present = std::find_if(next.begin(), next.end(), [&](const json& device) {
-                auto ip = device.value("tunnel_ip", "");
+                auto ip = device.value(field::tunnel_ip, "");
                 if (const auto slash = ip.find('/'); slash != std::string::npos) ip.resize(slash);
-                return device.value("node_id", "") == it->first && ip == it->second;
+                return device.value(field::node_id, "") == it->first && ip == it->second;
             });
             if (present == next.end()) {
                 ln_mesh_close_egress(client.get(), it->second.c_str(), kMeshServicePort);
@@ -2092,21 +2106,21 @@ struct NexusManager::Session {
     }
     json status() {
         auto mesh = mesh_status();
-        json result = {{"status", nexus_access::name(detail)}, {"locked", locked}, {"mesh_up", !locked && ln_mesh_is_active(client.get()) != 0},
-            {"node_id", node_id}, {"group_node_id", group_id}, {"tunnel_ip", tunnel_ip},
-            {"peer_count", mesh.value("peer_count", 0)}, {"tunnel_mtu", mesh.value("tunnel_mtu", 0)},
-            {"mesh_udp_port", mesh_udp_port()}, {"dataplane_port", mesh.value("dataplane_port", 0)},
-            {"mapped_endpoint", mesh.value("mapped_endpoint", "")}, {"mapping_protocol", mesh.value("mapping_protocol", "")},
-            {"device_name", device_name()}, {"hostname", machine_name()}, {"server", host},
-            {"registered", account.contains("credential_id") || key_unlock()}, {"has_network", has_network()},
-            {"unlock", nexus_access::name(key_unlock() ? UnlockMethod::DeviceKey : UnlockMethod::Passkey)}, {"members", devices},
-            {"exposed", json::array({{{"vport", kMeshServicePort}, {"local_port", ingress_port}}})}, {"error", error},
-            {"error_retryable", error_retryable}, {"genesis_key_set", genesis_key_set}, {"mesh_port", mesh_port_status()},
-            {"catalog_error", catalog_error}, {"identity_source", nexus_access::identity_source_name(source)},
-            {"needs_user_key", !identity}, {"public_key", pubkey}, {"needs_rejoin", refounded},
-            {"revoked_public_key", revoked_pubkey}};
-        if (source == IdentitySource::User) result["identity_store"] = identity_store;
-        if (!join_membership.is_null()) result["join_membership"] = join_membership;
+        json result = {{field::status, nexus_access::name(detail)}, {field::locked, locked}, {field::mesh_up, !locked && ln_mesh_is_active(client.get()) != 0},
+            {field::node_id, node_id}, {field::group_node_id, group_id}, {field::tunnel_ip, tunnel_ip},
+            {field::peer_count, mesh.value(field::peer_count, 0)}, {field::tunnel_mtu, mesh.value(field::tunnel_mtu, 0)},
+            {field::mesh_udp_port, mesh_udp_port()}, {field::dataplane_port, mesh.value(field::dataplane_port, 0)},
+            {field::mapped_endpoint, mesh.value(field::mapped_endpoint, "")}, {field::mapping_protocol, mesh.value(field::mapping_protocol, "")},
+            {field::device_name, device_name()}, {field::hostname, machine_name()}, {field::server, host},
+            {field::registered, account.contains(field::credential_id) || key_unlock()}, {field::has_network, has_network()},
+            {field::unlock, nexus_access::name(key_unlock() ? UnlockMethod::DeviceKey : UnlockMethod::Passkey)}, {field::members, devices},
+            {field::exposed, json::array({{{field::vport, kMeshServicePort}, {field::local_port, ingress_port}}})}, {field::error, error},
+            {field::error_retryable, error_retryable}, {field::genesis_key_set, genesis_key_set}, {field::mesh_port, mesh_port_status()},
+            {field::catalog_error, catalog_error}, {field::identity_source, nexus_access::identity_source_name(source)},
+            {field::needs_user_key, !identity}, {field::public_key, pubkey}, {field::needs_rejoin, refounded},
+            {field::revoked_public_key, revoked_pubkey}};
+        if (source == IdentitySource::User) result[field::identity_store] = identity_store;
+        if (!join_membership.is_null()) result[field::join_membership] = join_membership;
         return result;
     }
     json begin_handoff() {
@@ -2129,14 +2143,14 @@ struct NexusManager::Session {
             throw NexusError(failure.first, failure.second);
         }
         adopt_identity(std::move(received));
-        if (!account.contains("credential_id") && !key_unlock()) {
-            account["unlock"] = nexus_access::name(UnlockMethod::DeviceKey);
+        if (!account.contains(field::credential_id) && !key_unlock()) {
+            account[field::unlock] = nexus_access::name(UnlockMethod::DeviceKey);
             persist();
         }
     }
     json mesh_port_status() {
         json port = sdk_call([&](auto out) { return ln_mesh_port_status(client.get(), out); });
-        if (!mesh_port_error.empty()) port["error"] = mesh_port_error;
+        if (!mesh_port_error.empty()) port[field::error] = mesh_port_error;
         return port;
     }
     // The SDK keeps the catalog with the mesh session, so every join registers it
@@ -2156,8 +2170,8 @@ struct NexusManager::Session {
             LOG(WARNING, kLogTag) << catalog_error << std::endl;
             return false;
         }
-        LOG(INFO, kLogTag) << "Registered route catalog version " << catalog.value("version", uint64_t{0})
-                           << " with " << catalog.value("families", nlohmann::ordered_json::array()).size()
+        LOG(INFO, kLogTag) << "Registered route catalog version " << catalog.value(field::version, uint64_t{0})
+                           << " with " << catalog.value(field::families, nlohmann::ordered_json::array()).size()
                            << " families" << std::endl;
         return true;
     }
@@ -2177,11 +2191,11 @@ struct NexusManager::Session {
     }
     json selection(const std::string& method, const json& body) {
         if (method == "POST") {
-            const auto value = body.contains("target") ? body["target"] : json(nullptr);
+            const auto value = body.contains(field::target) ? body[field::target] : json(nullptr);
             if (!value.is_null() && !value.is_string()) throw NexusError(400, "Send target as \"local\", \"auto\", a node ID or null");
-            if (body.contains("peer_key") && !body["peer_key"].is_string()) throw NexusError(400, "Send peer_key as a string");
+            if (body.contains(field::peer_key) && !body[field::peer_key].is_string()) throw NexusError(400, "Send peer_key as a string");
             const auto target = value.is_string() ? value.get<std::string>() : std::string();
-            const auto key = body.value("peer_key", std::string());
+            const auto key = body.value(field::peer_key, std::string());
             if (!nexus_access::selection_key_allowed(target, key)) {
                 throw NexusError(400, "Auto routing cannot carry a peer_key: select the device the key belongs to");
             }
@@ -2193,9 +2207,9 @@ struct NexusManager::Session {
             if (code != LN_OK) throw NexusError(502, "The mesh port refused the selection");
         }
         const auto port = mesh_port_status();
-        auto reply = port.value("selection", json::object());
-        reply["port"] = port.value("port", 0);
-        reply["running"] = port.value("running", false);
+        auto reply = port.value(field::selection, json::object());
+        reply[field::port] = port.value(field::port, 0);
+        reply[field::running] = port.value(field::running, false);
         return reply;
     }
     void join(const std::string& code) {
@@ -2215,11 +2229,11 @@ struct NexusManager::Session {
             throw;
         }
         ln_set_link_token(client.get(), "");
-        node_id = joined_result.at("node_id").get<std::string>();
-        tunnel_ip = joined_result.at("tunnel_ip").get<std::string>();
+        node_id = joined_result.at(field::node_id).get<std::string>();
+        tunnel_ip = joined_result.at(field::tunnel_ip).get<std::string>();
         // A code used by a device that already has a node does not move it: the device
         // stays in its own network and the code makes it a member of the code's group.
-        join_membership = joined_result.value("membership", json(nullptr));
+        join_membership = joined_result.value(field::membership, json(nullptr));
         if (!register_catalog()) {
             lock();
             throw NexusError(502, catalog_error);
@@ -2230,8 +2244,8 @@ struct NexusManager::Session {
         retry_delay = kRetryDelayInitial;
         detail = SessionStatus::Running;
         clear_error();
-        if (!account.value("joined", false)) {
-            account["joined"] = true;
+        if (!account.value(field::joined, false)) {
+            account[field::joined] = true;
             persist();
         }
         start_mesh_port();
@@ -2242,8 +2256,8 @@ struct NexusManager::Session {
             // it was away still needs the write; it commits through Tier 1
             // consensus, so an unchanged name sends none.
             const auto self = find_member(devices, node_id);
-            if (!self.is_object() || self.value("device_name", std::string{}) != device_name()) {
-                const auto updates = json{{"hostname", device_name()}}.dump();
+            if (!self.is_object() || self.value(field::device_name, std::string{}) != device_name()) {
+                const auto updates = json{{field::hostname, device_name()}}.dump();
                 sdk_call([&](auto out) { return ln_update_node(client.get(), node_id.c_str(), updates.c_str(), out); });
                 refresh_devices();
             }
@@ -2254,7 +2268,7 @@ struct NexusManager::Session {
     // from the one in use.
     void start_mesh_transport() {
         const auto port = mesh_udp_port();
-        const auto config = json{{"listen_port", port}}.dump();
+        const auto config = json{{field::listen_port, port}}.dump();
         const auto service = "tcp:127.0.0.1:" + std::to_string(ingress_port);
         const bool started = (port == 0 ? ln_mesh_enable(client.get()) : ln_mesh_enable_config(client.get(), config.c_str())) == LN_OK &&
             ln_mesh_expose_service(client.get(), kMeshServicePort, service.c_str()) == LN_OK;
@@ -2268,12 +2282,12 @@ struct NexusManager::Session {
     // stored before the chain was recorded (an earlier release) could belong to a network
     // that was since founded again, so it is dropped rather than applied to any chain.
     void apply_epoch_floor() {
-        const auto chain = account.value("tier1_chain", std::string{});
-        const auto epoch = account.value("tier1_epoch", uint64_t{0});
+        const auto chain = account.value(field::tier1_chain, std::string{});
+        const auto epoch = account.value(field::tier1_epoch, uint64_t{0});
         if (!chain.empty() && epoch != 0 && ln_set_epoch_floor(client.get(), chain.c_str(), epoch) == LN_OK) return;
-        if (account.contains("tier1_epoch") || account.contains("tier1_chain")) {
-            account.erase("tier1_epoch");
-            account.erase("tier1_chain");
+        if (account.contains(field::tier1_epoch) || account.contains(field::tier1_chain)) {
+            account.erase(field::tier1_epoch);
+            account.erase(field::tier1_chain);
             persist();
         }
     }
@@ -2283,13 +2297,13 @@ struct NexusManager::Session {
     void remember_tier1_epoch() {
         try {
             const auto membership = sdk_call([&](auto out) { return ln_tier1_membership(client.get(), out); });
-            refounded = membership.value("refounded", false);
+            refounded = membership.value(field::refounded, false);
             if (refounded) return;
-            const auto epoch = nexus_access::newer_tier1_epoch(membership, account.value("tier1_epoch", uint64_t{0}));
-            const auto chain = membership.value("chain", std::string{});
+            const auto epoch = nexus_access::newer_tier1_epoch(membership, account.value(field::tier1_epoch, uint64_t{0}));
+            const auto chain = membership.value(field::chain, std::string{});
             if (epoch != 0 && !chain.empty()) {
-                account["tier1_epoch"] = epoch;
-                account["tier1_chain"] = chain;
+                account[field::tier1_epoch] = epoch;
+                account[field::tier1_chain] = chain;
                 persist();
             }
         } catch (const std::exception&) {}
@@ -2297,7 +2311,7 @@ struct NexusManager::Session {
     void note_refounded() {
         try {
             const auto membership = sdk_call([&](auto out) { return ln_tier1_membership(client.get(), out); });
-            refounded = membership.value("refounded", false);
+            refounded = membership.value(field::refounded, false);
         } catch (const std::exception&) {}
     }
     void poll() {
@@ -2372,7 +2386,7 @@ struct NexusManager::Session {
                 require_admin(group_id);
                 if (tree_node_operation(operation)) {
                     require_admin(id);
-                    if (operation == Operation::TreeMove) require_admin(body.at("parent_id").get<std::string>());
+                    if (operation == Operation::TreeMove) require_admin(body.at(field::parent_id).get<std::string>());
                 }
             }
             return dispatch(operation, method, id, body);
@@ -2388,25 +2402,25 @@ struct NexusManager::Session {
         if (operation == Operation::Status) return status();
         if (operation == Operation::Selection) return selection(method, body);
         if (operation == Operation::Device) {
-            if (!body.contains("device_name") && !body.contains("mesh_udp_port")) throw NexusError(400, "Send device_name or mesh_udp_port");
-            if (body.contains("device_name")) {
-                const auto name = body.at("device_name").get<std::string>();
+            if (!body.contains(field::device_name) && !body.contains(field::mesh_udp_port)) throw NexusError(400, "Send device_name or mesh_udp_port");
+            if (body.contains(field::device_name)) {
+                const auto name = body.at(field::device_name).get<std::string>();
                 if (name.empty() || name.size() > kMaxNameBytes) throw NexusError(400, kMsgDeviceName);
                 if (joined && !locked) {
-                    const auto updates = json{{"hostname", name}}.dump();
+                    const auto updates = json{{field::hostname, name}}.dump();
                     sdk_call([&](auto out) { return ln_update_node(client.get(), node_id.c_str(), updates.c_str(), out); });
                 }
-                account["device_name"] = name;
+                account[field::device_name] = name;
                 persist();
             }
-            if (body.contains("mesh_udp_port")) {
-                const auto& value = body.at("mesh_udp_port");
+            if (body.contains(field::mesh_udp_port)) {
+                const auto& value = body.at(field::mesh_udp_port);
                 if (!value.is_number_integer() || value.get<int64_t>() < 0 || value.get<int64_t>() > kMaxPort) {
                     throw NexusError(400, "Enter a UDP port (1-65535), or 0 for any port");
                 }
                 const auto port = value.get<int>();
                 if (port != mesh_udp_port()) {
-                    account["mesh_udp_port"] = port;
+                    account[field::mesh_udp_port] = port;
                     persist();
                     if (joined && !locked) start_mesh_transport();
                 }
@@ -2415,42 +2429,42 @@ struct NexusManager::Session {
         }
         if (operation == Operation::PasskeyChallenge) {
             const auto authenticated = authenticate_identity();
-            const auto user_id = authenticated.at("user_id").get<std::string>();
+            const auto user_id = authenticated.at(field::user_id).get<std::string>();
             const auto challenge = sdk_call([&](auto out) { return ln_auth_passkey_challenge(client.get(), user_id.c_str(), out); });
             if (rp_id.empty()) {
                 // The RP ID is the network's, not this host's: WebAuthn binds the credential to it.
                 const auto health = sdk_call([&](auto out) { return ln_health(client.get(), out); });
-                rp_id = health.value("rp_id", std::string{});
+                rp_id = health.value(field::rp_id, std::string{});
                 if (rp_id.empty()) throw NexusError(502, "The network did not report its passkey RP ID");
             }
-            return {{"challenge", challenge.at("challenge")}, {"user_id", user_id}, {"rp_id", rp_id},
-                {"credential_id", account.value("credential_id", "")}};
+            return {{field::challenge, challenge.at(field::challenge)}, {field::user_id, user_id}, {field::rp_id, rp_id},
+                {field::credential_id, account.value(field::credential_id, "")}};
         }
         if (operation == Operation::PasskeyRegister) {
-            if (account.contains("credential_id")) throw NexusError(409, "This device already has a passkey");
+            if (account.contains(field::credential_id)) throw NexusError(409, "This device already has a passkey");
             if (key_unlock()) throw NexusError(409, "This device unlocks with its device key");
-            if (!account.contains("user_id")) throw NexusError(409, "Request a registration challenge first");
+            if (!account.contains(field::user_id)) throw NexusError(409, "Request a registration challenge first");
             const auto authenticated = authenticate_identity();
-            const auto user_id = authenticated.at("user_id").get<std::string>();
-            const auto credential_id = body.at("credential_id").get<std::string>();
-            const auto x = body.at("public_key_x").get<std::string>();
-            const auto y = body.at("public_key_y").get<std::string>();
+            const auto user_id = authenticated.at(field::user_id).get<std::string>();
+            const auto credential_id = body.at(field::credential_id).get<std::string>();
+            const auto x = body.at(field::public_key_x).get<std::string>();
+            const auto y = body.at(field::public_key_y).get<std::string>();
             sdk_call([&](auto out) { return ln_register_passkey(client.get(), user_id.c_str(), credential_id.c_str(), x.c_str(), y.c_str(), out); });
-            account["credential_id"] = credential_id;
+            account[field::credential_id] = credential_id;
             persist();
             return status();
         }
         if (operation == Operation::KeyHandoff) return begin_handoff();
         if (operation == Operation::KeyUnlock) {
-            if (body.contains("identity_envelope")) open_handoff(body.at("identity_envelope"));
-            unlock_with_key(body.value("defer_join", !has_network()), body.value("replace_passkey", false));
+            if (body.contains(field::identity_envelope)) open_handoff(body.at(field::identity_envelope));
+            unlock_with_key(body.value(field::defer_join, !has_network()), body.value(field::replace_passkey, false));
             return status();
         }
         if (operation == Operation::PasskeyUnlock) {
             if (key_unlock()) throw NexusError(409, "This device unlocks with its device key");
-            const auto& assertion = body.at("passkey_assertion");
-            if (!account.contains("credential_id") || assertion.at("credential_id") != account.at("credential_id")) throw NexusError(403, "Use this device's registered passkey");
-            auto encoded = assertion.at("authenticator_data").get<std::string>();
+            const auto& assertion = body.at(field::passkey_assertion);
+            if (!account.contains(field::credential_id) || assertion.at(field::credential_id) != account.at(field::credential_id)) throw NexusError(403, "Use this device's registered passkey");
+            auto encoded = assertion.at(field::authenticator_data).get<std::string>();
             std::replace(encoded.begin(), encoded.end(), '-', '+');
             std::replace(encoded.begin(), encoded.end(), '_', '/');
             while (encoded.size() % 4) encoded += '=';
@@ -2459,9 +2473,9 @@ struct NexusManager::Session {
                 (static_cast<unsigned char>(bytes[kAuthenticatorFlagsOffset]) & kUserPresentAndVerified) != kUserPresentAndVerified) {
                 throw NexusError(403, "Passkey user verification is required");
             }
-            const auto payload = json{{"assertion", assertion}}.dump();
+            const auto payload = json{{field::assertion, assertion}}.dump();
             const auto authenticated = sdk_call([&](auto out) { return ln_auth_passkey(client.get(), payload.c_str(), out); });
-            if (authenticated.at("user_id") != account.at("user_id")) {
+            if (authenticated.at(field::user_id) != account.at(field::user_id)) {
                 ln_set_session_token(client.get(), "");
                 throw NexusError(403, "Passkey does not match this device identity");
             }
@@ -2469,7 +2483,7 @@ struct NexusManager::Session {
             locked = false;
             last_poll = std::chrono::system_clock::now();
             detail = joined ? SessionStatus::Running : SessionStatus::Ready;
-            if (!body.value("defer_join", false) && !joined) join("");
+            if (!body.value(field::defer_join, false) && !joined) join("");
             return status();
         }
         if (operation == Operation::Lock) { hold_locked = true; lock(); return status(); }
@@ -2481,16 +2495,16 @@ struct NexusManager::Session {
             joined = false;
             remove_local_account();
             refounded = false;
-            return {{"forgotten", true}};
+            return {{field::forgotten, true}};
         }
-        if (operation == Operation::InvitesCancel) return {{"cancelled", true}, {"revoked", false}};
+        if (operation == Operation::InvitesCancel) return {{field::cancelled, true}, {field::revoked, false}};
         if (locked) throw NexusError(423, kMsgUnlockFirst);
         if (operation == Operation::DeviceCheck) {
             // Advisory: the federation still refuses a collision on join or rename, so
             // two devices checking the same name at once cannot both win.
-            const auto name = body.contains("name") ? body.value("name", std::string{}) : body.value("device_name", std::string{});
+            const auto name = body.contains(field::name) ? body.value(field::name, std::string{}) : body.value(field::device_name, std::string{});
             if (name.empty() || name.size() > kMaxNameBytes) throw NexusError(400, kMsgDeviceName);
-            const auto code = body.value("code", std::string{});
+            const auto code = body.value(field::code, std::string{});
             if (joined && code.empty()) {
                 return sdk_call([&](auto out) { return ln_check_device_name(client.get(), name.c_str(), group_id.c_str(), "", out); });
             }
@@ -2498,7 +2512,7 @@ struct NexusManager::Session {
             return sdk_call([&](auto out) { return ln_check_device_name(client.get(), name.c_str(), "", code.c_str(), out); });
         }
         if (operation == Operation::Join) {
-            const auto code = body.at("code").get<std::string>();
+            const auto code = body.at(field::code).get<std::string>();
             if (!nexus_access::invite_code(code)) throw NexusError(400, kMsgInviteCode);
             if (joined) throw NexusError(409, "This device already joined. Accept the invite to join another network.");
             join(code);
@@ -2506,7 +2520,7 @@ struct NexusManager::Session {
         }
         if (!joined) throw NexusError(409, kMsgJoinFirst);
         if (operation == Operation::InvitesAccept) {
-            const auto code = body.at("code").get<std::string>();
+            const auto code = body.at(field::code).get<std::string>();
             if (!nexus_access::invite_code(code)) throw NexusError(400, kMsgInviteCode);
             auto result = sdk_call([&](auto out) { return ln_invite_accept(client.get(), code.c_str(), out); }, 409);
             refresh_devices();
@@ -2514,41 +2528,41 @@ struct NexusManager::Session {
         }
         if (operation == Operation::Memberships) {
             auto result = memberships();
-            result["group_node_id"] = group_id;
+            result[field::group_node_id] = group_id;
             return result;
         }
         if (operation == Operation::MembershipsLeave) {
             if (id == group_id) throw NexusError(403, "This device's own group cannot be left. Remove the device instead.");
             sdk_call([&](auto out) { return ln_membership_leave(client.get(), id.c_str(), out); }, 409);
-            return {{"left", true}, {"node_id", id}};
+            return {{field::left, true}, {field::node_id, id}};
         }
         if (operation == Operation::AccountDelete) {
-            if (body.value("account_id", "") != group_id || body.value("member_id", "") != account.value("user_id", "") ||
-                body.value("device_node_id", "") != node_id) throw NexusError(409, kMsgAccountChanged);
-            if (body.value("confirm", "") != "delete") throw NexusError(400, "Send \"confirm\": \"delete\" to delete this account permanently");
+            if (body.value(field::account_id, "") != group_id || body.value(field::member_id, "") != account.value(field::user_id, "") ||
+                body.value(field::device_node_id, "") != node_id) throw NexusError(409, kMsgAccountChanged);
+            if (body.value(field::confirm, "") != "delete") throw NexusError(400, "Send \"confirm\": \"delete\" to delete this account permanently");
             auto result = sdk_call([&](auto out) { return ln_account_delete(client.get(), out); }, 409);
-            if (text(result, "status") == "deleted") replace_key("");
+            if (text(result, field::status) == "deleted") replace_key("");
             return result;
         }
         if (operation == Operation::Account) {
             refresh_devices();
-            auto result = nexus_access::account_summary(devices, group_id, node_id, account.value("user_id", ""));
-            result["devices"] = devices;
-            result["avatar"] = read_avatar();
+            auto result = nexus_access::account_summary(devices, group_id, node_id, account.value(field::user_id, ""));
+            result[field::devices] = devices;
+            result[field::avatar] = read_avatar();
             return result;
         }
         if (operation == Operation::AccountAvatar) {
-            if (body.value("account_id", "") != group_id || body.value("member_id", "") != account.value("user_id", "") ||
-                body.value("device_node_id", "") != node_id) throw NexusError(409, kMsgAccountChanged);
+            if (body.value(field::account_id, "") != group_id || body.value(field::member_id, "") != account.value(field::user_id, "") ||
+                body.value(field::device_node_id, "") != node_id) throw NexusError(409, kMsgAccountChanged);
             const auto current = read_avatar();
-            const auto state = nexus_access::parse_avatar_state(text(current, "state"));
+            const auto state = nexus_access::parse_avatar_state(text(current, field::state));
             if (state == AvatarState::Unsupported) throw NexusError(501, "This mesh needs a Nexus server update to sync profile images.");
             if (state != AvatarState::Ready) throw NexusError(502, "Cannot reach the account image service. Try again.");
-            if (!current.at("can_write").get<bool>()) throw NexusError(403, "You do not have permission to change this account image.");
-            if (body.at("revision") != current.at("revision")) throw NexusError(409, "The profile image changed. Refresh and try again.");
-            const auto revision = current.at("revision").get<uint64_t>();
+            if (!current.at(field::can_write).get<bool>()) throw NexusError(403, "You do not have permission to change this account image.");
+            if (body.at(field::revision) != current.at(field::revision)) throw NexusError(409, "The profile image changed. Refresh and try again.");
+            const auto revision = current.at(field::revision).get<uint64_t>();
             if (revision >= kMaxSafeInteger) throw NexusError(409, "The account image revision limit was reached.");
-            const auto& image = body.at("image");
+            const auto& image = body.at(field::image);
             if (!image.is_null() && !image.is_string()) throw NexusError(400, "Expected a profile image or null");
             const auto data = image.is_null() ? std::string() : image.get<std::string>();
             if (data.size() > kMaxAvatarImageBytes || (!data.empty() && data.rfind(kPngDataUrlPrefix, 0) != 0)) throw NexusError(400, "Choose a PNG profile image under 128 KiB.");
@@ -2559,7 +2573,7 @@ struct NexusManager::Session {
             std::unique_ptr<char, decltype(&ln_free)> owned(output, ln_free);
             const auto result = output ? json::parse(output, nullptr, false) : json();
             if (code != LN_OK) {
-                const auto message = result.is_object() ? result.value("error", kMsgAvatarNotSaved) : kMsgAvatarNotSaved;
+                const auto message = result.is_object() ? result.value(field::error, kMsgAvatarNotSaved) : kMsgAvatarNotSaved;
                 throw NexusError(code == LN_ERR_AUTH ? 403 : code == LN_ERR_REJECTED ? 409 : code == LN_ERR_NOT_FOUND ? 501 : 502, message);
             }
             return nexus_access::account_avatar(result, group_id);
@@ -2570,98 +2584,98 @@ struct NexusManager::Session {
             const auto chain = scoped_tree_path(id);
             const auto target = describe_tree_node(chain);
             if (operation == Operation::TreeMove) {
-                const auto parent_id = body.at("parent_id").get<std::string>();
+                const auto parent_id = body.at(field::parent_id).get<std::string>();
                 if (parent_id == id) throw NexusError(400, "A node cannot move under itself");
                 const auto destination = describe_tree_node(scoped_tree_path(parent_id));
                 if (!group_entry(destination)) throw NexusError(400, "Move a device or group into a group");
-                if (!destination.at("can_add_group").get<bool>()) throw NexusError(403, "You do not have permission to add to that group");
+                if (!destination.at(field::can_add_group).get<bool>()) throw NexusError(403, "You do not have permission to add to that group");
                 auto result = sdk_call([&](auto out) { return ln_move_node(client.get(), id.c_str(), parent_id.c_str(), out); }, 409);
                 refresh_devices();
                 return result;
             }
             if (!group_entry(target)) throw NexusError(400, "Select a group for this action");
             if (operation == Operation::TreeInvites) {
-                if (!target.at("can_add_group").get<bool>()) throw NexusError(403, "You do not have permission to invite members to this group");
-                const auto name = body.value("device_name", std::string());
+                if (!target.at(field::can_add_group).get<bool>()) throw NexusError(403, "You do not have permission to invite members to this group");
+                const auto name = body.value(field::device_name, std::string());
                 if (name.size() > kMaxNameBytes) throw NexusError(400, kMsgName);
-                auto result = create_invite(id, body, target.at("permissions"), target.at("is_admin").get<bool>());
-                if (!name.empty()) result["device_name"] = name;
+                auto result = create_invite(id, body, target.at(field::permissions), target.at(field::is_admin).get<bool>());
+                if (!name.empty()) result[field::device_name] = name;
                 return result;
             }
             if (operation == Operation::TreeGroups || operation == Operation::TreeRename) {
                 const bool create = operation == Operation::TreeGroups;
-                if (!target.at(create ? "can_add_group" : "can_rename").get<bool>()) throw NexusError(403, "You do not have permission to change this group");
-                const auto name = body.at("name").get<std::string>();
+                if (!target.at(create ? field::can_add_group : field::can_rename).get<bool>()) throw NexusError(403, "You do not have permission to change this group");
+                const auto name = body.at(field::name).get<std::string>();
                 if (name.empty() || name.size() > kMaxNameBytes || name.find_first_not_of(" \t\r\n") == std::string::npos) throw NexusError(400, kMsgGroupName);
                 const auto result = create
-                    ? private_call("POST", "/api/tree/node", json{{"parent_id", id}, {"type", nexus_access::name(NodeType::Customer)}, {"hostname", name}}.dump())
-                    : private_call("POST", std::string(kTreeNodeApi) + "update/" + id, json{{"hostname", name}}.dump());
-                if (!result.value("success", false)) throw NexusError(502, "The network could not save the group");
+                    ? private_call("POST", "/api/tree/node", json{{field::parent_id, id}, {field::type, nexus_access::name(NodeType::Customer)}, {field::hostname, name}}.dump())
+                    : private_call("POST", std::string(kTreeNodeApi) + "update/" + id, json{{field::hostname, name}}.dump());
+                if (!result.value(field::success, false)) throw NexusError(502, "The network could not save the group");
                 return result;
             }
-            if (!target.at("can_manage").get<bool>()) throw NexusError(403, "Only an admin with access to this group's assignments can change permissions");
-            const auto member = scoped_tree_path(body.at("member_node_id").get<std::string>()).front();
-            if (nexus_access::parse_node_type(text(member, "type")) != NodeType::Endpoint) throw NexusError(400, "Choose a device node");
-            const auto key = text(member, "mgmt_pubkey");
+            if (!target.at(field::can_manage).get<bool>()) throw NexusError(403, "Only an admin with access to this group's assignments can change permissions");
+            const auto member = scoped_tree_path(body.at(field::member_node_id).get<std::string>()).front();
+            if (nexus_access::parse_node_type(text(member, field::type)) != NodeType::Endpoint) throw NexusError(400, "Choose a device node");
+            const auto key = text(member, field::mgmt_pubkey);
             if (key.empty() || nexus_access::same_key(key, pubkey)) throw NexusError(403, kMsgOwnAccess);
-            const bool admin = body.at("admin").get<bool>();
-            if (!admin && nexus_access::same_key(key, text(chain.front(), "mgmt_pubkey"))) throw NexusError(403, kMsgCreatorAdministers);
-            const auto permissions = nexus_access::group_permissions(body.at("permissions"), admin);
+            const bool admin = body.at(field::admin).get<bool>();
+            if (!admin && nexus_access::same_key(key, text(chain.front(), field::mgmt_pubkey))) throw NexusError(403, kMsgCreatorAdministers);
+            const auto permissions = nexus_access::group_permissions(body.at(field::permissions), admin);
             set_assignment(id, key, permissions);
             return tree_children(id);
         }
         if (operation == Operation::Devices) { refresh_devices(); return devices; }
         if (operation == Operation::Members) {
             refresh_devices();
-            return {{"group_node_id", group_id}, {"can_manage", group_admin()}, {"members", devices}};
+            return {{field::group_node_id, group_id}, {field::can_manage, group_admin()}, {field::members, devices}};
         }
         if (operation == Operation::Invites) {
-            const auto name = body.value("device_name", std::string());
+            const auto name = body.value(field::device_name, std::string());
             if (name.size() > kMaxNameBytes) throw NexusError(400, kMsgName);
             const auto self = find_member(devices, node_id);
-            auto result = create_invite("", body, self.is_object() ? self.value("permissions", json::array()) : json::array(),
-                self.is_object() && self.value("is_admin", false));
-            if (!name.empty()) result["device_name"] = name;
+            auto result = create_invite("", body, self.is_object() ? self.value(field::permissions, json::array()) : json::array(),
+                self.is_object() && self.value(field::is_admin, false));
+            if (!name.empty()) result[field::device_name] = name;
             return result;
         }
         refresh_devices();
         if (operation == Operation::Egress) {
-            const auto peer_id = body.at("node_id").get<std::string>();
+            const auto peer_id = body.at(field::node_id).get<std::string>();
             const auto target = find_member(devices, peer_id);
             if (target.is_null() || peer_id == node_id) throw NexusError(404, kMsgChooseAnotherMember);
-            auto ip = target.at("tunnel_ip").get<std::string>();
+            auto ip = target.at(field::tunnel_ip).get<std::string>();
             if (auto slash = ip.find('/'); slash != std::string::npos) ip.resize(slash);
             uint16_t port = 0;
             if (ln_mesh_open_egress(client.get(), ip.c_str(), kMeshServicePort, &port) != LN_OK || !port) throw NexusError(502, "Remote server connection failed");
             egress_ips[peer_id] = ip;
-            return {{"node_id", peer_id}, {"loopback_port", port}, {"endpoint", nexus_user_key::loopback_url(port)}};
+            return {{field::node_id, peer_id}, {field::loopback_port, port}, {field::endpoint, nexus_user_key::loopback_url(port)}};
         }
         if (id.empty()) throw NexusError(404, kMsgUnknownNetwork);
         const auto target = find_member(devices, id);
         if (target.is_null()) throw NexusError(404, kMsgNotInGroup);
         if (operation == Operation::DevicesRemove) {
             if (id == node_id) throw NexusError(404, kMsgChooseAnotherMember);
-            if (!target.at("can_remove").get<bool>()) throw NexusError(403, "This device does not have permission to remove that device");
-            const auto removed_key = target.at("management_pubkey").get<std::string>();
+            if (!target.at(field::can_remove).get<bool>()) throw NexusError(403, "This device does not have permission to remove that device");
+            const auto removed_key = target.at(field::management_pubkey).get<std::string>();
             private_call("POST", "/api/tree/node/delete/" + id, "{}");
             if (group_admin()) set_assignment(group_id, removed_key, json::array());
             refresh_devices();
-            return {{"removed", true}};
+            return {{field::removed, true}};
         }
         if (operation == Operation::DevicesAccess) {
             if (method == "POST") {
                 if (!group_admin()) throw NexusError(403, "Only a group admin can change device access");
-                if (!target.at("access_known").get<bool>()) {
+                if (!target.at(field::access_known).get<bool>()) {
                     throw NexusError(409, "This device's access list is not visible to you. Ask the admin who invited it.");
                 }
-                const auto member_id = body.at("member_node_id").get<std::string>();
-                const bool connect = body.at("connect").get<bool>();
-                const bool see = body.at("see").get<bool>() || connect;
+                const auto member_id = body.at(field::member_node_id).get<std::string>();
+                const bool connect = body.at(field::connect).get<bool>();
+                const bool see = body.at(field::see).get<bool>() || connect;
                 if (member_id == node_id) throw NexusError(403, kMsgOwnAccess);
                 const auto member = find_member(devices, member_id);
                 if (member.is_null() || member_id == id) throw NexusError(404, kMsgChooseAnotherMember);
-                const auto key = member.at("management_pubkey").get<std::string>();
-                const auto current = permissions_for(target.at("access"), key);
+                const auto key = member.at(field::management_pubkey).get<std::string>();
+                const auto current = permissions_for(target.at(field::access), key);
                 if (contains(current, Permission::Admin)) throw NexusError(409, "That member administers this device; change its role instead");
                 set_assignment(id, key, nexus_access::device_permissions(current, see, connect));
                 refresh_devices();
@@ -2670,17 +2684,17 @@ struct NexusManager::Session {
         }
         if (operation == Operation::MembersRole || operation == Operation::MembersPermissions) {
             std::optional<Role> role;
-            if (operation == Operation::MembersRole) role = role_from(body.at("role").get<std::string>());
+            if (operation == Operation::MembersRole) role = role_from(body.at(field::role).get<std::string>());
             if (!group_admin()) throw NexusError(403, kMsgOnlyGroupAdmin);
             if (id == node_id) throw NexusError(403, role ? "You cannot change your own role. Ask another admin." : "You cannot change your own access. Ask another admin.");
-            const auto key = target.at("management_pubkey").get<std::string>();
-            const bool admin = target.at("is_admin").get<bool>();
+            const auto key = target.at(field::management_pubkey).get<std::string>();
+            const bool admin = target.at(field::is_admin).get<bool>();
             json permissions;
             if (role) {
                 permissions = nexus_access::role_permissions(*role);
-                if (!contains(permissions, Permission::Admin) && target.at("is_owner").get<bool>()) throw NexusError(403, kMsgCreatorAdministers);
+                if (!contains(permissions, Permission::Admin) && target.at(field::is_owner).get<bool>()) throw NexusError(403, kMsgCreatorAdministers);
             } else {
-                permissions = nexus_access::group_permissions(body.at("permissions"), admin);
+                permissions = nexus_access::group_permissions(body.at(field::permissions), admin);
             }
             set_assignment(group_id, key, permissions);
             refresh_devices();
@@ -2756,7 +2770,7 @@ NexusManager::NexusManager(const std::string& config_dir,
     management_server_.wait_until_ready();
     std::ifstream input(utils::path_from_utf8(data_root_) / "preferences.json");
     auto saved = json::parse(input, nullptr, false);
-    if (saved.is_object() && saved.value("enabled", false)) {
+    if (saved.is_object() && saved.value(field::enabled, false)) {
         std::string error;
         if (!enable(error)) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2785,17 +2799,17 @@ void NexusManager::stop() {
 NexusManager::json NexusManager::status() const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result = snapshot_;
-    result["enabled"] = enabled_;
-    result["controller_url"] = nexus_user_key::loopback_url(management_port_);
-    result["remote_management"] = result.value("mesh_up", false);
-    result["available"] = true;
-    result["event_sequence"] = event_sequence_;
-    if (!active_invite_.is_null()) result["active_invite"] = {{"device_name", active_invite_.value("device_name", "")}, {"expires_at", active_invite_.value("expires_at", uint64_t{0})}};
+    result[field::enabled] = enabled_;
+    result[field::controller_url] = nexus_user_key::loopback_url(management_port_);
+    result[field::remote_management] = result.value(field::mesh_up, false);
+    result[field::available] = true;
+    result[field::event_sequence] = event_sequence_;
+    if (!active_invite_.is_null()) result[field::active_invite] = {{field::device_name, active_invite_.value(field::device_name, "")}, {field::expires_at, active_invite_.value(field::expires_at, uint64_t{0})}};
     const bool catalog = catalog_.is_object();
-    result["catalog_version"] = catalog ? catalog_.value("version", uint64_t{0}) : uint64_t{0};
-    result["app"] = catalog ? json(catalog_.at("app")) : json{{"name", "lemonade"}, {"version", LEMON_VERSION_STRING}};
+    result[field::catalog_version] = catalog ? catalog_.value(field::version, uint64_t{0}) : uint64_t{0};
+    result[field::app] = catalog ? json(catalog_.at(field::app)) : json{{field::name, "lemonade"}, {field::version, LEMON_VERSION_STRING}};
     bool enforced = false;
-    enforced = catalog && nexus_access::route_policy_available() && snapshot_.value("catalog_error", std::string()).empty();
+    enforced = catalog && nexus_access::route_policy_available() && snapshot_.value(field::catalog_error, std::string()).empty();
     // Before the first tree request the SDK verifies the network's key history
     // page by page; on a long history a connect waits on it for several requests.
     {
@@ -2804,18 +2818,18 @@ NexusManager::json NexusManager::status() const {
         if (client_slot_->client &&
             ln_tier1_progress(static_cast<ln_client_t*>(client_slot_->client), &out) == LN_OK && out) {
             const auto progress = json::parse(out, nullptr, false);
-            if (progress.is_object() && progress.value("active", false)) {
-                const auto total = progress.value("pages_total", uint64_t{0});
-                const auto done = progress.value("pages_done", uint64_t{0});
-                result["key_check"] = {{"epoch", progress.value("epoch", uint64_t{0})},
-                                       {"target_epoch", progress.value("target", uint64_t{0})},
-                                       {"page", total > 0 ? std::min(done + 1, total) : done + 1},
-                                       {"pages", total}};
+            if (progress.is_object() && progress.value(field::active, false)) {
+                const auto total = progress.value(field::pages_total, uint64_t{0});
+                const auto done = progress.value(field::pages_done, uint64_t{0});
+                result[field::key_check] = {{field::epoch, progress.value(field::epoch, uint64_t{0})},
+                                       {field::target_epoch, progress.value(field::target, uint64_t{0})},
+                                       {field::page, total > 0 ? std::min(done + 1, total) : done + 1},
+                                       {field::pages, total}};
             }
         }
         ln_free(out);
     }
-    result["route_policy"] = enforced ? "enforced" : "unavailable";
+    result[field::route_policy] = enforced ? "enforced" : "unavailable";
     return result;
 }
 void NexusManager::persist_enabled_locked() {
@@ -2823,7 +2837,7 @@ void NexusManager::persist_enabled_locked() {
     std::filesystem::create_directories(root);
     const auto temporary = root / "preferences.json.tmp";
     std::ofstream output(temporary);
-    output << json{{"enabled", enabled_}}.dump();
+    output << json{{field::enabled, enabled_}}.dump();
     output.close();
     if (!output) throw std::runtime_error("Cannot save Nexus preferences");
     std::error_code ec;
@@ -2833,8 +2847,8 @@ void NexusManager::retry_startup_enable_locked(const std::string& error) {
     enabled_ = true;
     startup_retry_delay_ = startup_retry_at_ ? std::min(startup_retry_delay_ * 2, kRetryDelayMax) : kRetryDelayInitial;
     startup_retry_at_ = std::chrono::steady_clock::now() + startup_retry_delay_;
-    update_snapshot_locked({{"status", nexus_access::name(SessionStatus::Locked)}, {"locked", true}, {"mesh_up", false},
-        {"members", json::array()}, {"error", error}});
+    update_snapshot_locked({{field::status, nexus_access::name(SessionStatus::Locked)}, {field::locked, true}, {field::mesh_up, false},
+        {field::members, json::array()}, {field::error, error}});
     LOG(WARNING, kLogTag) << "The mesh is enabled but cannot start: " << error << "; next attempt in "
                           << startup_retry_delay_.count() << " s" << std::endl;
 }
@@ -2864,7 +2878,7 @@ bool NexusManager::enable(std::string& error) {
         if (!startup_retry_at_) enabled_ = false;
         failed = std::move(session_);
         error = e.what();
-        snapshot_["error"] = error;
+        snapshot_[field::error] = error;
         return false;
     }
 }
@@ -2875,8 +2889,8 @@ void NexusManager::disable() {
     startup_retry_at_.reset();
     session_.reset();
     active_invite_ = nullptr;
-    update_snapshot_locked({{"status", nexus_access::name(SessionStatus::Disabled)}, {"locked", true}, {"mesh_up", false},
-        {"members", json::array()}});
+    update_snapshot_locked({{field::status, nexus_access::name(SessionStatus::Disabled)}, {field::locked, true}, {field::mesh_up, false},
+        {field::members, json::array()}});
     persist_enabled_locked();
 }
 std::pair<int, NexusManager::json> NexusManager::control(Operation operation, const std::string& method, const std::string& node_id,
@@ -2884,16 +2898,16 @@ std::pair<int, NexusManager::json> NexusManager::control(Operation operation, co
     std::lock_guard<std::mutex> session_lock(session_mutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!enabled_ || !session_) return {409, {{"error", "Enable mesh first"}}};
+        if (!enabled_ || !session_) return {409, {{field::error, "Enable mesh first"}}};
     }
     std::pair<int, json> result;
     try { result = {200, session_->request(operation, method, node_id, body, caller_key)}; }
     catch (const NexusError& e) {
-        result = {e.status, {{"error", e.what()}}};
-        if (e.retryable) result.second["retryable"] = true;
+        result = {e.status, {{field::error, e.what()}}};
+        if (e.retryable) result.second[field::retryable] = true;
     }
-    catch (const json::exception&) { result = {400, {{"error", "Invalid request fields"}}}; }
-    catch (const std::exception& e) { result = {502, {{"error", e.what()}}}; }
+    catch (const json::exception&) { result = {400, {{field::error, "Invalid request fields"}}}; }
+    catch (const std::exception& e) { result = {502, {{field::error, e.what()}}}; }
     json snapshot;
     try { snapshot = session_->status(); } catch (...) {}
     std::lock_guard<std::mutex> lock(mutex_);
@@ -2902,31 +2916,31 @@ std::pair<int, NexusManager::json> NexusManager::control(Operation operation, co
 }
 
 void NexusManager::emit_locked(EventType type, const json& data) {
-    events_.push_back({{"sequence", ++event_sequence_}, {"type", nexus_access::name(type)}, {"data", data}});
+    events_.push_back({{field::sequence, ++event_sequence_}, {field::type, nexus_access::name(type)}, {field::data, data}});
     while (events_.size() > kMaxQueuedEvents) events_.pop_front();
     wake_.notify_all();
 }
 
 void NexusManager::update_snapshot_locked(const json& snapshot) {
-    if (snapshot.value("locked", true) != snapshot_.value("locked", true)) {
-        emit_locked(EventType::LockChanged, {{"locked", snapshot.value("locked", true)}});
+    if (snapshot.value(field::locked, true) != snapshot_.value(field::locked, true)) {
+        emit_locked(EventType::LockChanged, {{field::locked, snapshot.value(field::locked, true)}});
     }
-    if (snapshot.value("status", "") != snapshot_.value("status", "") ||
-        snapshot.value("mesh_up", false) != snapshot_.value("mesh_up", false)) {
-        emit_locked(EventType::MeshChanged, {{"status", snapshot.value("status", "")},
-                                             {"mesh_up", snapshot.value("mesh_up", false)}});
+    if (snapshot.value(field::status, "") != snapshot_.value(field::status, "") ||
+        snapshot.value(field::mesh_up, false) != snapshot_.value(field::mesh_up, false)) {
+        emit_locked(EventType::MeshChanged, {{field::status, snapshot.value(field::status, "")},
+                                             {field::mesh_up, snapshot.value(field::mesh_up, false)}});
     }
-    const auto previous = snapshot_.value("members", json::array());
-    const auto next = snapshot.value("members", json::array());
-    if (snapshot.value("mesh_up", false) && snapshot_.value("mesh_up", false)) {
+    const auto previous = snapshot_.value(field::members, json::array());
+    const auto next = snapshot.value(field::members, json::array());
+    if (snapshot.value(field::mesh_up, false) && snapshot_.value(field::mesh_up, false)) {
         for (const auto& member : next) {
             if (std::none_of(previous.begin(), previous.end(), [&](const json& old) {
-                return old.value("node_id", "") == member.value("node_id", "");
+                return old.value(field::node_id, "") == member.value(field::node_id, "");
             })) emit_locked(EventType::MemberJoined, member);
         }
         for (const auto& member : previous) {
             if (std::none_of(next.begin(), next.end(), [&](const json& now) {
-                return now.value("node_id", "") == member.value("node_id", "");
+                return now.value(field::node_id, "") == member.value(field::node_id, "");
             })) emit_locked(EventType::MemberLeft, member);
         }
     }
@@ -2961,7 +2975,7 @@ void NexusManager::supervise() {
                 catch (const std::exception& e) { error = e.what(); }
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (snapshot.is_object()) update_snapshot_locked(snapshot);
-                else if (!error.empty()) snapshot_["error"] = error;
+                else if (!error.empty()) snapshot_[field::error] = error;
             }
         }
         std::unique_lock<std::mutex> lock(mutex_);
@@ -2972,19 +2986,19 @@ void NexusManager::supervise() {
 void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
                            Operation operation, bool remote, const std::string& controller_url) {
     const auto reply = [&](int code, json body) {
-        if (remote && body.is_object()) body.erase("controller_url");
+        if (remote && body.is_object()) body.erase(field::controller_url);
         reply_json(res, code, body);
     };
     auto body = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
     const std::size_t limit = operation == Operation::AccountAvatar ? kMaxAvatarImageBytes + kAvatarRequestEnvelopeBytes : kMaxRequestBodyBytes;
     if (!body.is_object() || req.body.size() > limit) {
-        reply(400, {{"error", "Expected a bounded JSON object"}});
+        reply(400, {{field::error, "Expected a bounded JSON object"}});
         return;
     }
     try {
         if (operation == Operation::Status || operation == Operation::JoinStatus) {
             auto current = status();
-            if (!controller_url.empty()) current["controller_url"] = controller_url;
+            if (!controller_url.empty()) current[field::controller_url] = controller_url;
             reply(200, current);
             return;
         }
@@ -2992,14 +3006,14 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
             if (!route_permissions_.is_object()) { reply_error(res, 503, "Route permissions are unavailable on this server"); return; }
             auto permissions = route_permissions_;
             const auto current = status();
-            permissions["route_policy"] = current.at("route_policy");
-            permissions["catalog_version"] = current.at("catalog_version");
+            permissions[field::route_policy] = current.at(field::route_policy);
+            permissions[field::catalog_version] = current.at(field::catalog_version);
             reply(200, permissions);
             return;
         }
         if (operation == Operation::Enable) {
             std::string error;
-            if (!enable(error)) { reply(503, {{"error", error}}); return; }
+            if (!enable(error)) { reply(503, {{field::error, error}}); return; }
             reply(200, status());
             return;
         }
@@ -3008,14 +3022,14 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
             disable_caching(res);
             std::lock_guard<std::mutex> lock(mutex_);
             uint64_t after = 0;
-            if (req.has_param("after")) after = std::stoull(req.get_param_value("after"));
+            if (req.has_param(query::after)) after = std::stoull(req.get_param_value(query::after));
             std::string stream;
             for (const auto& event : events_) {
-                if (event.at("sequence").get<uint64_t>() <= after) continue;
-                stream += "id: " + std::to_string(event.at("sequence").get<uint64_t>()) +
-                    "\nevent: " + event.at("type").get<std::string>() + "\ndata: " + event.dump() + "\n\n";
+                if (event.at(field::sequence).get<uint64_t>() <= after) continue;
+                stream += "id: " + std::to_string(event.at(field::sequence).get<uint64_t>()) +
+                    "\nevent: " + event.at(field::type).get<std::string>() + "\ndata: " + event.dump() + "\n\n";
             }
-            if (req.has_param("once") && req.get_param_value("once") == "1") {
+            if (req.has_param(query::once) && req.get_param_value(query::once) == "1") {
                 res.set_content(stream.empty() ? ": heartbeat\n\n" : stream, kEventStreamContentType);
                 return;
             }
@@ -3028,9 +3042,9 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
                     if (offset > 0) wake_.wait_for(lock, kSupervisorPeriod, [&] { return stopping_ || event_sequence_ > after; });
                     if (stopping_) { sink.done(); return false; }
                     for (const auto& event : events_) {
-                        const auto sequence = event.at("sequence").get<uint64_t>();
+                        const auto sequence = event.at(field::sequence).get<uint64_t>();
                         if (sequence <= after) continue;
-                        output += "id: " + std::to_string(sequence) + "\nevent: " + event.at("type").get<std::string>() + "\ndata: " + event.dump() + "\n\n";
+                        output += "id: " + std::to_string(sequence) + "\nevent: " + event.at(field::type).get<std::string>() + "\ndata: " + event.dump() + "\n\n";
                         after = sequence;
                     }
                 }
@@ -3042,21 +3056,21 @@ void NexusManager::handle(const httplib::Request& req, httplib::Response& res,
         const auto node_id = req.matches.size() > 1 ? req.matches[1].str() : std::string();
         auto result = control(operation, req.method, node_id, body, remote ? req.get_header_value(kPeerKeyHeader) : "");
         if (operation == Operation::PasskeyChallenge && result.first == 200) {
-            result.second["registration"] = req.has_param("register") && req.get_param_value("register") == "1";
+            result.second[field::registration] = req.has_param(query::registration) && req.get_param_value(query::registration) == "1";
         }
-        if ((operation == Operation::AccountDelete && result.first == 200 && result.second.value("status", "") == "deleted") ||
+        if ((operation == Operation::AccountDelete && result.first == 200 && result.second.value(field::status, "") == "deleted") ||
             (operation == Operation::Forget && result.first == 200)) disable();
         std::lock_guard<std::mutex> lock(mutex_);
         if (result.first == 200) {
             if (operation == Operation::Invites) active_invite_ = result.second;
             if (operation == Operation::InvitesCancel || operation == Operation::Lock) active_invite_ = nullptr;
-            if (result.second.is_object() && result.second.contains("mesh_up")) update_snapshot_locked(result.second);
+            if (result.second.is_object() && result.second.contains(field::mesh_up)) update_snapshot_locked(result.second);
         }
         reply(result.first, result.second);
     } catch (const std::invalid_argument&) {
-        reply(400, {{"error", "Invalid request fields"}});
+        reply(400, {{field::error, "Invalid request fields"}});
     } catch (const std::exception& e) {
-        reply(500, {{"error", e.what()}});
+        reply(500, {{field::error, e.what()}});
     }
 }
 
@@ -3102,14 +3116,14 @@ void NexusManager::register_routes(httplib::Server& server, NexusListener listen
         handle(req, res, operation, !local, controller);
     };
     for (const auto& route : nexus_access::nexus_routes()) {
-        auto pattern = std::string(nexus_prefix) + route.path;
+        auto pattern = std::string(kNexusPrefix) + route.path;
         const auto parameter = pattern.find(kNodeIdParameter);
         if (parameter != std::string::npos) pattern.replace(parameter, kNodeIdParameter.size(), "([A-Za-z0-9_-]+)");
         const auto handler = [dispatch, operation = route.operation](const auto& req, auto& res) { dispatch(req, res, operation); };
-        if (std::string_view(route.method) == "GET") server.Get(pattern, handler);
+        if (route.method == HttpMethod::Get) server.Get(pattern, handler);
         else server.Post(pattern, handler);
     }
-    const auto relayed = std::string(nexus_prefix) + R"(peers/([A-Za-z0-9_-]+)(/.*))";
+    const auto relayed = std::string(kNexusPrefix) + R"(peers/([A-Za-z0-9_-]+)(/.*))";
     const auto relay_route = [this, listener](const httplib::Request& req, httplib::Response& res) {
         const auto access = nexus_access::route_access(listener, req, Operation::Relay);
         if (access.first != 0) { reply_error(res, access.first, access.second); return; }

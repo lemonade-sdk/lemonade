@@ -541,7 +541,8 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
             if (nexus != std::string::npos) {
                 const auto registered = std::find_if(access::nexus_routes().begin(), access::nexus_routes().end(),
                     [&](const access::NexusRoute& candidate) {
-                        return route.at("method") == candidate.method && path.substr(nexus + 7) == candidate.path;
+                        return route.at("method").get<std::string>() == access::name(candidate.method) &&
+                            path.substr(nexus + 7) == candidate.path;
                     });
                 accurate = accurate && registered != access::nexus_routes().end() && access::remote_operation(registered->operation);
             }
@@ -698,7 +699,7 @@ void check_enum_names(const std::function<void(bool, const char*)>& check) {
     std::set<std::string> operation_names;
     std::set<Operation> operations;
     for (size_t i = 0; routes_match && i < routes.size(); ++i) {
-        routes_match = std::get<0>(routes[i]) == table[i].method && std::get<1>(routes[i]) == table[i].path &&
+        routes_match = std::get<0>(routes[i]) == access::name(table[i].method) && std::get<1>(routes[i]) == table[i].path &&
             std::get<2>(routes[i]) == access::name(table[i].operation);
         operation_names.insert(std::string(access::name(table[i].operation)));
         operations.insert(table[i].operation);
@@ -905,7 +906,7 @@ void check_private_management(const std::filesystem::path& root, const std::func
                                    install, install, 0, nullptr, kSystemRole,
                                    [&](httplib::Server& local) { local.Get("/api/v1/models", ok); },
                                    access::route_permissions(registry.list()));
-        const int controller_port = std::stoi(manager.status().at("controller_url").get<std::string>().substr(17));
+        const int controller_port = std::stoi(manager.status().at("controller_url").get<std::string>().substr(std::string(lemon::nexus_user_key::kLoopbackUrlPrefix).size()));
         httplib::Client local_selection("127.0.0.1", controller_port);
         const auto local_models = local_selection.Get("/api/v1/models");
         check(local_models && local_models->status == (*key ? 401 : 200),
@@ -927,7 +928,7 @@ void check_private_management(const std::filesystem::path& root, const std::func
                 check(status.status == 200 && json::parse(status.body).contains("controller_url"),
                       "A local-network client discovers Nexus without an API key and gets the public port as its controller");
                 for (const auto* operation : {"enable", "device", "passkey/register", "key/unlock", "account/delete"}) {
-                    check(server.request(address, "POST", std::string("/v1/nexus/") + operation, "[]", headers).status == 400,
+                    check(server.request(address, "POST", std::string(access::kNexusPrefix) + operation, "[]", headers).status == 400,
                           "Local-network Nexus setup on the public port reaches body validation without an API key");
                 }
                 check(server.request(address, "POST", "/v1/nexus/peers/gpu/api/v1/chat/completions", "{}", headers).status != 403,
@@ -1091,12 +1092,12 @@ void check_listener_isolation(const std::filesystem::path& root, const std::func
         const std::string valid = "Authorization: Bearer remote-test-key\r\n";
         for (const auto* headers : {"", "Authorization: Bearer wrong\r\n", "Authorization: Bearer remote-test-key\r\n"}) {
             for (const auto* op : {"status", "members", "peers/gpu/api/v1/chat/completions"}) {
-                check(server.request(address, "GET", std::string("/v1/nexus/") + op, "", headers).status == 403,
+                check(server.request(address, "GET", std::string(access::kNexusPrefix) + op, "", headers).status == 403,
                       "Public remote requests cannot borrow the server identity using an API key");
             }
         }
         for (const auto* operation : {"enable", "passkey/unlock", "key/unlock"}) {
-            check(server.request(address, "POST", std::string("/v1/nexus/") + operation, "{}", valid).status == 403,
+            check(server.request(address, "POST", std::string(access::kNexusPrefix) + operation, "{}", valid).status == 403,
                   "Public clients cannot enable or unlock Nexus");
         }
         check(server.request(address, "GET", "/v1/nexus/key/handoff", "", valid).status == 403,
@@ -1498,7 +1499,7 @@ void check_user_mode_fails_closed(const std::filesystem::path& root, const std::
         check(state.contains("identity_store") && state.at("identity_store").value("backend", "") == "none", "Status reports the SDK store state");
         check(!state.value("error", std::string()).empty(), "Status names the store failure");
         check(!std::filesystem::exists(root / "user-mode/nexus/identity.json"), "No identity file is written in user mode");
-        httplib::Client management("127.0.0.1", std::stoi(state.at("controller_url").get<std::string>().substr(17)));
+        httplib::Client management("127.0.0.1", std::stoi(state.at("controller_url").get<std::string>().substr(std::string(lemon::nexus_user_key::kLoopbackUrlPrefix).size())));
         const char* api_key = std::getenv("LEMONADE_API_KEY");
         if (api_key && *api_key) management.set_default_headers({{"Authorization", std::string("Bearer ") + api_key}});
         auto unlock = management.Post("/v1/nexus/key/unlock", "{}", "application/json");
@@ -1676,7 +1677,7 @@ int main() {
             httplib::Client client("127.0.0.1", port);
             const char* api_key = std::getenv("LEMONADE_API_KEY");
             if (api_key && *api_key) client.set_default_headers({{"Authorization", std::string("Bearer ") + api_key}});
-            const int control_port = std::stoi(manager.status().at("controller_url").get<std::string>().substr(17));
+            const int control_port = std::stoi(manager.status().at("controller_url").get<std::string>().substr(std::string(lemon::nexus_user_key::kLoopbackUrlPrefix).size()));
             httplib::Client forbidden("127.0.0.1", control_port);
             auto denied = forbidden.Get("/v1/nexus/status", httplib::Headers{{"Origin", "https://untrusted.example"}});
             check(denied && denied->status == 403, "Management rejects untrusted origins");
@@ -1697,7 +1698,7 @@ int main() {
                   "Public status names the public port as the controller");
             check(served_alike("/v1/nexus/enable", "[]"), "Public listener serves management like the management listener");
             for (const auto* path : {"members/peer/role", "members/peer/permissions", "devices/peer/access"}) {
-                check(served_alike(std::string("/v1/nexus/") + path, "{}"), "Public listener serves access management");
+                check(served_alike(std::string(access::kNexusPrefix) + path, "{}"), "Public listener serves access management");
             }
             check(served_alike("/v1/nexus/members"), "Public listener serves the member list");
             check(served_alike("/v1/nexus/key/handoff"), "Public listener serves the hand-off");
@@ -1716,11 +1717,11 @@ int main() {
                 check(result && result->status == 404, "Retired Nexus route prefixes are not registered");
             }
             for (const auto* path : {"tree", "tree/root/children", "account", "memberships"}) {
-                check(served_alike(std::string("/v1/nexus/") + path), "Tree reads are served");
+                check(served_alike(std::string(access::kNexusPrefix) + path), "Tree reads are served");
             }
             for (const auto* path : {"tree/root/groups", "tree/root/rename", "tree/root/permissions", "account/avatar",
                                      "tree/root/invites", "tree/device/move", "invites/accept", "memberships/root/leave", "account/delete"}) {
-                check(served_alike(std::string("/v1/nexus/") + path, "{}"), "Tree writes are served");
+                check(served_alike(std::string(access::kNexusPrefix) + path, "{}"), "Tree writes are served");
             }
             request("enable", "[]", 400);
             request("enable", "{", 400);
