@@ -4,7 +4,7 @@ import { clearClientStorage } from '../storage';
 import { Icon, IconName } from './Icon';
 import GlobalModelSettingsPanel from './GlobalModelSettingsPanel';
 import McpPanel from './McpPanel';
-import { NexusAccountPage } from './NexusAccount';
+import { NEXUS_ACCOUNT_HEADING_ID, NexusAccountPage } from './NexusAccount';
 import { LEMONADE_RELEASES_URL, openExternal } from '../externalLinks';
 import WorkspaceSectionRail from './WorkspaceSectionRail';
 import { WORKSPACE_NAVIGATION, type ConnectSection } from '../features/navigation/workspaceNavigation';
@@ -27,6 +27,7 @@ interface ConnectViewProps {
   loadedModels: LoadedModel[];
 }
 
+const PANE_TITLE_ID = 'connect-pane-title';
 const HELP_LINKS: { label: string; href: string; icon: IconName; description: string }[] = [
   { label: 'Documentation', href: 'https://lemonade-server.ai/docs/', icon: 'book-open', description: 'Setup, APIs, and integration guides.' },
   { label: 'Release notes', href: LEMONADE_RELEASES_URL, icon: 'newspaper', description: 'Latest packaged changes and tags.' },
@@ -340,11 +341,11 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
         </div>}
       />
 
-      <section className="workspace-pane connect__main" aria-labelledby={activeSection === 'nexus' ? 'nexus-account-heading' : 'connect-pane-title'}>
+      <section className="workspace-pane connect__main" aria-labelledby={activeSection === 'nexus' ? NEXUS_ACCOUNT_HEADING_ID : PANE_TITLE_ID}>
         {activeSection !== 'nexus' && <WorkspacePaneHeader
           title={t(section.label)}
           subtitle={t(section.description)}
-          titleId="connect-pane-title"
+          titleId={PANE_TITLE_ID}
         />}
 
         <div className="connect__layout workspace-pane__scroll">

@@ -2,11 +2,12 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { friendlyErrorMessage } from '../api';
 import { useI18n } from '../i18n';
 import {
-  NEXUS_GROUP_PERMISSIONS, NEXUS_NAME_MAX_BYTES, NEXUS_SERVICE_PERMISSIONS, getNexusDeviceAccess, isNexusMemberRole, nexusNameTooLong, nexusConnectionLabel, nexusDeviceOnline,
-  setNexusDeviceAccess, setNexusMemberRole, type NexusAccessEntry, type NexusDeviceAccess, type NexusGrant, type NexusMemberRole, type NexusStatus,
+  NEXUS_EMPTY_VALUE, NEXUS_GROUP_PERMISSIONS, NEXUS_NAME_MAX_BYTES, NEXUS_SERVICE_PERMISSIONS, getNexusDeviceAccess, isAbortError, isNexusMemberRole, isTimeoutError,
+  nexusNameTooLong, nexusConnectionLabel, nexusDeviceOnline, setNexusDeviceAccess, setNexusMemberRole,
+  type NexusAccessEntry, type NexusDeviceAccess, type NexusGrant, type NexusMemberRole, type NexusStatus,
 } from '../features/nexus/nexus';
 import {
-  createNexusGroup, getNexusTreeBranch, moveNexusNode, renameNexusGroup, saveNexusGroupPermissions,
+  NEXUS_NODE_TYPE, NEXUS_TREE_ROOT_ID, createNexusGroup, getNexusTreeBranch, moveNexusNode, renameNexusGroup, saveNexusGroupPermissions,
   nexusKeysEqual, treeBreadcrumbs, visibleTreeRows, type NexusTreeBranches, type NexusTreeEntry,
 } from '../features/nexus/tree';
 import { Icon } from './Icon';
@@ -18,6 +19,16 @@ export const nexusTreeService = {
   load: getNexusTreeBranch, create: createNexusGroup, rename: renameNexusGroup, permissions: saveNexusGroupPermissions,
   move: moveNexusNode, access: getNexusDeviceAccess, setAccess: setNexusDeviceAccess, role: setNexusMemberRole,
 };
+
+// The root branch loads without an id; its loading and error state is keyed by this name.
+const ROOT_BRANCH_KEY = 'root';
+const TREE_ITEM_SELECTOR = '[role="treeitem"]';
+const PATH_SEPARATOR = ' / ';
+const DETAIL_SEPARATOR = ' · ';
+const GROUP_EDITORS = ['create', 'rename', 'permissions'] as const;
+type GroupEditor = typeof GROUP_EDITORS[number];
+// A request that ended before the server answered; the change may or may not have been saved.
+const isInterruptedRequest = (error: unknown) => error instanceof TypeError || isTimeoutError(error) || isAbortError(error);
 
 export function NexusHierarchy({ status, advanced, service = nexusTreeService }: {
   status: NexusStatus;
@@ -40,7 +51,7 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
   const searchId = useId();
 
   const load = async (id?: string, reset = false) => {
-    const key = id || 'root';
+    const key = id || ROOT_BRANCH_KEY;
     if (inFlight.current.has(key)) return;
     const request = generation.current;
     inFlight.current.add(key);
@@ -94,7 +105,7 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
   };
   const focusRow = (id: string) => {
     setSelectedId(id);
-    Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') || []).find(element => element.dataset.nodeId === id)?.focus();
+    Array.from(treeRef.current?.querySelectorAll<HTMLElement>(TREE_ITEM_SELECTOR) || []).find(element => element.dataset.nodeId === id)?.focus();
   };
   const keyDown = (event: React.KeyboardEvent, entry: NexusTreeEntry, index: number) => {
     let target: string | undefined;
@@ -129,14 +140,18 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
     const nodes = children.filter(child => child.kind === 'node').length;
     return <div className="nexus-tree-counts"><span>{groups === 1 ? t('1 group') : t('{count} groups', { count: groups })}</span><span>{nodes === 1 ? t('1 node') : t('{count} nodes', { count: nodes })}</span></div>;
   };
+  const deviceDescription = (entry: NexusTreeEntry) => {
+    const connection = nexusConnectionLabel(status, entry.id);
+    return [t(nexusDeviceStatusLabel(online(entry))), connection && t(connection)].filter(Boolean).join(DETAIL_SEPARATOR);
+  };
 
   return <section className="nexus-hierarchy" aria-label={t('Groups and nodes')}>
     <div className="nexus-hierarchy__toolbar">
       <strong>{advanced ? t('Groups and nodes') : t('Connected network')}</strong>
       <WorkspaceActionButton icon="rotate-ccw" size="small" disabled={loading.size > 0} onClick={() => { generation.current += 1; inFlight.current = new Set(); void load(undefined, true); }}>{t('Refresh')}</WorkspaceActionButton>
     </div>
-    {errors.root && <div className="nexus-tree-message" role="alert"><p>{errors.root}</p><WorkspaceActionButton onClick={() => void load()}>{t('Retry')}</WorkspaceActionButton></div>}
-    {!root && loading.has('root') && <p className="nexus-tree-message" role="status">{t('Loading groups…')}</p>}
+    {errors[ROOT_BRANCH_KEY] && <div className="nexus-tree-message" role="alert"><p>{errors[ROOT_BRANCH_KEY]}</p><WorkspaceActionButton onClick={() => void load()}>{t('Retry')}</WorkspaceActionButton></div>}
+    {!root && loading.has(ROOT_BRANCH_KEY) && <p className="nexus-tree-message" role="status">{t('Loading groups…')}</p>}
     {root && <>
       <div className="nexus-hierarchy__search">
         <Icon name="search" size={16} /><label className="sr-only" htmlFor={searchId}>{t('Find a group or device')}</label>
@@ -148,14 +163,14 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
         {searchResults.length ? searchResults.map(entry => <button type="button" key={entry.id} onClick={() => {
           treeBreadcrumbs(entry, entries).forEach(ancestor => setExpanded(current => new Set(current).add(ancestor.id)));
           setQuery(''); select(entry); searchRef.current?.focus();
-        }}><Icon name={entry.kind === 'group' ? 'layers' : 'monitor'} size={18} /><span>{name(entry)}<small>{treeBreadcrumbs(entry, entries).map(name).join(' / ')}</small></span>{entry.kind === 'node' && <NexusDeviceStatus online={online(entry)} />}<Icon name="chevron-right" size={14} /></button>) : <p>{t('No matching groups or devices.')}</p>}
+        }}><Icon name={entry.kind === 'group' ? 'layers' : 'monitor'} size={18} /><span>{name(entry)}<small>{treeBreadcrumbs(entry, entries).map(name).join(PATH_SEPARATOR)}</small></span>{entry.kind === 'node' && <NexusDeviceStatus online={online(entry)} />}<Icon name="chevron-right" size={14} /></button>) : <p>{t('No matching groups or devices.')}</p>}
       </div> : advanced ? <div className="nexus-hierarchy__workspace">
         <div className="nexus-tree-panel">
         <div className="nexus-tree" ref={treeRef} role="tree" aria-label={t('Group hierarchy')}>
           <div className="nexus-tree__rows" role="none" style={{ '--tree-max-depth': rows.reduce((max, row) => Math.max(max, row.depth - 1), 0) } as React.CSSProperties}>
           {rows.map(({ entry, depth, position, siblings, ancestorLines }, index) => <div key={entry.id} role="treeitem" tabIndex={selected?.id === entry.id ? 0 : -1}
             data-node-id={entry.id} aria-label={name(entry)} aria-level={depth} aria-posinset={position} aria-setsize={siblings}
-            aria-description={entry.kind === 'node' ? [t(nexusDeviceStatusLabel(online(entry))), nexusConnectionLabel(status, entry.id) && t(nexusConnectionLabel(status, entry.id)!)].filter(Boolean).join(' · ') : undefined}
+            aria-description={entry.kind === 'node' ? deviceDescription(entry) : undefined}
             aria-selected={selected?.id === entry.id} aria-expanded={entry.kind === 'group' ? expanded.has(entry.id) : undefined}
             className={`nexus-tree__row${selected?.id === entry.id ? ' is-selected' : ''}${rows[index + 1]?.depth > depth ? ' nexus-tree__row--expanded' : ''}`} style={{ '--tree-depth': depth - 1 } as React.CSSProperties}
             onClick={() => select(entry)} onKeyDown={event => keyDown(event, entry, index)}>
@@ -197,14 +212,14 @@ export function NexusHierarchy({ status, advanced, service = nexusTreeService }:
             if (movedTo) { await load(movedTo); setExpanded(current => new Set(current).add(movedTo)); }
             setNotice(message);
           }} />}
-          <details className="nexus-tree-identifiers"><summary><Icon name="chevron-right" size={14} /><span>{t('Technical details')}</span></summary><dl className="nexus-tree-facts"><div><dt>{t('Node ID')}</dt><dd>{selected.id}</dd></div><div><dt>{t('Parent group')}</dt><dd>{selected.parent_id || '—'}</dd></div></dl></details>
+          <details className="nexus-tree-identifiers"><summary><Icon name="chevron-right" size={14} /><span>{t('Technical details')}</span></summary><dl className="nexus-tree-facts"><div><dt>{t('Node ID')}</dt><dd>{selected.id}</dd></div><div><dt>{t('Parent group')}</dt><dd>{selected.parent_id || NEXUS_EMPTY_VALUE}</dd></div></dl></details>
           {notice && <p className="nexus-tree-notice" role="status">{notice}</p>}
         </div>}
       </div> : <div className="nexus-compact">
         {compactGroup && <nav className="nexus-tree-breadcrumbs" aria-label={t('Group path')}>{treeBreadcrumbs(compactGroup, entries).map(entry => <button key={entry.id} type="button" onClick={() => select(entry)} aria-current={entry.id === compactGroup.id ? 'location' : undefined}>{name(entry)}</button>)}</nav>}
         {compactGroup && errors[compactGroup.id] && <p className="nexus-error" role="alert">{errors[compactGroup.id]} <button type="button" onClick={() => void load(compactGroup.id)}>{t('Retry')}</button></p>}
         {compactGroup && loading.has(compactGroup.id) ? <p role="status">{t('Loading group…')}</p> : compactChildren.length ? compactChildren.map(entry => <button key={entry.id} type="button" className="nexus-compact__row" disabled={entry.kind === 'node'} onClick={() => select(entry)}>
-          <Icon name={entry.kind === 'group' ? 'layers' : 'monitor'} size={21} /><span><strong>{name(entry)}</strong><small>{entry.kind === 'group' ? t('Group') : <><NexusDeviceStatus online={online(entry)} />{entry.id === status.node_id && <> · {t('This device')}</>}</>}</small></span><NexusConnectionBadge status={status} nodeId={entry.id} />{entry.kind === 'group' && <Icon name="chevron-right" size={16} />}
+          <Icon name={entry.kind === 'group' ? 'layers' : 'monitor'} size={21} /><span><strong>{name(entry)}</strong><small>{entry.kind === 'group' ? t('Group') : <><NexusDeviceStatus online={online(entry)} />{entry.id === status.node_id && <>{DETAIL_SEPARATOR}{t('This device')}</>}</>}</small></span><NexusConnectionBadge status={status} nodeId={entry.id} />{entry.kind === 'group' && <Icon name="chevron-right" size={16} />}
         </button>) : <p className="nexus-tree-message">{compactGroup?.can_add_group ? t('This group is empty. Use Advanced to add a group.') : t('No groups or devices here yet.')}</p>}
       </div>}
     </>}
@@ -217,7 +232,7 @@ function GroupManagement({ entry, entries, selfId, service, onSaved }: {
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [editor, setEditor] = useState<'create' | 'rename' | 'permissions'>();
+  const [editor, setEditor] = useState<GroupEditor>();
   const [name, setName] = useState('');
   const [memberId, setMemberId] = useState('');
   const [admin, setAdmin] = useState(false);
@@ -226,13 +241,19 @@ function GroupManagement({ entry, entries, selfId, service, onSaved }: {
   const [error, setError] = useState('');
   const actionRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => { if (!editor && !busy) actionRef.current?.focus(); }, [editor, busy]);
-  const members = [...entries.values()].filter(node => node.kind === 'node' && node.node_type === 'endpoint' && node.id !== selfId);
+  const members = [...entries.values()].filter(node => node.kind === 'node' && node.node_type === NEXUS_NODE_TYPE.endpoint && node.id !== selfId);
   const chooseMember = (value: string) => {
     setMemberId(value);
     const member = entries.get(value);
     const assignment = entry.assignments.find(item => nexusKeysEqual(item.management_pubkey, member?.management_pubkey || ''));
     setAdmin(Boolean(assignment?.permissions.includes('admin')));
     setPermissions(assignment?.permissions.filter(permission => permission !== 'admin') || ['read']);
+  };
+  const openEditor = (next: GroupEditor, event: React.MouseEvent<HTMLButtonElement>) => {
+    actionRef.current = event.currentTarget;
+    if (next === 'permissions') chooseMember('');
+    else setName(next === 'rename' ? entry.name : '');
+    setError(''); setEditor(next);
   };
   const canEdit = editor === 'create' ? entry.can_add_group : editor === 'rename' ? entry.can_rename : entry.can_manage;
   const nameTooLong = nexusNameTooLong(name);
@@ -247,7 +268,7 @@ function GroupManagement({ entry, entries, selfId, service, onSaved }: {
       await onSaved(editor === 'create' ? t('Group created.') : editor === 'rename' ? t('Group renamed.') : t('Permissions saved.'));
       setEditor(undefined);
     } catch (error) {
-      setError(error instanceof TypeError || (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+      setError(isInterruptedRequest(error)
         ? t('The connection was interrupted. Refresh the group to check whether the change was saved before trying again.')
         : friendlyErrorMessage(error));
     }
@@ -255,9 +276,9 @@ function GroupManagement({ entry, entries, selfId, service, onSaved }: {
   };
   return <div className="nexus-group-management">
     <div className="nexus-group-actions">
-      {entry.can_add_group && <WorkspaceActionButton icon="plus" size="small" disabled={busy} onClick={event => { actionRef.current = event.currentTarget; setName(''); setError(''); setEditor('create'); }}>{t('Add group')}</WorkspaceActionButton>}
-      {entry.can_rename && <WorkspaceActionButton icon="edit" size="small" appearance="quiet" disabled={busy} onClick={event => { actionRef.current = event.currentTarget; setName(entry.name); setError(''); setEditor('rename'); }}>{t('Rename')}</WorkspaceActionButton>}
-      {entry.can_manage && <WorkspaceActionButton icon="user-round-cog" size="small" appearance="quiet" disabled={busy} onClick={event => { actionRef.current = event.currentTarget; chooseMember(''); setError(''); setEditor('permissions'); }}>{t('Permissions')}</WorkspaceActionButton>}
+      {entry.can_add_group && <WorkspaceActionButton icon="plus" size="small" disabled={busy} onClick={event => openEditor('create', event)}>{t('Add group')}</WorkspaceActionButton>}
+      {entry.can_rename && <WorkspaceActionButton icon="edit" size="small" appearance="quiet" disabled={busy} onClick={event => openEditor('rename', event)}>{t('Rename')}</WorkspaceActionButton>}
+      {entry.can_manage && <WorkspaceActionButton icon="user-round-cog" size="small" appearance="quiet" disabled={busy} onClick={event => openEditor('permissions', event)}>{t('Permissions')}</WorkspaceActionButton>}
     </div>
     {!entry.can_add_group && !entry.can_rename && !entry.can_manage && <p className="nexus-hint">{t('You have read-only access to this group.')}</p>}
     {!editor && <MoveForm entry={entry} entries={entries} service={service} onMoved={target => onSaved(t('Group moved.'), target)} />}
@@ -314,10 +335,10 @@ function MoveForm({ entry, entries, service, onMoved }: {
   const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const movable = entry.kind === 'node' || (Boolean(entry.parent_id) && entry.parent_id !== 'root');
+  const movable = entry.kind === 'node' || (Boolean(entry.parent_id) && entry.parent_id !== NEXUS_TREE_ROOT_ID);
   const destinations = moveDestinations(entry, entries);
   if (!movable) return null;
-  const label = (group: NexusTreeEntry) => treeBreadcrumbs(group, entries).map(step => step.name || t('Unnamed group')).join(' / ');
+  const label = (group: NexusTreeEntry) => treeBreadcrumbs(group, entries).map(step => step.name || t('Unnamed group')).join(PATH_SEPARATOR);
   const move = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy || !target) return;
@@ -414,7 +435,7 @@ function DeviceManagement({ entry, entries, status, service, onSaved }: {
         <tbody>{access.members.map(member => {
           const name = member.device_name || t('Unnamed device');
           return <tr key={member.node_id}>
-            <td>{name}{member.is_admin && <span className="nexus-hint"> · {t('Admin')}</span>}</td>
+            <td>{name}{member.is_admin && <span className="nexus-hint">{DETAIL_SEPARATOR}{t('Admin')}</span>}</td>
             <td><input type="checkbox" aria-label={t('{name} can see', { name })} checked={member.see || member.connect} disabled={busy || !member.editable}
               onChange={event => void changeAccess(member, event.target.checked, event.target.checked && member.connect)} /></td>
             <td><input type="checkbox" aria-label={t('{name} can connect', { name })} checked={member.connect} disabled={busy || !member.editable}

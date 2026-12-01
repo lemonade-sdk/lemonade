@@ -1,4 +1,6 @@
 export const LEMONADE_RELEASES_URL = 'https://github.com/lemonade-sdk/lemonade/releases';
+const NEW_TAB = '_blank';
+const NEW_TAB_FEATURES = 'noopener,noreferrer';
 
 // The desktop host opens links in the system browser; the web app has only window.open.
 export function openExternal(url?: string): void {
@@ -8,5 +10,5 @@ export function openExternal(url?: string): void {
     hostApi.openExternal(url);
     return;
   }
-  window.open(url, '_blank', 'noopener,noreferrer');
+  window.open(url, NEW_TAB, NEW_TAB_FEATURES);
 }

@@ -3,6 +3,7 @@ import type { LoadedModel, ModelInfo } from './api';
 import { Icon } from './components/Icon';
 import { NexusAccountMenu } from './components/NexusAccount';
 import { NexusAccountProvider } from './features/nexus/NexusAccountContext';
+import { headerMenuTrigger, type HeaderMenu } from './features/navigation/headerMenus';
 import ChatView from './components/ChatView';
 import { scheduleIdleWork } from './startupScheduler';
 import { attachServerModelState, useServerModelState } from './features/models/modelState';
@@ -420,7 +421,7 @@ const App: React.FC = () => {
   const [modelHelpers, setModelHelpers] = useState<ModelHelpers | null>(null);
   const [downloadManagerOpen, setDownloadManagerOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const openHeaderMenu = useCallback((menu: 'account' | 'downloads' | null) => {
+  const openHeaderMenu = useCallback((menu: HeaderMenu | null) => {
     setAccountMenuOpen(menu === 'account');
     setDownloadManagerOpen(menu === 'downloads');
     setUtilityMenuOpen(false);
@@ -1032,6 +1033,11 @@ const App: React.FC = () => {
     setComposerFocusEpoch(epoch => epoch + 1);
   }, [handleModelSelect]);
 
+  const connectionLabel = status === 'connected' ? t('Connected')
+    : status === 'connecting' ? t('Connecting…')
+    : status === 'authentication-required' ? t('API authentication required')
+    : t('Offline');
+
   return (
     <NexusAccountProvider>
       <a href="#main-content" className="skip-link">{t('Skip to main content')}</a>
@@ -1047,8 +1053,8 @@ const App: React.FC = () => {
             status === 'connecting' ? 'titlebar__status-dot--connecting' : ''
           }`}
             role="status"
-            aria-label={status === 'connected' ? t('Connected') : status === 'connecting' ? t('Connecting…') : status === 'authentication-required' ? t('API authentication required') : t('Offline')}
-            title={status === 'connected' ? t('Connected') : status === 'connecting' ? t('Connecting…') : status === 'authentication-required' ? t('API authentication required') : t('Offline')}
+            aria-label={connectionLabel}
+            title={connectionLabel}
           />
         </div>
 
@@ -1193,7 +1199,7 @@ const App: React.FC = () => {
               <div
                 className="titlebar__utility-status"
                 role="status"
-                aria-label={`${t('Server')} ${status === 'connected' ? t('Connected') : status === 'connecting' ? t('Connecting…') : status === 'authentication-required' ? t('API authentication required') : t('Offline')}`}
+                aria-label={`${t('Server')} ${connectionLabel}`}
               >
                 <span className={`titlebar__status-dot ${
                   status === 'connected' ? 'titlebar__status-dot--connected' :
@@ -1201,7 +1207,7 @@ const App: React.FC = () => {
                 }`} aria-hidden="true" />
                 <span className="titlebar__utility-label">{t('Server')}</span>
                 <span className="titlebar__utility-value">
-                  {status === 'connected' ? t('Connected') : status === 'connecting' ? t('Connecting…') : status === 'authentication-required' ? t('API authentication required') : t('Offline')}
+                  {connectionLabel}
                 </span>
               </div>
               <button
@@ -1216,7 +1222,7 @@ const App: React.FC = () => {
               <button
                 className={`titlebar__download-toggle${downloadManagerOpen ? ' is-active' : ''}${activeDownloadCount > 0 ? ' has-active-downloads' : ''}`}
                 onClick={() => openHeaderMenu(downloadManagerOpen ? null : 'downloads')}
-                data-header-menu-trigger="downloads"
+                {...headerMenuTrigger('downloads')}
                 onPointerEnter={() => { void downloadManagerView.preload().catch(() => undefined); }}
                 onFocus={() => { void downloadManagerView.preload().catch(() => undefined); }}
                 aria-label={t('Open download manager')}
