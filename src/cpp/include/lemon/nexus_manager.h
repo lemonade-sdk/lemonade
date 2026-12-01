@@ -97,14 +97,6 @@ std::string_view name(SessionStatus status);
 /// Server-sent event names on `events`.
 enum class EventType { LockChanged, MeshChanged, MemberJoined, MemberLeft };
 std::string_view name(EventType type);
-/// One value per Nexus route; `Relay` is the `peers/{node_id}/...` route. `name` is the
-/// operation id, the route path without its `{node_id}/` segment.
-enum class Operation { Status, PasskeyChallenge, KeyHandoff, Devices, Members, JoinStatus, Events, Tree, Account,
-    Selection, Memberships, RoutePermissions, Enable, Disable, PasskeyRegister, PasskeyUnlock, KeyUnlock, Invites,
-    InvitesCancel, Join, Egress, Lock, Device, DeviceCheck, AccountAvatar, InvitesAccept, AccountDelete, Forget,
-    DevicesRemove, DevicesAccess, MembersRole, MembersPermissions, MembershipsLeave, TreeChildren, TreeGroups,
-    TreeRename, TreePermissions, TreeInvites, TreeMove, Relay };
-std::string_view name(Operation operation);
 /// The HTTP methods the Nexus routes answer. `name` is the method token on the wire.
 enum class HttpMethod { Get, Post };
 std::string_view name(HttpMethod method);

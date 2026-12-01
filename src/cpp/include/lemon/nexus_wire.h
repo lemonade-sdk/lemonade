@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
+#include <string_view>
+
 // The wire names of lemond's Nexus API, shared by lemond, the tray and the tests.
 // Header-only: the tray does not link lemonade-server-core.
 namespace lemon {
@@ -8,6 +12,70 @@ namespace nexus_access {
 /// The prefix of every Nexus route. The `/api/v1` prefix of the older routes is legacy
 /// and new routes do not take it, so there is no alias.
 inline constexpr const char* kNexusPrefix = "/v1/nexus/";
+
+/// The Nexus virtual port behind which the SDK reaches lemond's API on a peer.
+inline constexpr uint16_t kMeshServicePort = 13305;
+/// The local mesh port: the SDK listener that forwards to the selected mesh device.
+inline constexpr int kMeshPort = 13306;
+
+/// One value per Nexus route; `Relay` is the `peers/{node_id}/...` route. `name` is the
+/// operation id, the route path without its `{node_id}/` segment.
+enum class Operation { Status, PasskeyChallenge, KeyHandoff, Devices, Members, JoinStatus, Events, Tree, Account,
+    Selection, Memberships, RoutePermissions, Enable, Disable, PasskeyRegister, PasskeyUnlock, KeyUnlock, Invites,
+    InvitesCancel, Join, Egress, Lock, Device, DeviceCheck, AccountAvatar, InvitesAccept, AccountDelete, Forget,
+    DevicesRemove, DevicesAccess, MembersRole, MembersPermissions, MembershipsLeave, TreeChildren, TreeGroups,
+    TreeRename, TreePermissions, TreeInvites, TreeMove, Relay };
+constexpr std::string_view name(Operation operation) {
+    switch (operation) {
+    case Operation::Status: return "status";
+    case Operation::PasskeyChallenge: return "passkey/challenge";
+    case Operation::KeyHandoff: return "key/handoff";
+    case Operation::Devices: return "devices";
+    case Operation::Members: return "members";
+    case Operation::JoinStatus: return "join/status";
+    case Operation::Events: return "events";
+    case Operation::Tree: return "tree";
+    case Operation::Account: return "account";
+    case Operation::Selection: return "selection";
+    case Operation::Memberships: return "memberships";
+    case Operation::RoutePermissions: return "route-permissions";
+    case Operation::Enable: return "enable";
+    case Operation::Disable: return "disable";
+    case Operation::PasskeyRegister: return "passkey/register";
+    case Operation::PasskeyUnlock: return "passkey/unlock";
+    case Operation::KeyUnlock: return "key/unlock";
+    case Operation::Invites: return "invites";
+    case Operation::InvitesCancel: return "invites/cancel";
+    case Operation::Join: return "join";
+    case Operation::Egress: return "egress";
+    case Operation::Lock: return "lock";
+    case Operation::Device: return "device";
+    case Operation::DeviceCheck: return "device/check";
+    case Operation::AccountAvatar: return "account/avatar";
+    case Operation::InvitesAccept: return "invites/accept";
+    case Operation::AccountDelete: return "account/delete";
+    case Operation::Forget: return "forget";
+    case Operation::DevicesRemove: return "devices/remove";
+    case Operation::DevicesAccess: return "devices/access";
+    case Operation::MembersRole: return "members/role";
+    case Operation::MembersPermissions: return "members/permissions";
+    case Operation::MembershipsLeave: return "memberships/leave";
+    case Operation::TreeChildren: return "tree/children";
+    case Operation::TreeGroups: return "tree/groups";
+    case Operation::TreeRename: return "tree/rename";
+    case Operation::TreePermissions: return "tree/permissions";
+    case Operation::TreeInvites: return "tree/invites";
+    case Operation::TreeMove: return "tree/move";
+    case Operation::Relay: return "relay";
+    }
+    return {};
+}
+
+/// The path of a route without a `{node_id}` parameter: `kNexusPrefix` + `name(operation)`.
+inline std::string nexus_route(Operation operation) { return std::string(kNexusPrefix) + std::string(name(operation)); }
+
+/// The characters of a decimal number, for `find_first_not_of` checks.
+inline constexpr const char* kDecimalDigits = "0123456789";
 
 /// JSON field names on the Nexus routes, in `nexus/account.json`, and in the SDK and
 /// federation replies lemond reads. Each spelling is a wire contract with the GUI,

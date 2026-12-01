@@ -12,8 +12,10 @@ namespace {
 
 const char* const kQuadPrefixes[] = {"/api/v0/", "/api/v1/", "/v0/", "/v1/"};
 
-std::vector<std::string> prefixed_paths(const RouteSpec& spec, const std::string& path) {
-    switch (spec.prefixes) {
+}  // namespace
+
+std::vector<std::string> prefixed_paths(Prefixes prefixes, const std::string& path) {
+    switch (prefixes) {
         case Prefixes::Quad: {
             std::vector<std::string> urls;
             for (const char* prefix : kQuadPrefixes) {
@@ -28,6 +30,8 @@ std::vector<std::string> prefixed_paths(const RouteSpec& spec, const std::string
     }
     return {};
 }
+
+namespace {
 
 std::vector<std::string> path_parameters(const std::string& path) {
     std::vector<std::string> names;
@@ -126,11 +130,11 @@ void RouteRegistry::add(std::unique_ptr<ApiRoute> route, RouteFamily family) {
                                    " has different parameters from " + spec.paths.front());
         }
         const std::string pattern = to_pattern(spec, path);
-        for (const auto& url : prefixed_paths(spec, pattern)) {
+        for (const auto& url : prefixed_paths(spec.prefixes, pattern)) {
             entry->patterns.push_back(url);
         }
         if (spec.quiet_log) {
-            for (const auto& url : prefixed_paths(spec, path)) {
+            for (const auto& url : prefixed_paths(spec.prefixes, path)) {
                 quiet_paths_.insert(url);
             }
         }

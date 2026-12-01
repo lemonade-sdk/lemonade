@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <httplib.h>
@@ -19,6 +20,8 @@
 namespace lemon {
 
 enum class Prefixes { Quad, Internal, Root };      // URLs and auth; see RouteRegistry
+/// The Prefixes value whose name `route_spec_to_json` writes as `prefixes`, or nothing.
+std::optional<Prefixes> parse_prefixes(std::string_view name);
 enum class RequestFormat { Raw, Json, OptionalJson, Form };  // how ApiRoute parses the request body
 enum class ErrorFormat { Plain, OpenAi, Anthropic };          // the body shape of the base class's error responses
 

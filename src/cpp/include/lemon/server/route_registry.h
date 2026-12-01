@@ -17,6 +17,10 @@ namespace lemon {
 // matches the same grammar for the `svc:<family>` permission names on the tree.
 bool valid_route_family(const std::string& name);
 
+// The URLs a route path is served at: one per API prefix for Prefixes::Quad,
+// /internal/<path> for Prefixes::Internal, the path itself for Prefixes::Root.
+std::vector<std::string> prefixed_paths(Prefixes prefixes, const std::string& path);
+
 // Owns every route and turns each RouteSpec into httplib registrations, so URL
 // prefixes, 405 stubs and registration order are decided in one place.
 class RouteRegistry {
