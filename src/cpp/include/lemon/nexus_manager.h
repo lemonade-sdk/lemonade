@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "lemon/nexus_wire.h"
 #include "lemon/recipe_options.h"
 #include "lemon/server/route_family.h"
 
@@ -96,18 +97,13 @@ std::string_view name(SessionStatus status);
 /// Server-sent event names on `events`.
 enum class EventType { LockChanged, MeshChanged, MemberJoined, MemberLeft };
 std::string_view name(EventType type);
-/// One value per Nexus route; `Relay` is the `peers/{node_id}/...` route. `name` is the
-/// operation id, the route path without its `{node_id}/` segment.
-enum class Operation { Status, PasskeyChallenge, KeyHandoff, Devices, Members, JoinStatus, Events, Tree, Account,
-    Selection, Memberships, RoutePermissions, Enable, Disable, PasskeyRegister, PasskeyUnlock, KeyUnlock, Invites,
-    InvitesCancel, Join, Egress, Lock, Device, DeviceCheck, AccountAvatar, InvitesAccept, AccountDelete, Forget,
-    DevicesRemove, DevicesAccess, MembersRole, MembersPermissions, MembershipsLeave, TreeChildren, TreeGroups,
-    TreeRename, TreePermissions, TreeInvites, TreeMove, Relay };
-std::string_view name(Operation operation);
-/// A route under `/v1/nexus/`; `path` may carry one `{node_id}` parameter. The table
+/// The HTTP methods the Nexus routes answer. `name` is the method token on the wire.
+enum class HttpMethod { Get, Post };
+std::string_view name(HttpMethod method);
+/// A route under `kNexusPrefix`; `path` may carry one `{node_id}` parameter. The table
 /// order is the order of the route-permissions reply.
 struct NexusRoute {
-    const char* method;
+    HttpMethod method;
     const char* path;
     Operation operation;
 };
@@ -294,8 +290,9 @@ private:
     // enable() again at this time, with backoff, until it succeeds or disable() withdraws it.
     std::optional<std::chrono::steady_clock::time_point> startup_retry_at_;
     std::chrono::seconds startup_retry_delay_{};
-    json snapshot_ = {{"status", nexus_access::name(nexus_access::SessionStatus::Disabled)}, {"locked", true},
-        {"mesh_up", false}, {"members", json::array()}};
+    json snapshot_ = {{nexus_access::field::status, nexus_access::name(nexus_access::SessionStatus::Disabled)},
+        {nexus_access::field::locked, true}, {nexus_access::field::mesh_up, false},
+        {nexus_access::field::members, json::array()}};
     json active_invite_ = nullptr;
     uint64_t event_sequence_{0};
     std::deque<json> events_;

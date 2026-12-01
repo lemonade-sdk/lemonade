@@ -32,6 +32,51 @@ namespace fs = std::filesystem;
 
 namespace lemon_tray {
 
+namespace {
+constexpr const char* kLoopbackAddress = "127.0.0.1";
+constexpr const char* kEnvAdminApiKey = "LEMONADE_ADMIN_API_KEY";
+constexpr const char* kEnvApiKey = "LEMONADE_API_KEY";
+constexpr const char* kAuthorizationHeader = "Authorization";
+constexpr const char* kBearerPrefix = "Bearer ";
+constexpr const char* kJsonContentType = "application/json";
+#ifdef LEMONADE_TRAY_NEXUS_CARRIER
+namespace access = lemon::nexus_access;
+constexpr int kControllerConnectTimeoutSeconds = 2;
+constexpr int kControllerReadTimeoutSeconds = 30;
+// A store that refuses or a controller that is not ready is asked again later, not
+// on every tick: a locked keystore may prompt the user each time.
+constexpr std::chrono::seconds kKeyRetryAfterDelivery{5};
+constexpr std::chrono::seconds kKeyRetryAfterFailure{30};
+constexpr const char* kNexusTitle = "Nexus";
+constexpr const char* kMenuUnlockNexus = "Unlock Nexus with my device key";
+constexpr const char* kMsgKeyBusy = "The device key is being delivered. Please wait.";
+constexpr const char* kMsgServerUnreachable = "Lemonade Server is not reachable or has no Nexus support.";
+constexpr const char* kMsgMeshOff = "Turn on the mesh in the Lemonade app first.";
+constexpr const char* kStatusNoController = "Nexus: no local controller reported by Lemonade Server";
+constexpr const char* kStatusKeyUnavailable = "Nexus: device key unavailable: ";
+constexpr const char* kStatusHandoffRefused = "Nexus: Lemonade Server refused the key hand-off (HTTP ";
+constexpr const char* kStatusSealFailed = "Nexus: the key hand-off request was invalid";
+constexpr const char* kStatusUnlocked = "Nexus: unlocked with your device key";
+constexpr const char* kStatusWaitingForNetwork = "Nexus: device key delivered; waiting for the network";
+constexpr const char* kStatusUnlockRefused = "Nexus: unlock refused";
+constexpr const char* kLogKeyPrefix = "Nexus device key: ";
+constexpr const char* kLogHandoffRefused = "hand-off request refused (HTTP ";
+constexpr const char* kLogSealFailed = "the hand-off request could not be sealed";
+constexpr const char* kLogHandoffAnswered = " from the user store, hand-off answered HTTP ";
+// How the device key reached the hand-off: loaded from the user store, created there,
+// or created after the revoked key was removed.
+enum class KeyOrigin { Loaded, Replaced, Created };
+const char* name(KeyOrigin origin) {
+    switch (origin) {
+    case KeyOrigin::Loaded: return "loaded";
+    case KeyOrigin::Replaced: return "replaced";
+    case KeyOrigin::Created: return "created";
+    }
+    return "";
+}
+#endif
+}
+
 volatile std::sig_atomic_t TrayUI::g_quit_requested = 0;
 
 // ---------------------------------------------------------------------------
@@ -41,12 +86,12 @@ volatile std::sig_atomic_t TrayUI::g_quit_requested = 0;
 std::string TrayUI::get_connect_host() const {
     if (is_ssl_) {
         if (host_.empty() || host_ == "0.0.0.0") {
-            return "127.0.0.1";
+            return kLoopbackAddress;
         }
         return host_;
     }
     if (host_.empty() || host_ == "0.0.0.0" || host_ == "localhost") {
-        return "127.0.0.1";
+        return kLoopbackAddress;
     }
     return host_;
 }
@@ -209,21 +254,21 @@ httplib::Client TrayUI::make_client() const {
     return make_client(get_connect_host(), port_, is_ssl_);
 }
 
+httplib::Headers TrayUI::api_key_headers() const {
+    const char* admin_api_key = std::getenv(kEnvAdminApiKey);
+    const char* api_key = admin_api_key ? admin_api_key : std::getenv(kEnvApiKey);
+    httplib::Headers headers;
+    if (api_key && api_key[0]) headers.emplace(kAuthorizationHeader, std::string(kBearerPrefix) + api_key);
+    return headers;
+}
+
 std::string TrayUI::http_get(const std::string& endpoint) {
     try {
         auto cli = make_client();
         cli.set_connection_timeout(2);
         cli.set_read_timeout(5);
 
-        // Pass API key if set - prefer admin key over regular API key
-        const char* admin_api_key = std::getenv("LEMONADE_ADMIN_API_KEY");
-        const char* api_key = admin_api_key ? admin_api_key : std::getenv("LEMONADE_API_KEY");
-        httplib::Headers headers;
-        if (api_key && api_key[0]) {
-            headers.emplace("Authorization", std::string("Bearer ") + api_key);
-        }
-
-        auto res = cli.Get(endpoint, headers);
+        auto res = cli.Get(endpoint, api_key_headers());
         if (res && res->status == 200) {
             return res->body;
         }
@@ -237,15 +282,7 @@ std::string TrayUI::http_post(const std::string& endpoint, const std::string& bo
         cli.set_connection_timeout(2);
         cli.set_read_timeout(30);
 
-        // Pass API key if set - prefer admin key over regular API key
-        const char* admin_api_key = std::getenv("LEMONADE_ADMIN_API_KEY");
-        const char* api_key = admin_api_key ? admin_api_key : std::getenv("LEMONADE_API_KEY");
-        httplib::Headers headers;
-        if (api_key && api_key[0]) {
-            headers.emplace("Authorization", std::string("Bearer ") + api_key);
-        }
-
-        auto res = cli.Post(endpoint, headers, body, "application/json");
+        auto res = cli.Post(endpoint, api_key_headers(), body, kJsonContentType);
         if (res && (res->status == 200 || res->status == 204)) {
             return res->body;
         }
@@ -503,7 +540,7 @@ Menu TrayUI::create_menu(const std::vector<LoadedModelInfo>& loaded_models,
     if (const auto key_status = nexus_key_status(); !key_status.empty()) {
         menu.add_item(MenuItem::Action(key_status, nullptr, false));
     }
-    menu.add_item(MenuItem::Action("Unlock Nexus with my device key", [this]() { on_unlock_nexus(); }));
+    menu.add_item(MenuItem::Action(kMenuUnlockNexus, [this]() { on_unlock_nexus(); }));
     menu.add_separator();
 #endif
     menu.add_item(MenuItem::Action("Documentation", [this]() { on_open_documentation(); }));
@@ -641,14 +678,11 @@ std::string TrayUI::nexus_key_status() {
 
 std::pair<int, std::string> TrayUI::controller_request(int port, bool post, const std::string& path, const std::string& body) {
     try {
-        auto cli = make_client("127.0.0.1", port, false);
-        cli.set_connection_timeout(2);
-        cli.set_read_timeout(30);
-        const char* admin_api_key = std::getenv("LEMONADE_ADMIN_API_KEY");
-        const char* api_key = admin_api_key ? admin_api_key : std::getenv("LEMONADE_API_KEY");
-        httplib::Headers headers;
-        if (api_key && api_key[0]) headers.emplace("Authorization", std::string("Bearer ") + api_key);
-        auto res = post ? cli.Post(path, headers, body, "application/json") : cli.Get(path, headers);
+        auto cli = make_client(kLoopbackAddress, port, false);
+        cli.set_connection_timeout(kControllerConnectTimeoutSeconds);
+        cli.set_read_timeout(kControllerReadTimeoutSeconds);
+        const auto headers = api_key_headers();
+        auto res = post ? cli.Post(path, headers, body, kJsonContentType) : cli.Get(path, headers);
         if (res) return {res->status, res->body};
     } catch (...) {}
     return {0, ""};
@@ -656,7 +690,7 @@ std::pair<int, std::string> TrayUI::controller_request(int port, bool post, cons
 
 void TrayUI::offer_device_key_if_needed() {
     if (nexus_key_busy_ || std::chrono::steady_clock::now() < nexus_key_retry_at_) return;
-    const std::string body = http_get("/v1/nexus/status");
+    const std::string body = http_get(access::nexus_route(access::Operation::Status));
     if (body.empty()) return;
     const auto status = nlohmann::json::parse(body, nullptr, false);
     if (!lemon::nexus_user_key::wants_device_key(status)) {
@@ -666,32 +700,30 @@ void TrayUI::offer_device_key_if_needed() {
     nexus_key_busy_ = true;
     const bool delivered = offer_device_key(status);
     nexus_key_busy_ = false;
-    // A store that refuses or a controller that is not ready is asked again later, not
-    // on every tick: a locked keystore may prompt the user each time.
-    nexus_key_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(delivered ? 5 : 30);
+    nexus_key_retry_at_ = std::chrono::steady_clock::now() + (delivered ? kKeyRetryAfterDelivery : kKeyRetryAfterFailure);
 }
 
 void TrayUI::on_unlock_nexus() {
     if (nexus_key_busy_) {
-        show_notification("Nexus", "The device key is being delivered. Please wait.");
+        show_notification(kNexusTitle, kMsgKeyBusy);
         return;
     }
     std::thread([this]() {
-        const std::string body = http_get("/v1/nexus/status");
+        const std::string body = http_get(access::nexus_route(access::Operation::Status));
         const auto status = body.empty() ? nlohmann::json() : nlohmann::json::parse(body, nullptr, false);
-        if (!status.is_object() || !status.value("available", false)) {
-            show_notification("Nexus", "Lemonade Server is not reachable or has no Nexus support.");
+        if (!status.is_object() || !status.value(access::field::available, false)) {
+            show_notification(kNexusTitle, kMsgServerUnreachable);
             return;
         }
-        if (!status.value("enabled", false)) {
-            show_notification("Nexus", "Turn on the mesh in the Lemonade app first.");
+        if (!status.value(access::field::enabled, false)) {
+            show_notification(kNexusTitle, kMsgMeshOff);
             return;
         }
         nexus_key_busy_ = true;
         offer_device_key(status);
         nexus_key_busy_ = false;
-        nexus_key_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        show_notification("Nexus", nexus_key_status());
+        nexus_key_retry_at_ = std::chrono::steady_clock::now() + kKeyRetryAfterDelivery;
+        show_notification(kNexusTitle, nexus_key_status());
         build_menu();
     }).detach();
 }
@@ -700,12 +732,12 @@ bool TrayUI::offer_device_key(const nlohmann::json& status) {
     namespace user_key = lemon::nexus_user_key;
     const int port = user_key::controller_port(status);
     if (port == 0) {
-        set_nexus_key_status("Nexus: no local controller reported by Lemonade Server");
+        set_nexus_key_status(kStatusNoController);
         return false;
     }
     ln_error_t code = LN_OK;
     std::unique_ptr<ln_identity_t, decltype(&ln_identity_destroy)> identity(ln_identity_user_load(&code), ln_identity_destroy);
-    const char* origin = "loaded";
+    auto origin = KeyOrigin::Loaded;
     if (identity) {
         // lemond names the key the network revoked: it never authenticates again, so
         // the store makes a new one instead of handing the same key back.
@@ -715,50 +747,50 @@ bool TrayUI::offer_device_key(const nlohmann::json& status) {
         if (revoked) {
             identity.reset();
             code = ln_identity_user_remove() == LN_OK ? LN_ERR_NOT_FOUND : LN_ERR_REJECTED;
-            origin = "replaced";
+            origin = KeyOrigin::Replaced;
         }
     }
     if (!identity && code == LN_ERR_NOT_FOUND) {
         identity.reset(ln_identity_user_create(&code));
-        origin = "created";
+        origin = KeyOrigin::Created;
     }
     if (!identity) {
         const auto reason = user_key::store_failure_text(code);
-        std::cerr << "Nexus device key: " << reason << std::endl;
-        set_nexus_key_status("Nexus: device key unavailable: " + reason);
+        std::cerr << kLogKeyPrefix << reason << std::endl;
+        set_nexus_key_status(kStatusKeyUnavailable + reason);
         return false;
     }
-    const auto request = controller_request(port, false, "/v1/nexus/key/handoff", "");
+    const auto request = controller_request(port, false, access::nexus_route(access::Operation::KeyHandoff), "");
     if (request.first != 200) {
         identity.reset();
-        std::cerr << "Nexus device key: hand-off request refused (HTTP " << request.first << ")" << std::endl;
-        set_nexus_key_status("Nexus: Lemonade Server refused the key hand-off (HTTP " + std::to_string(request.first) + ")");
+        std::cerr << kLogKeyPrefix << kLogHandoffRefused << request.first << ")" << std::endl;
+        set_nexus_key_status(kStatusHandoffRefused + std::to_string(request.first) + ")");
         return false;
     }
     char* sealed = ln_identity_handoff_seal(identity.get(), request.second.c_str());
     identity.reset();
     if (!sealed) {
-        std::cerr << "Nexus device key: the hand-off request could not be sealed" << std::endl;
-        set_nexus_key_status("Nexus: the key hand-off request was invalid");
+        std::cerr << kLogKeyPrefix << kLogSealFailed << std::endl;
+        set_nexus_key_status(kStatusSealFailed);
         return false;
     }
     // No defer_join: lemond joins the identity's network when it has one and otherwise
     // waits for the user to create a network or join one with an invite.
-    const nlohmann::json unlock = {{"identity_envelope", std::string(sealed)}};
+    const nlohmann::json unlock = {{access::field::identity_envelope, std::string(sealed)}};
     ln_free(sealed);
-    const auto delivered = controller_request(port, true, "/v1/nexus/key/unlock", unlock.dump());
+    const auto delivered = controller_request(port, true, access::nexus_route(access::Operation::KeyUnlock), unlock.dump());
     const auto reply = nlohmann::json::parse(delivered.second, nullptr, false);
-    const auto error = reply.is_object() ? reply.value("error", std::string()) : std::string();
-    std::cerr << "Nexus device key: " << origin << " from the user store, hand-off answered HTTP " << delivered.first << std::endl;
+    const auto error = reply.is_object() ? reply.value(access::field::error, std::string()) : std::string();
+    std::cerr << kLogKeyPrefix << name(origin) << kLogHandoffAnswered << delivered.first << std::endl;
     if (delivered.first == 200) {
-        set_nexus_key_status("Nexus: unlocked with your device key");
+        set_nexus_key_status(kStatusUnlocked);
         return true;
     }
-    if (delivered.first == 503 && reply.is_object() && reply.value("retryable", false)) {
-        set_nexus_key_status("Nexus: device key delivered; waiting for the network");
+    if (delivered.first == 503 && reply.is_object() && reply.value(access::field::retryable, false)) {
+        set_nexus_key_status(kStatusWaitingForNetwork);
         return true;
     }
-    set_nexus_key_status("Nexus: unlock refused" + (error.empty() ? std::string() : ": " + error));
+    set_nexus_key_status(kStatusUnlockRefused + (error.empty() ? std::string() : ": " + error));
     return false;
 }
 #endif

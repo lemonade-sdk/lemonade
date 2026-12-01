@@ -159,7 +159,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
             registry_->apply_without_internal(server);
             web_ui_->register_routes(server);
         },
-        13306,
+        nexus_access::kMeshPort,
         nexus_access::service_catalog(registry_->list(), LEMON_VERSION_STRING), std::nullopt,
         [this](httplib::Server& server) { registry_->apply_without_internal(server); },
         nexus_access::route_permissions(registry_->list()));

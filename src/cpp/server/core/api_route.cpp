@@ -1,6 +1,7 @@
 #include "lemon/server/api_route.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <regex>
@@ -49,6 +50,8 @@ const char* to_string(Prefixes prefixes) {
     }
     return "";
 }
+
+constexpr std::array<Prefixes, 3> kPrefixes = {Prefixes::Quad, Prefixes::Internal, Prefixes::Root};
 
 const char* to_string(ArgIn in) {
     switch (in) {
@@ -393,6 +396,13 @@ void set_router_residency_conflict_response(const std::exception& error, httplib
 }
 
 } // namespace
+
+std::optional<Prefixes> parse_prefixes(std::string_view name) {
+    for (const auto prefixes : kPrefixes) {
+        if (name == to_string(prefixes)) return prefixes;
+    }
+    return std::nullopt;
+}
 
 nlohmann::ordered_json route_spec_to_json(const RouteSpec& spec) {
     using ordered_json = nlohmann::ordered_json;
