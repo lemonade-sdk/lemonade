@@ -1,21 +1,36 @@
-use super::{check_options, lock_slot, PasskeyOptions, PasskeyState, PASSKEY_TIMEOUT_MS, STATUS_EVENT, USER_PRESENT_AND_VERIFIED};
+use super::{
+    assertion_reply, check_options, client_data_json, emit_prompt, error, is_p256_point, lock_slot, registration_reply,
+    PasskeyOptions, PasskeyPrompt, PasskeyState, PASSKEY_TIMEOUT_MS, RP_NAME, USER_PRESENT_AND_VERIFIED,
+};
 use authenticator::{
     crypto::{COSEAlgorithm, COSEKeyType, Curve},
     ctap2::attestation::AuthenticatorData,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use windows::{
-    core::{w, PCWSTR},
+    core::PCWSTR,
     Win32::{Foundation::HWND, Networking::WindowsWebServices::*},
 };
 
 /// rpIdHash (32), flags (1) and signCount (4) precede any attested credential data.
+const RP_ID_HASH_LEN: usize = 32;
+const FLAGS_OFFSET: usize = RP_ID_HASH_LEN;
 const MIN_AUTHENTICATOR_DATA_LEN: usize = 37;
+
+mod windows_error {
+    pub const INVALID_RELYING_PARTY: &str = "The passkey returned an invalid relying party";
+    pub const INVALID_CREDENTIAL_DATA: &str = "The passkey returned invalid credential data";
+    pub const NO_CREDENTIAL: &str = "The passkey returned no credential";
+    pub const NOT_P256: &str = "The passkey did not create a P-256 credential";
+    pub const CANCEL_FAILED: &str = "Cannot cancel the Windows passkey request";
+    pub const SERVICE_UNAVAILABLE: &str = "Cannot start the Windows passkey service";
+    pub const DIFFERENT_CREDENTIAL: &str = "The passkey returned a different credential";
+}
 
 struct Cancellation<'a>(&'a PasskeyState);
 
@@ -25,48 +40,47 @@ impl Drop for Cancellation<'_> {
     }
 }
 
+/// A NUL-terminated UTF-16 copy for the WebAuthn API; keep it alive across the call.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
 fn verified_data<'a>(bytes: &'a [u8], rp_id: &str) -> Result<&'a [u8], String> {
-    if bytes.len() < MIN_AUTHENTICATOR_DATA_LEN || bytes[..32] != Sha256::digest(rp_id.as_bytes())[..] {
-        return Err("The passkey returned an invalid relying party".into());
+    if bytes.len() < MIN_AUTHENTICATOR_DATA_LEN || bytes[..RP_ID_HASH_LEN] != Sha256::digest(rp_id.as_bytes())[..] {
+        return Err(windows_error::INVALID_RELYING_PARTY.into());
     }
-    if bytes[32] & USER_PRESENT_AND_VERIFIED != USER_PRESENT_AND_VERIFIED {
-        return Err("User verification is required".into());
+    if bytes[FLAGS_OFFSET] & USER_PRESENT_AND_VERIFIED != USER_PRESENT_AND_VERIFIED {
+        return Err(error::USER_VERIFICATION_REQUIRED.into());
     }
     Ok(bytes)
 }
 
-fn registration_reply(bytes: &[u8], rp_id: &str) -> Result<Value, String> {
+fn registration_result(bytes: &[u8], rp_id: &str) -> Result<Value, String> {
     let bytes = verified_data(bytes, rp_id)?;
     let data = AuthenticatorData::deserialize(serde::de::value::BorrowedBytesDeserializer::<
         serde::de::value::Error,
     >::new(bytes))
-    .map_err(|_| "The passkey returned invalid credential data")?;
+    .map_err(|_| windows_error::INVALID_CREDENTIAL_DATA)?;
     let credential = data
         .credential_data
-        .ok_or("The passkey returned no credential")?;
+        .ok_or(windows_error::NO_CREDENTIAL)?;
     if credential.credential_id.is_empty()
         || credential.credential_public_key.alg != COSEAlgorithm::ES256
     {
-        return Err("The passkey did not create a P-256 credential".into());
+        return Err(windows_error::NOT_P256.into());
     }
     match credential.credential_public_key.key {
-        COSEKeyType::EC2(key)
-            if key.curve == Curve::SECP256R1 && key.x.len() == 32 && key.y.len() == 32 =>
-        {
-            let hex = |bytes: Vec<u8>| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            Ok(
-                json!({"credential_id": URL_SAFE_NO_PAD.encode(credential.credential_id),
-                "public_key_x": hex(key.x), "public_key_y": hex(key.y)}),
-            )
+        COSEKeyType::EC2(key) if key.curve == Curve::SECP256R1 && is_p256_point(&key.x, &key.y) => {
+            Ok(registration_reply(&credential.credential_id, &key.x, &key.y))
         }
-        _ => Err("The passkey did not create a P-256 credential".into()),
+        _ => Err(windows_error::NOT_P256.into()),
     }
 }
 
 pub(super) fn cancel(state: &PasskeyState) -> Result<(), String> {
     if let Some(id) = *lock_slot(&state.cancellation) {
         unsafe { WebAuthNCancelCurrentOperation(&id) }
-            .map_err(|_| "Cannot cancel the Windows passkey request")?;
+            .map_err(|_| windows_error::CANCEL_FAILED)?;
     }
     Ok(())
 }
@@ -79,39 +93,31 @@ pub(super) fn perform(
     check_options(&options)?;
     let state = app.state::<PasskeyState>();
     let mut cancellation = unsafe { WebAuthNGetCancellationId() }
-        .map_err(|_| "Cannot start the Windows passkey service")?;
+        .map_err(|_| windows_error::SERVICE_UNAVAILABLE)?;
     *lock_slot(&state.cancellation) = Some(cancellation);
     let _cancellation = Cancellation(&state);
     if state.cancelled.load(Ordering::Acquire) {
-        return Err("Passkey operation cancelled or timed out".into());
+        return Err(error::CANCELLED_OR_TIMED_OUT.into());
     }
-    let _ = app.emit_to(
-        "main",
-        STATUS_EVENT,
-        json!({
-            "message": "Complete verification in the Windows passkey dialog.", "needs_pin": false
-        }),
-    );
-    let rp_id: Vec<u16> = options.rp_id.encode_utf16().chain(Some(0)).collect();
-    let display_name: Vec<u16> = options.device_name.encode_utf16().chain(Some(0)).collect();
-    let user_name: Vec<u16> = options.user_id.encode_utf16().chain(Some(0)).collect();
+    emit_prompt(&app, PasskeyPrompt::WindowsDialog);
+    let rp_id = wide(&options.rp_id);
+    let rp_name = wide(RP_NAME);
+    let display_name = wide(&options.device_name);
+    let user_name = wide(&options.user_id);
     let mut user_id = options.user_id.as_bytes().to_vec();
-    let mut client_json = serde_json::to_vec(&json!({
-        "type": if options.registration { "webauthn.create" } else { "webauthn.get" },
-        "challenge": options.challenge, "origin": format!("https://{}", options.rp_id), "crossOrigin": false,
-    })).map_err(|_| "Cannot encode passkey challenge")?;
+    let mut client_json = client_data_json(&options)?;
     let client = WEBAUTHN_CLIENT_DATA {
         dwVersion: WEBAUTHN_CLIENT_DATA_CURRENT_VERSION,
         cbClientDataJSON: client_json.len() as u32,
         pbClientDataJSON: client_json.as_mut_ptr(),
-        pwszHashAlgId: w!("SHA-256"),
+        pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     };
     let hwnd = HWND(hwnd as *mut _);
     if options.registration {
         let rp = WEBAUTHN_RP_ENTITY_INFORMATION {
             dwVersion: WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION,
             pwszId: PCWSTR(rp_id.as_ptr()),
-            pwszName: w!("Lemonade Nexus"),
+            pwszName: PCWSTR(rp_name.as_ptr()),
             ..Default::default()
         };
         let user = WEBAUTHN_USER_ENTITY_INFORMATION {
@@ -124,7 +130,7 @@ pub(super) fn perform(
         };
         let mut algorithm = WEBAUTHN_COSE_CREDENTIAL_PARAMETER {
             dwVersion: WEBAUTHN_COSE_CREDENTIAL_PARAMETER_CURRENT_VERSION,
-            pwszCredentialType: w!("public-key"),
+            pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
             lAlg: WEBAUTHN_COSE_ALGORITHM_ECDSA_P256_WITH_SHA256,
         };
         let algorithms = WEBAUTHN_COSE_CREDENTIAL_PARAMETERS {
@@ -150,16 +156,16 @@ pub(super) fn perform(
                 Some(&settings),
             )
         }
-        .map_err(|_| "Passkey registration failed or was cancelled")?;
+        .map_err(|_| error::REGISTRATION_FAILED)?;
         if credential.is_null() {
-            return Err("The passkey returned no credential".into());
+            return Err(windows_error::NO_CREDENTIAL.into());
         }
         let result = unsafe {
             let credential = &*credential;
             if credential.pbAuthenticatorData.is_null() || (credential.cbAuthenticatorData as usize) < MIN_AUTHENTICATOR_DATA_LEN {
-                Err("The passkey returned invalid credential data".into())
+                Err(windows_error::INVALID_CREDENTIAL_DATA.into())
             } else {
-                registration_reply(
+                registration_result(
                     std::slice::from_raw_parts(
                         credential.pbAuthenticatorData,
                         credential.cbAuthenticatorData as usize,
@@ -173,15 +179,15 @@ pub(super) fn perform(
     } else {
         let mut id = URL_SAFE_NO_PAD
             .decode(&options.credential_id)
-            .map_err(|_| "Invalid credential ID")?;
+            .map_err(|_| error::INVALID_CREDENTIAL_ID)?;
         if id.is_empty() {
-            return Err("Invalid credential ID".into());
+            return Err(error::INVALID_CREDENTIAL_ID.into());
         }
         let mut credential = WEBAUTHN_CREDENTIAL {
             dwVersion: WEBAUTHN_CREDENTIAL_CURRENT_VERSION,
             cbId: id.len() as u32,
             pbId: id.as_mut_ptr(),
-            pwszCredentialType: w!("public-key"),
+            pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
         };
         let settings = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
             dwVersion: WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS_VERSION_2,
@@ -203,9 +209,9 @@ pub(super) fn perform(
                 Some(&settings),
             )
         }
-        .map_err(|_| "Passkey verification failed or was cancelled")?;
+        .map_err(|_| error::VERIFICATION_FAILED)?;
         if assertion.is_null() {
-            return Err("The passkey returned no credential".into());
+            return Err(windows_error::NO_CREDENTIAL.into());
         }
         let result = unsafe {
             let assertion = &*assertion;
@@ -215,7 +221,7 @@ pub(super) fn perform(
                 || (assertion.cbAuthenticatorData as usize) < MIN_AUTHENTICATOR_DATA_LEN
                 || assertion.cbSignature == 0
             {
-                Err("The passkey returned invalid credential data".into())
+                Err(windows_error::INVALID_CREDENTIAL_DATA.into())
             } else {
                 let data = std::slice::from_raw_parts(
                     assertion.pbAuthenticatorData,
@@ -226,13 +232,10 @@ pub(super) fn perform(
                     assertion.Credential.cbId as usize,
                 );
                 if returned_id != id {
-                    Err("The passkey returned a different credential".into())
+                    Err(windows_error::DIFFERENT_CREDENTIAL.into())
                 } else {
-                    verified_data(data, &options.rp_id).map(|_| json!({
-                    "credential_id": URL_SAFE_NO_PAD.encode(returned_id), "authenticator_data": URL_SAFE_NO_PAD.encode(data),
-                    "signature": URL_SAFE_NO_PAD.encode(std::slice::from_raw_parts(assertion.pbSignature, assertion.cbSignature as usize)),
-                    "client_data_json": URL_SAFE_NO_PAD.encode(&client_json),
-                }))
+                    let signature = std::slice::from_raw_parts(assertion.pbSignature, assertion.cbSignature as usize);
+                    verified_data(data, &options.rp_id).map(|_| assertion_reply(returned_id, data, signature, &client_json))
                 }
             }
         };
@@ -268,14 +271,14 @@ mod tests {
         data.extend_from_slice(&[1; 32]);
         data.extend_from_slice(&[0x22, 0x58, 32]);
         data.extend_from_slice(&[2; 32]);
-        let reply = registration_reply(&data, "nexus.example").unwrap();
+        let reply = registration_result(&data, "nexus.example").unwrap();
         assert_eq!(reply["credential_id"], "AQID");
         assert_eq!(reply["public_key_x"], "01".repeat(32));
         assert_eq!(reply["public_key_y"], "02".repeat(32));
-        assert!(registration_reply(&data[..data.len() - 1], "nexus.example").is_err());
-        assert!(registration_reply(&data, "other.example").is_err());
+        assert!(registration_result(&data[..data.len() - 1], "nexus.example").is_err());
+        assert!(registration_result(&data, "other.example").is_err());
         data[32] = 0x41;
-        assert!(registration_reply(&data, "nexus.example").is_err());
+        assert!(registration_result(&data, "nexus.example").is_err());
     }
 
     #[test]
