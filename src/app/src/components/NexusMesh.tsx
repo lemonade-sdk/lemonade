@@ -1,22 +1,34 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { useNexusAccount, type NexusDevice as AccountDevice } from '../features/nexus/NexusAccountContext';
 import {
-  NEXUS_CONNECTION_LABELS, NEXUS_LOCAL_HOST, NEXUS_MAPPING_PROTOCOL_LABELS, dismissNexusNotice, nexusDeviceConnection, nexusDeviceTags, nexusLemonadeServers, nexusMeshPortUrl, nexusMeshSummary,
+  NEXUS_CONNECTION_LABELS, NEXUS_DEVICE_TAG_LABELS, NEXUS_EMPTY_VALUE, NEXUS_LOCAL_HOST, NEXUS_MAPPING_PROTOCOL_LABELS, dismissNexusNotice,
+  nexusDeviceConnection, nexusDeviceTagIds, nexusLemonadeServers, nexusMeshPortUrl, nexusMeshSummary,
   nexusRequest, nexusServerUnavailable, refreshNexus, relayEndpoint, selectNexusLemonadeServer, setNexusMeshUdpPort, useNexusNetwork,
-  type NexusConnection, type NexusDevice, type NexusMeshState, type NexusStatus,
+  type NexusConnection, type NexusDevice, type NexusDeviceTag, type NexusGroupRole, type NexusMeshState, type NexusStatus,
 } from '../features/nexus/nexus';
+import { JSON_CONTENT_TYPE, LEMONADE_API_PATH, LEMONADE_API_ROUTES, NEXUS_ROUTES } from '../features/nexus/protocol';
 import { WorkspaceActionButton } from './WorkspacePanels';
 
-type Tone = 'good' | 'warn' | 'accent' | 'info' | 'muted' | 'faint';
+// Colour roles of nexus-pill--* and nexus-mesh-dot--* in nexus.css.
+const TONES = ['good', 'warn', 'accent', 'info', 'muted', 'faint'] as const;
+type Tone = typeof TONES[number];
 const CONNECTION_TONES: Record<NexusConnection, Tone> = { p2p: 'good', relay: 'warn', connecting: 'accent', offline: 'muted' };
 const STATE_TONES: Record<NexusMeshState, Tone> = { off: 'faint', locked: 'faint', connecting: 'accent', connected: 'good', offline: 'muted' };
+const TAG_TONES: Record<NexusDeviceTag, Tone> = { self: 'accent', admin: 'accent', server: 'info', joined: 'info', member: 'warn', client: 'muted' };
+const GROUP_ROLE_LABELS: Record<NexusGroupRole, string> = { home: 'Home', member: 'Joined network' };
+const GROUP_ROLE_TONES: Record<NexusGroupRole, Tone> = { home: 'accent', member: 'info' };
 const COPIED_FEEDBACK_MS = 1200;
-const tagTone = (tag: string): Tone => tag === 'This device' || tag === 'Admin' ? 'accent'
-  : tag === 'Server' || tag === 'Joined network' ? 'info' : tag === 'Member' ? 'warn' : 'muted';
+// Devices of the account's own network carry no group_id; the row key still needs one.
+const HOME_GROUP_KEY = 'home';
+const CIDR_SEPARATOR = '/';
+const tunnelAddress = (cidr: string | undefined) => cidr?.split(CIDR_SEPARATOR)[0];
+const lemonadeApiUrl = (base: string) => `${base}/${LEMONADE_API_PATH}`;
+const curlExample = (base: string) => `curl ${base}/chat/completions \\\n  -H 'Content-Type: ${JSON_CONTENT_TYPE}' \\\n  -d '{"model":"<model id>","messages":[{"role":"user","content":"Hello"}]}'`;
 
 function Dot({ tone }: { tone: Tone }) {
   return <span className={`nexus-mesh-dot nexus-mesh-dot--${tone}`} aria-hidden="true" />;
@@ -53,16 +65,17 @@ export function NexusDeviceRows({ status, devices, chat }: { status: NexusStatus
       const connection = unavailable ?? nexusDeviceConnection(status, device);
       const target = local ? NEXUS_LOCAL_HOST : device.node_id;
       const selected = host?.selected === target;
-      return <li key={`${device.group_id || 'home'}:${device.node_id}`} className={`nexus-mesh-row${selected ? ' is-selected' : ''}`}>
+      const address = tunnelAddress(device.tunnel_ip);
+      return <li key={`${device.group_id || HOME_GROUP_KEY}:${device.node_id}`} className={`nexus-mesh-row${selected ? ' is-selected' : ''}`}>
         <span className="nexus-mesh-row__body">
           <span className="nexus-mesh-row__name">{name}</span>
           {local && status?.mapped_endpoint && <span className="nexus-mesh-row__sub">
             {status.mapping_protocol ? t('Reachable through your router ({protocol})', { protocol: NEXUS_MAPPING_PROTOCOL_LABELS[status.mapping_protocol] }) : t('Reachable through your router')}
             {' '}<code className="nexus-mesh-row__endpoint">{status.mapped_endpoint}</code>
           </span>}
-          {device.tunnel_ip && <span className="nexus-mesh-row__sub">{device.tunnel_ip.split('/')[0]}</span>}
+          {address && <span className="nexus-mesh-row__sub">{address}</span>}
           <span className="nexus-mesh-row__pills">
-            {nexusDeviceTags(status, device).map(tag => <NexusPill key={tag} label={tag} tone={tagTone(tag)} />)}
+            {nexusDeviceTagIds(status, device).map(tag => <NexusPill key={tag} label={NEXUS_DEVICE_TAG_LABELS[tag]} tone={TAG_TONES[tag]} />)}
             {connection && <NexusPill label={NEXUS_CONNECTION_LABELS[connection]} tone={CONNECTION_TONES[connection]} connection />}
           </span>
         </span>
@@ -124,24 +137,22 @@ function ServerInfoDialog({ status, nodeId, onClose }: { status: NexusStatus; no
   const [copied, setCopied] = useState<string>();
   const [error, setError] = useState('');
   useFocusTrap(ref, true);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [onClose]);
+  useEscapeKey(onClose);
   const self = nodeId === NEXUS_LOCAL_HOST;
   const device = self ? undefined : status.members.find(member => member.node_id === nodeId);
   const serverId = self ? status.node_id || '' : nodeId;
   const name = self ? t('This device') : device?.device_name || t('Unnamed device');
   const meshUrl = nexusMeshPortUrl(status, serverId);
-  const localBase = status.controller_url ? `${self ? status.controller_url : relayEndpoint(status.controller_url, serverId)}/v1` : undefined;
-  const base = meshUrl ? `${meshUrl}/v1` : localBase;
+  const localBase = status.controller_url ? lemonadeApiUrl(self ? status.controller_url : relayEndpoint(status.controller_url, serverId)) : undefined;
+  const meshBase = meshUrl && lemonadeApiUrl(meshUrl);
+  const meshModels = meshUrl && `${meshUrl}/${LEMONADE_API_ROUTES.models}`;
+  const base = meshBase || localBase;
   const connection = device && nexusDeviceConnection(status, device);
-  const address = (self ? status.tunnel_ip : device?.tunnel_ip)?.split('/')[0];
+  const address = tunnelAddress(self ? status.tunnel_ip : device?.tunnel_ip);
   const copy = (value: string) => void copyTextToClipboard(value)
     .then(() => { setError(''); setCopied(value); window.setTimeout(() => setCopied(current => current === value ? undefined : current), COPIED_FEEDBACK_MS); })
     .catch(() => setError(t('Could not copy. Select the address and copy it manually.')));
-  const example = base && `curl ${base}/chat/completions \\\n  -H 'Content-Type: application/json' \\\n  -d '{"model":"<model id>","messages":[{"role":"user","content":"Hello"}]}'`;
+  const example = base && curlExample(base);
   return <div className="nexus-account-dialog-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={ref} className="nexus-account-dialog nexus-server-info" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
       <div className="nexus-account-dialog__header"><div><h2 id={`${id}-title`}>{name}</h2><p>{t('Use this server from pi, curl or any OpenAI-compatible client.')}</p></div><WorkspaceActionButton iconOnly icon="x" size="small" appearance="quiet" aria-label={t('Close server details')} onClick={onClose} /></div>
@@ -152,11 +163,11 @@ function ServerInfoDialog({ status, nodeId, onClose }: { status: NexusStatus; no
           <p className="nexus-hint">{t('This name resolves to 127.0.0.1. Lemonade on this computer carries the request over the mesh to {name}.', { name })}</p>
         </> : <p className="nexus-hint">{t('The mesh port is not running on this computer, so this server has no hostname here.')}</p>}
       </div>
-      {meshUrl && <div className="nexus-server-info__section">
+      {meshBase && meshModels && <div className="nexus-server-info__section">
         <p className="nexus-mesh__label">{t('OpenAI-compatible base URL')}</p>
-        <Endpoint label={t('base URL')} value={`${meshUrl}/v1`} copied={copied === `${meshUrl}/v1`} onCopy={() => copy(`${meshUrl}/v1`)} />
+        <Endpoint label={t('base URL')} value={meshBase} copied={copied === meshBase} onCopy={() => copy(meshBase)} />
         <p className="nexus-mesh__label">{t('Models')}</p>
-        <Endpoint label={t('models URL')} value={`${meshUrl}/v1/models`} copied={copied === `${meshUrl}/v1/models`} onCopy={() => copy(`${meshUrl}/v1/models`)} />
+        <Endpoint label={t('models URL')} value={meshModels} copied={copied === meshModels} onCopy={() => copy(meshModels)} />
       </div>}
       {localBase && <div className="nexus-server-info__section">
         <p className="nexus-mesh__label">{t('Through the local API (no hostname needed)')}</p>
@@ -165,9 +176,9 @@ function ServerInfoDialog({ status, nodeId, onClose }: { status: NexusStatus; no
       <div className="nexus-server-info__section">
         <p className="nexus-mesh__label">{t('Details')}</p>
         <dl>
-          <dt>{t('Node ID')}</dt><dd>{serverId || '—'}</dd>
-          <dt>{t('Mesh address')}</dt><dd>{address || '—'}</dd>
-          <dt>{t('Path')}</dt><dd>{self ? t('This device') : connection ? t(NEXUS_CONNECTION_LABELS[connection]) : '—'}</dd>
+          <dt>{t('Node ID')}</dt><dd>{serverId || NEXUS_EMPTY_VALUE}</dd>
+          <dt>{t('Mesh address')}</dt><dd>{address || NEXUS_EMPTY_VALUE}</dd>
+          <dt>{t('Path')}</dt><dd>{self ? t('This device') : connection ? t(NEXUS_CONNECTION_LABELS[connection]) : NEXUS_EMPTY_VALUE}</dd>
         </dl>
       </div>
       <div className="nexus-server-info__section">
@@ -219,7 +230,7 @@ export function NexusMeshPanel() {
   const forget = async () => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await nexusRequest('forget', {}); await refreshNexus(); }
+    try { await nexusRequest(NEXUS_ROUTES.forget, {}); await refreshNexus(); }
     catch (error) { setError(friendlyErrorMessage(error)); }
     finally { setBusy(false); }
   };
@@ -264,7 +275,7 @@ export function NexusMeshPanel() {
           {memberships.map(group => <li key={group.node_id} className="nexus-mesh-row">
             <span className="nexus-mesh-row__body">
               <span className="nexus-mesh-row__name">{group.hostname || t('Unnamed network')}</span>
-              <span className="nexus-mesh-row__pills"><NexusPill label={group.role === 'home' ? 'Home' : 'Joined network'} tone={group.role === 'home' ? 'accent' : 'info'} /></span>
+              <span className="nexus-mesh-row__pills"><NexusPill label={GROUP_ROLE_LABELS[group.role]} tone={GROUP_ROLE_TONES[group.role]} /></span>
             </span>
             {group.role === 'member' && onLeaveNetwork && (leaving === group.node_id
               ? <span className="nexus-mesh-row__actions">

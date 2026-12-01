@@ -1,13 +1,26 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { friendlyErrorMessage } from '../api';
+import { copyTextToClipboard } from '../clipboard';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import {
   NEXUS_JOINED_AS_MEMBER, nexusInviteFailure, nexusJoinNotice, validNexusInvitation,
-  type NexusAccountInspection, type NexusAccountService, type NexusFailureNotice, type NexusSignInInput, type VerifiedNexusAccount,
+  type NexusAccountInspection, type NexusAccountService, type NexusFailureNotice, type NexusSignInAction, type VerifiedNexusAccount,
 } from '../features/nexus/accountSession';
-import { NEXUS_INVITE_CODE, NEXUS_INVITE_TOKEN_LENGTH, NEXUS_INVITE_TTL_SEC, NEXUS_NAME_MAX_BYTES, formatNexusInviteCode, nexusNameTooLong, usesNexusDeviceKey, type NexusInvite } from '../features/nexus/nexus';
+import {
+  NEXUS_INVITE_CODE, NEXUS_INVITE_ROLES, NEXUS_INVITE_TOKEN_LENGTH, NEXUS_INVITE_TTL_SEC, NEXUS_NAME_MAX_BYTES, formatNexusInviteCode, isNexusInviteRole,
+  nexusNameTooLong, usesNexusDeviceKey, type NexusInvite, type NexusInviteRole,
+} from '../features/nexus/nexus';
+import { NEXUS_ROLE_LABELS } from '../features/nexus/routePermissions';
 import { WorkspaceActionButton } from './WorkspacePanels';
+
+const COUNTDOWN_TICK_MS = 1000;
+const SECONDS_PER_MINUTE = 60;
+const INVITE_ROLE_DESCRIPTIONS: Record<NexusInviteRole, string> = {
+  user: 'Connect to the mesh and run inference.',
+  moderator: 'Run inference, use MCP tools, manage models and jobs, and invite devices.',
+};
 
 function FailureNotice({ notice, focusRef }: { notice: NexusFailureNotice; focusRef?: React.RefObject<HTMLParagraphElement | null> }) {
   const { t } = useI18n();
@@ -24,7 +37,7 @@ export function NexusSignInDialog({ service, onClose, onSignedIn, passkeyActive 
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
   const [inspection, setInspection] = useState<NexusAccountInspection>();
-  const [action, setAction] = useState<NexusSignInInput['action']>('create');
+  const [action, setAction] = useState<NexusSignInAction>('create');
   const [deviceName, setDeviceName] = useState('');
   const [invitation, setInvitation] = useState('');
   const [checking, setChecking] = useState(true);
@@ -48,11 +61,7 @@ export function NexusSignInDialog({ service, onClose, onSignedIn, passkeyActive 
     finally { if (revision === request.current) setChecking(false); }
   };
   useEffect(() => { void inspect(); return () => { request.current += 1; }; }, [service]);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy && !passkeyActive) { event.preventDefault(); onClose(); } };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [busy, passkeyActive, onClose]);
+  useEscapeKey(onClose, !busy && !passkeyActive, true);
   const available = inspection?.status.available && inspection.ready;
   const remote = Boolean(inspection && !inspection.local);
   const waitingForKey = Boolean(available && inspection.status.needs_user_key);
@@ -78,11 +87,12 @@ export function NexusSignInDialog({ service, onClose, onSignedIn, passkeyActive 
   };
   if (joined) {
     return <div className="nexus-account-dialog-backdrop"><div ref={ref} className="nexus-account-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
-      <div className="nexus-account-dialog__header"><h2 id={`${id}-title`}>{t(joined.error ? 'Invite not accepted' : 'Joined as a member')}</h2></div>
+      <div className="nexus-account-dialog__header"><h2 id={`${id}-title`}>{joined.error ? t('Invite not accepted') : t('Joined as a member')}</h2></div>
       <p className={joined.error ? 'nexus-error' : undefined} role={joined.error ? 'alert' : 'status'}>{t(joined.message)}</p>
       <div className="nexus-group-actions"><WorkspaceActionButton onClick={() => onSignedIn(joined.session)}>{t('Done')}</WorkspaceActionButton></div>
     </div></div>;
   }
+  const hasNetwork = Boolean(inspection?.status.registered && inspection.status.has_network !== false);
   return <div className="nexus-account-dialog-backdrop" aria-hidden={passkeyActive || undefined} onPointerDown={event => { if (event.target === event.currentTarget && !busy && !passkeyActive) onClose(); }}>
     <div ref={ref} className="nexus-account-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-busy={busy || checking}>
       <div className="nexus-account-dialog__header"><h2 id={`${id}-title`}>{t('Enable Mesh')}</h2><WorkspaceActionButton iconOnly icon="x" size="small" appearance="quiet" aria-label={t('Close Enable Mesh')} disabled={busy || passkeyActive} onClick={onClose} /></div>
@@ -98,13 +108,13 @@ export function NexusSignInDialog({ service, onClose, onSignedIn, passkeyActive 
           <fieldset className="nexus-sign-in__fields" disabled={busy}>
             <legend className="sr-only">{t('Account access')}</legend>
             <div className="nexus-sign-in__choices">
-              {inspection.status.registered && inspection.status.has_network !== false && <label><input type="radio" name={id} checked={action === 'return'} onChange={() => { setAction('return'); setError(undefined); }} />{t('Use this device’s key')}</label>}
-              {(!inspection.status.registered || inspection.status.has_network === false) && <label><input type="radio" name={id} checked={action === 'create'} onChange={() => { setAction('create'); setError(undefined); }} />{t('Create account')}</label>}
+              {hasNetwork && <label><input type="radio" name={id} checked={action === 'return'} onChange={() => { setAction('return'); setError(undefined); }} />{t('Use this device’s key')}</label>}
+              {!hasNetwork && <label><input type="radio" name={id} checked={action === 'create'} onChange={() => { setAction('create'); setError(undefined); }} />{t('Create account')}</label>}
               <label><input type="radio" name={id} checked={action === 'join'} onChange={() => { setAction('join'); setError(undefined); }} />{t('Join by invitation')}</label>
             </div>
             <label htmlFor={`${id}-device`}>{t('Device name')}</label><input autoFocus id={`${id}-device`} className="input" value={deviceName} maxLength={NEXUS_NAME_MAX_BYTES} onChange={event => setDeviceName(event.target.value)} />
             <p className="nexus-hint">{t('Other devices in the mesh see this computer by this name.')}</p>
-            {action === 'join' && <><label htmlFor={`${id}-invite`}>{t('Invitation code or token')}</label><input id={`${id}-invite`} className="input" autoComplete="off" spellCheck={false} maxLength={NEXUS_INVITE_TOKEN_LENGTH} value={invitation} onChange={event => setInvitation(event.target.value)} /><p className="nexus-hint">{t('The code is 8 digits. Spaces and dashes are ignored. A full invite token also works.')}</p><p className="nexus-hint">{t(inspection.status.registered && inspection.status.has_network !== false ? 'This device keeps its own network and joins the invited one as a member.' : 'Create the invitation with Connect another device on a device that is already in the mesh.')}</p></>}
+            {action === 'join' && <><label htmlFor={`${id}-invite`}>{t('Invitation code or token')}</label><input id={`${id}-invite`} className="input" autoComplete="off" spellCheck={false} maxLength={NEXUS_INVITE_TOKEN_LENGTH} value={invitation} onChange={event => setInvitation(event.target.value)} /><p className="nexus-hint">{t('The code is 8 digits. Spaces and dashes are ignored. A full invite token also works.')}</p><p className="nexus-hint">{hasNetwork ? t('This device keeps its own network and joins the invited one as a member.') : t('Create the invitation with Connect another device on a device that is already in the mesh.')}</p></>}
           </fieldset>
           {nameTooLong && <p className="nexus-error" role="alert">{t('This name is too long. Try a shorter name.')}</p>}
           <WorkspaceActionButton type="submit" disabled={busy || !deviceName.trim() || nameTooLong || (action === 'join' && !validNexusInvitation(invitation))}>{busy ? t('Enabling Mesh…') : t('Enable Mesh')}</WorkspaceActionButton>
@@ -124,7 +134,7 @@ export function NexusAccountInviteDialog({ service, session, onClose }: {
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
   const [invite, setInvite] = useState<NexusInvite>();
-  const [role, setRole] = useState<'user' | 'moderator'>('user');
+  const [role, setRole] = useState<NexusInviteRole>('user');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<NexusFailureNotice>();
   const [now, setNow] = useState(Date.now());
@@ -132,29 +142,30 @@ export function NexusAccountInviteDialog({ service, session, onClose }: {
   useFocusTrap(ref, true);
   useEffect(() => { if (invite) copyRef.current?.focus(); }, [invite]);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose(); };
-    document.addEventListener('keydown', escape);
-    return () => { window.clearInterval(timer); document.removeEventListener('keydown', escape); };
-  }, [busy, onClose]);
+    const timer = window.setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEscapeKey(onClose, !busy);
   const expires = invite ? Math.max(0, Math.min(NEXUS_INVITE_TTL_SEC, Math.ceil(invite.expires_at - now / 1000))) : 0;
   // Older servers return only the token; the 8-digit code is easier to read out, so it leads when present.
   const code = invite && NEXUS_INVITE_CODE.test(invite.code || '') ? invite.code! : '';
-  const copy = (value: string) => void navigator.clipboard.writeText(value).catch(() => setError({ message: t('Could not copy. Select the code and copy it manually.') }));
+  const copy = (value: string) => void copyTextToClipboard(value).catch(() => setError({ message: t('Could not copy. Select the code and copy it manually.') }));
   return <div className="nexus-account-dialog-backdrop"><div ref={ref} className="nexus-account-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
     <div className="nexus-account-dialog__header"><h2 id={`${id}-title`}>{t('Connect another device')}</h2><WorkspaceActionButton iconOnly icon="x" size="small" appearance="quiet" aria-label={t('Close invitation')} disabled={busy} onClick={onClose} /></div>
     {invite ? <><p>{t('On the other device, choose Join by invitation and enter this code or token.')}</p>
       {code ? <div className="nexus-account-invitation nexus-account-invitation--code" aria-label={t('Invitation code')}>{formatNexusInviteCode(code)}</div>
         : <div className="nexus-account-invitation" aria-label={t('Invitation code or token')}>{invite.link_token}</div>}
-      <p role="timer">{expires ? t('Expires in {minutes}:{seconds}', { minutes: Math.floor(expires / 60), seconds: String(expires % 60).padStart(2, '0') }) : t('This invitation has expired.')}</p>
+      <p role="timer">{expires ? t('Expires in {minutes}:{seconds}', { minutes: Math.floor(expires / SECONDS_PER_MINUTE), seconds: String(expires % SECONDS_PER_MINUTE).padStart(2, '0') }) : t('This invitation has expired.')}</p>
       <WorkspaceActionButton ref={copyRef} disabled={!expires} onClick={() => copy(code ? formatNexusInviteCode(code) : invite.link_token)}>{code ? t('Copy invitation code') : t('Copy invitation')}</WorkspaceActionButton>
       {code && invite.link_token && <WorkspaceActionButton appearance="quiet" size="small" disabled={!expires} onClick={() => copy(invite.link_token)}>{t('Copy full invite token')}</WorkspaceActionButton>}
       <p className="nexus-hint">{t('The invitation works once. Closing this dialog does not revoke it.')}</p></> : <form onSubmit={event => {
       event.preventDefault(); if (busy) return; setBusy(true); setError(undefined);
       void service.invite(session, role).then(setInvite).catch(error => setError(nexusInviteFailure(error))).finally(() => setBusy(false));
     }}><label htmlFor={`${id}-role`}>{t('Role')}</label>
-      <select autoFocus id={`${id}-role`} className="input" value={role} disabled={busy} onChange={event => setRole(event.target.value as 'user' | 'moderator')}><option value="user">{t('User')}</option><option value="moderator">{t('Moderator')}</option></select>
-      <p className="nexus-hint">{role === 'user' ? t('Connect to the mesh and run inference.') : t('Run inference, use MCP tools, manage models and jobs, and invite devices.')}</p>
+      <select autoFocus id={`${id}-role`} className="input" value={role} disabled={busy} onChange={event => { if (isNexusInviteRole(event.target.value)) setRole(event.target.value); }}>
+        {NEXUS_INVITE_ROLES.map(option => <option key={option} value={option}>{t(NEXUS_ROLE_LABELS[option])}</option>)}
+      </select>
+      <p className="nexus-hint">{t(INVITE_ROLE_DESCRIPTIONS[role])}</p>
       <p className="nexus-hint">{t('An invitation grants at most your own permissions.')}</p>
       <WorkspaceActionButton type="submit" disabled={busy}>{busy ? t('Creating invitation…') : t('Create invitation')}</WorkspaceActionButton></form>}
     {error && <FailureNotice notice={error} />}<div className="nexus-group-actions"><WorkspaceActionButton appearance="quiet" disabled={busy} onClick={onClose}>{t('Close')}</WorkspaceActionButton></div>
@@ -172,11 +183,7 @@ export function NexusJoinNetworkDialog({ service, session, onClose, onJoined }: 
   const [error, setError] = useState<NexusFailureNotice>();
   const [result, setResult] = useState<{ message: string; error: boolean }>();
   useFocusTrap(ref, true);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose(); };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [busy, onClose]);
+  useEscapeKey(onClose, !busy);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy || !validNexusInvitation(invitation)) return;
@@ -216,11 +223,7 @@ export function NexusDeleteAccountDialog({ service, session, onClose, onDeleted 
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   useFocusTrap(ref, true);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose(); };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [busy, onClose]);
+  useEscapeKey(onClose, !busy);
   const expected = session.account.deviceName.trim();
   const confirmed = confirmation.trim() === expected;
   const submit = async (event: React.FormEvent) => {

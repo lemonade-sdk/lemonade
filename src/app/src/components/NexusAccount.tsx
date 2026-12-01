@@ -1,9 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { friendlyErrorMessage } from '../api';
+import { headerMenuTriggerSelector } from '../features/navigation/headerMenus';
 import { NEXUS_AVATAR_MAX_BYTES } from '../features/nexus/accountSession';
-import { useNexusAccount } from '../features/nexus/NexusAccountContext';
-import { NEXUS_LOCAL_HOST, isLoopbackUrl, selectNexusLemonadeServer, useNexusNetwork } from '../features/nexus/nexus';
+import { NEXUS_ACCOUNT_NOTICE, NEXUS_ACCOUNT_TRIGGER_CLASS, useNexusAccount } from '../features/nexus/NexusAccountContext';
+import { NEXUS_LOCAL_HOST, isLoopbackUrl, isOneOf, selectNexusLemonadeServer, useNexusNetwork } from '../features/nexus/nexus';
+import { NEXUS_ROLE_LABELS } from '../features/nexus/routePermissions';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 import { WorkspaceActionButton } from './WorkspacePanels';
@@ -13,6 +16,14 @@ import '../styles/nexus.css';
 
 const AVATAR_SOURCE_MAX_BYTES = 5 * 1024 * 1024;
 const AVATAR_SIZE_PX = 128;
+const AVATAR_SOURCE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp'];
+const AVATAR_OUTPUT_TYPE = 'image/png';
+const AVATAR_ERRORS = { canvasUnavailable: 'Canvas unavailable', imageTooLarge: 'Profile image is too large' } as const;
+const LS_NEXUS_VIEW = 'lemonade_nexus_view';
+const NEXUS_VIEW_MODES = ['basic', 'advanced'] as const;
+type NexusViewMode = typeof NEXUS_VIEW_MODES[number];
+const isNexusViewMode = isOneOf(NEXUS_VIEW_MODES);
+export const NEXUS_ACCOUNT_HEADING_ID = 'nexus-account-heading';
 
 // The account's profile image, shared by its devices. Without one the mark is generic: the
 // account has no name, and a device name's initial would present the device as a person.
@@ -39,7 +50,7 @@ function AvatarPicker({ errorId, onError }: { errorId: string; onError: (error: 
   const chooseImage = async (file: File) => {
     const request = ++requestRef.current;
     onError(undefined);
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > AVATAR_SOURCE_MAX_BYTES) {
+    if (!AVATAR_SOURCE_TYPES.includes(file.type) || file.size > AVATAR_SOURCE_MAX_BYTES) {
       onError(t('Choose a PNG, JPEG or WebP image under 5 MB.'));
       return;
     }
@@ -53,11 +64,11 @@ function AvatarPicker({ errorId, onError }: { errorId: string; onError: (error: 
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = AVATAR_SIZE_PX;
       const context = canvas.getContext('2d');
-      if (!context) throw new Error('Canvas unavailable');
+      if (!context) throw new Error(AVATAR_ERRORS.canvasUnavailable);
       const side = Math.min(image.naturalWidth, image.naturalHeight);
       context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, AVATAR_SIZE_PX, AVATAR_SIZE_PX);
-      const data = canvas.toDataURL('image/png');
-      if (data.length > NEXUS_AVATAR_MAX_BYTES) throw new Error('Profile image is too large');
+      const data = canvas.toDataURL(AVATAR_OUTPUT_TYPE);
+      if (data.length > NEXUS_AVATAR_MAX_BYTES) throw new Error(AVATAR_ERRORS.imageTooLarge);
       decoded = true;
       if (request === requestRef.current) await setAvatar(data);
     } catch (error) {
@@ -88,7 +99,7 @@ function AvatarPicker({ errorId, onError }: { errorId: string; onError: (error: 
       <span className="nexus-avatar-picker__preview"><AccountAvatar /><span className="nexus-avatar-picker__badge"><Icon name="camera" size={13} /></span></span>
       <span>{avatarSaving ? t('Saving image…') : busy ? t('Opening image…') : t('Change image')}</span>
     </button>
-    <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden tabIndex={-1}
+    <input ref={inputRef} type="file" accept={AVATAR_SOURCE_TYPES.join(',')} hidden tabIndex={-1}
       aria-label={t('Profile image file')}
       onChange={event => {
         const file = event.target.files?.[0];
@@ -113,7 +124,7 @@ function AccountSummary() {
           <span className="nexus-account-summary__kind">{t('This device')}</span>
           <div className="nexus-account-summary__name">
             <strong>{account.deviceName}</strong>
-            {account.role && account.role !== 'user' && <span className="nexus-role">{t(account.role === 'admin' ? 'Admin' : 'Moderator')}</span>}
+            {account.role && account.role !== 'user' && <span className="nexus-role">{t(NEXUS_ROLE_LABELS[account.role])}</span>}
           </div>
           <span className="nexus-account-status nexus-account-status--signed-in"><Icon name="check" size={14} />{t('Mesh enabled')}</span>
         </> : <div className="nexus-account-summary__name"><strong>{t('Mesh disabled')}</strong></div>}
@@ -134,12 +145,12 @@ function AccountAccess({ showSignOut = false }: { showSignOut?: boolean }) {
       {onSignOut && <WorkspaceActionButton onClick={onSignOut}>{t('Disable Mesh')}</WorkspaceActionButton>}
       {onDeleteAccount && <WorkspaceActionButton appearance="quiet" icon="trash" onClick={onDeleteAccount}>{t('Delete account')}</WorkspaceActionButton>}
     </div>}
-    {notice && <p className="nexus-error" role="alert">{t(notice === 'reconnecting' ? 'The network is temporarily unavailable. Reconnecting…' : notice)}</p>}
+    {notice && <p className="nexus-error" role="alert">{notice === NEXUS_ACCOUNT_NOTICE.reconnecting ? t('The network is temporarily unavailable. Reconnecting…') : t(notice)}</p>}
   </div>;
   return <div className="nexus-account-access">
     <p>{t('Connect this computer to your other Lemonade devices.')}</p>
-    {notice === 'session-ended' && <p className="nexus-error" role="status">{t('Account access ended. Enable Mesh again to continue.')}</p>}
-    {notice === 'account-deleted' && <p className="nexus-hint" role="status">{t('Your account was deleted. Enable Mesh to create or join a network again.')}</p>}
+    {notice === NEXUS_ACCOUNT_NOTICE.sessionEnded && <p className="nexus-error" role="status">{t('Account access ended. Enable Mesh again to continue.')}</p>}
+    {notice === NEXUS_ACCOUNT_NOTICE.accountDeleted && <p className="nexus-hint" role="status">{t('Your account was deleted. Enable Mesh to create or join a network again.')}</p>}
     <WorkspaceActionButton onClick={onSignIn} disabled={!onSignIn} aria-describedby={!onSignIn ? hintId : undefined}>{t('Enable Mesh')}</WorkspaceActionButton>
     {!onSignIn && <p id={hintId} className="nexus-hint">{t('Nexus is not available yet.')}</p>}
   </div>;
@@ -173,20 +184,28 @@ function MyDevices() {
   </details>;
 }
 
+function storedViewMode(): NexusViewMode | undefined {
+  try {
+    const stored = localStorage.getItem(LS_NEXUS_VIEW);
+    return isNexusViewMode(stored) ? stored : undefined;
+  } catch { return undefined; }
+}
+function storeViewMode(mode: NexusViewMode) {
+  try { localStorage.setItem(LS_NEXUS_VIEW, mode); } catch { /* The view still works when storage is unavailable. */ }
+}
+
 export function NexusAccountPage() {
   const { t } = useI18n();
   const { account } = useNexusAccount();
   const modeId = useId();
-  const [advanced, setAdvanced] = useState(() => {
-    try { return localStorage.getItem('lemonade_nexus_view') === 'advanced'; } catch { return false; }
-  });
+  const [advanced, setAdvanced] = useState(() => storedViewMode() === 'advanced');
   const changeMode = (next: boolean) => {
     setAdvanced(next);
-    try { localStorage.setItem('lemonade_nexus_view', next ? 'advanced' : 'basic'); } catch { /* The view still works when storage is unavailable. */ }
+    storeViewMode(next ? 'advanced' : 'basic');
   };
   return <div className="nexus-page">
-    <section className="nexus-section" aria-labelledby="nexus-account-heading">
-      <h3 id="nexus-account-heading">{t('Account')}</h3>
+    <section className="nexus-section" aria-labelledby={NEXUS_ACCOUNT_HEADING_ID}>
+      <h3 id={NEXUS_ACCOUNT_HEADING_ID}>{t('Account')}</h3>
       <AccountSummary />
       <AccountAccess showSignOut />
     </section>
@@ -226,28 +245,20 @@ export function NexusAccountMenu({ open, onOpenChange, onOpenPage }: {
     closeRef.current?.focus();
     const outside = (event: Event) => {
       const target = event.target as Node;
-      if (target instanceof Element && target.closest('[data-header-menu-trigger="downloads"]')) return;
+      if (target instanceof Element && target.closest(headerMenuTriggerSelector('downloads'))) return;
       if (!panelRef.current?.contains(target) && !triggerRef.current?.contains(target)) onOpenChange(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onOpenChange(false);
-        triggerRef.current?.focus();
-      }
     };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
-    document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
-      document.removeEventListener('keydown', escape);
     };
   }, [open, onOpenChange]);
+  useEscapeKey(() => close(true), open, true);
 
   return <>
-    <button ref={triggerRef} type="button" className="nexus-account-trigger" data-tauri-drag-region="false"
+    <button ref={triggerRef} type="button" className={NEXUS_ACCOUNT_TRIGGER_CLASS} data-tauri-drag-region="false"
       aria-label={account ? t('Mesh: {device}', { device: account.deviceName }) : t('Mesh disabled')}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
       onClick={() => onOpenChange(!open)}>

@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { friendlyErrorMessage } from '../../api';
 import { NexusAccountInviteDialog, NexusDeleteAccountDialog, NexusJoinNetworkDialog, NexusSignInDialog } from '../../components/NexusSignInDialog';
 import { NexusPasskeyDialog } from '../../components/NexusPasskeyDialog';
-import { nexusAccountService, nexusErrorIsTransient, resumeNexusAccount, type NexusAccountService, type VerifiedNexusAccount } from './accountSession';
+import {
+  nexusAccountService, nexusErrorIsTransient, resumeNexusAccount, type NexusAccountService, type NexusDeviceKind, type VerifiedNexusAccount,
+} from './accountSession';
 import { clearNexusNetwork, refreshNexus, useNexusNetwork, type NexusMembership } from './nexus';
 import type { NexusRole } from './routePermissions';
 
@@ -17,10 +19,19 @@ export interface NexusAccount {
 export interface NexusDevice {
   id: string;
   name: string;
-  kind: 'computer' | 'phone';
+  kind: NexusDeviceKind;
   current?: boolean;
   connected: boolean;
 }
+
+export const NEXUS_AVATAR_NOTICES = ['unsupported', 'unavailable', 'readonly', 'pending'] as const;
+export type NexusAvatarNotice = typeof NEXUS_AVATAR_NOTICES[number];
+// `notice` carries either one of these states or an error message for the account panel.
+export const NEXUS_ACCOUNT_NOTICE = { reconnecting: 'reconnecting', sessionEnded: 'session-ended', accountDeleted: 'account-deleted' } as const;
+export const NEXUS_ACCOUNT_DIALOGS = ['signin', 'invite', 'join', 'delete'] as const;
+export type NexusAccountDialog = typeof NEXUS_ACCOUNT_DIALOGS[number];
+// The header button that opens the account menu; focus returns to it when a dialog closes.
+export const NEXUS_ACCOUNT_TRIGGER_CLASS = 'nexus-account-trigger';
 
 export interface NexusAccountConnection {
   account: NexusAccount | null;
@@ -35,17 +46,24 @@ export interface NexusAccountConnection {
   onDeleteAccount?: () => void;
   onAvatarChange?: (image: string | null) => Promise<void>;
   avatarSaving?: boolean;
-  avatarNotice?: 'unsupported' | 'unavailable' | 'readonly' | 'pending';
+  avatarNotice?: NexusAvatarNotice;
   notice?: string;
 }
 
 const SIGNED_OUT: NexusAccountConnection = { account: null, devices: [] };
 const ACCOUNT_REFRESH_MS = 15000;
+const MESSAGES = {
+  meshDisabled: 'Enable Mesh before changing your image.',
+  avatarReadOnly: 'Profile images cannot be changed right now.',
+  notDisconnected: 'The device did not disconnect. Try again.',
+  avatarSaving: 'A profile image change is already being saved.',
+  accountChanged: 'The account changed before the image was saved.',
+} as const;
 
 const NexusAccountContext = createContext<NexusAccountConnection & {
   avatarUrl?: string;
   setAvatar: (image: string | null) => Promise<void>;
-}>({ ...SIGNED_OUT, setAvatar: async () => { throw new Error('Enable Mesh before changing your image.'); } });
+}>({ ...SIGNED_OUT, setAvatar: async () => { throw new Error(MESSAGES.meshDisabled); } });
 
 export function NexusAccountProvider({ connection, service = nexusAccountService, children }: {
   connection?: NexusAccountConnection;
@@ -61,13 +79,13 @@ function AccountStateProvider({ connection, children }: { connection: NexusAccou
   return <NexusAccountContext.Provider value={{
     ...connection,
     avatarUrl: connection.account?.avatarUrl,
-    setAvatar: connection.onAvatarChange || (async () => { throw new Error('Profile images cannot be changed right now.'); }),
+    setAvatar: connection.onAvatarChange || (async () => { throw new Error(MESSAGES.avatarReadOnly); }),
   }}>{children}</NexusAccountContext.Provider>;
 }
 
 function ConnectedAccountProvider({ service, children }: { service: NexusAccountService; children: React.ReactNode }) {
   const [session, setSession] = useState<VerifiedNexusAccount>();
-  const [dialog, setDialog] = useState<'signin' | 'invite' | 'join' | 'delete'>();
+  const [dialog, setDialog] = useState<NexusAccountDialog>();
   const [memberships, setMemberships] = useState<NexusMembership[]>();
   const [membershipRevision, setMembershipRevision] = useState(0);
   const [notice, setNotice] = useState('');
@@ -88,11 +106,11 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
     });
   }, [service, resumed]);
   const restoreFocus = () => window.requestAnimationFrame(() => {
-    const target = origin.current?.isConnected ? origin.current : document.querySelector<HTMLElement>('.nexus-account-trigger');
+    const target = origin.current?.isConnected ? origin.current : document.querySelector<HTMLElement>(`.${NEXUS_ACCOUNT_TRIGGER_CLASS}`);
     target?.focus({ preventScroll: true });
   });
   const close = () => { setDialog(undefined); restoreFocus(); };
-  const open = (next: 'signin' | 'invite' | 'join' | 'delete') => {
+  const open = (next: NexusAccountDialog) => {
     origin.current = document.activeElement as HTMLElement | null;
     setNotice(''); setDialog(next);
   };
@@ -105,7 +123,7 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
       clearNexusNetwork();
       setSession(undefined); setDialog(undefined); setNotice(''); restoreFocus();
     } catch (error) {
-      setNotice(error instanceof Error ? friendlyErrorMessage(error) : 'The device did not disconnect. Try again.');
+      setNotice(error instanceof Error ? friendlyErrorMessage(error) : MESSAGES.notDisconnected);
     } finally { disconnecting.current = false; }
   };
   const meshUp = Boolean(network.status?.mesh_up && !network.status.locked);
@@ -134,17 +152,23 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
       } catch (error) {
         if (!stopped && !disconnecting.current && revision === generation.current && imageRevision === avatarGeneration.current) {
           if (nexusErrorIsTransient(error)) {
-            setNotice('reconnecting');
+            setNotice(NEXUS_ACCOUNT_NOTICE.reconnecting);
             return;
           }
           generation.current += 1; setSession(undefined); setDialog(undefined);
-          setNotice('session-ended');
+          setNotice(NEXUS_ACCOUNT_NOTICE.sessionEnded);
         }
       } finally { running = false; }
     };
     const timer = window.setInterval(() => void refresh(), ACCOUNT_REFRESH_MS);
     return () => { stopped = true; window.clearInterval(timer); };
   }, [session?.account.id, session?.memberId, session?.deviceNodeId, session?.source, service]);
+  const avatarNotice = (): NexusAvatarNotice | undefined => {
+    if (!session) return undefined;
+    if (session.avatar.state !== 'ready') return session.avatar.state;
+    if (session.avatar.pending) return 'pending';
+    return session.avatar.can_write ? undefined : 'readonly';
+  };
   return <AccountStateProvider connection={{
     account: session?.account || null, source: session?.source, devices: session?.devices || [], notice,
     onSignIn: () => open('signin'), onSignOut: signOut,
@@ -158,14 +182,14 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
     } : undefined,
     onDeleteAccount: session ? () => open('delete') : undefined,
     avatarSaving,
-    avatarNotice: session?.avatar.state === 'ready' ? session.avatar.pending ? 'pending' : session.avatar.can_write ? undefined : 'readonly' : session?.avatar.state,
+    avatarNotice: avatarNotice(),
     onAvatarChange: session?.avatar.state === 'ready' && session.avatar.can_write ? async image => {
-      if (avatarWriting.current) throw new Error('A profile image change is already being saved.');
+      if (avatarWriting.current) throw new Error(MESSAGES.avatarSaving);
       const revision = generation.current;
       avatarWriting.current = true; avatarGeneration.current += 1; setAvatarSaving(true);
       try {
         const avatar = await service.setAvatar(session, image);
-        if (revision !== generation.current) throw new Error('The account changed before the image was saved.');
+        if (revision !== generation.current) throw new Error(MESSAGES.accountChanged);
         setSession(current => current ? { ...current, avatar, account: { ...current.account, avatarUrl: avatar.image ?? undefined } } : current);
       } finally {
         avatarGeneration.current += 1; avatarWriting.current = false; setAvatarSaving(false);
@@ -180,7 +204,7 @@ function ConnectedAccountProvider({ service, children }: { service: NexusAccount
     {dialog === 'join' && session && createPortal(<NexusJoinNetworkDialog service={service} session={session} onClose={close}
       onJoined={() => { setMembershipRevision(current => current + 1); void refreshNexus(); }} />, document.body)}
     {dialog === 'delete' && session && createPortal(<NexusDeleteAccountDialog service={service} session={session} onClose={close} onDeleted={() => {
-      generation.current += 1; clearNexusNetwork(); setSession(undefined); setDialog(undefined); setNotice('account-deleted'); restoreFocus();
+      generation.current += 1; clearNexusNetwork(); setSession(undefined); setDialog(undefined); setNotice(NEXUS_ACCOUNT_NOTICE.accountDeleted); restoreFocus();
     }} />, document.body)}
     {network.passkey && createPortal(<NexusPasskeyDialog prompt={network.passkey} />, document.body)}
   </AccountStateProvider>;

@@ -15,7 +15,17 @@ import ChatReadinessProgress from './ChatReadinessProgress';
 
 type HostModel = { name: string; recipe?: string; loaded: boolean; info: ModelInfo };
 type HostModelList = { models?: HostModel[]; error?: string; connecting?: boolean };
-const hostModelRowId = (hostId: string, name: string) => `host:${hostId}:${name}`;
+// Rows of another host's models share the picker list with this host's options, whose row
+// ids are bare model names.
+const HOST_MODEL_ROW_PREFIX = 'host:';
+const HOST_MODEL_ROW_SEPARATOR = ':';
+const hostModelRowId = (hostId: string, name: string) => `${HOST_MODEL_ROW_PREFIX}${hostId}${HOST_MODEL_ROW_SEPARATOR}${name}`;
+const parseHostModelRowId = (rowId: string): { hostId: string; name: string } | undefined => {
+  if (!rowId.startsWith(HOST_MODEL_ROW_PREFIX)) return undefined;
+  const separator = rowId.indexOf(HOST_MODEL_ROW_SEPARATOR, HOST_MODEL_ROW_PREFIX.length);
+  if (separator <= HOST_MODEL_ROW_PREFIX.length) return undefined;
+  return { hostId: rowId.slice(HOST_MODEL_ROW_PREFIX.length, separator), name: rowId.slice(separator + HOST_MODEL_ROW_SEPARATOR.length) };
+};
 // The first request after a lemond restart or over a freshly formed mesh path often gets
 // no answer; about 22 s covers a device whose connection is still forming when the picker
 // opens.
@@ -76,6 +86,7 @@ import { findModelInfoByName, getAudioTranscriptionComponent, getPrimaryChatComp
 import { LEMONADE_MCP_SERVER_ID, LEMONADE_MCP_TOOL_COUNT, MAX_MCP_SERVER_SELECTION, type McpServerToolOption } from '../tools/mcpMetadata';
 import { isRouterModelInfo, preflightRouter, routerPreflightError } from '../features/router/routerRuntime';
 import { NEXUS_CONNECTION_LABELS, NEXUS_LOCAL_HOST, nexusHostErrorRetryable, nexusHostRequest, nexusLemonadeServers, nexusServerUnavailable, selectNexusLemonadeServer, useNexusNetwork } from '../features/nexus/nexus';
+import { LEMONADE_API_ROUTES } from '../features/nexus/protocol';
 import { TTS_SETTINGS_EVENT, loadTtsPlaybackSettings, ttsVoiceFromRecipeOptions } from '../features/audio/ttsSettings';
 import { selectDictationModel, updateDraftWithDictation } from '../features/audio/dictationModels';
 import {
@@ -3713,10 +3724,10 @@ ${index}`;
     const attempt = (count: number) => {
       // The model list says what is downloaded; only the health report says what is loaded.
       // Both are inference-family routes, so every role sees them.
-      const loadedOnHost = nexusHostRequest<{ all_models_loaded?: { model_name?: string }[] }>(hostId, 'v1/health')
+      const loadedOnHost = nexusHostRequest<{ all_models_loaded?: { model_name?: string }[] }>(hostId, LEMONADE_API_ROUTES.health)
         .then(health => new Set((health?.all_models_loaded || []).map(model => String(model?.model_name || '').toLowerCase()).filter(Boolean)))
         .catch(() => new Set<string>());
-      Promise.all([nexusHostRequest<ModelsData>(hostId, 'v1/models'), loadedOnHost]).then(([data, loadedNames]) => {
+      Promise.all([nexusHostRequest<ModelsData>(hostId, LEMONADE_API_ROUTES.models), loadedOnHost]).then(([data, loadedNames]) => {
         const models = (Array.isArray(data?.data) ? data.data : []).flatMap((info): HostModel[] => {
           const name = modelInfoName(info);
           if (!name || capabilityFromModelInfo(info) !== 'chat' || !modelIsDownloaded(info)) return [];
@@ -4287,9 +4298,9 @@ ${index}`;
                     onRowActivate={rowId => {
                       const option = modelPickerOptions.find(item => item.name === rowId);
                       if (option) { handleModelPickerSelect(option); return; }
-                      const match = /^host:([^:]+):(.*)$/.exec(rowId);
-                      const model = match && modelPickerHostModels[match[1]]?.models?.find(item => item.name === match[2]);
-                      if (match && model && !unavailableHosts.has(match[1])) void handleHostModelSelect(match[1], model);
+                      const hostRow = parseHostModelRowId(rowId);
+                      const model = hostRow && modelPickerHostModels[hostRow.hostId]?.models?.find(item => item.name === hostRow.name);
+                      if (hostRow && model && !unavailableHosts.has(hostRow.hostId)) void handleHostModelSelect(hostRow.hostId, model);
                     }}
                   >
                     {modelPickerHostIds.map(hostId => {
@@ -4366,7 +4377,7 @@ ${index}`;
                       );
                     })}
                               </> : unavailable
-                                ? <li className="composer__model-empty">{t(unavailable === 'offline' ? 'This device is offline.' : 'Connecting to this device…')}</li>
+                                ? <li className="composer__model-empty">{unavailable === 'offline' ? t('This device is offline.') : t('Connecting to this device…')}</li>
                                 : hostList?.connecting
                                   ? <li className="composer__model-empty">{t('Connecting to this device’s server…')}</li>
                                 : !hostList || (!hostList.models && !hostList.error)
@@ -4377,7 +4388,7 @@ ${index}`;
                                       <button type="button" className="composer__model-retry" onClick={() => reloadHostModels(hostId)}>{t('Try again')}</button>
                                     </li>
                                   : hostRows.length === 0
-                                    ? <li className="composer__model-empty">{t(query ? 'No matching models' : 'No chat models on this device')}</li>
+                                    ? <li className="composer__model-empty">{query ? t('No matching models') : t('No chat models on this device')}</li>
                                     : hostRows.map(model => (
                                       <WorkspaceListRow
                                         key={model.name}
