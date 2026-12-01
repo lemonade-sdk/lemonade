@@ -116,11 +116,20 @@ test('a failed image save preserves the current image', async ({ page }) => {
   await expect(page.locator('.nexus-account-trigger img')).toHaveAttribute('src', saved!);
 });
 
-test('older meshes keep Enable Mesh working and explain the profile update requirement', async ({ page }) => {
+test('older meshes keep Enable Mesh working and hide the profile image controls', async ({ page }) => {
   await setupNexusAccount(page, {avatarUnsupported: true});
   await enableNexusMesh(page);
-  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toBeDisabled();
-  await expect(page.getByText('This mesh needs a Nexus server update to sync profile images.')).toBeVisible();
+  await expect(page.locator('.nexus-page .nexus-account-summary .nexus-avatar')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toHaveCount(0);
+  await expect(page.locator('.nexus-account-summary').getByRole('status')).toHaveCount(0);
+});
+
+test('a device without write access sees the account image but no image controls', async ({ page }) => {
+  await setupNexusAccount(page, {readOnly: true});
+  await enableNexusMesh(page);
+  await expect(page.locator('.nexus-page .nexus-account-summary .nexus-avatar')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Change profile image', exact: true})).toHaveCount(0);
+  await expect(page.locator('.nexus-account-summary').getByRole('status')).toHaveCount(0);
 });
 
 test('a late image-save response cannot restore a signed-out account', async ({ page }) => {
@@ -606,6 +615,50 @@ test('light theme fills the device pills instead of outlining them in the raw to
   for (const pill of await menu.locator('.nexus-pill').all()) expect(await pill.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
   for (const pill of await row.locator('.nexus-pill--accent').all()) expect(await pill.evaluate(el => getComputedStyle(el).color)).not.toBe(accent);
   await menu.screenshot({ path: testInfo.outputPath('nexus-pills-light.png') });
+});
+
+test('the Accounts page uses the shared Settings controls and tokens in both themes', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  const fixture = await setupNexusAccount(page, { apiKey: '', deviceKey: true });
+  fixture.state.mapped_endpoint = '203.0.113.9:64295'; fixture.state.mapping_protocol = 'natpmp';
+  await page.reload();
+  await resumedNexusMesh(page);
+  const mode = page.getByRole('radio', { name: 'Advanced', exact: true });
+  expect(await mode.evaluate(el => getComputedStyle(el).opacity)).toBe('0');
+  await mode.check();
+  await expect(page.locator('.nexus-view-mode label.is-selected')).toHaveText('Advanced');
+  const endpoint = page.locator('.nexus-mesh .nexus-mesh-row__endpoint');
+  expect(await endpoint.evaluate(el => getComputedStyle(el).fontSize)).toBe(await endpoint.evaluate(el => getComputedStyle(el.parentElement!).fontSize));
+  fixture.state.members.push({ node_id: 'tablet', device_name: 'Tablet', tunnel_ip: '10.8.0.4', management_pubkey: 'tablet-key',
+    permissions: ['read'], permissions_known: true, is_admin: false, is_online: true, can_remove: true });
+  await page.getByRole('treeitem', { name: 'Kitchen PC' }).click();
+  const table = page.locator('.nexus-access-table');
+  await expect(table.getByRole('checkbox', { name: 'Tablet can connect', exact: true })).toBeVisible();
+  const label = (await page.locator('.nexus-device-role .form-field__label').boundingBox())!;
+  const select = (await page.getByLabel('Role in this group', { exact: true }).boundingBox())!;
+  expect(label.y + label.height).toBeLessThanOrEqual(select.y);
+  for (const column of [1, 2]) {
+    const head = (await table.locator('thead th').nth(column).boundingBox())!;
+    const cell = (await table.locator('tbody td').nth(column).boundingBox())!;
+    expect(Math.abs(head.x - cell.x)).toBeLessThan(1);
+    expect(Math.abs(head.width - cell.width)).toBeLessThan(1);
+  }
+  for (const summary of ['.nexus-device-access > summary', '.nexus-tree-identifiers > summary']) {
+    expect(await page.locator(summary).evaluate(el => getComputedStyle(el).listStyleType)).toBe('none');
+  }
+  const pressed = page.getByRole('button', { name: 'Run chat on My laptop', exact: true });
+  await expect(pressed).toHaveAttribute('aria-pressed', 'true');
+  for (const theme of ['dark', 'light'] as const) {
+    if (theme === 'light') {
+      await page.getByRole('button', { name: 'Toggle theme', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+      expect(await pressed.evaluate(el => getComputedStyle(el).color)).not.toBe(accent);
+      expect(await page.locator('.nexus-mesh .nexus-mesh-row.is-selected').evaluate(el => getComputedStyle(el).borderTopColor)).not.toBe(accent);
+    }
+    await page.locator('.nexus-mesh').screenshot({ path: testInfo.outputPath(`nexus-mesh-${theme}.png`) });
+    await page.locator('.nexus-tree-detail').screenshot({ path: testInfo.outputPath(`nexus-device-detail-${theme}.png`) });
+  }
 });
 
 test('a rejected server API key gives actionable Enable Mesh guidance', async ({ page }) => {

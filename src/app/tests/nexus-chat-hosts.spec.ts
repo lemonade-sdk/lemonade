@@ -23,6 +23,28 @@ test('the picker opens every mesh host and lists its models without a click', as
   await expect(host.getByRole('option', { name: 'Qwen-on-gpu, GPU box' })).toBeVisible();
 });
 
+test('the serving remote host leads the picker so its selected model is the first entry', async ({ page }) => {
+  const { host } = await openPickerWithMeshHost(page, () => {});
+  await host.getByRole('option', { name: 'Qwen-on-gpu, GPU box' }).click();
+  await expect(page.locator('.composer__model-button')).toContainText('Qwen-on-gpu');
+  await page.locator('.composer__model-button').click();
+  const menu = page.locator('.composer__model-menu');
+  const groups = menu.getByRole('group');
+  await expect(groups.first()).toHaveAttribute('aria-label', 'GPU box');
+  await expect(groups.nth(1)).toHaveAttribute('aria-label', 'This device');
+  const first = menu.getByRole('option').first();
+  await expect(first).toContainText('Qwen-on-gpu');
+  await expect(first).toHaveAttribute('aria-selected', 'true');
+  await expect(groups.nth(1).getByRole('option').first()).toBeVisible();
+  await menu.locator('.composer__model-search input').press('ArrowDown');
+  await expect(first).toBeFocused();
+  const head = groups.first().locator('.composer__model-host-head');
+  await head.click();
+  await expect(head).toHaveAttribute('aria-expanded', 'false');
+  await expect(groups.first().getByRole('option')).toHaveCount(0);
+  await expect(groups.nth(1).getByRole('option').first()).toBeVisible();
+});
+
 test('a host whose first answer is missing is read again instead of showing an error', async ({ page }) => {
   const { fixture, host } = await openPickerWithMeshHost(page, fixture => { fixture.peerFailures = 2; });
   await expect(host.getByText('Connecting to this device’s server…')).toBeVisible();

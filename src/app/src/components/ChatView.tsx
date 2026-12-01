@@ -3750,7 +3750,12 @@ ${index}`;
     if (hostId !== chatHostId && !unavailableHosts.has(hostId)) loadHostModels(hostId);
   }, [chatHostId, loadHostModels, unavailableHosts]);
 
-  const modelPickerHostIds = useMemo(() => [NEXUS_LOCAL_HOST, ...chatHosts.map(device => device.node_id)], [chatHosts]);
+  // The serving host leads so the selected model is the first entry instead of
+  // sitting below this device's own list.
+  const modelPickerHostIds = useMemo(() => {
+    const hosts = [NEXUS_LOCAL_HOST, ...chatHosts.map(device => device.node_id)];
+    return hosts.includes(chatHostId) ? [chatHostId, ...hosts.filter(hostId => hostId !== chatHostId)] : hosts;
+  }, [chatHosts, chatHostId]);
   const modelPickerUnavailableBefore = useRef(new Set<string>());
   useEffect(() => {
     const before = modelPickerUnavailableBefore.current;

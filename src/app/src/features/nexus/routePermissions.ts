@@ -1,5 +1,8 @@
 import { isNexusGrantList, isOneOf, NEXUS_ROUTE_FAMILY_NAME, nexusAccountController, NexusRequestError, type NexusGrant } from './nexus';
 
+// lemond builds without the route catalog answer 404 here; newer lemond always serves it.
+export const isNexusRouteCatalogMissing = (error: unknown): boolean => error instanceof NexusRequestError && error.status === 404;
+
 export const NEXUS_ROLES = ['admin', 'moderator', 'user'] as const;
 export type NexusRole = typeof NEXUS_ROLES[number];
 export const isNexusRole = isOneOf(NEXUS_ROLES);
@@ -25,12 +28,7 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 
 export async function getNexusRoutePermissions(): Promise<NexusRoutePermissions> {
   const controller = await nexusAccountController();
-  let value: NexusRoutePermissions;
-  try { value = await controller.request<NexusRoutePermissions>('route-permissions'); }
-  catch (error) {
-    if (error instanceof NexusRequestError && error.status === 404) throw new Error('Update this server to view route permissions.');
-    throw error;
-  }
+  const value = await controller.request<NexusRoutePermissions>('route-permissions');
   if (!value || !Number.isSafeInteger(value.catalog_version) || !isNexusRoutePolicy(value.route_policy) ||
       !Array.isArray(value.roles) || value.roles.length !== NEXUS_ROLES.length ||
       !NEXUS_ROLES.every(id => value.roles.filter(role => role?.id === id && isNexusGrantList(role.permissions)).length === 1) ||

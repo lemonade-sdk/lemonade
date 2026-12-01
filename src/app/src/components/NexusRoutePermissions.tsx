@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useState } from 'react';
 import { friendlyErrorMessage } from '../api';
 import { NEXUS_SERVICE_PERMISSIONS, type NexusRouteFamily } from '../features/nexus/nexus';
-import { NEXUS_ROLES, getNexusRoutePermissions, type NexusRole, type NexusRoutePermissions as RoutePermissions } from '../features/nexus/routePermissions';
+import { NEXUS_ROLES, getNexusRoutePermissions, isNexusRouteCatalogMissing, type NexusRole, type NexusRoutePermissions as RoutePermissions } from '../features/nexus/routePermissions';
+import { LEMONADE_RELEASES_URL, openExternal } from '../externalLinks';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 import { WorkspaceActionButton } from './WorkspacePanels';
@@ -20,16 +21,19 @@ export function NexusRoutePermissions({ viewerRole }: { viewerRole: NexusRole })
   const [query, setQuery] = useState('');
   const [data, setData] = useState<RoutePermissions>();
   const [error, setError] = useState('');
+  const [catalogMissing, setCatalogMissing] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => { setRole(role); }, [role]);
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setData(undefined); setError('');
+    setData(undefined); setError(''); setCatalogMissing(false);
     void getNexusRoutePermissions().then(value => {
       if (active) setData(value);
     }).catch(error => {
-      if (active) setError(friendlyErrorMessage(error));
+      if (!active) return;
+      if (isNexusRouteCatalogMissing(error)) setCatalogMissing(true);
+      else setError(friendlyErrorMessage(error));
     });
     return () => { active = false; };
   }, [open, attempt]);
@@ -47,7 +51,14 @@ export function NexusRoutePermissions({ viewerRole }: { viewerRole: NexusRole })
   return <details className="nexus-route-permissions" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><Icon name="chevron-right" size={16} /><span><strong>{t('Route permissions')}</strong><small>{t('Allowed mesh routes by role')}</small></span></summary>
     {open && <div className="nexus-route-permissions__content">
-      {error ? <div role="alert"><p className="nexus-error">{t(error)}</p><WorkspaceActionButton size="small" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</WorkspaceActionButton></div>
+      {catalogMissing ? <div role="alert">
+          <p className="nexus-hint">{t('Update Lemonade on this server to view route permissions.')}</p>
+          <div className="nexus-group-actions">
+            <WorkspaceActionButton size="small" icon="external-link" onClick={() => openExternal(LEMONADE_RELEASES_URL)}>{t('Get the update')}</WorkspaceActionButton>
+            <WorkspaceActionButton size="small" appearance="quiet" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</WorkspaceActionButton>
+          </div>
+        </div>
+        : error ? <div role="alert"><p className="nexus-error">{t(error)}</p><WorkspaceActionButton size="small" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</WorkspaceActionButton></div>
         : !data ? <p className="nexus-hint" role="status">{t('Loading route permissions…')}</p>
         : data.route_policy !== 'enforced' ? <div role="alert"><p className="nexus-hint">{t('The server cannot verify its route policy. Refresh after the server is ready.')}</p><WorkspaceActionButton size="small" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</WorkspaceActionButton></div>
         : <>
