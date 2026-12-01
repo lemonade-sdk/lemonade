@@ -6,6 +6,7 @@
 #include "lemon_cli/chat_repl.h"
 #include <lemon_cli/agent_config_file.h>
 #include <lemon/model_types.h>
+#include <lemon/nexus_wire.h>
 #include <lemon/recipe_options.h>
 #include <lemon/models/registry_types.h>
 #include <lemon/version.h>
@@ -56,6 +57,18 @@ static constexpr const char* kLoopbackHost = "127.0.0.1";
 static constexpr int kBeaconPort = 13305;
 static constexpr int kLocalLiveTimeoutMs = 100;
 static constexpr int kRemoteLiveTimeoutMs = 3000;
+static constexpr int kNexusStatusConnectTimeoutMs = 2000;
+static constexpr int kNexusStatusReadTimeoutMs = 5000;
+static constexpr const char* kErrorPrefix = "Error: ";
+static constexpr const char* kMethodGet = "GET";
+static constexpr const char* kMethodPost = "POST";
+static constexpr const char* kJsonContentType = "application/json";
+static constexpr const char* kApiRoot = "/v1";
+static constexpr const char* kHealthPath = "/v1/health";
+static constexpr const char* kLoadPath = "/v1/load";
+static constexpr const char* kModelPathPrefix = "/v1/models/";
+static constexpr const char* kModelListPath = "/v1/models?show_all=false";
+static constexpr const char* kBeaconUrlField = "url";
 
 static const std::vector<std::string> VALID_LABELS = {
     "chat",
@@ -536,7 +549,7 @@ static int handle_load_command(lemonade::LemonadeClient& client, const CliConfig
     std::string type_str = lemon::model_type_to_string(model_type);
 
     try {
-        std::string health_str = client.make_request("/v1/health", "GET", "", "", 2000, 2000);
+        std::string health_str = client.make_request(kHealthPath, kMethodGet, "", "", 2000, 2000);
         auto health_json = nlohmann::json::parse(health_str);
         if (health_json.contains("max_models") && health_json.contains("pinned_models")) {
             auto max_models = health_json["max_models"];
@@ -671,7 +684,7 @@ static std::vector<lemon_cli::AgentModelEntry> fetch_llm_models_for_sync(
 
     try {
         std::string response = client.make_request(
-            "/v1/models?show_all=false", "GET", "", "", 3000, 3000);
+            kModelListPath, kMethodGet, "", "", 3000, 3000);
         const nlohmann::json parsed = nlohmann::json::parse(response);
 
         if (!parsed.contains("data") || !parsed["data"].is_array()) {
@@ -710,7 +723,7 @@ static bool load_for_context_window(lemonade::LemonadeClient& client, const CliC
         request_body["model_name"] = config.model;
         request_body["save_options"] = false;
         constexpr time_t load_timeout_ms = 86400000;
-        client.make_request("/v1/load", "POST", request_body.dump(), "application/json",
+        client.make_request(kLoadPath, kMethodPost, request_body.dump(), kJsonContentType,
                             load_timeout_ms, load_timeout_ms);
     } catch (const lemonade::HttpError& e) {
         std::cerr << "Error: Failed to load " << config.model << ": "
@@ -723,7 +736,7 @@ static bool load_for_context_window(lemonade::LemonadeClient& client, const CliC
 
     try {
         const nlohmann::json model = nlohmann::json::parse(client.make_request(
-            "/v1/models/" + config.model, "GET", "", "", 3000, 3000));
+            kModelPathPrefix + config.model, kMethodGet, "", "", 3000, 3000));
         const auto context_length = model.find("context_length");
         if (context_length != model.end() && context_length->is_number_integer() &&
             context_length->get<int>() > 0) {
@@ -804,7 +817,7 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
         nlohmann::json selected = nlohmann::json::object();
         try {
             selected = nlohmann::json::parse(client.make_request(
-                "/v1/models/" + config.model, "GET", "", "", 3000, 3000));
+                kModelPathPrefix + config.model, kMethodGet, "", "", 3000, 3000));
         } catch (const lemonade::HttpError& e) {
             selected_unknown = e.status_code() == 404;
         } catch (const std::exception&) {
@@ -896,7 +909,7 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
         (config.agent == "pi" || !config.api_key.empty()) ? config.api_key : "lemonade";
 
     const std::string base_url =
-        lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) + "/v1";
+        lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) + kApiRoot;
 
     // Pi's config references the key launch exports, so starting pi on a
     // config that still points at another server would send it this key.
@@ -1078,7 +1091,7 @@ static int handle_launch_command(lemonade::LemonadeClient& client, CliConfig& co
                 request_body["model_name"] = model;
                 request_body["save_options"] = false;
                 // Keep async load silent to avoid disrupting interactive agent UIs.
-                (void)async_client.make_request("/v1/load", "POST", request_body.dump(), "application/json");
+                (void)async_client.make_request(kLoadPath, kMethodPost, request_body.dump(), kJsonContentType);
             } catch (const std::exception& e) {
                 (void)e;
             }
@@ -1229,8 +1242,8 @@ static int discover_local_server_port() {
         try {
             nlohmann::json beacon_data = nlohmann::json::parse(buffer);
 
-            if (beacon_data.contains("url")) {
-                const int port = beacon_url_port(beacon_data["url"].get<std::string>());
+            if (beacon_data.contains(kBeaconUrlField)) {
+                const int port = beacon_url_port(beacon_data[kBeaconUrlField].get<std::string>());
                 if (port > 0) return port;
             }
         } catch (const nlohmann::json::exception&) {
@@ -1255,7 +1268,9 @@ static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, co
                                        std::string& error) {
     try {
         lemonade::LemonadeClient client(server.host, server.port, api_key, server.is_ssl);
-        return nlohmann::json::parse(client.make_request("/v1/nexus/status", "GET", "", "", 2000, 5000));
+        const auto route = lemon::nexus_access::nexus_route(lemon::nexus_access::Operation::Status);
+        return nlohmann::json::parse(client.make_request(route, kMethodGet, "", "", kNexusStatusConnectTimeoutMs,
+                                                         kNexusStatusReadTimeoutMs));
     } catch (const std::exception& e) {
         // The client's message continues with generic advice on a second line.
         error = e.what();
@@ -1276,7 +1291,7 @@ static bool resolve_host(CliConfig& config) {
     case lemon_cli::HostResolution::PlainHost:
         return true;
     case lemon_cli::HostResolution::Failed:
-        std::cerr << "Error: " << message << std::endl;
+        std::cerr << kErrorPrefix << message << std::endl;
         return false;
     case lemon_cli::HostResolution::Resolved:
         break;

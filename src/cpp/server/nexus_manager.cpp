@@ -6,6 +6,7 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/network_beacon.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/string_utils.h"
 #include "lemon/version.h"
 #include <lemon/utils/aixlog.hpp>
 
@@ -40,6 +41,7 @@ using json = nlohmann::json;
 using namespace std::chrono_literals;
 namespace field = nexus_access::field;
 namespace query = nexus_access::query;
+using utils::fill;
 using nexus_access::kMeshServicePort;
 using nexus_user_key::kMaxPort;
 using nexus_access::kNexusPrefix;
@@ -218,22 +220,6 @@ std::optional<MeshPath> parse_mesh_path(std::string_view text) {
     if (text == "lan") return MeshPath::Lan;
     if (text == "direct") return MeshPath::Direct;
     return std::nullopt;
-}
-// Replaces each "{}" in `pattern` with the next value, in order.
-constexpr std::string_view kPlaceholder = "{}";
-std::string fill(std::string_view pattern, std::initializer_list<std::string_view> values) {
-    std::string result;
-    result.reserve(pattern.size());
-    size_t pos = 0;
-    for (const auto value : values) {
-        const auto hole = pattern.find(kPlaceholder, pos);
-        if (hole == std::string_view::npos) break;
-        result.append(pattern.substr(pos, hole - pos));
-        result.append(value);
-        pos = hole + kPlaceholder.size();
-    }
-    result.append(pattern.substr(pos));
-    return result;
 }
 constexpr const char* kLogSessionMoved = "Session moved: ";
 constexpr const char* kLogDiscoveryTargetRefused = "The SDK refused the discovery target {} (SDK error {}); discovery uses the known servers only";
