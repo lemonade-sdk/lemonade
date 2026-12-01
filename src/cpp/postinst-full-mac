@@ -20,10 +20,109 @@ CONFIG_DIR="${INSTALL_ROOT}/usr/local/etc/lemonade"
 APP_SUPPORT_DIR="${INSTALL_ROOT}/Library/Application Support/Lemonade"
 LEMONADE_SHARE_DIR="${INSTALL_ROOT}/usr/local/share/lemonade-server"
 
+# Port the packaged daemon binds (lemond's default; it takes no --port from the
+# plist). Overridable so the packaging test can run on a host where 13305 is taken.
+DAEMON_PORT="${LEMONADE_PKG_DAEMON_PORT:-13305}"
+
+# How long to wait for the previous daemon to exit and for the new one to start.
+# These are bounds, not delays: the loop returns as soon as the real condition
+# is met. lemond's shutdown is deferred, so a fixed sleep cannot be correct: the
+# SIGTERM handler only sets a flag, and the main loop then unloads models and
+# reaps each backend child (up to 5 s per child, plus a 2 s GPU settle) before
+# the process exits and launchd drops the label.
+STOP_TIMEOUT="${LEMONADE_PKG_STOP_TIMEOUT:-60}"
+START_TIMEOUT="${LEMONADE_PKG_START_TIMEOUT:-30}"
+POLL_INTERVAL=0.2
+
+# ------------------------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------------------------
+
+# PIDs listening on DAEMON_PORT; prints nothing when the port is free.
+listening_pids() {
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -t -iTCP:"$DAEMON_PORT" -sTCP:LISTEN 2>/dev/null
+    elif nc -z 127.0.0.1 "$DAEMON_PORT" >/dev/null 2>&1; then
+        echo "unknown"
+    fi
+}
+
+port_is_free() {
+    [ -z "$(listening_pids)" ]
+}
+
+# PID launchd reports for the daemon job; "-" when loaded but not running,
+# empty when the job is not registered at all.
+job_pid() {
+    launchctl list 2>/dev/null | awk -v label="$DAEMON_LABEL" '$3 == label { print $1; exit }'
+}
+
+job_is_loaded() {
+    launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1
+}
+
+pid_is_alive() {
+    case "$1" in
+        "" | "-") return 1 ;;
+    esac
+    kill -0 "$1" 2>/dev/null
+}
+
+describe_running_daemon() {
+    local pids
+    pids="$(listening_pids)"
+    if [ -z "$pids" ]; then
+        echo "  port $DAEMON_PORT: free"
+    else
+        echo "  port $DAEMON_PORT: held by PID(s) $(echo "$pids" | tr '\n' ' ')"
+    fi
+    if job_is_loaded; then
+        echo "  launchd job $DAEMON_LABEL: still registered (pid $(job_pid))"
+    else
+        echo "  launchd job $DAEMON_LABEL: not registered"
+    fi
+}
+
+# Wait until the old daemon is really gone: label unregistered, pid reaped and
+# port released. Returns 1 if any of that is still true after STOP_TIMEOUT.
+wait_for_daemon_exit() {
+    local old_pid="$1"
+    local start=$SECONDS
+
+    while :; do
+        if ! job_is_loaded && ! pid_is_alive "$old_pid" && port_is_free; then
+            return 0
+        fi
+        if [ $((SECONDS - start)) -ge "$STOP_TIMEOUT" ]; then
+            return 1
+        fi
+        sleep "$POLL_INTERVAL"
+    done
+}
+
+# Wait until the freshly loaded daemon accepts connections. Fails fast when the
+# process exits during startup (lemond _Exit(1)s if it cannot bind the port).
+wait_for_daemon_start() {
+    local start=$SECONDS
+
+    while :; do
+        if ! port_is_free && pid_is_alive "$(job_pid)"; then
+            return 0
+        fi
+        if [ $((SECONDS - start)) -ge 2 ] && ! pid_is_alive "$(job_pid)"; then
+            return 1
+        fi
+        if [ $((SECONDS - start)) -ge "$START_TIMEOUT" ]; then
+            return 1
+        fi
+        sleep "$POLL_INTERVAL"
+    done
+}
+
 echo "=== Starting Lemonade Post-Install ==="
 
 # ------------------------------------------------------------------------------
-# 1. CLEANUP OLD SERVICES (Unload both Daemon and Tray)
+# 1. STOP OLD SERVICES AND WAIT FOR THE DAEMON TO EXIT
 # ------------------------------------------------------------------------------
 
 # Find the current GUI User ID (The person currently logged in)
@@ -33,9 +132,14 @@ echo "=== Starting Lemonade Post-Install ==="
 # integer comparisons).
 CURRENT_UID=$(stat -f '%u' /dev/console 2>/dev/null)
 
-# Stop Daemon (System-wide)
-if launchctl list | grep -q "$DAEMON_LABEL"; then
-    echo "Stopping existing Server Daemon..."
+# Captured before bootout: once the job is torn down launchd no longer reports
+# it, and this pid is what tells "exited" apart from "still draining".
+OLD_DAEMON_PID="$(job_pid)"
+
+# Stop Daemon (System-wide). bootout only delivers SIGTERM; launchd keeps the
+# label registered until the process exits, so this does not mean "stopped".
+if job_is_loaded; then
+    echo "Stopping existing Server Daemon (pid ${OLD_DAEMON_PID:--})..."
     launchctl bootout system/"$DAEMON_LABEL" 2>/dev/null || launchctl unload "$DAEMON_PLIST" 2>/dev/null || true
 fi
 
@@ -49,10 +153,22 @@ if [ -n "$CURRENT_UID" ] && [ "$CURRENT_UID" -ne 0 ]; then
     launchctl asuser "$CURRENT_UID" launchctl unload "$AGENT_PLIST" 2>/dev/null || true
 fi
 
-# Kill any lingering lemonade processes to ensure clean startup
+# A daemon started by hand (dev builds, `lemond` in a shell) is not covered by
+# bootout, and killall only signals. The wait below is what makes this safe.
 killall lemond 2>/dev/null || true
 killall lemonade-tray 2>/dev/null || true
-sleep 1
+
+echo "Waiting up to ${STOP_TIMEOUT}s for the previous server to exit..."
+if ! wait_for_daemon_exit "$OLD_DAEMON_PID"; then
+    echo "ERROR: the previous Lemonade server is still running after ${STOP_TIMEOUT}s." >&2
+    describe_running_daemon >&2
+    echo "ERROR: refusing to load the new LaunchDaemon over a live one." >&2
+    echo "       Loading now is what fails with 'Load failed: 5: Input/output error'" >&2
+    echo "       and leaves the service unregistered." >&2
+    echo "       Stop the process above, then run the installer again." >&2
+    exit 1
+fi
+echo "Previous server stopped."
 
 # ------------------------------------------------------------------------------
 # 2. ENSURE BINARIES ARE UPDATED (Force overwrite old versions)
@@ -175,7 +291,15 @@ fi
 
 # A. Start Server Daemon (System)
 echo "Loading Server Daemon..."
-launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null || launchctl load -w "$DAEMON_PLIST"
+if ! launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null; then
+    # Legacy path for old macOS. Its stderr is left visible: "Load failed: 5:
+    # Input/output error" here means the label was still registered.
+    if ! launchctl load -w "$DAEMON_PLIST"; then
+        echo "ERROR: could not load $DAEMON_PLIST" >&2
+        echo "       Run 'launchctl print system/$DAEMON_LABEL' for the job state." >&2
+        exit 1
+    fi
+fi
 # Kickstart ensures it runs immediately rather than waiting for socket usage
 launchctl kickstart -k system/"$DAEMON_LABEL" 2>/dev/null || true
 
@@ -198,16 +322,15 @@ fi
 # ------------------------------------------------------------------------------
 # 8. VERIFY
 # ------------------------------------------------------------------------------
-sleep 2
 
-# Check Daemon
-if launchctl list | grep -q "$DAEMON_LABEL"; then
-    PID=$(launchctl list | grep "$DAEMON_LABEL" | awk '{print $1}')
-    if [ "$PID" != "-" ]; then
-        echo "SUCCESS: Server Service is running (PID: $PID)."
-    else
-        echo "WARNING: Server Service loaded but not running."
-    fi
+echo "Waiting up to ${START_TIMEOUT}s for the server to accept connections..."
+if ! wait_for_daemon_start; then
+    echo "ERROR: the Lemonade server is not listening on port $DAEMON_PORT." >&2
+    describe_running_daemon >&2
+    echo "       See ${INSTALL_ROOT}/var/log/lemonade/lemonade-server.err.log" >&2
+    exit 1
 fi
+
+echo "SUCCESS: Server Service is running (PID: $(job_pid), port: $DAEMON_PORT)."
 
 exit 0
