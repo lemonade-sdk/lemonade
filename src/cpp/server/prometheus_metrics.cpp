@@ -120,21 +120,28 @@ bool parse_backend_labels(const std::string& text, std::vector<BackendLabel>& ou
             break;
         }
         size_t eq = text.find('=', pos);
-        if (eq == std::string::npos || eq + 1 >= text.size() || text[eq + 1] != '"') {
+        if (eq == std::string::npos) {
+            return false;
+        }
+        size_t quote = eq + 1;
+        while (quote < text.size() && (text[quote] == ' ' || text[quote] == '\t')) {
+            ++quote;
+        }
+        if (quote >= text.size() || text[quote] != '"') {
             return false;
         }
         std::string name = text.substr(pos, eq - pos);
         while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
             name.pop_back();
         }
-        size_t value_end = eq + 2;
+        size_t value_end = quote + 1;
         while (value_end < text.size() && text[value_end] != '"') {
             value_end += (text[value_end] == '\\') ? 2 : 1;
         }
         if (value_end >= text.size() || name.empty()) {
             return false;
         }
-        out.push_back({name, text.substr(eq + 1, value_end - eq)});
+        out.push_back({name, text.substr(quote, value_end - quote + 1)});
         pos = value_end + 1;
     }
     return true;

@@ -162,6 +162,11 @@ static void test_backend_metric_sample_labels() {
              "lemonade_llamacpp_x{note=\"a,device=\\\"b\\\"\",exported_device=\"c\",device=\"gpu\","
              "model_name=\"M\",recipe=\"llamacpp\"} 1");
 
+    check_eq("backend sample: blanks after = still let a colliding label be renamed",
+             lemon::rewrite_backend_metric_sample("x{device= \"a\",kind=\t\"b\"} 1", lemonade_labels),
+             "lemonade_llamacpp_x{exported_device=\"a\",kind=\"b\",device=\"gpu\",model_name=\"M\","
+             "recipe=\"llamacpp\"} 1");
+
     check_eq("backend sample: an exported_ name that also collides gains another prefix",
              lemon::rewrite_backend_metric_sample(
                  "x{device=\"a\",exported_device=\"b\"} 1", lemonade_labels),
