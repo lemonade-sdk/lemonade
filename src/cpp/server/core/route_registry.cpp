@@ -100,7 +100,7 @@ bool valid_route_family(const std::string& name) {
     return true;
 }
 
-void RouteRegistry::add(std::unique_ptr<ApiRoute> route, const std::string& family) {
+void RouteRegistry::add(std::unique_ptr<ApiRoute> route, RouteFamily family) {
     auto entry = std::make_shared<Entry>();
     entry->spec = route->spec();
     entry->spec.family = family;
@@ -108,9 +108,6 @@ void RouteRegistry::add(std::unique_ptr<ApiRoute> route, const std::string& fami
 
     if (spec.id.empty() || spec.methods.empty() || spec.paths.empty()) {
         throw std::logic_error("Route '" + spec.id + "' needs an id, a method and a path");
-    }
-    if (!valid_route_family(family)) {
-        throw std::logic_error("Route '" + spec.id + "' needs a route policy family, got '" + family + "'");
     }
     for (const auto& existing : entries_) {
         if (existing->spec.id == spec.id) {

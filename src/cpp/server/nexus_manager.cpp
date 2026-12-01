@@ -378,27 +378,6 @@ std::optional<Permission> parse_permission(std::string_view text) {
     return std::nullopt;
 }
 
-std::string_view name(RouteFamily family) {
-    switch (family) {
-    case RouteFamily::Inference: return "inference";
-    case RouteFamily::Mcp: return "mcp";
-    case RouteFamily::ModelsManage: return "models_manage";
-    case RouteFamily::Backends: return "backends";
-    case RouteFamily::Jobs: return "jobs";
-    case RouteFamily::Internal: return "internal";
-    case RouteFamily::System: return "system";
-    case RouteFamily::Management: return "management";
-    }
-    return {};
-}
-
-std::optional<RouteFamily> parse_family(std::string_view text) {
-    for (const auto family : kFamilies) {
-        if (name(family) == text) return family;
-    }
-    return std::nullopt;
-}
-
 std::string service_permission(RouteFamily family) {
     return std::string(kServicePermissionPrefix) + std::string(name(family));
 }
@@ -845,7 +824,7 @@ nlohmann::ordered_json service_catalog(const nlohmann::ordered_json& routes, con
         current_methods.push_back(method);
     });
     flush();
-    family_routes("management").push_back({{"methods", {"GET", "POST"}}, {"prefix", nexus_prefix}});
+    family_routes(std::string(name(RouteFamily::Management))).push_back({{"methods", {"GET", "POST"}}, {"prefix", nexus_prefix}});
     return {{"version", catalog_version(lemond_version)},
         {"app", {{"name", "lemonade"}, {"version", lemond_version}}},
         {"families", families}};

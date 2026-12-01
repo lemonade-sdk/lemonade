@@ -388,14 +388,12 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
 
     lemon::ServerContext ctx;
     lemon::RouteRegistry registry;
-    registry.add(stub(ctx, "test.chat", "chat/completions", lemon::Prefixes::Quad, {"POST"}), "inference");
-    registry.add(stub(ctx, "test.models", "models", lemon::Prefixes::Quad), "inference");
-    registry.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), "inference");
-    registry.add(stub(ctx, "test.options", "models/{id}/options", lemon::Prefixes::Quad, {"POST", "DELETE"}), "models_manage");
-    registry.add(stub(ctx, "test.shutdown", "shutdown", lemon::Prefixes::Internal, {"POST"}), "internal");
-    registry.add(stub(ctx, "test.mcp", "/mcp", lemon::Prefixes::Root, {"POST"}), "mcp");
-    check(throws_logic([&] { registry.add(stub(ctx, "test.untagged", "untagged", lemon::Prefixes::Quad), ""); }), "Every route needs a family");
-    check(throws_logic([&] { registry.add(stub(ctx, "test.upper", "upper", lemon::Prefixes::Quad), "Inference"); }), "A family name must match the grammar");
+    registry.add(stub(ctx, "test.chat", "chat/completions", lemon::Prefixes::Quad, {"POST"}), lemon::RouteFamily::Inference);
+    registry.add(stub(ctx, "test.models", "models", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    registry.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    registry.add(stub(ctx, "test.options", "models/{id}/options", lemon::Prefixes::Quad, {"POST", "DELETE"}), lemon::RouteFamily::ModelsManage);
+    registry.add(stub(ctx, "test.shutdown", "shutdown", lemon::Prefixes::Internal, {"POST"}), lemon::RouteFamily::Internal);
+    registry.add(stub(ctx, "test.mcp", "/mcp", lemon::Prefixes::Root, {"POST"}), lemon::RouteFamily::Mcp);
     const auto routes = registry.list();
     check(routes.size() == 6 && routes[0].at("family") == "inference" && routes[3].at("family") == "models_manage", "The route list carries each family");
 
@@ -419,8 +417,8 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
     check(families[3].at("routes")[0].at("path") == "/mcp", "Root routes keep their path");
 
     lemon::RouteRegistry conflicting;
-    conflicting.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), "inference");
-    conflicting.add(stub(ctx, "test.files", "models/{id}/files", lemon::Prefixes::Quad), "models_manage");
+    conflicting.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    conflicting.add(stub(ctx, "test.files", "models/{id}/files", lemon::Prefixes::Quad), lemon::RouteFamily::ModelsManage);
     check(throws_logic([&] { access::service_catalog(conflicting.list(), "2026.46.3"); }), "Two families cannot claim one method and prefix");
     auto untagged = routes;
     untagged[0]["family"] = "";
@@ -440,12 +438,12 @@ void check_service_catalog(const std::function<void(bool, const char*)>& check) 
         return std::string();
     };
     lemon::RouteRegistry repeated;
-    repeated.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), "inference");
-    repeated.add(stub(ctx, "test.files", "models/{id}/files", lemon::Prefixes::Quad), "inference");
-    repeated.add(stub(ctx, "test.options", "models/{id}/options", lemon::Prefixes::Quad, {"GET", "POST"}), "inference");
-    repeated.add(stub(ctx, "test.list-slash", "models/", lemon::Prefixes::Quad), "inference");
-    repeated.add(stub(ctx, "test.docs-slash", "docs/", lemon::Prefixes::Quad), "inference");
-    repeated.add(stub(ctx, "test.root", "/", lemon::Prefixes::Root), "inference");
+    repeated.add(stub(ctx, "test.model", "models/{id}", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    repeated.add(stub(ctx, "test.files", "models/{id}/files", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    repeated.add(stub(ctx, "test.options", "models/{id}/options", lemon::Prefixes::Quad, {"GET", "POST"}), lemon::RouteFamily::Inference);
+    repeated.add(stub(ctx, "test.list-slash", "models/", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    repeated.add(stub(ctx, "test.docs-slash", "docs/", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    repeated.add(stub(ctx, "test.root", "/", lemon::Prefixes::Root), lemon::RouteFamily::Inference);
     const auto collapsed_catalog = access::service_catalog(repeated.list(), "2026.46.3");
     const auto& collapsed = collapsed_catalog.at("families")[0].at("routes");
     check(collapsed.size() == 13, "Repeated prefixes, covered paths and trailing slashes collapse");
@@ -778,7 +776,7 @@ void check_peer_headers(const std::function<void(bool, const char*)>& check) {
 void check_status_fields(const std::filesystem::path& root, const std::function<void(bool, const char*)>& check) {
     lemon::ServerContext ctx;
     lemon::RouteRegistry registry;
-    registry.add(stub(ctx, "test.chat", "chat/completions", lemon::Prefixes::Quad, {"POST"}), "inference");
+    registry.add(stub(ctx, "test.chat", "chat/completions", lemon::Prefixes::Quad, {"POST"}), lemon::RouteFamily::Inference);
     lemon::NexusManager manager((root / "status").string(), listener_policy, listener_policy, 0,
         access::service_catalog(registry.list(), "2026.46.3"), kSystemRole);
     const auto status = manager.status();
@@ -809,8 +807,8 @@ void check_status_fields(const std::filesystem::path& root, const std::function<
 void check_mesh_ingress_routes(const std::function<void(bool, const char*)>& check) {
     lemon::ServerContext ctx;
     lemon::RouteRegistry registry;
-    registry.add(std::make_unique<StubRoute>(ctx, "test.health", "health", lemon::Prefixes::Quad), "inference");
-    registry.add(std::make_unique<StubRoute>(ctx, "test.shutdown", "shutdown", lemon::Prefixes::Internal), "internal");
+    registry.add(std::make_unique<StubRoute>(ctx, "test.health", "health", lemon::Prefixes::Quad), lemon::RouteFamily::Inference);
+    registry.add(std::make_unique<StubRoute>(ctx, "test.shutdown", "shutdown", lemon::Prefixes::Internal), lemon::RouteFamily::Internal);
 
     httplib::Server mesh;
     registry.apply_without_internal(mesh);

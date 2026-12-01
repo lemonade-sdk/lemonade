@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "lemon/server/api_route.h"
+#include "lemon/server/route_family.h"
 
 namespace lemon {
 
@@ -23,7 +24,7 @@ public:
     // Calls route->spec() once and keeps the result for every request. Throws when the
     // spec is malformed, so a bad route fails at startup. Every route needs a route
     // policy `family`, because the mesh route catalog is built from the whole registry.
-    void add(std::unique_ptr<ApiRoute> route, const std::string& family);
+    void add(std::unique_ptr<ApiRoute> route, RouteFamily family);
 
     // Registers every route in add() order. httplib serves the first registered match, so
     // a route folder adds a specific path before a pattern that also matches it.

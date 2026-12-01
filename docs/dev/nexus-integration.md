@@ -269,9 +269,11 @@ reports (`ln_set_ingress_denied_callback`). A refused request never reaches
 from the peer headers.
 
 Every route carries a family, set where the route folder registers it
-(`RouteRegistry::add(route, family)`; `RouteSpec::family`). A route without a
-valid family fails at startup, and so do two families that claim one method and
-URL. `nexus_access::kFamilies` lists the families:
+(`RouteRegistry::add(route, RouteFamily::Inference)`; `RouteSpec::family`).
+`RouteFamily` in `src/cpp/include/lemon/server/route_family.h` is the only way
+to name one, so a route cannot be registered without a family; two families
+that claim one method and URL fail at startup. `nexus_access::kFamilies` lists
+the families and `nexus_access::name()` gives each its catalog name:
 
 | Family | Routes |
 | --- | --- |

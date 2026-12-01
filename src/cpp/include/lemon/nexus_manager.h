@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "lemon/recipe_options.h"
+#include "lemon/server/route_family.h"
 
 namespace lemon {
 /// The listener a Nexus route is registered on. Public is lemond's normal port, where a
@@ -56,17 +57,7 @@ inline constexpr std::array<Permission, 14> kPermissions = {Permission::Read, Pe
     Permission::RelayRegister, Permission::AllocateIp, Permission::Admin};
 std::string_view name(Permission permission);
 std::optional<Permission> parse_permission(std::string_view text);
-/// Route families of the lemond route catalog. The Nexus SDK enforces them at the mesh
-/// ingress with the `svc:<family>` permissions of the calling peer; see
-/// docs/dev/nexus-integration.md, "Route policy". `kFamilies` holds every value in the
-/// order the administrator preset lists them.
-enum class RouteFamily { Inference, Mcp, ModelsManage, Backends, Jobs, Internal, System, Management };
-inline constexpr std::array<RouteFamily, 8> kFamilies = {RouteFamily::Inference, RouteFamily::Mcp,
-    RouteFamily::ModelsManage, RouteFamily::Backends, RouteFamily::Jobs, RouteFamily::Internal, RouteFamily::System,
-    RouteFamily::Management};
-std::string_view name(RouteFamily family);
-std::optional<RouteFamily> parse_family(std::string_view text);
-/// The `svc:<family>` permission name of a family.
+/// The `svc:<family>` permission name of a family (`RouteFamily` is in route_family.h).
 std::string service_permission(RouteFamily family);
 /// Whether `name` is a well-formed `svc:` permission. The family only has to follow the
 /// SDK grammar: the federation stores names lemond does not know.

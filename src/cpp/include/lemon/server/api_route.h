@@ -11,6 +11,7 @@
 
 #include "lemon/server/route_arg.h"
 #include "lemon/server/route_error.h"
+#include "lemon/server/route_family.h"
 #include "lemon/server/router_dispatch.h"
 #include "lemon/server/server_context.h"
 #include "lemon/wrapped_server.h"
@@ -77,7 +78,7 @@ struct RouteSpec {
     ErrorFormat error_format = ErrorFormat::Plain;
     RequestFormat request_format = RequestFormat::Raw;  // Raw: no body parsing, only query argument values are checked; OptionalJson: an empty or null body is {}
     bool quiet_log = false;           // leave out of the access log
-    std::string family;               // route policy family, e.g. "inference"; set by RouteRegistry::add, see docs/dev/nexus-integration.md
+    std::optional<RouteFamily> family;  // route policy family; set by RouteRegistry::add, see docs/dev/nexus-integration.md
 };
 
 nlohmann::ordered_json route_spec_to_json(const RouteSpec& spec);
