@@ -1,4 +1,4 @@
-import { isNexusGrantList, isOneOf, nexusRequest, type NexusGrant } from './nexus';
+import { isNexusGrantList, isOneOf, nexusRequest, subsetOf, type NexusGrant } from './nexus';
 import { NEXUS_ROUTES } from './protocol';
 
 export const NEXUS_TREE_KINDS = ['group', 'node'] as const;
@@ -24,7 +24,7 @@ export interface NexusTreeEntry {
   access_known: boolean;
   assignments: { management_pubkey: string; permissions: NexusGrant[] }[];
 }
-const TREE_ENTRY_FLAGS = ['can_add_group', 'can_rename', 'can_manage', 'access_known'] as const satisfies readonly (keyof NexusTreeEntry)[];
+const TREE_ENTRY_FLAGS = subsetOf<keyof NexusTreeEntry>()(['can_add_group', 'can_rename', 'can_manage', 'access_known'] as const);
 const INVALID_GROUP_DATA = 'The server returned invalid group data. Update the server and try again.';
 // Keys arrive as `ed25519:` prefixed base64url or as plain base64; both name the same key.
 const KEY_ALGORITHM_PREFIX = /^ed25519:/;

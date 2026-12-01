@@ -5,6 +5,8 @@ import {
 } from './protocol';
 
 export const isOneOf = <T extends string>(values: readonly T[]) => (value: unknown): value is T => (values as readonly unknown[]).includes(value);
+/** Keeps the literal tuple type of `values` while requiring each value to belong to `Base`. */
+export const subsetOf = <Base>() => <T extends readonly Base[]>(values: T): T => values;
 export const NEXUS_PERMISSIONS = ['read', 'write', 'add_child', 'edit_node', 'delete_node', 'expand_subnet', 'connect_private', 'connect_shared',
   'relay_forward', 'routing_coordinate', 'stun_respond', 'relay_register', 'allocate_ip', 'admin'] as const;
 export type NexusPermission = typeof NEXUS_PERMISSIONS[number];
@@ -34,7 +36,7 @@ export const NEXUS_MEMBER_ROLES = ['administrator', 'moderator', 'user'] as cons
 export type NexusMemberRole = typeof NEXUS_MEMBER_ROLES[number];
 export const isNexusMemberRole = isOneOf(NEXUS_MEMBER_ROLES);
 // The roles an invitation can grant: an administrator is appointed on the group, not invited.
-export const NEXUS_INVITE_ROLES = ['user', 'moderator'] as const satisfies readonly NexusMemberRole[];
+export const NEXUS_INVITE_ROLES = subsetOf<NexusMemberRole>()(['user', 'moderator'] as const);
 export type NexusInviteRole = typeof NEXUS_INVITE_ROLES[number];
 export const isNexusInviteRole = isOneOf(NEXUS_INVITE_ROLES);
 export const NEXUS_CONNECTION_TYPES = ['local', 'p2p', 'relay', 'unknown'] as const;
