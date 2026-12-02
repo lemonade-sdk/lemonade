@@ -1148,7 +1148,7 @@ jobs:
 
   test-exe-inference:
     name: Test .exe - ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: [self-hosted, Windows, X64, devlab-dispatch, strix-halo]
     needs: build-lemonade-server-installer
     # Skip inference tests when signing is enabled (tag pushes or manual workflow_dispatch).
     # Self-hosted runner capacity is the binding constraint, so the merge queue runs
@@ -1161,44 +1161,34 @@ jobs:
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:backends'))
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      # The runner agent can drop a job dispatch (actions/runner#4728), so suites
-      # share one job per runner class to minimize the number of dispatches.
       matrix:
         include:
-          # Two entries share these labels so neither part lands on the critical
-          # path; a third would occupy every vulkan+rocm runner, starving stx-halo.
           - name: vulkan-rocm-1
-            runner: [Windows, X64, vulkan, rocm, lemon-prod]
             suites: >-
               [{"name":"3d-trellis","script":"server_3d.py","extra_args":"--wrapped-server trellis","backends":"vulkan rocm"},
                {"name":"stable-diffusion","script":"server_sd.py","extra_args":"","backends":"cpu rocm vulkan"},
                {"name":"audio-gen-thinksound","script":"server_audio_generation.py","extra_args":"--wrapped-server thinksound","backends":"vulkan rocm"}]
           - name: vulkan-rocm-2
-            runner: [Windows, X64, vulkan, rocm, lemon-prod]
             suites: >-
               [{"name":"tts-openmoss","script":"server_tts_openmoss.py","extra_args":"--wrapped-server openmoss","backends":"vulkan"},
                {"name":"llamacpp","script":"server_llm.py","extra_args":"--wrapped-server llamacpp","backends":"vulkan rocm"},
                {"name":"audio-gen-acestep","script":"server_audio_generation.py","extra_args":"--wrapped-server acestep","backends":"vulkan rocm"},
                {"name":"audio-gen-openmoss","script":"server_audio_generation.py","extra_args":"--wrapped-server openmoss","backends":"vulkan"}]
           - name: xdna2
-            runner: [Windows, X64, xdna2, lemon-prod]
             suites: >-
               [{"name":"ryzenai","script":"server_llm.py","extra_args":"--wrapped-server ryzenai","backends":"npu"},
                {"name":"flm","script":"server_llm.py","extra_args":"--wrapped-server flm","backends":"npu"},
                {"name":"flm-whisper","script":"server_whisper.py","extra_args":"--wrapped-server flm","backends":"npu"},
                {"name":"systemone-flm","script":"server_systemone.py","extra_args":"--wrapped-server flm","backends":"npu"}]
           - name: stx-halo
-            runner: [Windows, X64, stx-halo, lemon-prod]
             suites: >-
               [{"name":"whisper","script":"server_whisper.py","extra_args":"--wrapped-server whispercpp","backends":"cpu npu rocm"},
                {"name":"thenoise","script":"server_thenoise.py","extra_args":"--wrapped-server thenoise","backends":"rocm"},
                {"name":"loom","script":"server_llm.py","extra_args":"--wrapped-server loom","backends":"hrx"}]
           - name: vulkan-stx-halo
-            runner: [Windows, X64, vulkan, stx-halo, lemon-prod]
             suites: >-
               [{"name":"omni","script":"server_omni.py","extra_args":"--wrapped-server llamacpp","backends":"vulkan"}]
           - name: generic
-            runner: [self-hosted, Windows, X64, lemon-prod]
             suites: >-
               [{"name":"moonshine","script":"server_moonshine.py","extra_args":"--wrapped-server moonshine","backends":"cpu"},
                {"name":"classify-onnxruntime","script":"server_classify.py","extra_args":"--wrapped-server onnxruntime","backends":"cpu"},
@@ -1211,24 +1201,9 @@ jobs:
       PYTHONIOENCODING: utf-8
       GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
     steps:
-      - name: Prepare Windows runner for long paths and stale workspace caches
+      - name: Enable long paths
         shell: PowerShell
         run: |
-          $ErrorActionPreference = "Continue"
-
-          # 1. Kill any running/orphaned processes to release file locks
-          $patterns = @("lemonade", "lemond", "llama-server", "llama", "flm", "ort-server", "moonshine-server", "wscript", "LemonadeServer")
-          foreach ($p in $patterns) {
-              Get-Process | Where-Object { $_.ProcessName -like "*$p*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-          }
-
-          # 2. Force-delete stale in-tree legacy paths that could lock git checkout
-
-          # Local composite actions are unavailable before actions/checkout,
-          # so this minimal long-path-safe cleanup stays inline. It removes
-          # stale workspace cache/install dirs that can otherwise make
-          # checkout clean/reset fail on persistent self-hosted Windows runners.
-
           Write-Host "Enabling Git long path support before checkout..." -ForegroundColor Cyan
           git config --global core.longpaths true
 
@@ -1245,42 +1220,7 @@ jobs:
             Write-Host "Could not set Windows long-path registry flag; continuing with Git core.longpaths=true: $_" -ForegroundColor Yellow
           }
 
-          function Remove-LongPathTree {
-            param([string]$Path)
-            if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
-
-            $fullPath = [System.IO.Path]::GetFullPath($Path)
-            if ($fullPath.StartsWith("\\")) {
-              $longPath = "\\?\UNC\" + $fullPath.Substring(2)
-            } else {
-              $longPath = "\\?\" + $fullPath
-            }
-
-            Write-Host "Removing stale path: $fullPath" -ForegroundColor Yellow
-            cmd /c rmdir /s /q "$longPath" 2>$null
-            if (Test-Path -LiteralPath $Path) {
-              Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-
-          # These legacy locations were inside the repository workspace and could
-          # make actions/checkout fail to clean/reset the repository on Windows,
-          # especially after TheRock created very deep bin/ci-cache/bin/therock trees.
-          if ($env:GITHUB_WORKSPACE) {
-            Remove-LongPathTree (Join-Path $env:GITHUB_WORKSPACE "ci-cache")
-            Remove-LongPathTree (Join-Path $env:GITHUB_WORKSPACE "hf-cache")
-            Remove-LongPathTree (Join-Path $env:GITHUB_WORKSPACE "lemonade_server_install")
-          }
-
       - uses: actions/checkout@v5
-        with:
-          clean: true
-          fetch-depth: 0
-
-      - name: Setup & sanitize Windows CI environment
-        uses: ./.github/actions/setup-windows-ci-env
-        with:
-          matrix-name: ${{ matrix.name }}
 
       - name: Setup Python and virtual environment
         uses: ./.github/actions/setup-venv
@@ -1291,8 +1231,6 @@ jobs:
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
-        with:
-          install-path: ${{ env.LEMONADE_INSTALL_PATH }}
 
       - name: Install FLM backend for FLM wrapped-server tests
         if: ${{ runner.os == 'Windows' && contains(matrix.suites, '--wrapped-server flm') }}
@@ -1307,7 +1245,6 @@ jobs:
       - name: Run tests
         shell: PowerShell
         env:
-          HF_HOME: ${{ env.HF_HOME }}
           SUITES: ${{ matrix.suites }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -1405,10 +1342,6 @@ jobs:
         uses: ./.github/actions/capture-server-logs
         with:
           artifact-name: server-logs-exe-${{ matrix.name }}
-
-      - name: Teardown Windows CI environment
-        if: always()
-        uses: ./.github/actions/teardown-windows-ci-env
 
 
   test-deb-inference:
@@ -1707,23 +1640,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # setup-windows-ci-env points HF_HOME at C:\lemonade-ci\hf. A runner that
-      # provides its own HF_HOME keeps models on a disk that outlives the job,
-      # so a model is downloaded once per machine.
-      - name: Record the runner's HF_HOME
-        shell: PowerShell
-        run: echo "RUNNER_HF_HOME=$env:HF_HOME" >> $Env:GITHUB_ENV
-
-      - name: Setup & sanitize Windows CI environment
-        uses: ./.github/actions/setup-windows-ci-env
-        with:
-          matrix-name: devlab-${{ matrix.name }}
-
-      - name: Restore the runner's HF_HOME
-        if: env.RUNNER_HF_HOME != ''
-        shell: PowerShell
-        run: echo "HF_HOME=$env:RUNNER_HF_HOME" >> $Env:GITHUB_ENV
-
       - name: Setup Python and virtual environment
         uses: ./.github/actions/setup-venv
         with:
@@ -1733,8 +1649,6 @@ jobs:
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
-        with:
-          install-path: ${{ env.LEMONADE_INSTALL_PATH }}
 
       - name: Install the backend
         shell: PowerShell
@@ -1759,10 +1673,6 @@ jobs:
         uses: ./.github/actions/capture-server-logs
         with:
           artifact-name: server-logs-exe-devlab-${{ matrix.name }}
-
-      - name: Teardown Windows CI environment
-        if: always()
-        uses: ./.github/actions/teardown-windows-ci-env
 
   # llamacpp:nathanw's image runs llama-server on the CPU when it finds no GPU,
   # so hosted runners can drive each container tool end to end on every PR.
