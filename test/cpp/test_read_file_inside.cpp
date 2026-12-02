@@ -8,12 +8,16 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <new>
 #include <string>
 #include <system_error>
 
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -93,6 +97,32 @@ int main() {
     ec = read_file_inside(scratch / "linked-root" / "inside.wav", scratch / "linked-root", 16,
                           contents);
     check("root reached through a symlink still reads", !ec && contents == "RIFF-inside");
+#endif
+
+#ifdef __linux__
+    // An address-space limit makes the read buffer's allocation throw after the open.
+    { std::ofstream big(root / "big.wav", std::ios::binary); }
+    fs::resize_file(root / "big.wav", std::uintmax_t{256} << 20);
+    long pages = 0;
+    std::ifstream("/proc/self/statm") >> pages;
+    rlimit old_limit{};
+    ::getrlimit(RLIMIT_AS, &old_limit);
+    rlimit tight = old_limit;
+    tight.rlim_cur = static_cast<rlim_t>(pages) * static_cast<rlim_t>(::sysconf(_SC_PAGESIZE)) +
+                     (rlim_t{64} << 20);
+    const auto fds_before = std::distance(fs::directory_iterator("/proc/self/fd"),
+                                          fs::directory_iterator{});
+    bool threw = false;
+    ::setrlimit(RLIMIT_AS, &tight);
+    try {
+        read_file_inside(root / "big.wav", root, std::size_t{1} << 30, contents);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    ::setrlimit(RLIMIT_AS, &old_limit);
+    const auto fds_after = std::distance(fs::directory_iterator("/proc/self/fd"),
+                                         fs::directory_iterator{});
+    check("a throwing read closes its descriptor", threw && fds_after == fds_before);
 #endif
 
     return g_failures == 0 ? 0 : 1;

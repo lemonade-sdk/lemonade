@@ -163,6 +163,10 @@ std::error_code read_file_inside(const std::filesystem::path& path,
     if (handle == INVALID_HANDLE_VALUE) {
         return std::error_code(static_cast<int>(GetLastError()), std::system_category());
     }
+    struct HandleGuard {
+        HANDLE handle;
+        ~HandleGuard() { CloseHandle(handle); }
+    } handle_guard{handle};
     const std::error_code result = [&]() -> std::error_code {
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(handle, &info)) {
@@ -208,11 +212,14 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         contents.resize(total);
         return {};
     }();
-    CloseHandle(handle);
 #else
     // O_NONBLOCK keeps a FIFO swapped in after an earlier check from blocking the open.
     const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::generic_category());
+    struct FdGuard {
+        int fd;
+        ~FdGuard() { ::close(fd); }
+    } fd_guard{fd};
     const std::error_code result = [&]() -> std::error_code {
         struct stat st {};
         if (::fstat(fd, &st) != 0) return std::error_code(errno, std::generic_category());
@@ -244,7 +251,6 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         contents.resize(total);
         return {};
     }();
-    ::close(fd);
 #endif
     if (result) contents.clear();
     return result;
