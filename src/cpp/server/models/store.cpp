@@ -184,8 +184,10 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
     if (row == nullptr) {
         return false;
     }
+    const backends::DownloadPolicy policy = artifacts.download_policy(*row);
     if (!row->downloaded ||
-        artifacts.download_policy(*row) == backends::DownloadPolicy::SelfManaged ||
+        policy == backends::DownloadPolicy::SelfManaged ||
+        policy == backends::DownloadPolicy::None ||
         artifacts.complete(*row)) {
         return row->downloaded;
     }

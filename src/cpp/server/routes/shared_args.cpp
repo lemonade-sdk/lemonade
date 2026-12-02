@@ -87,6 +87,10 @@ const RouteArg kStream{"stream", ArgIn::JsonBody, {{"type", "boolean"}}, false, 
 const RouteArg kKeepAlive{"keep_alive", ArgIn::JsonBody, json::object(), false, Support::Available,
                           "`0` with an empty input unloads the model, answering with `done_reason: "
                           "\"unload\"`. Other values are ignored."};
+const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
+                       Support::Available,
+                       "`json` constrains the reply to a JSON object; a JSON schema constrains it to "
+                       "that schema."};
 } // namespace ollama
 
 namespace ollama::embed {

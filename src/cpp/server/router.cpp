@@ -117,14 +117,16 @@ void observe_stream_content(LiveThroughput::Request& live, const json& event) {
     }
 }
 
-// sd-server serves both images and videos, so the IImageServer cast alone lets
-// a video model through. Returns an error to send back, or null to go ahead.
-json reject_video_model(const WrappedServer* server) {
-    if (server->get_model_type() != ModelType::VIDEO) {
+// Backends can serve images, videos and meshes, so the IImageServer cast alone
+// is not sufficient. Returns an error to send back, or null to go ahead.
+json reject_video_or_mesh_model(const WrappedServer* server) {
+    const auto type = server->get_model_type();
+    if (type != ModelType::VIDEO && type != ModelType::MESH) {
         return nullptr;
     }
     return ErrorResponse::from_exception(InvalidRequestException(
-        "model '" + server->get_model_name() + "' is a video model, not an image model"));
+        "model '" + server->get_model_name() + "' is a " + model_type_to_string(type) +
+        " model, not an image model"));
 }
 
 } // namespace
@@ -325,6 +327,19 @@ static SlotPolicy slot_policy_for_recipe(const std::string& recipe) {
 
 static bool is_unmetered_recipe(const std::string& recipe) {
     return slot_policy_for_recipe(recipe) == SlotPolicy::Unmetered;
+}
+
+// Non-streaming responses report counts and speed in backend-specific places: llama.cpp in a
+// "timings" block, FLM and OpenAI-style backends inside "usage".
+static nlohmann::json usage_and_speed(const json& response, telemetry::InferenceSpan& span) {
+    auto perf = StreamingProxy::extract_telemetry(response);
+    if (perf.time_to_first_token > 0) {
+        span.set_attribute("llm.performance.time_to_first_token", perf.time_to_first_token);
+    }
+    if (perf.tokens_per_second > 0) {
+        span.set_attribute("llm.performance.tokens_per_second", perf.tokens_per_second);
+    }
+    return StreamingProxy::usage_payload(perf);
 }
 
 int Router::count_servers_in_pool(ModelType type,
@@ -2045,11 +2060,14 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
     }
 
     try {
-        WrappedServer* active_server = nullptr;
+        // The server can be unloaded once execute_inference releases it.
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -2068,45 +2086,18 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 if (response["error"].contains("message") && response["error"]["message"].is_string()) {
                     error_msg = response["error"]["message"].get<std::string>();
                 }
-                span->end_with_error(error_msg);
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
+                }
             } else {
-                nlohmann::json usage_payload = nlohmann::json::object();
+                nlohmann::json usage_payload = usage_and_speed(response, *span);
                 std::string text_output = "";
-                if (response.contains("usage") && response["usage"].is_object()) {
-                    auto usage = response["usage"];
-                    if (usage.contains("prompt_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["prompt_tokens"].get<int>();
-                    } else if (usage.contains("input_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["input_tokens"].get<int>();
-                    }
-                    if (usage.contains("completion_tokens")) {
-                        usage_payload["completion_tokens"] = usage["completion_tokens"].get<int>();
-                    } else if (usage.contains("output_tokens")) {
-                        usage_payload["completion_tokens"] = usage["output_tokens"].get<int>();
-                    }
-                }
-                if (response.contains("timings")) {
-                    auto timings = response["timings"];
-                    if (timings.contains("prompt_n")) usage_payload["prompt_tokens"] = timings["prompt_n"].get<int>();
-                    if (timings.contains("predicted_n")) usage_payload["completion_tokens"] = timings["predicted_n"].get<int>();
-
-                    if (timings.contains("prompt_ms") && timings.contains("prompt_n")) {
-                        double prompt_ms = timings["prompt_ms"].get<double>();
-                        if (prompt_ms > 0) {
-                            span->set_attribute("llm.performance.time_to_first_token", prompt_ms / 1000.0);
-                        }
-                    }
-                    if (timings.contains("predicted_ms") && timings.contains("predicted_n")) {
-                        double predicted_ms = timings["predicted_ms"].get<double>();
-                        int predicted_n = timings["predicted_n"].get<int>();
-                        if (predicted_ms > 0 && predicted_n > 0) {
-                            span->set_attribute("llm.performance.tokens_per_second", (predicted_n / (predicted_ms / 1000.0)));
-                        }
-                    }
-                }
 
                 std::vector<telemetry::ToolCall> tool_calls;
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     std::string reasoning_output = "";
                     if (choice.contains("message")) {
@@ -2143,13 +2134,7 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output, tool_calls);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output, tool_calls);
             }
         }
         return response;
@@ -2165,11 +2150,13 @@ json Router::completion(const json& request) {
     if (span) telemetry::apply_route_attributes(*span);
 
     try {
-        WrappedServer* active_server = nullptr;
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -2187,38 +2174,24 @@ json Router::completion(const json& request) {
                 if (response["error"].contains("message") && response["error"]["message"].is_string()) {
                     error_msg = response["error"]["message"].get<std::string>();
                 }
-                span->end_with_error(error_msg);
-            } else {
-                nlohmann::json usage_payload = nlohmann::json::object();
-                std::string text_output = "";
-                if (response.contains("usage") && response["usage"].is_object()) {
-                    auto usage = response["usage"];
-                    if (usage.contains("prompt_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["prompt_tokens"].get<int>();
-                    } else if (usage.contains("input_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["input_tokens"].get<int>();
-                    }
-                    if (usage.contains("completion_tokens")) {
-                        usage_payload["completion_tokens"] = usage["completion_tokens"].get<int>();
-                    } else if (usage.contains("output_tokens")) {
-                        usage_payload["completion_tokens"] = usage["output_tokens"].get<int>();
-                    }
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
                 }
+            } else {
+                nlohmann::json usage_payload = usage_and_speed(response, *span);
+                std::string text_output = "";
 
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     if (choice.contains("text") && choice["text"].is_string()) {
                         text_output = choice["text"].get<std::string>();
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output);
             }
         }
         return response;
@@ -2524,10 +2497,74 @@ json Router::tokenize(const json& request_body) {
     }
 }
 
+static std::string responses_output_text(const json& response) {
+    std::string text;
+    if (!response.contains("output") || !response["output"].is_array()) return text;
+    for (const auto& item : response["output"]) {
+        if (!item.is_object() || !item.contains("content") || !item["content"].is_array()) continue;
+        for (const auto& part : item["content"]) {
+            if (part.is_object() && part.contains("type") && part["type"] == "output_text" &&
+                part.contains("text") && part["text"].is_string()) {
+                text += part["text"].get<std::string>();
+            }
+        }
+    }
+    return text;
+}
+
 json Router::responses(const json& request) {
-    return execute_inference(request, [&](WrappedServer* server) {
-        return server->responses(request);
-    });
+    std::string requested_model = request.value("model", "");
+    std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "responses", requested_model, request);
+
+    try {
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
+        json response = execute_inference(request, [&](WrappedServer* server) {
+            ModelTelemetryIdentity identity = get_telemetry_identity(server);
+            if (span) {
+                span->set_attribute("llm.backend", identity.recipe);
+                span->set_attribute("llm.device_type", identity.device);
+                span->set_attribute("llm.checkpoint", identity.checkpoint);
+                span->set_attribute("llm.recipe", identity.recipe);
+                if (request.contains("temperature")) span->set_attribute("llm.config.temperature", request["temperature"]);
+                if (request.contains("top_p")) span->set_attribute("llm.config.top_p", request["top_p"]);
+                if (request.contains("max_output_tokens")) span->set_attribute("llm.config.max_output_tokens", request["max_output_tokens"]);
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
+            }
+            return server->responses(request);
+        });
+
+        if (span) {
+            if (response.contains("error") && !response["error"].is_null()) {
+                std::string error_msg = "Request failed";
+                if (response["error"].is_object() && response["error"].contains("message") &&
+                    response["error"]["message"].is_string()) {
+                    error_msg = response["error"]["message"].get<std::string>();
+                }
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
+                }
+            } else {
+                auto perf = StreamingProxy::extract_telemetry(response);
+                if (perf.time_to_first_token > 0) {
+                    span->set_attribute("llm.performance.time_to_first_token", perf.time_to_first_token);
+                }
+                if (perf.tokens_per_second > 0) {
+                    span->set_attribute("llm.performance.tokens_per_second", perf.tokens_per_second);
+                }
+
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, StreamingProxy::usage_payload(perf),
+                                              span->wants_content() ? responses_output_text(response) : "");
+            }
+        }
+        return response;
+    } catch (const std::exception& e) {
+        if (span) span->end_with_error(e.what());
+        throw;
+    }
 }
 
 json Router::audio_transcriptions(const json& request) {
@@ -2589,7 +2626,7 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2626,7 +2663,7 @@ json Router::image_edits(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2646,7 +2683,7 @@ json Router::image_variations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2898,11 +2935,11 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
-    bool hide_thinking = false;
+    bool hide_outputs = !span || !span->wants_content();
+    bool hide_thinking = hide_outputs;
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
-        hide_thinking = config->telemetry_hide_thinking();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
+        hide_thinking = hide_thinking || config->telemetry_hide_thinking();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -3001,7 +3038,9 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                 [this, identity, span, accumulated_text, accumulated_reasoning, accumulated_tool_calls, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -3009,10 +3048,7 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
                         std::string final_output = *accumulated_text;
@@ -3055,9 +3091,9 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -3128,7 +3164,9 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -3136,10 +3174,7 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
 
@@ -3173,9 +3208,9 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -3241,7 +3276,9 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -3249,10 +3286,7 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
 

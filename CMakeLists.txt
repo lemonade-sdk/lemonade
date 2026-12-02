@@ -1125,6 +1125,7 @@ set(SOURCES_CORE
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
     src/cpp/server/telemetry.cpp
+    src/cpp/server/usage_log.cpp
     src/cpp/server/logging_config.cpp
     src/cpp/server/log_stream.cpp
     src/cpp/server/api_docs.cpp
@@ -3802,6 +3803,14 @@ if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_cpp_ci_test(TelemetryHelpersTest CI ON COMMAND test_telemetry_helpers)
 endif()
 
+set(_USAGE_LOG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_usage_log.cpp")
+if(BUILD_TESTING AND EXISTS "${_USAGE_LOG_TEST_SRC}")
+    add_executable(test_usage_log test/cpp/test_usage_log.cpp)
+    target_include_directories(test_usage_log PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
+    target_link_libraries(test_usage_log PRIVATE lemonade-server-core)
+    add_cpp_ci_test(UsageLogTest CI ON COMMAND test_usage_log)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_live_throughput.cpp")
     add_executable(test_live_throughput test/cpp/test_live_throughput.cpp)
     target_include_directories(test_live_throughput PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include")
@@ -4111,6 +4120,13 @@ if(BUILD_TESTING AND EXISTS "${_THENOISE_VIDEO_POLL_TEST_SRC}")
     add_cpp_ci_test(TheNoiseVideoPollTest CI ON COMMAND test_thenoise_video_poll)
 endif()
 
+set(_THENOISE_MESH_TRANSPORT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_mesh_transport.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_MESH_TRANSPORT_TEST_SRC}")
+    add_executable(test_thenoise_mesh_transport test/cpp/test_thenoise_mesh_transport.cpp)
+    target_link_libraries(test_thenoise_mesh_transport PRIVATE lemonade-server-core)
+    add_cpp_ci_test(TheNoiseMeshTransportTest CI ON COMMAND test_thenoise_mesh_transport)
+endif()
+
 set(_STREAMING_HEARTBEAT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_streaming_heartbeat.cpp")
 if(BUILD_TESTING AND EXISTS "${_STREAMING_HEARTBEAT_TEST_SRC}")
     add_executable(test_streaming_heartbeat test/cpp/test_streaming_heartbeat.cpp)
@@ -4179,6 +4195,13 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_RELAY_HEADERS_TEST_SRC}")
     add_executable(test_anthropic_relay_headers test/cpp/test_anthropic_relay_headers.cpp)
     target_link_libraries(test_anthropic_relay_headers PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicRelayHeadersTest CI ON COMMAND test_anthropic_relay_headers)
+endif()
+
+set(_MESSAGE_CONTENT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_message_content.cpp")
+if(BUILD_TESTING AND EXISTS "${_MESSAGE_CONTENT_TEST_SRC}")
+    add_executable(test_message_content test/cpp/test_message_content.cpp)
+    target_link_libraries(test_message_content PRIVATE lemonade-server-core)
+    add_cpp_ci_test(MessageContentTest CI ON COMMAND test_message_content)
 endif()
 
 set(_ORIGIN_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_origin_utils.cpp")
