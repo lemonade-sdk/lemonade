@@ -3409,8 +3409,11 @@ class CLIConnectionErrorMessageTests(unittest.TestCase):
 
     def test_server_not_running(self):
         """Nothing listening keeps the original 'server is running' hint."""
-        output = self._run_status(self._free_port())
-        self.assertIn("Could not connect to Lemonade server", output)
+        port = self._free_port()
+        output = self._run_status(port)
+        self.assertIn(
+            f"Could not connect to Lemonade server at http://127.0.0.1:{port}", output
+        )
         self.assertIn("Make sure the server is running", output)
         self.assertNotIn("closed the connection", output)
 

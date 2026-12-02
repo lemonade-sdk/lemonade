@@ -223,6 +223,14 @@ inline double get_available_memory_gb(DeviceType device_type,
         if (physical_total_gb > 0 && ram_used_gb > 0) {
             if (memory_known_out) *memory_known_out = true;
             double available = (std::max)(0.0, physical_total_gb - ram_used_gb);
+#ifdef __linux__
+            if (const auto cgroup_free_gb = auto_context_cgroup_free_gib()) {
+                LOG(DEBUG, "AutoTune") << "get_available_memory_gb: cgroup free="
+                                       << std::fixed << std::setprecision(2)
+                                       << *cgroup_free_gb << " GB ";
+                available = (std::min)(available, *cgroup_free_gb);
+            }
+#endif
             LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (physical RAM) total="
                                    << std::fixed << std::setprecision(2) << physical_total_gb
                                    << " GB, used=" << ram_used_gb
