@@ -1344,6 +1344,31 @@ class EndpointTests(ServerTestBase):
 
         print(f"[OK] Loaded model with ctx_size={custom_ctx_size}")
 
+    def test_010b_load_model_with_no_mmproj(self):
+        """--no-mmproj is accepted in llamacpp_args and suppresses --mmproj."""
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={
+                "model_name": ENDPOINT_TEST_MODEL,
+                "llamacpp_args": "--no-mmproj",
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        loaded_model = self._get_loaded_model_info(ENDPOINT_TEST_MODEL)
+        self._assert_loaded_model_launch_command(loaded_model)
+        command = loaded_model["launch_command"]
+        self.assertIn("--no-mmproj", command)
+        self.assertNotIn("--mmproj", command)
+
+        requests.post(
+            f"{self.base_url}/load",
+            json={"model_name": ENDPOINT_TEST_MODEL, "llamacpp_args": None},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        print("[OK] Loaded model with --no-mmproj")
+
     def test_011_load_model_save_options(self):
         """Test save_options=true saves settings to recipe_options.json."""
         custom_ctx_size = 4096
