@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/lemonade-sdk/lemonade-nexus.git",
-  "commit": "174f8f98269982ab80d1098a7f20bbd7b7540fbe",
+  "commit": "70da552ec5133eff52b0a72e98499c67d87f649d",
   "version": "0.9.8",
   "paths": [
     "LICENSE",

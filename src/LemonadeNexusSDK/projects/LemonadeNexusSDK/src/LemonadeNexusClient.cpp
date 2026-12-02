@@ -111,7 +111,9 @@ constexpr std::string_view kDeviceNameRefusal = "device name '";
 constexpr int64_t kMeshUnansweredWindowMs = 30'000;
 // Every server also serves its public API on this port, for a client whose
 // network allows only that port out. A request that gets no response on a
-// server's advertised port is sent once more to this port (send_public).
+// server's advertised port is sent once more to this port (send_public),
+// unless it is a POST that the server may already have applied: a lost
+// response does not show that the request never ran.
 constexpr uint16_t kPublicFallbackPort = 443;
 
 int64_t steady_now_ms() {
@@ -642,7 +644,7 @@ struct LemonadeNexusClient::Impl {
     // never sees the session.
     std::optional<HttpReply> discovery_get(const ServerEndpoint& ep, const std::string& path) {
         std::string failure;
-        auto res = send_public(ep, [&path](httplib::Client& cli) { return cli.Get(path); },
+        auto res = send_public(ep, true, [&path](httplib::Client& cli) { return cli.Get(path); },
                                failure);
         if (!res) {
             // The transport reason (DNS, connect, TLS verification) goes
@@ -876,7 +878,7 @@ struct LemonadeNexusClient::Impl {
                 }
             }
             std::string failure;
-            auto res = send_public(ep,
+            auto res = send_public(ep, !post,
                                    [&](httplib::Client& cli) {
                                        return post ? cli.Post(path, headers, payload,
                                                               "application/json")
@@ -1255,8 +1257,16 @@ struct LemonadeNexusClient::Impl {
     // the host back on its advertised port for the next request. An HTTP
     // error status is a response. `failure` names why no response came
     // back.
+    //
+    // Only an `idempotent` request (a GET) is sent again after any failure.
+    // The server may already have applied a POST whose response was lost,
+    // and no route carries an idempotency key that would let it drop the
+    // repeat, so a POST is sent again only when httplib reports that no
+    // request byte was written (request_not_sent). Otherwise it fails to
+    // the caller, which knows the route and decides.
     template <typename Send>
-    httplib::Result send_public(const ServerEndpoint& ep, Send&& send, std::string& failure) {
+    httplib::Result send_public(const ServerEndpoint& ep, bool idempotent, Send&& send,
+                                std::string& failure) {
         const auto dial = dial_endpoint(ep);
         auto res = send_once(dial, send, failure);
         if (res) return res;
@@ -1269,6 +1279,11 @@ struct LemonadeNexusClient::Impl {
                              "dialing its advertised port {} again",
                              ep.host, fallback, failure, ep.port);
             }
+            return res;
+        }
+        if (!idempotent && !request_not_sent(res.error())) {
+            failure += "; the request went out and may have been applied, so it is not "
+                       "sent to port " + std::to_string(fallback);
             return res;
         }
         std::string fallback_failure;
@@ -1284,14 +1299,19 @@ struct LemonadeNexusClient::Impl {
         return again;
     }
 
+    // The error of a result without a response says how far the request
+    // got: an exception before `send` ran maps to Connection (nothing was
+    // written), one from inside it to Unknown (it may have been written).
     template <typename Send>
     httplib::Result send_once(const ServerEndpoint& dial, Send& send, std::string& failure) {
         const auto url = base_url(dial);
+        bool sending = false;
         try {
             auto pooled = pooled_client(url);
             httplib::Result res{nullptr, httplib::Error::Unknown};
             {
                 std::lock_guard use(pooled->in_use);
+                sending = true;
                 res = send(pooled->cli);
             }
             if (res) return res;
@@ -1301,7 +1321,8 @@ struct LemonadeNexusClient::Impl {
         } catch (const std::exception& e) {
             failure = e.what();
             drop_pooled_client(url);
-            return httplib::Result{nullptr, httplib::Error::Connection};
+            return httplib::Result{nullptr, sending ? httplib::Error::Unknown
+                                                    : httplib::Error::Connection};
         }
     }
 
@@ -1335,7 +1356,7 @@ struct LemonadeNexusClient::Impl {
                 // dial took before it.
                 std::chrono::steady_clock::time_point rtt_start, rtt_end;
                 std::string failure;
-                auto res = send_public(t.endpoint,
+                auto res = send_public(t.endpoint, !post,
                                        [&](httplib::Client& cli) {
                                            rtt_start = std::chrono::steady_clock::now();
                                            auto r = post ? cli.Post(path, t.headers, payload,
@@ -1350,7 +1371,10 @@ struct LemonadeNexusClient::Impl {
                     spdlog::warn("[LemonadeNexusClient] {} {} failed: {} (server {}:{})",
                                  verb, path, failure, t.endpoint.host, t.endpoint.port);
                     report(t, false, 0);
-                    if (attempt == 0 && t.can_fail_over) continue;
+                    // The same rule as the port fallback: a POST that went
+                    // out is not sent to the next server either.
+                    const bool repeatable = !post || request_not_sent(res.error());
+                    if (attempt == 0 && t.can_fail_over && repeatable) continue;
                     status_out = 0;
                     return std::nullopt;
                 }
@@ -1387,7 +1411,7 @@ struct LemonadeNexusClient::Impl {
             } catch (const std::exception& e) {
                 spdlog::error("[LemonadeNexusClient] {} {} exception: {}", verb, path, e.what());
                 report(t, false, 0);
-                if (attempt == 0 && t.can_fail_over) continue;
+                if (attempt == 0 && t.can_fail_over && !post) continue;
                 status_out = 0;
                 return std::nullopt;
             }
@@ -1589,7 +1613,7 @@ struct LemonadeNexusClient::Impl {
         for (const auto& ep : endpoints) {
             std::string failure;
             auto res = send_public(
-                ep, [](httplib::Client& cli) { return cli.Get("/api/health"); }, failure);
+                ep, true, [](httplib::Client& cli) { return cli.Get("/api/health"); }, failure);
             const bool ok = res && res->status == 200;
             std::lock_guard lock(transport_mtx);
             for (auto& s : server_pool) {
