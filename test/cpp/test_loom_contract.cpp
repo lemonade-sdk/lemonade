@@ -8,6 +8,7 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
 #include "support/test_state_isolation.h"
@@ -494,6 +495,47 @@ void check_installer_contract() {
     fs::remove_all(staging, ec);
 }
 
+void check_latest_sdk() {
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__amd64__)))
+    using lemon::backends::BackendUtils;
+    using lemon::utils::HttpResponse;
+    const auto& spec = *loom::spec();
+    const std::string digest(64, 'a');
+    const auto mirror = [&](const std::string& url) -> HttpResponse {
+        if (url.find("/repo/tree?") != std::string::npos) {
+            const auto tags = url.find("PageNumber=1") != std::string::npos
+                ? std::vector<std::string>{"v0.9.0", "v1.0.0rc1"}
+                : std::vector<std::string>{"v0.10.0", "v0.11.0"};
+            json files = json::array();
+            for (const auto& tag : tags) files.push_back({{"Name", tag}, {"Type", "tree"}});
+            return {200, json({{"Data", {{"Files", files}, {"TotalCount", 4}}}}).dump()};
+        }
+        for (const auto& tag : {"v0.9.0", "v0.10.0", "v0.11.0", "v1.0.0rc1"}) {
+            if (url.find(tag) == std::string::npos) continue;
+            const auto name = spec.install_params_fn("hrx", tag).filename;
+            const json file = {{"name", name}, {"sha256", std::string(tag) == "v0.11.0" ? "" : digest}};
+            return {200, json({{"files", json::array({file})}}).dump()};
+        }
+        return {404, ""};
+    };
+    check("Latest mirrored SDK skips RCs and unverified wheels across pages",
+          BackendUtils::latest_loom_tag(spec, "modelscope", mirror) == "v0.10.0");
+    json releases = json::array();
+    for (const std::string tag : {"v1.0.0rc1", "v0.12.0", "v0.11.0", "v0.10.0"}) {
+        const json asset = {{"name", spec.install_params_fn("hrx", tag).filename}, {"digest", "sha256:" + digest}};
+        releases.push_back({{"tag_name", tag}, {"draft", tag == "v0.12.0"}, {"prerelease", tag == "v0.11.0"},
+                            {"assets", json::array({asset})}});
+    }
+    const auto github = [&](const std::string&) -> HttpResponse { return {200, releases.dump()}; };
+    check("Latest GitHub SDK skips RC tags, drafts and marked prereleases",
+          BackendUtils::latest_loom_tag(spec, "github", github) == "v0.10.0");
+    releases.erase(releases.end() - 1);
+    check("A registry with only prereleases and drafts has no latest stable SDK", throws_exception([&] {
+        BackendUtils::latest_loom_tag(spec, "github", github);
+    }));
+#endif
+}
+
 void check_descriptor_contract() {
     const auto& support = loom::descriptor.support;
     check("Loom has one experimental native variant",
@@ -758,6 +800,7 @@ int main() {
         check_startup_failure_detail();
         check_card_metadata();
         check_installer_contract();
+        check_latest_sdk();
         check_sdk_release();
         check_card_format();
         check_descriptor_contract();

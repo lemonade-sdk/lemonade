@@ -782,7 +782,10 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     // Lemonade pins none; an explicit install takes the newest release.
     if (recipe == "loom" && resolved_backend == "hrx") {
         const auto* spec = backends::try_get_spec_for_recipe(recipe);
-        const std::string tag = fetch_latest_github_tag(spec->install_params_fn("hrx", "").repo, true);
+        const auto source = backends::BackendUtils::effective_backend_source();
+        const auto tag = backends::BackendUtils::latest_loom_tag(*spec, source, [&](const std::string& url) {
+            return backend_source::is_modelscope(source) ? utils::HttpClient::get(url) : utils::github_api::get(url);
+        });
         (void)ensure_loom_release({tag.rfind('v', 0) == 0 ? tag.substr(1) : tag, tag}, cancel);
         return;
     }

@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
@@ -240,6 +241,8 @@ namespace lemon::backends {
 
         /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
         static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
 
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,

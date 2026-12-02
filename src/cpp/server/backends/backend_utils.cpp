@@ -23,6 +23,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
@@ -209,6 +210,22 @@ namespace lemon::backends {
         return method;
     }
 
+    static std::string release_file_digest(const json& body, bool mirror, const std::string& name) {
+        const char* list = mirror ? "files" : "assets";
+        const char* key = mirror ? "sha256" : "digest";
+        if (!body.contains(list) || !body[list].is_array()) return "";
+        for (const auto& file : body[list]) {
+            if (!file.is_object() || file.value("name", "") != name) continue;
+            if (!file.contains(key) || !file[key].is_string()) continue;
+            const auto digest = (mirror ? "sha256:" : "") + file[key].get<std::string>();
+            if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
+                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
+                return digest;
+            }
+        }
+        return "";
+    }
+
     // The SHA-256 of a release file backend_versions.json does not pin: GitHub's
     // digest, or the one the mirror recorded from it in the release's assets.json.
     static std::string published_sha256(const std::string& source, const std::string& endpoint,
@@ -219,25 +236,67 @@ namespace lemon::backends {
             ? utils::HttpClient::get(backend_source::release_manifest_url(endpoint, repo, tag))
             : utils::github_api::get("https://api.github.com/repos/" + repo + "/releases/tags/" + tag);
         if (response.status_code == 200) {
-            const auto body = json::parse(response.body, nullptr, false);
-            const char* list = mirror ? "files" : "assets";
-            const char* key = mirror ? "sha256" : "digest";
-            if (body.is_object() && body.contains(list) && body[list].is_array()) {
-                for (const auto& file : body[list]) {
-                    if (!file.is_object() || file.value("name", "") != name) continue;
-                    std::string digest = file.contains(key) && file[key].is_string()
-                        ? file[key].get<std::string>() : "";
-                    if (mirror) digest = "sha256:" + digest;
-                    if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
-                        digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
-                        return digest;
-                    }
-                }
-            }
+            auto digest = release_file_digest(json::parse(response.body, nullptr, false), mirror, name);
+            if (!digest.empty()) return digest;
         }
         throw std::runtime_error("No published SHA-256 for " + repo + "@" + tag + "/" + name + " on " +
                                  (mirror ? "the ModelScope mirror" : "GitHub") + " (HTTP " +
                                  std::to_string(response.status_code) + ")");
+    }
+
+    std::string BackendUtils::latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                              const std::function<utils::HttpResponse(const std::string&)>& get) {
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Cannot resolve the latest Loom SDK with executable downloads disabled");
+        }
+        const auto repo = spec.install_params_fn("hrx", "").repo;
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto endpoint = modelscope_endpoint();
+        const std::string base = mirror
+            ? backend_source::modelscope_base(endpoint) + "/api/v1/datasets/" + backend_source::kModelScopeDataset +
+                "/repo/tree?Revision=master&Root=" + utils::url_encode("github/" + repo) + "&PageSize=100&PageNumber="
+            : "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=";
+        static const std::regex stable_tag(R"(v?[0-9]+\.[0-9]+\.[0-9]+)");
+        std::vector<std::string> mirror_tags;
+        size_t seen = 0;
+        for (size_t page = 1; ; ++page) {
+            const auto url = base + std::to_string(page);
+            const auto response = get(url);
+            if (response.status_code != 200) {
+                throw std::runtime_error("Cannot list Loom SDK releases on " + source + " (HTTP " +
+                                         std::to_string(response.status_code) + ")");
+            }
+            const auto body = json::parse(response.body);
+            const auto& entries = mirror ? body.at("Data").at("Files") : body;
+            if (!entries.is_array()) throw std::runtime_error("Invalid Loom release listing on " + source);
+            for (const auto& entry : entries) {
+                const auto tag = entry.value(mirror ? "Name" : "tag_name", "");
+                if (!std::regex_match(tag, stable_tag)) continue;
+                if (mirror) {
+                    if (entry.value("Type", "") == "tree") mirror_tags.push_back(tag);
+                } else if (!entry.value("prerelease", false) && !entry.value("draft", false) &&
+                           !release_file_digest(entry, false, spec.install_params_fn("hrx", tag).filename).empty()) {
+                    return tag;
+                }
+            }
+            seen += entries.size();
+            if (entries.empty() || (mirror ? seen >= body.at("Data").at("TotalCount").get<size_t>()
+                                          : entries.size() < 100)) break;
+        }
+        std::sort(mirror_tags.begin(), mirror_tags.end(), [](const auto& a, const auto& b) {
+            return utils::Version::parse(b) < utils::Version::parse(a);
+        });
+        for (const auto& tag : mirror_tags) {
+            const auto manifest = get(backend_source::release_manifest_url(endpoint, repo, tag));
+            if (manifest.status_code == 404) continue;
+            if (manifest.status_code != 200) {
+                throw std::runtime_error("Cannot read ModelScope manifest for Loom " + tag + " (HTTP " +
+                                         std::to_string(manifest.status_code) + ")");
+            }
+            const auto wheel = spec.install_params_fn("hrx", tag).filename;
+            if (!release_file_digest(json::parse(manifest.body), true, wheel).empty()) return tag;
+        }
+        throw std::runtime_error("No stable Loom SDK with a checksummed wheel for this platform on " + source);
     }
 
     // Resolve a '*' wildcard in a release asset filename to the concrete asset
