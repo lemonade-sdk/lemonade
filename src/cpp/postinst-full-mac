@@ -20,9 +20,26 @@ CONFIG_DIR="${INSTALL_ROOT}/usr/local/etc/lemonade"
 APP_SUPPORT_DIR="${INSTALL_ROOT}/Library/Application Support/Lemonade"
 LEMONADE_SHARE_DIR="${INSTALL_ROOT}/usr/local/share/lemonade-server"
 
-# Port the packaged daemon binds (lemond's default; it takes no --port from the
-# plist). Overridable so the packaging test can run on a host where 13305 is taken.
-DAEMON_PORT="${LEMONADE_PKG_DAEMON_PORT:-13305}"
+# Port the packaged daemon binds. It is a Lemonade setting, not a build constant:
+# read it from the config the CLI writes, so a user who moved the server off
+# 13305 does not make the start check below time out on a port nothing listens on
+# while the server is up on another. LEMONADE_PKG_DAEMON_PORT wins so the
+# packaging test can run on a host where the packaged port is taken.
+CONFIG_FILE="${CONFIG_DIR}/config.json"
+
+packaged_port() {
+    [ -f "$CONFIG_FILE" ] || return 0
+    if command -v plutil >/dev/null 2>&1; then
+        local port
+        port="$(plutil -extract port raw -o - "$CONFIG_FILE" 2>/dev/null)" && [ -n "$port" ] && { echo "$port"; return 0; }
+    fi
+    # config.json written by an older CLI can carry comments or be reformatted;
+    # a one-value read is enough and needs no JSON parser.
+    sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG_FILE" 2>/dev/null | head -1
+}
+
+DAEMON_PORT="${LEMONADE_PKG_DAEMON_PORT:-$(packaged_port)}"
+DAEMON_PORT="${DAEMON_PORT:-13305}"
 
 # How long to wait for the previous daemon to exit and for the new one to start.
 # These are bounds, not delays: the loop returns as soon as the real condition
@@ -81,6 +98,27 @@ describe_running_daemon() {
     else
         echo "  launchd job $DAEMON_LABEL: not registered"
     fi
+}
+
+# Tell the person at the machine what to do next. Installer offers no way to
+# report a recoverable problem: the only trace today is /var/log/install.log, so
+# a dialog in the console user's session is the whole user-facing path. Falls
+# back to stderr, which at least lands in that log.
+show_dialog() {
+    local title="$1" message="$2"
+    local osa
+    osa="$(command -v osascript 2>/dev/null)"
+    if [ -z "$osa" ] || [ ! -x "$osa" ]; then
+        printf '\n%s\n%s\n' "$title" "$message" >&2
+        return 0
+    fi
+    set -- -e 'on run argv' \
+        -e 'display dialog (item 2 of argv) with title (item 1 of argv) buttons {"OK"} default button "OK" with icon caution' \
+        -e 'end run' "$title" "$message"
+    if [ -n "${CURRENT_UID:-}" ] && [ "$CURRENT_UID" -ne 0 ] && command -v launchctl >/dev/null 2>&1; then
+        launchctl asuser "$CURRENT_UID" "$osa" "$@" >/dev/null 2>&1 && return 0
+    fi
+    "$osa" "$@" >/dev/null 2>&1 || printf '\n%s\n%s\n' "$title" "$message" >&2
 }
 
 # Wait until the old daemon is really gone: label unregistered, pid reaped and
@@ -159,16 +197,19 @@ killall lemond 2>/dev/null || true
 killall lemonade-tray 2>/dev/null || true
 
 echo "Waiting up to ${STOP_TIMEOUT}s for the previous server to exit..."
+STOP_FAILED=0
 if ! wait_for_daemon_exit "$OLD_DAEMON_PID"; then
-    echo "ERROR: the previous Lemonade server is still running after ${STOP_TIMEOUT}s." >&2
+    # The files still have to land: they are what makes the manual command below
+    # enough. So this stops the load, not the install.
+    STOP_FAILED=1
+    echo "WARNING: the previous Lemonade server is still running after ${STOP_TIMEOUT}s." >&2
     describe_running_daemon >&2
-    echo "ERROR: refusing to load the new LaunchDaemon over a live one." >&2
-    echo "       Loading now is what fails with 'Load failed: 5: Input/output error'" >&2
-    echo "       and leaves the service unregistered." >&2
-    echo "       Stop the process above, then run the installer again." >&2
-    exit 1
+    echo "WARNING: not loading the new LaunchDaemon over a live one:" >&2
+    echo "         that is what fails with 'Load failed: 5: Input/output error'." >&2
+    echo "         Finishing the install so a manual start can work." >&2
+else
+    echo "Previous server stopped."
 fi
-echo "Previous server stopped."
 
 # ------------------------------------------------------------------------------
 # 2. ENSURE BINARIES ARE UPDATED (Force overwrite old versions)
@@ -290,18 +331,24 @@ fi
 # ------------------------------------------------------------------------------
 
 # A. Start Server Daemon (System)
-echo "Loading Server Daemon..."
-if ! launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null; then
-    # Legacy path for old macOS. Its stderr is left visible: "Load failed: 5:
-    # Input/output error" here means the label was still registered.
-    if ! launchctl load -w "$DAEMON_PLIST"; then
-        echo "ERROR: could not load $DAEMON_PLIST" >&2
-        echo "       Run 'launchctl print system/$DAEMON_LABEL' for the job state." >&2
-        exit 1
+DAEMON_LOADED=0
+if [ "$STOP_FAILED" -eq 1 ]; then
+    echo "Skipping the LaunchDaemon load: the previous server is still running."
+else
+    echo "Loading Server Daemon..."
+    if launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null; then
+        DAEMON_LOADED=1
+    elif launchctl load -w "$DAEMON_PLIST"; then
+        # Legacy path for old macOS. Its stderr is left visible: "Load failed: 5:
+        # Input/output error" here means the label was still registered.
+        DAEMON_LOADED=1
+    else
+        echo "WARNING: could not load $DAEMON_PLIST" >&2
+        echo "         Run 'launchctl print system/$DAEMON_LABEL' for the job state." >&2
     fi
+    # Kickstart ensures it runs immediately rather than waiting for socket usage
+    [ "$DAEMON_LOADED" -eq 1 ] && launchctl kickstart -k system/"$DAEMON_LABEL" 2>/dev/null || true
 fi
-# Kickstart ensures it runs immediately rather than waiting for socket usage
-launchctl kickstart -k system/"$DAEMON_LABEL" 2>/dev/null || true
 
 # B. Start Tray Agent (Current User)
 if [ -n "$CURRENT_UID" ] && [ "$CURRENT_UID" -ne 0 ]; then
@@ -323,12 +370,42 @@ fi
 # 8. VERIFY
 # ------------------------------------------------------------------------------
 
-echo "Waiting up to ${START_TIMEOUT}s for the server to accept connections..."
-if ! wait_for_daemon_start; then
-    echo "ERROR: the Lemonade server is not listening on port $DAEMON_PORT." >&2
+# Neither path below is a failed install: every file is in place and the tray is
+# loaded, so the honest report is "installed, start it with one command".
+if [ "$STOP_FAILED" -eq 1 ]; then
+    echo "INSTALLED, server not started: the previous Lemonade server did not exit." >&2
     describe_running_daemon >&2
-    echo "       See ${INSTALL_ROOT}/var/log/lemonade/lemonade-server.err.log" >&2
-    exit 1
+    show_dialog "Lemonade is installed, but its server is not running yet" \
+"Everything is in place - nothing is broken.
+
+The previous Lemonade server did not stop in time, so this installer left the new one unloaded rather than failing over it.
+
+1. Quit Lemonade from the menu bar (Lemonade > Quit Lemonade).
+2. Open Terminal and run:
+
+    sudo launchctl bootstrap system \"$DAEMON_PLIST\"
+
+Lemonade then starts the next time you open it."
+    exit 0
+fi
+
+echo "Waiting up to ${START_TIMEOUT}s for the server to accept connections..."
+if [ "$DAEMON_LOADED" -ne 1 ] || ! wait_for_daemon_start; then
+    echo "WARNING: the Lemonade server is not listening on port $DAEMON_PORT." >&2
+    describe_running_daemon >&2
+    echo "         See ${INSTALL_ROOT}/var/log/lemonade/lemonade-server.err.log" >&2
+    show_dialog "Lemonade is installed, but its server did not start" \
+"Everything is in place - nothing is broken.
+
+Start it with one command in Terminal:
+
+    sudo launchctl bootstrap system \"$DAEMON_PLIST\"
+
+Then open Lemonade from Applications.
+
+If it still does not start, the reason is in:
+${INSTALL_ROOT}/var/log/lemonade/lemonade-server.err.log"
+    exit 0
 fi
 
 echo "SUCCESS: Server Service is running (PID: $(job_pid), port: $DAEMON_PORT)."
