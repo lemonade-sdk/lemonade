@@ -79,7 +79,8 @@ public:
         httplib::DataSink& sink,
         long timeout_seconds = 300,
         std::function<void()> on_chunk = nullptr,
-        const lemon::utils::CancelToken& cancel = {}
+        const lemon::utils::CancelToken& cancel = {},
+        const std::map<std::string, std::string>& headers = {}
     );
 
     // Splits on all three SSE line terminators (LF, CRLF, CR). A trailing CR is

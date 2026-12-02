@@ -17,7 +17,9 @@ class RequestMiddleware {
 public:
     RequestMiddleware(RuntimeConfig* config, const RouteRegistry* registry);
 
-    void install(httplib::Server& server);
+    // `mesh_ingress` is true only for the listener behind the Nexus mesh: there the SDK's
+    // X-Nexus-* peer headers are trusted; every other listener drops them.
+    void install(httplib::Server& server, bool mesh_ingress = false);
 
     bool is_admin_request(const httplib::Request& req) const;
 
@@ -26,9 +28,9 @@ public:
 
 private:
     httplib::Server::HandlerResponse pre_route(const httplib::Request& req,
-                                               httplib::Response& res);
+                                               httplib::Response& res, bool mesh_ingress);
     httplib::Server::HandlerResponse authenticate(const httplib::Request& req,
-                                                  httplib::Response& res);
+                                                  httplib::Response& res, bool mesh_ingress);
     void log_response(const httplib::Request& req, const httplib::Response& res);
 
     RuntimeConfig* config_;

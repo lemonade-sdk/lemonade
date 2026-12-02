@@ -6,12 +6,14 @@
 #include "lemon_cli/chat_repl.h"
 #include <lemon_cli/agent_config_file.h>
 #include <lemon/model_types.h>
+#include <lemon/nexus_wire.h>
 #include <lemon/recipe_options.h>
 #include <lemon/models/registry_types.h>
 #include <lemon/version.h>
 #include <lemon_cli/agent_launcher.h>
 #include "manual_launch_shell.h"
 #include <lemon_cli/junie_profile.h>
+#include <lemon_cli/mesh_device.h>
 #include <lemon_cli/opencode_profile.h>
 #include <lemon_cli/pi_profile.h>
 #include <lemon/utils/process_manager.h>
@@ -52,6 +54,23 @@
 #endif
 
 #include "lemon/utils/aixlog.hpp"
+
+static constexpr const char* kLoopbackHost = "127.0.0.1";
+static constexpr int kBeaconPort = 13305;
+static constexpr int kLocalLiveTimeoutMs = 100;
+static constexpr int kRemoteLiveTimeoutMs = 3000;
+static constexpr int kNexusStatusConnectTimeoutMs = 2000;
+static constexpr int kNexusStatusReadTimeoutMs = 5000;
+static constexpr const char* kErrorPrefix = "Error: ";
+static constexpr const char* kMethodGet = "GET";
+static constexpr const char* kMethodPost = "POST";
+static constexpr const char* kJsonContentType = "application/json";
+static constexpr const char* kApiRoot = "/v1";
+static constexpr const char* kHealthPath = "/v1/health";
+static constexpr const char* kLoadPath = "/v1/load";
+static constexpr const char* kModelPathPrefix = "/v1/models/";
+static constexpr const char* kModelListPath = "/v1/models?show_all=false";
+static constexpr const char* kBeaconUrlField = "url";
 
 static const std::vector<std::string> VALID_LABELS = {
     "chat",
@@ -152,6 +171,7 @@ static void hide_all_options_except_help(CLI::App& app) {
 struct CliConfig {
     std::string host = "127.0.0.1";
     int port = 13305;
+    bool port_explicit = false;
     bool is_ssl = false;
     bool no_discovery = false;
     std::string api_key;
@@ -532,7 +552,7 @@ static int handle_load_command(lemonade::LemonadeClient& client, const CliConfig
     std::string type_str = lemon::model_type_to_string(model_type);
 
     try {
-        std::string health_str = client.make_request("/api/v1/health", "GET", "", "", 2000, 2000);
+        std::string health_str = client.make_request(kHealthPath, kMethodGet, "", "", 2000, 2000);
         auto health_json = nlohmann::json::parse(health_str);
         if (health_json.contains("max_models") && health_json.contains("pinned_models")) {
             auto max_models = health_json["max_models"];
@@ -668,7 +688,7 @@ static std::vector<lemon_cli::AgentModelEntry> fetch_llm_models_for_sync(
 
     try {
         std::string response = client.make_request(
-            "/api/v1/models?show_all=false", "GET", "", "", 3000, 3000);
+            kModelListPath, kMethodGet, "", "", 3000, 3000);
         const nlohmann::json parsed = nlohmann::json::parse(response);
 
         if (!parsed.contains("data") || !parsed["data"].is_array()) {
@@ -707,7 +727,7 @@ static bool load_for_context_window(lemonade::LemonadeClient& client, const CliC
         request_body["model_name"] = config.model;
         request_body["save_options"] = false;
         constexpr time_t load_timeout_ms = 86400000;
-        client.make_request("/api/v1/load", "POST", request_body.dump(), "application/json",
+        client.make_request(kLoadPath, kMethodPost, request_body.dump(), kJsonContentType,
                             load_timeout_ms, load_timeout_ms);
     } catch (const lemonade::HttpError& e) {
         std::cerr << "Error: Failed to load " << config.model << ": "
@@ -720,7 +740,7 @@ static bool load_for_context_window(lemonade::LemonadeClient& client, const CliC
 
     try {
         const nlohmann::json model = nlohmann::json::parse(client.make_request(
-            "/api/v1/models/" + config.model, "GET", "", "", 3000, 3000));
+            kModelPathPrefix + config.model, kMethodGet, "", "", 3000, 3000));
         const auto context_length = model.find("context_length");
         if (context_length != model.end() && context_length->is_number_integer() &&
             context_length->get<int>() > 0) {
@@ -805,7 +825,7 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
         nlohmann::json selected = nlohmann::json::object();
         try {
             selected = nlohmann::json::parse(client.make_request(
-                "/api/v1/models/" + config.model, "GET", "", "", 3000, 3000));
+                kModelPathPrefix + config.model, kMethodGet, "", "", 3000, 3000));
         } catch (const lemonade::HttpError& e) {
             selected_unknown = e.status_code() == 404;
         } catch (const std::exception&) {
@@ -866,7 +886,7 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
             config.api_key.empty() ? "lemonade" : config.api_key;
         // Junie's profile baseUrl is the full endpoint, not an API root.
         const std::string junie_base_url =
-            lemon_tray::build_agent_server_base_url(config.host, config.port) +
+            lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) +
             "/v1/chat/completions";
         std::string junie_error;
         if (!lemon_cli::sync_junie_model_file(junie_base_url,
@@ -899,10 +919,8 @@ static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
     const std::string config_api_key =
         (config.agent == "pi" || !config.api_key.empty()) ? config.api_key : "lemonade";
 
-    // Only pi's config follows the server's scheme; the other agents still get http.
     const std::string base_url =
-        lemon_tray::build_agent_server_base_url(
-            config.host, config.port, config.agent == "pi" && config.is_ssl) + "/v1";
+        lemon_tray::build_agent_server_base_url(config.host, config.port, config.is_ssl) + kApiRoot;
 
     // Pi's config references the key launch exports, so starting pi on a
     // config that still points at another server would send it this key.
@@ -1067,8 +1085,8 @@ static int handle_launch_command(lemonade::LemonadeClient& client, CliConfig& co
     launch_options.codex_model_provider = config.codex_model_provider;
 
     // Build agent config
-    if (!lemon_tray::build_agent_config(config.agent, config.host, config.port, config.model,
-                                         config.api_key, launch_options,
+    if (!lemon_tray::build_agent_config(config.agent, config.host, config.port, config.is_ssl,
+                                         config.model, config.api_key, launch_options,
                                          agent_config, config_error)) {
         LOG(ERROR, "AgentBuilder") << "Failed to build agent config: " << config_error << std::endl;
         return 1;
@@ -1139,7 +1157,7 @@ static int handle_launch_command(lemonade::LemonadeClient& client, CliConfig& co
                 request_body["model_name"] = model;
                 request_body["save_options"] = false;
                 // Keep async load silent to avoid disrupting interactive agent UIs.
-                (void)async_client.make_request("/api/v1/load", "POST", request_body.dump(), "application/json");
+                (void)async_client.make_request(kLoadPath, kMethodPost, request_body.dump(), kJsonContentType);
             } catch (const std::exception& e) {
                 (void)e;
             }
@@ -1206,6 +1224,11 @@ struct BeaconListener {
 
         int reuse_addr = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char*)&reuse_addr, sizeof(reuse_addr));
+#ifdef SO_REUSEPORT
+        // The desktop app keeps the beacon port bound for its lifetime; macOS and
+        // Linux only share a UDP port between processes that both set SO_REUSEPORT.
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, (char*)&reuse_addr, sizeof(reuse_addr));
+#endif
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -1235,9 +1258,25 @@ struct BeaconListener {
     BeaconListener& operator=(const BeaconListener&) = delete;
 };
 
+// The port of a beacon URL like "http://127.0.0.1:PORT/", or 0 when it has none.
+static int beacon_url_port(const std::string& url) {
+    size_t colon_pos = url.rfind(':');
+    if (colon_pos == std::string::npos) return 0;
+    size_t port_start = colon_pos + 1;
+    size_t port_end = url.find('/', port_start);
+    std::string port_str = (port_end != std::string::npos)
+        ? url.substr(port_start, port_end - port_start)
+        : url.substr(port_start);
+    try {
+        return std::stoi(port_str);
+    } catch (...) {
+        return 0;
+    }
+}
+
 // Listen for a UDP beacon from localhost and return the server's HTTP port, or 0 if none found
 static int discover_local_server_port() {
-    BeaconListener listener(13305, 250);
+    BeaconListener listener(kBeaconPort, 250);
     if (!listener.valid) return 0;
 
     auto start_time = std::chrono::steady_clock::now();
@@ -1269,23 +1308,9 @@ static int discover_local_server_port() {
         try {
             nlohmann::json beacon_data = nlohmann::json::parse(buffer);
 
-            if (beacon_data.contains("url")) {
-                std::string url = beacon_data["url"].get<std::string>();
-
-                // Extract port from URL like "http://127.0.0.1:PORT/"
-                size_t colon_pos = url.rfind(':');
-                if (colon_pos != std::string::npos) {
-                    size_t port_start = colon_pos + 1;
-                    size_t port_end = url.find('/', port_start);
-                    std::string port_str = (port_end != std::string::npos)
-                        ? url.substr(port_start, port_end - port_start)
-                        : url.substr(port_start);
-                    try {
-                        return std::stoi(port_str);
-                    } catch (...) {
-                        continue;
-                    }
-                }
+            if (beacon_data.contains(kBeaconUrlField)) {
+                const int port = beacon_url_port(beacon_data[kBeaconUrlField].get<std::string>());
+                if (port > 0) return port;
             }
         } catch (const nlohmann::json::exception&) {
             // Not a valid JSON beacon, ignore
@@ -1293,6 +1318,56 @@ static int discover_local_server_port() {
     }
 
     return 0;
+}
+
+// The Lemonade server on this computer: the --port when given, else the default
+// port when it answers, else the port its beacon announces.
+static lemon_cli::ServerTarget local_server_target(const CliConfig& config) {
+    lemon_cli::ServerTarget local{kLoopbackHost, config.port, false};
+    if (config.port_explicit || config.no_discovery) return local;
+    if (try_live_check(local.host, local.port, config.api_key, local.is_ssl, kLocalLiveTimeoutMs)) return local;
+    if (const int discovered = discover_local_server_port(); discovered > 0) local.port = discovered;
+    return local;
+}
+
+static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, const std::string& api_key,
+                                       std::string& error) {
+    try {
+        lemonade::LemonadeClient client(server.host, server.port, api_key, server.is_ssl);
+        const auto route = lemon::nexus_access::nexus_route(lemon::nexus_access::Operation::Status);
+        return nlohmann::json::parse(client.make_request(route, kMethodGet, "", "", kNexusStatusConnectTimeoutMs,
+                                                         kNexusStatusReadTimeoutMs));
+    } catch (const std::exception& e) {
+        // The client's message continues with generic advice on a second line.
+        error = e.what();
+        error = error.substr(0, error.find('\n'));
+        if (!error.empty() && error.back() == '.') error.pop_back();
+        return nullptr;
+    }
+}
+
+// The --host precedence is documented at lemon_cli::resolve_host_target.
+static bool resolve_host(CliConfig& config) {
+    const auto local = local_server_target(config);
+    std::string error;
+    const auto status = read_mesh_status(local, config.api_key, error);
+    lemon_cli::ServerTarget target;
+    std::string message;
+    switch (lemon_cli::resolve_host_target(status, config.host, local, target, message)) {
+    case lemon_cli::HostResolution::PlainHost:
+        return true;
+    case lemon_cli::HostResolution::Failed:
+        std::cerr << kErrorPrefix << message << std::endl;
+        return false;
+    case lemon_cli::HostResolution::Resolved:
+        break;
+    }
+    config.host = target.host;
+    config.port = target.port;
+    config.is_ssl = target.is_ssl;
+    // stderr keeps the JSON of commands such as `status --json` clean.
+    std::cerr << message << std::endl;
+    return true;
 }
 
 static std::string json_value_to_string(const nlohmann::json& val) {
@@ -1507,7 +1582,7 @@ static int handle_config_set(lemonade::LemonadeClient& client,
 }
 
 static int handle_scan_command(const CliConfig& config) {
-    const int beacon_port = 13305;
+    const int beacon_port = kBeaconPort;
     const int scan_duration_seconds = config.scan_duration;
 
     std::cout << "Scanning for network beacons on port " << beacon_port << " for "
@@ -1522,6 +1597,7 @@ static int handle_scan_command(const CliConfig& config) {
     // Store discovered beacons (use URL as key to avoid duplicates)
     std::unordered_set<std::string> discovered_urls;
     std::vector<std::pair<std::string, std::string>> beacon_details; // hostname, url
+    int local_beacon_port = 0;
 
     std::cout << "Listening for beacons..." << std::endl;
     auto start_time = std::chrono::steady_clock::now();
@@ -1560,6 +1636,9 @@ static int handle_scan_command(const CliConfig& config) {
                         beacon_details.push_back({hostname, url});
                         std::cout << "  Discovered: " << hostname << " at " << url << std::endl;
                     }
+                    if (local_beacon_port == 0 && client_addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+                        local_beacon_port = beacon_url_port(url);
+                    }
                 }
             } catch (const nlohmann::json::exception& e) {
                 // Not a valid JSON beacon, ignore
@@ -1578,6 +1657,12 @@ static int handle_scan_command(const CliConfig& config) {
             std::cout << "  - " << hostname << " at " << url << std::endl;
         }
     }
+
+    lemon_cli::ServerTarget local{kLoopbackHost, config.port, false};
+    if (!config.port_explicit && local_beacon_port > 0) local.port = local_beacon_port;
+    std::string error;
+    const auto status = read_mesh_status(local, config.api_key, error);
+    std::cout << "\n" << lemon_cli::nexus_hosts_report(status, error) << std::flush;
 
     return 0;
 }
@@ -1900,13 +1985,15 @@ int main(int argc, char* argv[]) {
     }
 
     config.model_source_explicit = pull_source_opt->count() > 0;
+    config.port_explicit = port_opt->count() > 0;
+    const auto host_form = lemon_cli::host_form(config.host);
 
     // Parse URL scheme and override host, port, is_ssl
     {
         std::string clean_host;
         int clean_port = config.port;
         bool is_ssl = false;
-        bool explicit_port = port_opt->count() > 0;
+        bool explicit_port = config.port_explicit;
         lemonade::LemonadeClient::parse_target_url(config.host, clean_host, clean_port, is_ssl, !explicit_port);
         config.host = clean_host;
         config.port = clean_port;
@@ -1934,9 +2021,9 @@ int main(int argc, char* argv[]) {
     bool explicit_target = (host_opt->count() > 0 || port_opt->count() > 0);
     if (has_command && scan_cmd->count() == 0 && !explicit_target && !config.no_discovery) {
         // Localhost responds in <10ms; use short timeout. Remote hosts need more.
-        bool is_local = (config.host.empty() || config.host == "127.0.0.1" ||
+        bool is_local = (config.host.empty() || config.host == kLoopbackHost ||
                          config.host == "localhost" || config.host == "0.0.0.0");
-        int live_timeout_ms = is_local ? 100 : 3000;
+        int live_timeout_ms = is_local ? kLocalLiveTimeoutMs : kRemoteLiveTimeoutMs;
 
         if (!try_live_check(config.host, config.port, config.api_key, config.is_ssl, live_timeout_ms)) {
             int discovered_port = discover_local_server_port();
@@ -1950,6 +2037,10 @@ int main(int argc, char* argv[]) {
     const char* admin_api_key = std::getenv("LEMONADE_ADMIN_API_KEY");
     if (admin_api_key && admin_api_key[0]) {
         config.api_key = admin_api_key;
+    }
+
+    if (has_command && scan_cmd->count() == 0 && host_form == lemon_cli::HostForm::Name && !resolve_host(config)) {
+        return 1;
     }
 
     // Create client

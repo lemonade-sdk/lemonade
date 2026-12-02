@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "../telemetry.h"
+#include "lemon/nexus_manager.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/route_registry.h"
 #include "lemon/utils/origin_utils.h"
@@ -18,6 +19,12 @@
 namespace lemon {
 
 namespace {
+
+constexpr const char* kLogTag = "Server";
+constexpr const char* kJsonContentType = "application/json";
+constexpr const char* kPeerLogLabel = " peer ";
+constexpr const char* kFamilyLogLabel = " family ";
+constexpr const char* kUnknownFamily = "unknown";
 
 // Parse a W3C Trace Context "traceparent" header per the spec grammar
 // (https://www.w3.org/TR/trace-context/): version "-" trace-id "-" parent-id
@@ -100,14 +107,14 @@ bool RequestMiddleware::is_admin_request(const httplib::Request& req) const {
     return httplib::get_bearer_token_auth(req) == admin_api_key_;
 }
 
-void RequestMiddleware::install(httplib::Server& server) {
-    server.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-        return pre_route(req, res);
+void RequestMiddleware::install(httplib::Server& server, bool mesh_ingress) {
+    server.set_pre_routing_handler([this, mesh_ingress](const httplib::Request& req, httplib::Response& res) {
+        return pre_route(req, res, mesh_ingress);
     });
 
     server.set_default_headers({
         {"Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"},
-        {"Access-Control-Allow-Headers", "Content-Type, Authorization, X-Client-Session-Id, X-Account-Session-Id, mcp-protocol-version, traceparent, Mcp-Session-Id"}
+        {"Access-Control-Allow-Headers", "Content-Type, Authorization, X-Client-Session-Id, X-Account-Session-Id, X-Lemonade-Peer-Authorization, mcp-protocol-version, traceparent, Mcp-Session-Id"}
     });
 
     server.Options(".*", [](const httplib::Request&, httplib::Response& res) {
@@ -115,7 +122,7 @@ void RequestMiddleware::install(httplib::Server& server) {
     });
 
     server.set_error_handler([](const httplib::Request& req, httplib::Response& res) {
-        LOG(ERROR, "Server") << "Error " << res.status << ": " << req.method << " " << req.path << std::endl;
+        LOG(ERROR, kLogTag) << "Error " << res.status << ": " << req.method << " " << req.path << std::endl;
 
         if (res.status == 404) {
             // Only set generic "endpoint not found" if no content was already set
@@ -128,10 +135,10 @@ void RequestMiddleware::install(httplib::Server& server) {
                         {"path", req.path}
                     }}
                 };
-                res.set_content(error.dump(), "application/json");
+                res.set_content(error.dump(), kJsonContentType);
             }
         } else if (res.status == 400) {
-            LOG(ERROR, "Server") << "400 Bad Request details - Body length: " << req.body.length()
+            LOG(ERROR, kLogTag) << "400 Bad Request details - Body length: " << req.body.length()
                       << ", Content-Type: " << req.get_header_value("Content-Type") << std::endl;
             if (res.body.empty()) {
                 nlohmann::json error = {
@@ -140,7 +147,7 @@ void RequestMiddleware::install(httplib::Server& server) {
                         {"type", "bad_request"}
                     }}
                 };
-                res.set_content(error.dump(), "application/json");
+                res.set_content(error.dump(), kJsonContentType);
             }
         }
     });
@@ -151,9 +158,13 @@ void RequestMiddleware::install(httplib::Server& server) {
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Request& req,
-                                                              httplib::Response& res) {
+                                                              httplib::Response& res, bool mesh_ingress) {
+    // httplib hands its pre-routing hook a const view of the request it is about to
+    // route; this is the one place that runs before every route, and removing a spoofed
+    // peer header here is what keeps it from any route or session-header setting.
+    nexus_access::accept_peer_headers(const_cast<httplib::Request&>(req), mesh_ingress);
     if (!registry_->is_quiet(req.path)) {
-        LOG(DEBUG, "Server") << req.method << " " << req.path << std::endl;
+        LOG(DEBUG, kLogTag) << req.method << " " << req.path << std::endl;
     }
 
     // Unconditionally set Vary: Origin to prevent caching issues, preserving existing values
@@ -182,19 +193,19 @@ httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Req
                 res.set_header("Access-Control-Allow-Private-Network", "true");
             }
         } else {
-            LOG(WARNING, "Server") << "Rejected request from unauthorized origin: " << origin
+            LOG(WARNING, kLogTag) << "Rejected request from unauthorized origin: " << origin
                                    << ". Configure allowed_origins in config.json or via 'lemonade config set allowed_origins=...' to allow this origin." << std::endl;
             res.status = 403;
-            res.set_content("{\"error\": \"Origin not allowed\"}", "application/json");
+            res.set_content("{\"error\": \"Origin not allowed\"}", kJsonContentType);
             return httplib::Server::HandlerResponse::Handled;
         }
     }
 
-    return authenticate(req, res);
+    return authenticate(req, res, mesh_ingress);
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::Request& req,
-                                                                 httplib::Response& res) {
+                                                                 httplib::Response& res, bool mesh_ingress) {
     telemetry::g_request_start_time = std::chrono::steady_clock::now();
     telemetry::g_current_auth_token = "";
     telemetry::g_client_ip = req.remote_addr;
@@ -261,16 +272,31 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
             }
         }
     } catch (const std::exception& e) {
-        LOG(DEBUG, "Server") << "Failed to parse Authorization header: " << e.what() << std::endl;
+        LOG(DEBUG, kLogTag) << "Failed to parse Authorization header: " << e.what() << std::endl;
     }
 
     telemetry::g_current_auth_token = auth_token;
+
+    if (mesh_ingress) {
+        const auto access = nexus_access::mesh_request_access(req);
+        if (access.first != 0) {
+            res.status = access.first;
+            res.set_content(nlohmann::json{{nexus_access::field::error, access.second}}.dump(), kJsonContentType);
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    }
+
+    // Nexus routes authorize local operators or SDK-attributed peers, never API keys.
+    if (nexus_access::nexus_request(req)) {
+        return httplib::Server::HandlerResponse::Unhandled;
+    }
 
     if (is_internal_route) {
         if (!admin_api_key_.empty() && req.method != "OPTIONS") {
             if (auth_token != admin_api_key_) {
                 res.status = 401;
-                res.set_content("{\"error\": \"Invalid or missing admin API key\"}", "application/json");
+                res.set_content("{\"error\": \"Invalid or missing admin API key\"}", kJsonContentType);
                 return httplib::Server::HandlerResponse::Handled;
             }
         }
@@ -279,7 +305,7 @@ httplib::Server::HandlerResponse RequestMiddleware::authenticate(const httplib::
             if (auth_token != api_key_ &&
                 (admin_api_key_.empty() || auth_token != admin_api_key_)) {
                 res.status = 401;
-                res.set_content("{\"error\": \"Invalid or missing API key\"}", "application/json");
+                res.set_content("{\"error\": \"Invalid or missing API key\"}", kJsonContentType);
                 return httplib::Server::HandlerResponse::Handled;
             }
         }
@@ -294,10 +320,10 @@ void RequestMiddleware::log_response(const httplib::Request& req, const httplib:
         if (res.status == 200) {
             bool expected = false;
             if (metrics_access_logged_.compare_exchange_strong(expected, true)) {
-                LOG(INFO, "Server") << req.method << " " << req.path << " - " << res.status << std::endl;
+                LOG(INFO, kLogTag) << req.method << " " << req.path << " - " << res.status << std::endl;
             }
         } else {
-            LOG(WARNING, "Server") << req.method << " " << req.path << " - " << res.status << std::endl;
+            LOG(WARNING, kLogTag) << req.method << " " << req.path << " - " << res.status << std::endl;
         }
         return;
     }
@@ -321,8 +347,16 @@ void RequestMiddleware::log_response(const httplib::Request& req, const httplib:
         req.path.find(".woff") != std::string::npos
     ));
 
-    if (!is_quiet_get) {
-        LOG(DEBUG, "Server") << req.method << " " << req.path << " - " << res.status << std::endl;
+    // A request from a mesh peer is always logged at INFO with the peer and
+    // family the Nexus SDK attributed, quiet GETs included: it is the audit
+    // trail of what other devices did on this server.
+    const auto& peer = nexus_access::request_peer();
+    if (!peer.node_id.empty()) {
+        LOG(INFO, kLogTag) << req.method << " " << req.path << " - " << res.status
+                            << kPeerLogLabel << peer.node_id << kFamilyLogLabel
+                            << (peer.family ? nexus_access::name(*peer.family) : std::string_view(kUnknownFamily)) << std::endl;
+    } else if (!is_quiet_get) {
+        LOG(DEBUG, kLogTag) << req.method << " " << req.path << " - " << res.status << std::endl;
     }
 }
 
