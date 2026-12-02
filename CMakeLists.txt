@@ -3371,6 +3371,9 @@ if(BUILD_TESTING AND EXISTS "${_READ_FILE_INSIDE_TEST_SRC}")
     add_executable(test_read_file_inside
         test/cpp/test_read_file_inside.cpp
     )
+    target_include_directories(test_read_file_inside PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server
+    )
     target_link_libraries(test_read_file_inside PRIVATE lemonade-server-core)
 
     include(CTest)

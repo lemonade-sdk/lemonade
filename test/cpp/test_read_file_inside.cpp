@@ -4,6 +4,7 @@
 #include <lemon/utils/safe_fs.h>
 
 #include "support/test_state_isolation.h"
+#include "utils/safe_fs_detail.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -14,6 +15,7 @@
 #include <system_error>
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -88,6 +90,14 @@ int main() {
     fs::create_hard_link(outside / "secret.wav", root / "hard-link.wav");
     ec = read_file_inside(root / "hard-link.wav", root, 16, contents);
     check("hard link to a file outside is refused", ec && contents.empty());
+
+    write_file(outside / "secret-2.wav", "RIFF-secret");
+    fs::create_hard_link(outside / "secret-2.wav", root / "clip.wav");
+    const int clip = ::open((root / "clip.wav").c_str(), O_RDONLY | O_CLOEXEC);
+    fs::remove(root / "clip.wav");
+    ec = lemon::utils::detail::read_opened_file_inside(clip, root, 16, contents);
+    ::close(clip);
+    check("hard link unlinked between open and checks is refused", ec && contents.empty());
 
     ::mkfifo((root / "fifo.wav").c_str(), 0600);
     ec = read_file_inside(root / "fifo.wav", root, 16, contents);

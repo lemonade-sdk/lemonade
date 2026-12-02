@@ -1,6 +1,8 @@
 #include <lemon/utils/safe_fs.h>
 #include <lemon/utils/path_utils.h>
 
+#include "safe_fs_detail.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -148,26 +150,18 @@ bool path_inside_lexically(const std::filesystem::path& path, const std::filesys
            *relative.begin() != std::filesystem::path("..");
 }
 
-std::error_code read_file_inside(const std::filesystem::path& path,
-                                 const std::filesystem::path& root, std::size_t max_bytes,
-                                 std::string& contents) {
+namespace detail {
+
+std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::path& root,
+                                        std::size_t max_bytes, std::string& contents) {
     contents.clear();
     std::error_code ec;
     const std::filesystem::path base = std::filesystem::canonical(root, ec);
     if (ec) return ec;
     const std::error_code refused = std::make_error_code(std::errc::permission_denied);
-#ifdef _WIN32
-    // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
-    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return std::error_code(static_cast<int>(GetLastError()), std::system_category());
-    }
-    struct HandleGuard {
-        HANDLE handle;
-        ~HandleGuard() { CloseHandle(handle); }
-    } handle_guard{handle};
     const std::error_code result = [&]() -> std::error_code {
+#ifdef _WIN32
+        const HANDLE handle = file;
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(handle, &info)) {
             return std::error_code(static_cast<int>(GetLastError()), std::system_category());
@@ -187,6 +181,19 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         }
         if (length == 0 || length >= opened.size()) return refused;
         opened.resize(length);
+        // The path must still name the opened file, and as its only link.
+        HANDLE named = CreateFileW(opened.c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (named == INVALID_HANDLE_VALUE) return refused;
+        BY_HANDLE_FILE_INFORMATION named_info{};
+        const bool same = GetFileInformationByHandle(named, &named_info) &&
+                          named_info.dwVolumeSerialNumber == info.dwVolumeSerialNumber &&
+                          named_info.nFileIndexHigh == info.nFileIndexHigh &&
+                          named_info.nFileIndexLow == info.nFileIndexLow &&
+                          named_info.nNumberOfLinks == 1;
+        CloseHandle(named);
+        if (!same) return refused;
         // std::filesystem::canonical drops the \\?\ prefix, so the root has none to match.
         if (opened.rfind(L"\\\\?\\UNC\\", 0) == 0) {
             opened = L"\\\\" + opened.substr(8);
@@ -211,16 +218,8 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         }
         contents.resize(total);
         return {};
-    }();
 #else
-    // O_NONBLOCK keeps a FIFO swapped in after an earlier check from blocking the open.
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return std::error_code(errno, std::generic_category());
-    struct FdGuard {
-        int fd;
-        ~FdGuard() { ::close(fd); }
-    } fd_guard{fd};
-    const std::error_code result = [&]() -> std::error_code {
+        const int fd = file;
         struct stat st {};
         if (::fstat(fd, &st) != 0) return std::error_code(errno, std::generic_category());
         if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return refused;
@@ -234,8 +233,22 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         const std::filesystem::path opened =
             std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), link_ec);
         if (link_ec) return link_ec;
+        // An unlinked entry reads back as "<path> (deleted)"; a file really named so is refused too.
+        const std::string& opened_name = opened.native();
+        const std::string deleted = " (deleted)";
+        if (opened_name.size() >= deleted.size() &&
+            opened_name.compare(opened_name.size() - deleted.size(), deleted.size(), deleted) == 0) {
+            return refused;
+        }
 #endif
         if (!path_inside_lexically(opened, base)) return refused;
+        // The path must still name the opened file as its only link: an entry unlinked since
+        // the open names nothing or another file, and a link made since shows in st_nlink.
+        struct stat named {};
+        if (::lstat(std::filesystem::path(opened).c_str(), &named) != 0 ||
+            named.st_dev != st.st_dev || named.st_ino != st.st_ino || named.st_nlink != 1) {
+            return refused;
+        }
         if (static_cast<std::uintmax_t>(st.st_size) > max_bytes) {
             return std::make_error_code(std::errc::file_too_large);
         }
@@ -250,10 +263,40 @@ std::error_code read_file_inside(const std::filesystem::path& path,
         }
         contents.resize(total);
         return {};
-    }();
 #endif
+    }();
     if (result) contents.clear();
     return result;
+}
+
+}  // namespace detail
+
+std::error_code read_file_inside(const std::filesystem::path& path,
+                                 const std::filesystem::path& root, std::size_t max_bytes,
+                                 std::string& contents) {
+    contents.clear();
+#ifdef _WIN32
+    // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+    struct HandleGuard {
+        HANDLE handle;
+        ~HandleGuard() { CloseHandle(handle); }
+    } handle_guard{handle};
+    return detail::read_opened_file_inside(handle, root, max_bytes, contents);
+#else
+    // O_NONBLOCK keeps a FIFO swapped in after an earlier check from blocking the open.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return std::error_code(errno, std::generic_category());
+    struct FdGuard {
+        int fd;
+        ~FdGuard() { ::close(fd); }
+    } fd_guard{fd};
+    return detail::read_opened_file_inside(fd, root, max_bytes, contents);
+#endif
 }
 
 bool is_safe_path_component(const std::string& name) {
