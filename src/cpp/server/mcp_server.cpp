@@ -577,8 +577,9 @@ json McpServer::tool_transcribe_audio(const json& arguments) {
         } catch (const std::runtime_error&) {
             throw std::invalid_argument(rejected);
         }
-        const auto rel = resolved.lexically_relative(std::filesystem::canonical(root));
-        if (ec || rel.empty() || rel == "." || *rel.begin() == ".." ||
+        std::error_code root_ec;
+        const auto rel = resolved.lexically_relative(std::filesystem::canonical(root, root_ec));
+        if (ec || root_ec || rel.empty() || rel == "." || *rel.begin() == ".." ||
             !std::filesystem::is_regular_file(resolved, ec)) {
             throw std::invalid_argument(rejected);
         }
