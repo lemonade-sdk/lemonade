@@ -115,7 +115,7 @@ for (const recipe of ['llamacpp', 'vllm', 'strata']) {
 for (const model of [undefined, null, { recipe: 'flm' }, { recipe: 'whispercpp' }]) {
   assert.equal(supportsSlots(model), false, 'unloaded and incompatible backends must not poll slots');
 }
-assert.match(hookSource, /if \(supportsSlots\) \{[\s\S]*?const response = await api\.slots\(\)/);
+assert.match(hookSource, /if \(supportsSlots\) \{[\s\S]*?const response = await api\.slots\(slotsAbortController\.signal\)/);
 assert.match(hookSource, /selectGenerationTps\(aggTps, st, newCompletion, supportsSlots\)/);
 assert.match(hookSource, /slotActive = isSlotProcessing\(s, slotTps\)/);
 assert.match(hookSource, /slotTps = 0;[\s\S]*?winMap\.set\(s\.id, samples\.slice\(-1\)\)/);

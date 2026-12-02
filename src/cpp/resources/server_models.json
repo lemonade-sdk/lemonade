@@ -2157,7 +2157,8 @@
         "recipe": "thenoise",
         "suggested": true,
         "labels": [
-            "video"
+            "video",
+            "image-to-video"
         ],
         "size": 23.0,
         "recipe_options": {
@@ -2204,7 +2205,8 @@
         "recipe": "thenoise",
         "suggested": true,
         "labels": [
-            "video"
+            "video",
+            "image-to-video"
         ],
         "recipe_options": {
             "steps": 4,
@@ -2252,7 +2254,8 @@
         "recipe": "thenoise",
         "suggested": true,
         "labels": [
-            "video"
+            "video",
+            "image-to-video"
         ],
         "size": 42.7,
         "recipe_options": {
@@ -2277,7 +2280,8 @@
         "recipe": "thenoise",
         "suggested": true,
         "labels": [
-            "video"
+            "video",
+            "image-to-video"
         ],
         "size": 39.7,
         "recipe_options": {
@@ -2365,6 +2369,24 @@
             "audio-generation"
         ],
         "size": 10.5
+    },
+    "Hunyuan3D-2.1": {
+        "checkpoints": {
+            "main": "Comfy-Org/Hunyuan-3D-2.1:hunyuan_3d_v2.1.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "3d"
+        ],
+        "size": 6.9,
+        "recipe_options": {
+            "steps": 30,
+            "cfg_scale": 5.0,
+            "sampler": "euler",
+            "octree_resolution": 384,
+            "triangles": 0.05
+        }
     },
     "TRELLIS-3D": {
         "checkpoint": "ilintar/trellis2-gguf",
