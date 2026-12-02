@@ -55,7 +55,8 @@ protected:
                  const utils::RequestCancelToken& cancel, json& status,
                  utils::HttpResponse& content, long content_timeout = 120,
                  std::chrono::milliseconds render_timeout = std::chrono::milliseconds::zero(),
-                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250));
+                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250),
+                 const ProgressFn& progress = {});
 
 private:
     std::mutex mesh_request_mutex_;
