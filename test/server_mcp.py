@@ -628,27 +628,34 @@ class McpGatewayTests(ServerTestBase):
         self.assertIsNotNone(match, msg=rejected)
         sandbox = match.group(1)
 
-        oversized = os.path.join(sandbox, f"oversized-{token}.wav")
-        with open(oversized, "wb") as f:
-            f.truncate(100 * 1024 * 1024 + 1)
-        self.addCleanup(os.remove, oversized)
-        self.assertNotEqual(refusal(oversized), rejected)
-
         refused = [
             os.path.join(outside_dir, f"missing-{token}.wav"),
             os.path.relpath(outside_wav, sandbox),
             os.path.join(sandbox, f"missing-{token}.wav"),
         ]
         if os.name == "posix":
-            link = os.path.join(sandbox, f"link-{token}.wav")
-            os.symlink(outside_wav, link)
-            self.addCleanup(os.remove, link)
-            fifo = os.path.join(sandbox, f"fifo-{token}.wav")
-            os.mkfifo(fifo)
-            self.addCleanup(os.remove, fifo)
-            refused += [link, fifo, "/dev/zero"]
+            refused.append("/dev/zero")
         for audio_path in refused:
             self.assertEqual(refusal(audio_path), rejected, msg=audio_path)
+
+        with self.subTest("files placed in the sandbox"):
+            # A system-service install owns its sandbox, so the test cannot place files there.
+            if not os.access(sandbox, os.W_OK):
+                self.skipTest(f"{sandbox} is not writable by the test")
+            oversized = os.path.join(sandbox, f"oversized-{token}.wav")
+            with open(oversized, "wb") as f:
+                f.truncate(100 * 1024 * 1024 + 1)
+            self.addCleanup(os.remove, oversized)
+            self.assertNotEqual(refusal(oversized), rejected)
+            if os.name == "posix":
+                link = os.path.join(sandbox, f"link-{token}.wav")
+                os.symlink(outside_wav, link)
+                self.addCleanup(os.remove, link)
+                fifo = os.path.join(sandbox, f"fifo-{token}.wav")
+                os.mkfifo(fifo)
+                self.addCleanup(os.remove, fifo)
+                for audio_path in [link, fifo]:
+                    self.assertEqual(refusal(audio_path), rejected, msg=audio_path)
 
     def test_022_omni_rejects_non_collection_model(self):
         """
