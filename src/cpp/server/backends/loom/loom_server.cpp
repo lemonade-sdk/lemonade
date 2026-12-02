@@ -73,6 +73,32 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
            utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error);
 }
 
+// Every snapshot of a repository cache but `skip`, refs/main's first.
+std::vector<fs::path> other_snapshots(const fs::path& cache, const fs::path& skip) {
+    std::vector<fs::path> snapshots;
+    const fs::path active = hf_cache::active_snapshot_path(cache);
+    if (!active.empty() && active.filename() != skip.filename()) snapshots.push_back(active);
+    std::error_code ec;
+    for (fs::directory_iterator it(cache / "snapshots", hf_cache::dir_options(), ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code entry_ec;
+        const fs::path name = it->path().filename();
+        if (name == active.filename() || name == skip.filename() || !it->is_directory(entry_ec)) {
+            continue;
+        }
+        snapshots.push_back(it->path());
+    }
+    return snapshots;
+}
+
+// The one copy of an origin file that every bundle revision pinning it links
+// to: its own repository's snapshot at the pinned revision. Empty for a
+// revision that cannot name a folder.
+fs::path shared_origin_path(const loom::OriginFile& file) {
+    if (!utils::is_safe_path_component(file.revision)) return {};
+    return repo_cache(file.repository) / "snapshots" / file.revision / utils::path_from_utf8(file.file);
+}
+
 // An origin file in its own repository's cache, where `hf`, loom-fetch and the
 // other recipes leave it. The pinned revision and the content-addressed blob are
 // taken by size; the active snapshot holds another revision's file under the
@@ -84,9 +110,8 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify) {
         bool needs_digest;
     };
     std::vector<Candidate> candidates;
-    if (utils::is_safe_path_component(file.revision)) {
-        candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file), false});
-    }
+    const fs::path shared = shared_origin_path(file);
+    if (!shared.empty()) candidates.push_back({shared, false});
     candidates.push_back({cache / "blobs" / file.sha256, false});
     const fs::path active = hf_cache::active_snapshot_path(cache);
     if (!active.empty()) candidates.push_back({active / utils::path_from_utf8(file.file), true});
@@ -101,15 +126,32 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify) {
     return {};
 }
 
-// loom-serve reads every file relative to the card, so an origin file cached in
-// its own repository is linked beside it.
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
-    const fs::path target = dir / utils::path_from_utf8(file.path);
-    if (file_matches(target, file.size, "sha256", "")) return true;
-    const fs::path source = cached_origin_copy(file, true);
-    if (source.empty()) return false;
+// An origin file an earlier snapshot of the bundle holds beside its card, where
+// Lemonade downloaded origin files before they were shared: found by the digest
+// that snapshot's lock records for it, and hashed.
+fs::path bundle_origin_copy(const loom::OriginFile& file, const fs::path& dir) {
+    for (const auto& snapshot : other_snapshots(dir.parent_path().parent_path(), dir)) {
+        try {
+            const loom::BundlePlan plan =
+                loom::plan_bundle(read_json_file(snapshot / loom::kCardFile),
+                                  read_json_file(snapshot / loom::kLockFile));
+            for (const auto& previous : plan.origin_files) {
+                if (previous.sha256 != file.sha256 || previous.size != file.size) continue;
+                std::error_code ec;
+                const fs::path resolved =
+                    fs::canonical(snapshot / utils::path_from_utf8(previous.path), ec);
+                if (!ec && file_matches(resolved, file.size, "sha256", file.sha256)) return resolved;
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    return {};
+}
 
+// A filesystem without hard links gets a copy.
+bool link_file(const fs::path& source, const fs::path& target) {
     std::error_code ec;
+    if (fs::equivalent(source, target, ec)) return true;
     fs::remove(target, ec);
     fs::create_directories(target.parent_path(), ec);
     ec.clear();
@@ -118,7 +160,16 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
         ec.clear();
         fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
     }
-    if (ec) return false;
+    return !ec;
+}
+
+// loom-serve reads every file relative to the card, so an origin file cached in
+// its own repository is linked beside it.
+bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
+    const fs::path target = dir / utils::path_from_utf8(file.path);
+    if (file_matches(target, file.size, "sha256", "")) return true;
+    const fs::path source = cached_origin_copy(file, true);
+    if (source.empty() || !link_file(source, target)) return false;
     LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << " for " << file.path << std::endl;
     return true;
 }
@@ -207,7 +258,9 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
 }
 
 // Pulls a bundle repository into its Hugging Face snapshot, with the origin
-// files its lock pins beside the card, reusing any copy the cache already holds.
+// files its lock pins linked beside the card. Only what no snapshot already
+// holds is downloaded: a bundle file by the digest its listing gives, an origin
+// file by the digest the lock records.
 class BundleFetcher {
 public:
     // A non-empty `target` refuses a bundle that does not support it before its
@@ -250,13 +303,13 @@ public:
             if (it == bundle_files.end()) {
                 throw std::runtime_error(repo_id_ + " is not a Loom bundle: it has no " + name);
             }
-            card_plan.files.push_back(bundle_download(*it, listing.revision));
+            add_bundle_file(card_plan, *it, listing.revision);
         }
         const auto info_file =
             std::find_if(bundle_files.begin(), bundle_files.end(),
                          [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
         if (!target_.empty() && info_file != bundle_files.end()) {
-            card_plan.files.push_back(bundle_download(*info_file, listing.revision));
+            add_bundle_file(card_plan, *info_file, listing.revision);
         }
         execute(card_plan, nullptr);
         if (!target_.empty() && info_file != bundle_files.end() &&
@@ -268,9 +321,16 @@ public:
                               read_json_file(dir_ / loom::kLockFile));
 
         models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
-        for (const auto& file : bundle_files) plan.files.push_back(bundle_download(file, listing.revision));
-        for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file));
+        for (const auto& file : bundle_files) add_bundle_file(plan, file, listing.revision);
+        std::vector<std::pair<fs::path, fs::path>> links;
+        for (const auto& file : bundle.origin_files) add_origin_file(plan, links, file);
         execute(plan, progress_);
+        for (const auto& [shared, target] : links) {
+            if (!link_file(shared, target)) {
+                throw std::runtime_error("Cannot place " + utils::path_to_utf8(shared) +
+                                         " beside the Loom card");
+            }
+        }
         for (const auto& file : bundle.locked_files) {
             if (!file_matches(dir_ / utils::path_from_utf8(file.path), file.size, "sha256",
                               file.sha256)) {
@@ -312,12 +372,64 @@ private:
                 file.hash_algorithm, file.hash, ""};
     }
 
-    models::DownloadFile origin_download(const loom::OriginFile& file) {
-        drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        (void)place_origin_file(file, dir_);
-        return {file.path,
-                repository_->file_url({file.repository, models::Revision{file.revision, true}, file.file}),
-                file.size, "sha256", file.sha256, ""};
+    void add_bundle_file(models::DownloadPlan& plan, const RegistryFile& file,
+                         const models::Revision& revision) {
+        const fs::path target = dir_ / utils::path_from_utf8(file.path);
+        if (!file.hash.empty()) {
+            if (file_matches(target, file.size, file.hash_algorithm, file.hash)) return;
+            for (const auto& snapshot : other_snapshots(dir_.parent_path().parent_path(), dir_)) {
+                std::error_code ec;
+                const fs::path previous =
+                    fs::canonical(snapshot / utils::path_from_utf8(file.path), ec);
+                if (!ec && file_matches(previous, file.size, file.hash_algorithm, file.hash) &&
+                    link_file(previous, target)) {
+                    return;
+                }
+            }
+        }
+        plan.files.push_back(bundle_download(file, revision));
+    }
+
+    // A copy found in an earlier bundle snapshot is linked into the shared place
+    // first, so later revisions find it there; one found nowhere downloads there.
+    void add_origin_file(models::DownloadPlan& plan,
+                         std::vector<std::pair<fs::path, fs::path>>& links,
+                         const loom::OriginFile& file) {
+        const fs::path target = dir_ / utils::path_from_utf8(file.path);
+        if (file_matches(target, file.size, "sha256", file.sha256)) return;
+        const fs::path shared = shared_origin_path(file);
+        fs::path source = cached_origin_copy(file, false);
+        if (!source.empty() && !file_matches(source, file.size, "sha256", file.sha256)) {
+            source.clear();
+        }
+        if (source.empty()) {
+            source = bundle_origin_copy(file, dir_);
+            if (!source.empty() && !shared.empty() && link_file(source, shared)) source = shared;
+        }
+        if (!source.empty()) {
+            if (!link_file(source, target)) {
+                throw std::runtime_error("Cannot place " + utils::path_to_utf8(source) +
+                                         " beside the Loom card");
+            }
+            LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << " for " << file.path
+                              << std::endl;
+            return;
+        }
+
+        const std::string url =
+            repository_->file_url({file.repository, models::Revision{file.revision, true}, file.file});
+        if (shared.empty()) {
+            drop_if_resized(target, file.size);
+            plan.files.push_back({file.path, url, file.size, "sha256", file.sha256, ""});
+            return;
+        }
+        // Nothing there matched the lock, so whatever sits there is stale.
+        std::error_code ec;
+        fs::remove(shared, ec);
+        const fs::path folder = repo_cache(file.repository) / "snapshots" / file.revision;
+        plan.files.push_back(
+            {file.file, url, file.size, "sha256", file.sha256, utils::path_to_utf8(folder)});
+        links.emplace_back(shared, target);
     }
 
     void execute(const models::DownloadPlan& plan, DownloadProgressCallback progress) {
