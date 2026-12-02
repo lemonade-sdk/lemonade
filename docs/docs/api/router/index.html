@@ -3219,6 +3219,16 @@ model is involved.</p>
   For streaming responses it is attached to the first SSE event. Its per-condition <code>trace</code> is included
   only when the request sets <strong><code>route_trace: true</code></strong>.</li>
 </ul>
+<p>When the selected candidate has <a href="../../guide/configuration/custom-models/#cost-metadata">cost metadata</a>,
+the decision's <code>outputs</code> carries it as <code>estimated_cost</code>, with whichever of <code>cost_tier</code>,
+<code>cost_input_per_million</code>, <code>cost_output_per_million</code> and <code>latency_ms_hint</code> the model sets:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"estimated_cost"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"cost_tier"</span><span class="p">:</span><span class="w"> </span><span class="s2">"low"</span><span class="p">,</span><span class="w"> </span><span class="nt">"cost_input_per_million"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.15</span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>The figures are the model author's, not a bill. A candidate
+without cost metadata adds nothing, and an <code>estimated_cost</code> set in the matched rule's own <code>outputs</code>
+is kept as written. <code>POST /v1/routing/validate</code> does not add it.</p>
 <p>See <a href="../../dev/router-policy/">Router Policies</a> for authoring the policy.</p>
 <!-- BEGIN GENERATED: router.routing_validate -->
 <h2 id="post-v1routingvalidate"><code>POST /v1/routing/validate</code></h2>

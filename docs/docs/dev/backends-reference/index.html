@@ -1922,6 +1922,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loom-loom" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>loom</code> — Loom
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#moonshine-moonshine" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3396,6 +3407,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loom-loom" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>loom</code> — Loom
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#moonshine-moonshine" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3664,6 +3686,13 @@ the generator instead. Prose outside the markers is preserved. -->
 <td>hrx</td>
 </tr>
 <tr>
+<td><code>loom</code></td>
+<td>Loom</td>
+<td>no</td>
+<td>no</td>
+<td>hrx</td>
+</tr>
+<tr>
 <td><code>moonshine</code></td>
 <td>Moonshine</td>
 <td>no</td>
@@ -3808,6 +3837,14 @@ the generator instead. Prose outside the markers is preserved. -->
 <td>amd_gpu (gfx1151)</td>
 </tr>
 <tr>
+<td><code>gufo</code></td>
+<td>rocm</td>
+<td>guest</td>
+<td>native</td>
+<td>windows</td>
+<td>amd_gpu (gfx1151)</td>
+</tr>
+<tr>
 <td><code>halogen</code></td>
 <td>rocm</td>
 <td>guest</td>
@@ -3902,6 +3939,14 @@ the generator instead. Prose outside the markers is preserved. -->
 <td>native</td>
 <td>linux</td>
 <td>amd_gpu (gfx1100, gfx1151)</td>
+</tr>
+<tr>
+<td><code>loom</code></td>
+<td>hrx</td>
+<td>experimental</td>
+<td>native</td>
+<td>linux, windows</td>
+<td>amd_gpu (gfx1151, gfx120X)</td>
 </tr>
 <tr>
 <td><code>moonshine</code></td>
@@ -4170,6 +4215,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </thead>
 <tbody>
 <tr>
+<td><code>acestep_device</code></td>
+<td><code>--acestep-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+</tr>
+<tr>
 <td><code>acestep_backend</code></td>
 <td><code>--acestep</code></td>
 <td>BACKEND</td>
@@ -4332,6 +4384,27 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </tr>
 </tbody>
 </table>
+<h4 id="loom-loom"><code>loom</code> — Loom</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>CLI flag</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>loom_args</code></td>
+<td><code>--loom-args</code></td>
+<td>ARGS</td>
+<td>""</td>
+<td>Custom arguments to pass to loom-serve</td>
+</tr>
+</tbody>
+</table>
 <h4 id="moonshine-moonshine"><code>moonshine</code> — Moonshine</h4>
 <table>
 <thead>
@@ -4386,6 +4459,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>openmoss_device</code></td>
+<td><code>--openmoss-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically</td>
+</tr>
 <tr>
 <td><code>openmoss_backend</code></td>
 <td><code>--openmoss</code></td>
@@ -4457,6 +4537,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>SD.cpp backend to use</td>
 </tr>
 <tr>
+<td><code>sd-cpp_device</code></td>
+<td><code>--sdcpp-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: ROCm0, CUDA1, Vulkan0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically</td>
+</tr>
+<tr>
 <td><code>sdcpp_args</code></td>
 <td><code>--sdcpp-args</code></td>
 <td>ARGS</td>
@@ -4506,6 +4593,20 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>Flow shift</td>
 </tr>
 <tr>
+<td><code>video_frames</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>33</td>
+<td>Number of video frames</td>
+</tr>
+<tr>
+<td><code>fps</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>16</td>
+<td>Video frames per second</td>
+</tr>
+<tr>
 <td><code>soft_pixel_cap</code></td>
 <td>—</td>
 <td>SIZE</td>
@@ -4532,6 +4633,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>BACKEND</td>
 <td>""</td>
 <td>TheNoise backend to use</td>
+</tr>
+<tr>
+<td><code>thenoise_device</code></td>
+<td><code>--thenoise-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically</td>
 </tr>
 <tr>
 <td><code>steps</code></td>
@@ -4566,7 +4674,28 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>—</td>
 <td>ARGS</td>
 <td>""</td>
-<td>Denoising solver (euler | er_sde)</td>
+<td>Denoising solver (e.g. euler, er_sde, unipc)</td>
+</tr>
+<tr>
+<td><code>video_frames</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>33</td>
+<td>Number of video frames</td>
+</tr>
+<tr>
+<td><code>fps</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>16</td>
+<td>Video frames per second</td>
+</tr>
+<tr>
+<td><code>flow_shift</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>0.0</td>
+<td>Video flow shift (0 = model default)</td>
 </tr>
 <tr>
 <td><code>negative_prompt</code></td>
@@ -4625,6 +4754,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </thead>
 <tbody>
 <tr>
+<td><code>thinksound_device</code></td>
+<td><code>--thinksound-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+</tr>
+<tr>
 <td><code>thinksound_backend</code></td>
 <td><code>--thinksound</code></td>
 <td>BACKEND</td>
@@ -4645,6 +4781,13 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>trellis_device</code></td>
+<td><code>--trellis-device</code></td>
+<td>DEVICES</td>
+<td>""</td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+</tr>
 <tr>
 <td><code>trellis_backend</code></td>
 <td><code>--trellis</code></td>

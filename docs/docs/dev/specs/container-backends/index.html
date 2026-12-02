@@ -3721,6 +3721,7 @@
 <li><strong>Image sources.</strong></li>
 <li>Donato's <a href="https://hub.docker.com/u/kyuz0">Docker Hub account</a> for rocmfpx, nathanw, and ds4.</li>
 <li>Peonist's <a href="https://github.com/orgs/peonist-ai/packages">ghcr.io account</a> for Halogen.</li>
+<li>Gufo's <a href="https://github.com/orgs/gufo-org/packages">ghcr.io account</a> for Gufo, built by <a href="https://github.com/gufo-org/toolboxes">gufo-org/toolboxes</a>.</li>
 <li><strong>Models.</strong> Downloaded by Lemonade and mounted read-only. Mounts and privileges are Lemonade's to set.</li>
 <li><strong>Packaging.</strong></li>
 <li>The PPA, the GitHub release .deb and .rpm, source builds and the embedded SDK tarball will natively support the container backends.</li>
@@ -3790,7 +3791,7 @@
 <tr>
 <td><code>image</code></td>
 <td>Yes</td>
-<td>Where the image is published. Only <code>docker.io/kyuz0/*</code> and <code>ghcr.io/peonist-ai/*</code> are allowed.</td>
+<td>Where the image is published. Only <code>docker.io/kyuz0/*</code>, <code>ghcr.io/peonist-ai/*</code> and <code>ghcr.io/gufo-org/*</code> are allowed.</td>
 <td>The image reference (see <a href="#image">Image</a>)</td>
 </tr>
 <tr>
@@ -3804,6 +3805,18 @@
 <td>No</td>
 <td>Linux capabilities to give back after <code>--cap-drop=all</code>, such as <code>{"SYS_PTRACE"}</code>.</td>
 <td>One <code>--cap-add</code> per capability</td>
+</tr>
+<tr>
+<td><code>user</code></td>
+<td>No</td>
+<td>The numeric UID and GID the image runs as, such as <code>{1000, 1000}</code> for Gufo's image. Unset for an image that runs as root.</td>
+<td><code>--userns=keep-id</code> on rootless Podman (see <a href="#run-options">Run Options</a>)</td>
+</tr>
+<tr>
+<td><code>former_images</code></td>
+<td>No</td>
+<td>Repositories the image was published under before, such as <code>{"docker.io/kyuz0/amd-strix-halo-toolboxes"}</code> for Gufo. Upgrading or uninstalling the backend also removes the installed digest under each one, since the version marker records only the tag and digest.</td>
+<td>Nothing</td>
 </tr>
 </tbody>
 </table>
@@ -3973,6 +3986,11 @@
 <td><code>ContainerPolicy.devices</code> (see <a href="#containers-descriptor-field"><code>containers</code> Descriptor Field</a>)</td>
 </tr>
 <tr>
+<td><code>--userns</code></td>
+<td><code>keep-id:uid=&lt;uid&gt;,gid=&lt;gid&gt;</code> ‡, only when <code>ContainerPolicy</code> sets <code>user</code>. Container root is the account itself, so an image that runs as root reads the model files as their owner; an image with its own user would read them as an unmapped subordinate ID and could not open a file only its owner can read. <code>keep-id</code> maps the account onto the image's user instead</td>
+<td><code>ContainerPolicy.user</code></td>
+</tr>
+<tr>
 <td><code>-p</code></td>
 <td><code>127.0.0.1:&lt;port&gt;:&lt;port&gt;</code></td>
 <td>A free port <code>lemond</code> picks</td>
@@ -3991,7 +4009,7 @@
 <tbody>
 <tr>
 <td><code>--group-add</code></td>
-<td>The host's <code>render</code> group ID, resolved at launch ‡</td>
+<td>One per numeric group ID that owns a device node in <code>devices</code>, resolved at launch ‡. An image that runs as root opens the nodes as their owner; one with its own user needs each group, such as <code>video</code> where it owns <code>/dev/kfd</code> instead of <code>render</code></td>
 <td><code>ContainerPolicy.devices</code> (see <a href="#containers-descriptor-field"><code>containers</code> Descriptor Field</a>)</td>
 </tr>
 </tbody>
@@ -4367,7 +4385,7 @@ podman run \
 </table>
 <h2 id="image-updates">Image Updates</h2>
 <p>A new workflow, <code>.github/workflows/validate_containers.yml</code>, keeps every container backend on the newest image upstream publishes. It runs weekly, every Sunday at 18:00 UTC, and on every pull request that changes a pin or a backend descriptor, where it only checks that each pin can still be resolved.</p>
-<p>A pin whose tag carries version numbers moves to the highest-numbered tag of the same shape: <code>0.18.22</code> moves to <code>0.18.23</code>, and <code>rocm-10.0-gufo</code> to <code>rocm-10.1-gufo</code>, but never to a timestamped build such as <code>rocm-10.0-gufo_20261103T122023</code>. A tag with no numbers, such as <code>vulkan-radv-performance</code>, keeps its name. Every pin then moves to its tag's newest digest. The workflow then opens one pull request with the new pins, the same way <code>validate_llamacpp.yml</code> does, and <code>test-container-backends</code> validates them on Devlab Dispatch's Strix Halo 128 GB Linux runners. Each starting tag is the one AI Toolbox Cockpit runs for the same engine on the same GPU, such as <code>vulkan-radv-performance</code> for <code>llamacpp:nathanw</code>. Halogen pins its release tag, such as <code>0.18.22</code>, because AI Cockpit's <code>latest</code> names no version.</p>
+<p>A pin whose tag carries version numbers moves to the highest-numbered tag of the same shape: <code>0.18.22</code> moves to <code>0.18.23</code>, and <code>rocm-10.0-rocmfpx</code> to <code>rocm-10.1-rocmfpx</code>, but never to a timestamped build such as <code>rocm-10.0-rocmfpx_20261103T122023</code>. A tag with no numbers, such as <code>vulkan-radv-performance</code>, keeps its name. Every pin then moves to its tag's newest digest. The workflow then opens one pull request with the new pins, the same way <code>validate_llamacpp.yml</code> does, and <code>test-container-backends</code> validates them on Devlab Dispatch's Strix Halo 128 GB Linux runners. Each starting tag for a kyuz0 image is the one AI Toolbox Cockpit runs for the same engine on the same GPU, such as <code>vulkan-radv-performance</code> for <code>llamacpp:nathanw</code>. Halogen pins its release tag, such as <code>0.18.22</code>, because AI Cockpit's <code>latest</code> names no version. Gufo pins the <code>X.Y.Z</code> tag that <a href="https://github.com/gufo-org/toolboxes">gufo-org/toolboxes</a> publishes for each stable Gufo release, such as <code>0.34.0</code>, so a bump names the new Gufo version. The same pin installs <code>gufo:rocm</code> on Windows, where it is a native backend: Lemonade downloads <code>gufo-v0.34.0-windows-x86_64.zip</code> from Gufo's <code>v0.34.0</code> release, which the same release job publishes. The toolboxes image can appear hours before the release attaches that zip; until it does, the workflow keeps Gufo's previous pin, so Linux and Windows never run different Gufo versions.</p>
 <h2 id="appendix-a-ramalama-and-ai-cockpit-conventions-and-where-lemonade-differs">Appendix A: Ramalama and AI Cockpit Conventions, and Where Lemonade Differs</h2>
 <p><a href="https://github.com/containers/ramalama">Ramalama</a> (Red Hat) has run llama.cpp in Podman and Docker containers across Fedora, RHEL, Ubuntu, macOS and WSL for two years. <a href="https://github.com/kyuz0/ai-toolbox-cockpit">AI Toolbox Cockpit</a> (Donato Capitella) is the terminal app that launches these same images, Halogen included, and is where each engine's device access comes from. Ramalama answers how to run a model in a container at all; AI Cockpit answers what this hardware in particular needs. Every row is read from source (Ramalama at v0.24.0, AI Cockpit at v2026.9.19.1535), not from either README, one of which overstates its defaults (last row). Each †, ‡ or § in the body points at a row here. The last column says whether Lemonade is the same as, stricter than or looser than each, and why.</p>
 <table>
@@ -4420,7 +4438,7 @@ podman run \
 <td>Groups</td>
 <td><code>--group-add keep-groups</code> on Podman only when <code>--keep-groups</code> is passed; no group flags otherwise</td>
 <td><code>--group-add video --group-add render</code> in every GPU profile, rewritten to <code>--group-add keep-groups</code> on Podman by <code>upgrade_groups_for_podman()</code></td>
-<td><strong>Same as AI Cockpit</strong> ‡ on Podman: <code>keep-groups</code>. <strong>More robust than AI Cockpit</strong> on Docker: Lemonade passes the host's numeric <code>render</code> group ID, which always matches the device nodes, where a group name resolves in the image's <code>/etc/group</code> and may be missing or numbered differently.</td>
+<td><strong>Same as AI Cockpit</strong> ‡ on Podman: <code>keep-groups</code>. <strong>More robust than AI Cockpit</strong> on Docker: Lemonade passes the numeric IDs of the groups that own the device nodes, which always match them, where a group name resolves in the image's <code>/etc/group</code> and may be missing or numbered differently.</td>
 </tr>
 <tr>
 <td>Model mount</td>

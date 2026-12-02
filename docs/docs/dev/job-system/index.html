@@ -2988,6 +2988,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#media-inputs-and-outputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Media inputs and outputs
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#recipe-steps" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3004,6 +3015,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Control flow (forward-only, no loops)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Step errors
       </span>
     </span>
   </a>
@@ -3071,10 +3093,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#extending-with-new-ops-any-modality" class="md-nav__link">
+  <a href="#example-text-to-image-to-3d" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Extending with new ops (any modality)
+        Example: text to image to 3D
       </span>
     </span>
   </a>
@@ -3168,11 +3190,85 @@ any synthesis of the results; the server just executes the recipe durably.</p>
 <td>yes</td>
 <td>the backend chat response verbatim (<code>timings</code>/<code>usage</code> included); <code>params</code> is a chat/completions request</td>
 </tr>
+<tr>
+<td><code>image_generations</code></td>
+<td>yes</td>
+<td>backend image response with <code>data[i].b64_json</code> and a top-level decoded-byte <code>size</code>; <code>params</code> is an images/generations request</td>
+</tr>
+<tr>
+<td><code>image_edits</code></td>
+<td>yes</td>
+<td>image response as above; accepts base64 <code>image</code> and optional <code>mask</code></td>
+</tr>
+<tr>
+<td><code>image_variations</code></td>
+<td>yes</td>
+<td>image response as above; accepts base64 <code>image</code></td>
+</tr>
+<tr>
+<td><code>audio_speech</code></td>
+<td>yes</td>
+<td><code>{data, mime_type, size, response_format}</code> with base64 audio and optional format <code>headers</code>; <code>params</code> is an audio/speech request</td>
+</tr>
+<tr>
+<td><code>audio_generations</code></td>
+<td>yes</td>
+<td>base64 audio result as above; <code>params</code> is an audio/generations request</td>
+</tr>
+<tr>
+<td><code>model_3d_generations</code></td>
+<td>yes</td>
+<td><code>{data, mime_type, size, response_format}</code> with base64 GLB in <code>data</code>; <code>params</code> includes <code>model</code> and base64 <code>image</code></td>
+</tr>
 </tbody>
 </table>
 <p>"Exclusive" ops require the model slot — see <a href="#exclusivity-and-queuing">Exclusivity</a>.
-This is the current set, not a fixed one; ops for other modalities are additive —
-see <a href="#extending-with-new-ops-any-modality">Extending with new ops</a>.</p>
+For the implementation walkthrough, see <a href="../how-to-add-new-job-ops/">How to add a new op</a>.</p>
+<h2 id="media-inputs-and-outputs">Media inputs and outputs</h2>
+<p>Job image inputs use <code>image</code> and <code>mask</code>, each a bare base64 string or a <code>data:</code>
+URI. A later step can reuse an earlier image with <code>"image": "${a.data.0.b64_json}"</code>.
+Image edits and variations map these fields to <code>image_data</code> and <code>mask_data</code>,
+strip data URI prefixes, and supply missing filename and image content type
+metadata. Explicit backend fields take precedence. <code>image_files</code> passes through
+untouched. 3D generation uses <code>image</code> and also accepts <code>image_data</code> when <code>image</code>
+is absent.</p>
+<p>Image results carry base64 image bytes in <code>data[i].b64_json</code>; their top-level
+<code>size</code> is the total decoded image size in bytes. Audio and 3D results carry
+base64 bytes in <code>data</code>, with <code>size</code>, <code>mime_type</code>, and <code>response_format</code>. A 3D
+result uses <code>mime_type: "model/gltf-binary"</code> and <code>response_format: "glb"</code>.</p>
+<p>Audio jobs drop <code>stream</code> and <code>stream_format</code> because a job always buffers its
+result. Speech jobs also drop an empty <code>voice</code>, like the HTTP speech route.
+When the model is resident and supplies a supported-format list, audio ops
+negotiate <code>response_format</code> against that list. With no resident model, the list
+is empty: absent an explicit format, speech defaults to <code>mp3</code> and audio
+generation to <code>wav</code>. An explicit known format can also pass without a backend
+support check when the list is empty. The recorded <code>mime_type</code> reflects this
+selection, which may have used a default rather than backend capabilities.
+Load the model in an earlier step to negotiate against its supported list.</p>
+<p>PCM outputs use the backend's content type when available and preserve its
+format headers in the result's <code>headers</code> object (for example, <code>X-MOSS-Sample-Rate</code> and
+<code>X-MOSS-Channels</code>). Results omit <code>headers</code> when the backend supplies none.</p>
+<p>Each media result has an 8 MiB limit. Image results count decoded bytes across
+all <code>b64_json</code> images and gain a <code>size</code> field when they contain image bytes.
+A job has a 16 MiB media budget. The budget counts media retained in step
+outputs plus the payload bytes of context copies extracted from a media
+result. The job tracks these copies per context key across steps and recounts
+the budget for each step, adjusting the size when a key is replaced and dropping
+an entry when a step's own output overwrites that context key. Extracts
+from non-media steps are unrestricted; overwriting a key removes its previous
+media-copy size from the budget. The per-result limit rejects the result
+with an error message before the engine stores it.
+The constants and accounting helpers live in <code>lemon/jobs/job_media_limits.h</code>.</p>
+<p>A backend failure sent as an SSE error event fails the step with the backend's
+error message, including when media bytes arrived before the error.
+Once the sum passes the limit, the job fails that step
+with "would exceed the per-job media store limit",
+subject to the step's <code>on_fail</code> policy.
+Speech/3D byte streams pass the request cancellation into the HTTP transfer, so
+an interrupt during backend silence stops the transfer instead of holding the
+exclusive slot.
+ACE-Step passes the request token into its submit, poll and result HTTP calls, so
+an interrupt aborts an in-flight backend call instead of waiting for its timeout.</p>
 <h2 id="recipe-steps">Recipe: steps</h2>
 <div class="highlight"><pre><span></span><code>{
   "id": "run_a",                 // unique within the job
@@ -3195,6 +3291,11 @@ id jumps there — <strong>failure is a first-class branch</strong>, which is ho
 OOMs can jump to a smaller-config <code>load</code> (test-by-failure). Every branch /
 <code>on_done</code> / <code>on_fail</code> target must reference a <strong>later</strong> step; the graph is
 validated at creation, so execution is acyclic and always terminates.</p>
+<h3 id="step-errors">Step errors</h3>
+<p>If an operation throws, the engine records the exception message in the step's
+<code>error</code> field and applies <code>on_fail</code>. It does not expose <code>JobError::status</code> or a
+step error code. Only the job-create path interprets that status, choosing
+between HTTP 400 for an invalid graph and HTTP 429 for a full job store.</p>
 <h2 id="lifecycle">Lifecycle</h2>
 <p>States: <code>queued → running → { paused | interrupted | completed | failed }</code>.
 A single worker runs one job at a time.</p>
@@ -3271,8 +3372,8 @@ or stuck backend responds.</p>
 <p>There is no rollback: an op commits only on completion, so an interrupted step
 never took effect and "before the step" is automatic.</p>
 <h2 id="exclusivity-and-queuing">Exclusivity and queuing</h2>
-<p><code>load</code> / <code>unload</code> / <code>chat</code> require the <strong>model slot</strong>. While a job containing any
-exclusive step runs, it holds a Router-level exclusive gate: all normal
+<p>The operations marked exclusive in the <a href="#operations">operations table</a> require
+the <strong>model slot</strong>. While a job containing any exclusive step runs, it holds a Router-level exclusive gate: all normal
 inference and load traffic <strong>queues</strong> behind it until the job finishes or is
 paused (pause is the escape hatch — it releases the slot so queued traffic
 drains, and resume re-acquires). Acquiring the gate first <em>drains</em> in-flight
@@ -3372,36 +3473,57 @@ recommendation itself):</p>
     /* …second config, then a `decide` step branching on ${a_tps} &gt;= ${b_tps}… */
   ] }
 </code></pre></div>
-<h2 id="extending-with-new-ops-any-modality">Extending with new ops (any modality)</h2>
-<p>The engine is modality-agnostic — <code>chat</code> is only the first <em>inference</em> op wired
-up. Ops are a pluggable registry, not a fixed set, so image generation, TTS,
-transcription, or a 3D-mesh op are additive: no changes to the engine, graph,
-context, or expression language.</p>
-<p>An op is a handler in the op registry (<code>OpRegistry</code>):</p>
-<div class="highlight"><pre><span></span><code><span class="k">struct</span><span class="w"> </span><span class="nc">OpHandler</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">function</span><span class="o">&lt;</span><span class="n">json</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">json</span><span class="o">&amp;</span><span class="w"> </span><span class="n">params</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">json</span><span class="o">&amp;</span><span class="w"> </span><span class="n">context</span><span class="p">,</span><span class="w"> </span><span class="n">CancelFlag</span><span class="o">&amp;</span><span class="w"> </span><span class="n">cancel</span><span class="p">)</span><span class="o">&gt;</span><span class="w"> </span><span class="n">run</span><span class="p">;</span>
-<span class="w">    </span><span class="kt">bool</span><span class="w"> </span><span class="n">exclusive</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span><span class="w">   </span><span class="c1">// true if it holds the model slot (see Exclusivity)</span>
-<span class="p">};</span>
+<h2 id="example-text-to-image-to-3d">Example: text to image to 3D</h2>
+<p>With <code>Qwen3-4B-Instruct-2507-GGUF</code>, <code>Flux-2-Klein-4B</code>, and <code>TRELLIS-3D</code> downloaded and their
+backends installed, post this body to <code>POST /api/v1/jobs</code>. The inference ops load
+their models on demand. Read <code>GET /api/v1/jobs/{id}</code> until the job completes.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"text-to-3d"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"inputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"text_model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Qwen3-4B-Instruct-2507-GGUF"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"image_model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Flux-2-Klein-4B"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"model_3d"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TRELLIS-3D"</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"steps"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"enhance"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chat"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${inputs.text_model}"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"messages"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">          </span><span class="p">{</span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"user"</span><span class="p">,</span><span class="w"> </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Write a short image prompt for a toy robot, isolated on a white background. Return only the prompt."</span><span class="p">}</span>
+<span class="w">        </span><span class="p">],</span>
+<span class="w">        </span><span class="nt">"max_completion_tokens"</span><span class="p">:</span><span class="w"> </span><span class="mi">128</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"stream"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"image"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"image_generations"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${inputs.image_model}"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"prompt"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${enhance.choices.0.message.content}"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"n"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"response_format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b64_json"</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model3d"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_3d_generations"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${inputs.model_3d}"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"image"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${image.data.0.b64_json}"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"response_format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"glb"</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
 </code></pre></div>
-<p>The signature assumes nothing about text or LLMs: <code>params</code> and the return value
-are arbitrary JSON, and any op that loads a model sets <code>exclusive = true</code> (like
-<code>load</code>/<code>unload</code>/<code>chat</code>). Because every step's output lands in the shared context,
-later steps consume it via <code>${step_id.field}</code> references — that is the data-flow
-a pipeline needs.</p>
-<p>To add one, register a provider in <code>OpProviders</code> that forwards to the relevant
-already-existing Router backend (<code>SdServer</code>, <code>KokoroServer</code>, <code>WhisperServer</code>, …)
-and <code>register_op</code> it. A <code>text → LLM enhancer → image → 3D</code> pipeline is then just
-three registered ops passing data through the context:</p>
-<div class="highlight"><pre><span></span><code>{ "steps": [
-    { "id": "enhance", "op": "chat", "params": { "...": "..." },
-      "extract": { "prompt": "choices.0.message.content" } },
-    { "id": "image",   "op": "generate_image",
-      "params": { "prompt": "${enhance.prompt}" },
-      "extract": { "path": "data.0.path" } },
-    { "id": "model3d", "op": "generate_3d",
-      "params": { "image": "${image.path}" } }
-  ] }
-</code></pre></div>
+<p>The image step returns <code>data[0].b64_json</code> and a top-level <code>size</code>; it does not
+return a file path. The 3D step consumes those base64 image bytes and returns
+base64 GLB in <code>context.model3d.data</code>, with <code>mime_type: "model/gltf-binary"</code>,
+<code>response_format: "glb"</code>, and a decoded-byte <code>size</code>. Decode that <code>data</code> value
+to save a <code>.glb</code> file. Both results must fit the media limits described above.</p>
 
 
 

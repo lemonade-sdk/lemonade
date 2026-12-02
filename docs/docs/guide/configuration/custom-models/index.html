@@ -1485,6 +1485,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#cost-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Cost metadata
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#model-naming" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3982,6 +3993,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#cost-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Cost metadata
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#model-naming" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4216,7 +4238,7 @@ lemonade<span class="w"> </span>pull<span class="w"> </span>user.MyCodingModel<s
 </tr>
 <tr>
 <td><code>--recipe RECIPE</code></td>
-<td>Recipe to associate with the new <code>user.*</code> model. Common values: <!-- BEGIN GENERATED: recipe-values --><code>llamacpp</code>, <code>llamacpp-hrx</code>, <code>whispercpp</code>, <code>moonshine</code>, <code>kokoro</code>, <code>sd-cpp</code>, <code>flm</code>, <code>ryzenai-llm</code>, <code>vllm</code>, <code>thenoise</code>, <code>ds4</code>, <code>rocmfpx</code>, <code>halogen</code>, <code>gufo</code>, <code>thinksound</code>, <code>acestep</code>, <code>onnxruntime</code>, <code>trellis</code>, <code>openmoss</code>, <code>collection.omni</code><!-- END GENERATED: recipe-values -->.</td>
+<td>Recipe to associate with the new <code>user.*</code> model. Common values: <!-- BEGIN GENERATED: recipe-values --><code>llamacpp</code>, <code>llamacpp-hrx</code>, <code>loom</code>, <code>whispercpp</code>, <code>moonshine</code>, <code>kokoro</code>, <code>sd-cpp</code>, <code>flm</code>, <code>ryzenai-llm</code>, <code>vllm</code>, <code>thenoise</code>, <code>ds4</code>, <code>rocmfpx</code>, <code>halogen</code>, <code>gufo</code>, <code>thinksound</code>, <code>acestep</code>, <code>onnxruntime</code>, <code>trellis</code>, <code>openmoss</code>, <code>collection.omni</code><!-- END GENERATED: recipe-values -->.</td>
 </tr>
 <tr>
 <td><code>--label LABEL</code></td>
@@ -4890,6 +4912,30 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 <td>String</td>
 <td>Filename of the multimodal projector file for llamacpp vision models (must be in the same registry repo as the checkpoint). This is a <strong>top-level field</strong>, not inside <code>checkpoints</code>.</td>
 </tr>
+<tr>
+<td><code>cost_tier</code></td>
+<td>No</td>
+<td>String</td>
+<td>Price band: <code>free</code>, <code>low</code>, <code>medium</code> or <code>high</code>. See <a href="#cost-metadata">Cost metadata</a>.</td>
+</tr>
+<tr>
+<td><code>cost_input_per_million</code></td>
+<td>No</td>
+<td>Number</td>
+<td>Price in USD per million input tokens.</td>
+</tr>
+<tr>
+<td><code>cost_output_per_million</code></td>
+<td>No</td>
+<td>Number</td>
+<td>Price in USD per million output tokens.</td>
+</tr>
+<tr>
+<td><code>latency_ms_hint</code></td>
+<td>No</td>
+<td>Number</td>
+<td>Your estimate of the model's latency, in milliseconds.</td>
+</tr>
 </tbody>
 </table>
 <p>* Either <code>checkpoint</code> or <code>checkpoints</code> is required, but not both.
@@ -4936,14 +4982,24 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 <td>NPU-accelerated encoder cache</td>
 </tr>
 <tr>
+<td><code>lora</code></td>
+<td>llamacpp</td>
+<td>GGUF LoRA adapter applied over <code>main</code> with <code>--lora</code></td>
+</tr>
+<tr>
 <td><code>text_encoder</code></td>
 <td>sd-cpp</td>
-<td>Text encoder for image generation models</td>
+<td>LLM-style text encoder (e.g. Qwen for Flux/Qwen-Image), passed as <code>--llm</code></td>
+</tr>
+<tr>
+<td><code>t5xxl</code></td>
+<td>sd-cpp</td>
+<td>T5-family text encoder (e.g. umt5 for Wan), passed as <code>--t5xxl</code>. Independent of <code>text_encoder</code> -- set whichever slots the model expects, or both; sd-server rejects an encoder in the wrong slot</td>
 </tr>
 <tr>
 <td><code>vae</code></td>
 <td>sd-cpp</td>
-<td>VAE for image generation models</td>
+<td>VAE for image and video generation models</td>
 </tr>
 </tbody>
 </table>
@@ -4981,6 +5037,31 @@ is omitted; Lemonade preserves the input aspect ratio. Missing or zero falls bac
 4,194,304 pixels (~4 MP). An explicit <code>size</code> is not subject to the cap.</p>
 <p>An entry written by an older version keeps these keys in an <code>image_defaults</code> block.
 It is still read, and <code>recipe_options</code> wins any key both name.</p>
+<h3 id="cost-metadata">Cost metadata</h3>
+<p>Four optional fields describe what a model costs to run:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"Qwen3-8B-GGUF"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"checkpoint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unsloth/Qwen3-8B-GGUF:Q4_K_M"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"recipe"</span><span class="p">:</span><span class="w"> </span><span class="s2">"llamacpp"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cost_tier"</span><span class="p">:</span><span class="w"> </span><span class="s2">"free"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cost_input_per_million"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cost_output_per_million"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"latency_ms_hint"</span><span class="p">:</span><span class="w"> </span><span class="mi">90</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>They are reported, not acted on. <code>GET /v1/models</code> lists them on the model, and
+when a <code>collection.router</code> policy picks the model, the routing decision carries
+them as <code>outputs.estimated_cost</code> (see <a href="../../../api/router/">Router API</a>). The
+figures are yours, not a bill: Lemonade does not meter tokens or measure
+latency, and routing does not choose a candidate by price.</p>
+<p>Cloud models get their prices from the provider and need none of this. When a
+cloud model's entry also sets a price, the provider's price wins.</p>
+<p>A value Lemonade cannot use, such as a <code>cost_tier</code> outside the four bands or a
+price that is negative or not a number, is saved as given, logged as a warning
+when the model is registered, and left out of what is reported.</p>
+<p>Registering a model again replaces its whole entry, so a registration that
+leaves these fields out removes them.</p>
 <h3 id="model-naming">Model naming</h3>
 <ul>
 <li>In <code>user_models.json</code>, store model names <strong>without</strong> the <code>user.</code> prefix (e.g., <code>MyCustomModel</code>).</li>

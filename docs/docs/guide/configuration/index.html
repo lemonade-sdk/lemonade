@@ -1091,6 +1091,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#downloading-backends-from-modelscope" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Downloading backends from ModelScope
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#backend-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3461,6 +3472,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#downloading-backends-from-modelscope" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Downloading backends from ModelScope
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#backend-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3850,6 +3872,7 @@
 <span class="w">  </span><span class="nt">"auto_evict"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"auto_evict_threshold_pct"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.9</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"auto_update_models"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"backend_source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"github"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"broadcast"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"cloud_providers"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">  </span><span class="nt">"config_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
@@ -3896,6 +3919,10 @@
 <span class="w">  </span><span class="nt">"log_level"</span><span class="p">:</span><span class="w"> </span><span class="s2">"info"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"log_max_file_size_mb"</span><span class="p">:</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"log_max_files"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"loom"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"hrx_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span>
+<span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"max_loaded_models"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model_catalogs"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">  </span><span class="nt">"models_dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"auto"</span><span class="p">,</span>
@@ -4107,7 +4134,13 @@
 <td><code>default_model_source</code></td>
 <td>string</td>
 <td>"huggingface"</td>
-<td>Remote registry used to pull checkpoints when a request does not name one (<code>huggingface</code> or <code>modelscope</code>). Explicit <code>--source</code>, a <code>source</code>/<code>registry_source</code> field, or a provider URL always overrides it.</td>
+<td>Remote registry policy for checkpoints without a source. Accepts <code>huggingface</code>, <code>modelscope</code>, or <code>auto</code>.</td>
+</tr>
+<tr>
+<td><code>backend_source</code></td>
+<td>string</td>
+<td>"github"</td>
+<td>Where backend binaries are downloaded from: <code>github</code> (GitHub Releases) or <code>modelscope</code> (the <a href="https://modelscope.cn/datasets/lemonade-sdk/backends"><code>lemonade-sdk/backends</code></a> mirror on ModelScope, for networks that cannot reach GitHub reliably). See <a href="#downloading-backends-from-modelscope">Downloading backends from ModelScope</a>.</td>
 </tr>
 <tr>
 <td><code>download_rate_limit</code></td>
@@ -4171,7 +4204,22 @@
 </tr>
 </tbody>
 </table>
-<p>FLM manages its own model storage, so it does not persist a registry source with each model. An FLM pull follows the current <code>default_model_source</code> unless that request supplies an explicit <code>--source</code>; changing the default therefore changes the registry used by later FLM pulls and upgrades.</p>
+<p>Run <code>lemonade config set default_model_source=auto</code> to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with <code>auto</code> active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.</p>
+<p>Explicit <code>--source</code>, a <code>source</code>/<code>registry_source</code> field, and provider URLs take precedence. Custom models keep their recorded registry. FLM manages its own storage and follows the current policy for each pull or upgrade without an explicit source.</p>
+<h3 id="downloading-backends-from-modelscope">Downloading backends from ModelScope</h3>
+<p>Where GitHub is slow or unreachable, such as in mainland China, set <code>backend_source</code> to <code>modelscope</code> to download backends and the ROCm runtime from the <a href="https://modelscope.cn/datasets/lemonade-sdk/backends"><code>lemonade-sdk/backends</code></a> dataset instead of GitHub Releases. It mirrors the files <code>backend_versions.json</code> pins, with the same names. Pair it with <code>default_model_source</code> so models come from ModelScope too:</p>
+<div class="highlight"><pre><span></span><code>lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">set</span><span class="w"> </span><span class="nv">backend_source</span><span class="o">=</span>modelscope
+lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">set</span><span class="w"> </span><span class="nv">default_model_source</span><span class="o">=</span>modelscope
+</code></pre></div>
+<p><code>LEMONADE_BACKEND_SOURCE</code> sets it for the process. For one request, pass <code>--source</code> to <code>lemonade backends install</code> (<code>"source"</code> on <code>POST /v1/install</code>), or <code>--backend-source</code> to <code>lemonade load</code> and <code>lemonade run</code> (<code>"backend_source"</code> on <code>POST /v1/load</code>). With <code>modelscope</code>:</p>
+<ul>
+<li>Each file must match the SHA-256 pinned for it in <code>checksums.modelscope</code>; a file without one is refused. GitHub downloads do not use these hashes.</li>
+<li>Only pinned versions are mirrored. With a <code>*_bin</code> of <code>latest</code>, the installed version is reused; with none installed, the install fails.</li>
+<li><code>thinksound</code>, <code>acestep</code>, <code>trellis</code>, <code>openmoss</code> and datacenter GPU builds are not mirrored; install them with <code>--source github</code>. Container backends pull from their own registries.</li>
+<li><code>rocm_install_method=auto</code> installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.</li>
+<li><code>MODELSCOPE_ENDPOINT</code> moves the API, as for model pulls. No token is sent: the dataset is public.</li>
+</ul>
+<p>When a pin changes on <code>main</code>, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to <code>checksums.modelscope</code>. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.</p>
 <p>Both <code>models_dir</code> and <code>extra_models_dir</code> can be changed at runtime through <a href="../../api/internal/#post-internalset"><code>POST /internal/set</code></a>. Existing <code>extra_models_dir</code> paths are preflighted as directories and must be enumerable by the <code>lemond</code> process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.</p>
 <h3 id="backend-configuration">Backend Configuration</h3>
 <p>Backend-specific settings are nested under their backend name:</p>
@@ -4555,6 +4603,9 @@ sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class=
 <h3 id="admin-api-key">Admin API Key</h3>
 <p>The <code>LEMONADE_ADMIN_API_KEY</code> environment variable provides elevated access to both regular API endpoints and internal endpoints (<code>/internal/*</code>). When set, it takes precedence over <code>LEMONADE_API_KEY</code> for client authentication.</p>
 <p><code>LEMONADE_ADMIN_API_KEY</code> enables privilege separation between two classes of authenticated clients. Holders of <code>LEMONADE_API_KEY</code> can reach the regular API endpoints, while only holders of <code>LEMONADE_ADMIN_API_KEY</code> can reach the internal control endpoints (<code>/internal/*</code>, e.g. shutdown and configuration). A client presenting only <code>LEMONADE_API_KEY</code> cannot reach <code>/internal/*</code> if <code>LEMONADE_ADMIN_API_KEY</code> is set to a distinct value. If <code>LEMONADE_ADMIN_API_KEY</code> is not set, it defaults to the value of <code>LEMONADE_API_KEY</code>, so the regular key then also authenticates against <code>/internal/*</code> and no privilege separation exists.</p>
+<p>Supplying backend command-line arguments (<code>*_args</code>) or changing <code>merge_args</code> through model loading, background-job load steps, saved model options, registration, or import also requires admin authorization. This includes options inside <code>recipe_options</code>, legacy option blocks, and embedded collection model definitions. Clearing saved backend arguments also requires admin authorization. Requests with insufficient privileges return HTTP 403 before changing models or saved options. Regular clients can still load models with arguments already configured by the operator.</p>
+<p>Submitting a collection's manifest checkpoint or its registry source also requires admin authorization because the manifest can supply backend arguments, even when resending an unchanged value. Regular clients can still load or pull existing operator-configured collections without these fields; their configured manifest sources remain trusted.</p>
+<p>Set different regular and admin keys to separate these permissions. With only the regular key configured, that key authorizes argument overrides too; with neither key configured, no authentication is required. With only an admin key configured, ordinary API operations remain open, but argument overrides require the admin key.</p>
 <p><strong>Authentication Hierarchy:</strong></p>
 <table>
 <thead>

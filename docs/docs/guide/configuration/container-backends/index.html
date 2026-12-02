@@ -3168,10 +3168,11 @@
 <tr>
 <td><code>gufo:rocm</code></td>
 <td>Gufo</td>
-<td><a href="https://hub.docker.com/r/kyuz0/amd-strix-halo-toolboxes">kyuz0/amd-strix-halo-toolboxes</a></td>
+<td><a href="https://github.com/gufo-org/toolboxes">gufo-org/toolboxes/gufo-runtime</a></td>
 </tr>
 </tbody>
 </table>
+<p>On Windows, <code>gufo:rocm</code> is a native backend instead: it installs the Windows build that the same release attaches to <a href="https://github.com/gufo-org/gufo/releases">Gufo's release</a>.</p>
 <h2 id="setup">Setup</h2>
 <p>When <code>lemond</code> runs under your own account, from a shell, a <code>systemctl --user</code> unit, or an app that embeds it, its containers sit beside your own in <code>podman ps</code>, and it uses whatever <code>CONTAINER_HOST</code> your environment sets. The <code>systemctl --user</code> unit sets it to your <code>podman.socket</code>, so Podman's API service starts the containers outside the unit's sandbox. If the unit is ever killed outright, as with <code>systemctl --user kill -s KILL lemond</code>, a container can keep running; loading the same model replaces it, or <code>podman rm -f</code> removes it.</p>
 <p><strong>With Podman:</strong></p>

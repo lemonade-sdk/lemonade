@@ -3132,7 +3132,7 @@
 </tr>
 <tr>
 <td>Audio generation</td>
-<td><code>acestep</code>, <code>thinksound</code></td>
+<td><code>acestep</code>, <code>thinksound</code>, <code>openmoss</code></td>
 <td>prompt -&gt; music or sound effect</td>
 <td><code>/api/v1/audio/generations</code></td>
 </tr>
@@ -3147,13 +3147,16 @@
 <h2 id="ace-step-and-thinksound">ACE-Step and ThinkSound</h2>
 <p>ACE-Step exposes music duration, steps, seed, optional structured lyrics, and a vocal language. Empty lyrics generate an instrumental track. ThinkSound exposes duration, steps, CFG, and seed for sound-effect generation. Both return downloadable WAV output.</p>
 <h2 id="openmoss">OpenMOSS</h2>
-<p>OpenMOSS supports these voice workflows in the app:</p>
+<p>OpenMOSS speech runs every voice workflow against the one selected model:</p>
 <ul>
-<li><strong>Plain:</strong> synthesize text with an optional style instruction.</li>
-<li><strong>Describe:</strong> use <code>MOSS-VoiceGen</code> directly, or design a short reference voice and pass it to <code>OpenMOSS-TTS</code> when both models are installed.</li>
-<li><strong>Clone:</strong> attach one validated WAV sample and synthesize through <code>OpenMOSS-TTS</code> with <code>reference_wav_b64</code>.</li>
+<li><strong>Plain:</strong> synthesize text with an optional style instruction, sent as <code>voice</code>.</li>
+<li><strong>Describe voice:</strong> send the description as <code>voice_design_description</code>. <code>OpenMOSS-TTS</code> and <code>MOSS-TTS-Local</code> ship a voice generator as a component: the server renders a short reference sample in the described voice, then speaks the text with it. The app leaves <code>voice</code> empty in this mode, so <code>voice</code> keeps its OpenAI-compatible meaning.</li>
+<li><strong>Clone WAV sample:</strong> attach one validated WAV sample, sent as <code>reference_wav_b64</code>. The optional style note travels as <code>voice</code>, which directs delivery without changing the timbre.</li>
 </ul>
-<p>Voice-design and clone models are discovered from downloaded or loaded OpenMOSS models. Model switching is performed explicitly between the design and synthesis stages so the second request cannot accidentally run against the first backend instance.</p>
+<p>The app no longer switches between a voice-design model and a speech model. The server runs that sequence inside the speech model's backend, which keeps the model loaded and selected for the whole request. The legacy <code>MOSS-VoiceGen</code> entry (labelled <code>voice-design</code>) only offers <strong>Describe voice</strong>, and its description goes in <code>voice</code>, because that model is itself the voice generator.</p>
+<p><strong>Generation parameters</strong> expands the speech sampling fields: audio and text temperature, top-p, top-k, repetition penalty, and speed. A blank field is not sent, so the backend applies the defaults for that model's architecture. <code>OpenMOSS-TTS</code> and <code>MOSS-TTS-Local</code> use different defaults.</p>
+<p><code>MOSS-SoundEffect</code> is an audio-generation model. On top of duration, steps, CFG, and seed, it has sigma-shift and negative-prompt controls. The registry declares no defaults for it, so the composer starts from the engine's own values (100 steps, CFG 4.0, sigma shift 5.0) instead of the generic sound-effect numbers. Recipe options still take precedence when a model declares them. The seed is unsigned and <code>0</code> is a real seed, so a blank or <code>-1</code> seed draws a random 32-bit value; otherwise every generation would render the same clip.</p>
+<p>Audio-generation and OpenMOSS voice settings reset to the model's defaults when you select a different model. The model's options can arrive after you start editing. A setting you have already changed keeps your value, and the settings you have not touched pick up the model's values.</p>
 <h2 id="trellis">TRELLIS</h2>
 <p>The 3D composer supports:</p>
 <ul>

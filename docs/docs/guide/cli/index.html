@@ -1131,6 +1131,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loom-loom-recipe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Loom (<code>loom</code> recipe)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#whispercpp-whispercpp-recipe" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3951,6 +3962,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loom-loom-recipe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Loom (<code>loom</code> recipe)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#whispercpp-whispercpp-recipe" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5080,6 +5102,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <td>Merge global and model arguments when loading the model (if <code>false</code>, per-model replaces global entirely).</td>
 <td><code>true</code></td>
 </tr>
+<tr>
+<td><code>--backend-source SOURCE</code></td>
+<td>If this load installs a backend, download it from <code>github</code> or <code>modelscope</code>. Not saved.</td>
+<td>the server's <code>backend_source</code></td>
+</tr>
 </tbody>
 </table>
 <h3 id="recipe-specific-options">Recipe-Specific Options</h3>
@@ -5139,6 +5166,23 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </tr>
 </tbody>
 </table>
+<h4 id="loom-loom-recipe">Loom (<code>loom</code> recipe)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--loom-args ARGS</code></td>
+<td>Custom arguments to pass to loom-serve</td>
+<td><code>""</code></td>
+</tr>
+</tbody>
+</table>
 <h4 id="whispercpp-whispercpp-recipe">Whisper.cpp (<code>whispercpp</code> recipe)</h4>
 <table>
 <thead>
@@ -5192,6 +5236,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <td><code>--sdcpp BACKEND</code></td>
 <td>SD.cpp backend to use</td>
 <td>Auto-detected</td>
+</tr>
+<tr>
+<td><code>--sdcpp-device DEVICES</code></td>
+<td>GPU to use: ROCm0, CUDA1, Vulkan0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically</td>
+<td><code>""</code></td>
 </tr>
 <tr>
 <td><code>--sdcpp-args ARGS</code></td>
@@ -5280,6 +5329,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <td><code>--thenoise BACKEND</code></td>
 <td>TheNoise backend to use</td>
 <td>Auto-detected</td>
+</tr>
+<tr>
+<td><code>--thenoise-device DEVICES</code></td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically</td>
+<td><code>""</code></td>
 </tr>
 </tbody>
 </table>
@@ -5377,6 +5431,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </thead>
 <tbody>
 <tr>
+<td><code>--thinksound-device DEVICES</code></td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+<td><code>""</code></td>
+</tr>
+<tr>
 <td><code>--thinksound BACKEND</code></td>
 <td>ThinkSound backend to use</td>
 <td>Auto-detected</td>
@@ -5393,6 +5452,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>--acestep-device DEVICES</code></td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+<td><code>""</code></td>
+</tr>
 <tr>
 <td><code>--acestep BACKEND</code></td>
 <td>ACE-Step backend to use</td>
@@ -5428,6 +5492,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </thead>
 <tbody>
 <tr>
+<td><code>--trellis-device DEVICES</code></td>
+<td>GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically</td>
+<td><code>""</code></td>
+</tr>
+<tr>
 <td><code>--trellis BACKEND</code></td>
 <td>Trellis backend to use</td>
 <td>Auto-detected</td>
@@ -5449,6 +5518,11 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>--openmoss-device DEVICES</code></td>
+<td>GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically</td>
+<td><code>""</code></td>
+</tr>
 <tr>
 <td><code>--openmoss BACKEND</code></td>
 <td>OpenMOSS TTS backend to use</td>
@@ -5597,7 +5671,7 @@ lemonade<span class="w"> </span>update-models<span class="w"> </span>Gemma-4-E4B
 <div class="highlight"><pre><span></span><code>lemonade<span class="w"> </span>backends
 lemonade<span class="w"> </span>backends<span class="w"> </span>--all
 lemonade<span class="w"> </span>backends<span class="w"> </span>info<span class="w"> </span>SPEC
-lemonade<span class="w"> </span>backends<span class="w"> </span>install<span class="w"> </span>SPEC<span class="w"> </span><span class="o">[</span>--force<span class="o">]</span>
+lemonade<span class="w"> </span>backends<span class="w"> </span>install<span class="w"> </span>SPEC<span class="w"> </span><span class="o">[</span>--force<span class="o">]</span><span class="w"> </span><span class="o">[</span>--source<span class="w"> </span>SOURCE<span class="o">]</span>
 lemonade<span class="w"> </span>backends<span class="w"> </span>uninstall<span class="w"> </span>SPEC
 </code></pre></div>
 <table>
@@ -5632,6 +5706,10 @@ lemonade<span class="w"> </span>backends<span class="w"> </span>uninstall<span c
 <td><code>lemonade backends install SPEC --force</code></td>
 <td>Bypass hardware filtering and attempt the install anyway</td>
 </tr>
+<tr>
+<td><code>lemonade backends install SPEC --source SOURCE</code></td>
+<td>Download this install from <code>github</code> or <code>modelscope</code>, overriding the server's <code>backend_source</code> for this install only</td>
+</tr>
 </tbody>
 </table>
 <p><strong>Notes:</strong>
@@ -5660,6 +5738,9 @@ lemonade<span class="w"> </span>backends<span class="w"> </span>install<span cla
 
 <span class="c1"># Install an otherwise filtered backend</span>
 lemonade<span class="w"> </span>backends<span class="w"> </span>install<span class="w"> </span>llamacpp:rocm<span class="w"> </span>--force
+
+<span class="c1"># Install a backend from the ModelScope mirror without changing the config</span>
+lemonade<span class="w"> </span>backends<span class="w"> </span>install<span class="w"> </span>llamacpp:vulkan<span class="w"> </span>--source<span class="w"> </span>modelscope
 </code></pre></div>
 <h2 id="options-for-launch">Options for launch</h2>
 <p>The <code>launch</code> command launches an agent and triggers model loading asynchronously. If no model is provided, launch prompts for recipe/model selection before starting the agent:</p>
