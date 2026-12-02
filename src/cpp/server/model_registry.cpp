@@ -933,6 +933,14 @@ const std::vector<std::string>& local_origin_tokens() {
     return kTokens;
 }
 
+bool names_local_path(const std::string& checkpoint) {
+    if (checkpoint.rfind("file://", 0) == 0) {
+        return true;
+    }
+    return checkpoint.find("://") == std::string::npos &&
+           utils::path_from_utf8(checkpoint).has_root_directory();
+}
+
 bool is_remote_registry_source(const std::string& source) {
     // Unlike parse, which reads an absent source as the default host, this asks
     // whether the caller named one.

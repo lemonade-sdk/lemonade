@@ -12,6 +12,7 @@
 #include "lemon/anthropic_error.h"
 #include "lemon/error_types.h"
 #include "lemon/model_manager.h"
+#include "lemon/models/registry_types.h"
 #include "lemon/route_decision_response.h"
 #include "lemon/router.h"
 #include "lemon/server/model_loader.h"
@@ -25,7 +26,7 @@ namespace lemon {
 using json = nlohmann::json;
 
 const RouteError kBackendArgsAdminRequired{
-    403, "admin_required", "The request changes backend arguments or a collection manifest source without admin authorization"};
+    403, "admin_required", "The request changes backend arguments or a collection manifest source, or names a checkpoint on this machine, without admin authorization"};
 const RouteError kBackendError{
     500, "", "The backend reports an error; the backend's own status replaces this one when it sends one"};
 const RouteError kMalformedBackendResponse{
@@ -55,6 +56,24 @@ bool requires_backend_args_admin(const json& definition, ModelManager* model_man
     for (const char* block : {"recipe_options", "image_defaults", "audio_defaults"}) {
         auto options = definition.find(block);
         if (options != definition.end() && !utils::backend_arg_options(*options).empty()) {
+            return true;
+        }
+    }
+    // A local checkpoint makes lemond read a path of the caller's choosing.
+    const auto names_local = [](const json& value) {
+        return value.is_string() && names_local_path(value.get<std::string>());
+    };
+    const auto checkpoint = definition.find("checkpoint");
+    const auto checkpoints = definition.find("checkpoints");
+    if ((checkpoint != definition.end() && names_local(*checkpoint)) ||
+        (checkpoints != definition.end() && checkpoints->is_object() &&
+         std::any_of(checkpoints->begin(), checkpoints->end(), names_local))) {
+        return true;
+    }
+    for (const char* key : {"source", "registry_source"}) {
+        const auto source = definition.find(key);
+        if (source != definition.end() && source->is_string() &&
+            is_local_origin(source->get<std::string>())) {
             return true;
         }
     }
@@ -538,7 +557,7 @@ bool ApiRoute::authorize_backend_args(const RouteRequest& req, httplib::Response
         return true;
     }
     write_error(res, req.spec.error_format, kBackendArgsAdminRequired,
-                "Admin authorization is required to change backend arguments or collection manifest sources");
+                "Admin authorization is required to change backend arguments or collection manifest sources, or to name a checkpoint on this machine");
     return false;
 }
 
