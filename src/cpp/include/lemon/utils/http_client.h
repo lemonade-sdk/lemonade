@@ -90,6 +90,9 @@ struct DownloadOptions {
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
     bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
+    bool verify_existing_hash = true;  // Skip only when matching prior metadata is supplied
+    std::uint64_t verified_existing_size = 0;
+    std::string verified_existing_mtime_ticks;
 
     // Optional content verification. expected_hash accepts plain hex or
     // prefixed values like "sha256:<hex>", "sha1:<hex>", or
