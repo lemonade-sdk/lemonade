@@ -10,6 +10,8 @@ the generator instead. Prose outside the markers is preserved. -->
 | Recipe | Name | Selectable backend | Uses ctx_size | Backends |
 |--------|------|--------------------|---------------|----------|
 | `acestep` | ACE-Step | yes | no | cuda, rocm, vulkan |
+| `amica` | AMICA DX12 | no | no | dx12 |
+| `amica-image` | AMICA DX12 Image | no | no | dx12 |
 | `ds4` | DwarfStar4 | no | yes | rocm |
 | `flm` | FastFlowLM NPU | no | yes | npu |
 | `gufo` | Gufo | no | yes | rocm |
@@ -41,6 +43,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `acestep` | cuda | experimental | native | linux, windows | nvidia_gpu |
 | `acestep` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `acestep` | rocm | experimental | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
+| `amica` | dx12 | experimental | native | windows | amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X) |
+| `amica-image` | dx12 | experimental | native | windows | amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X) |
 | `ds4` | rocm | guest | container | linux | amd_gpu (gfx1151) |
 | `flm` | npu | core | native | linux, windows | amd_npu (XDNA2) |
 | `gufo` | rocm | guest | container | linux | amd_gpu (gfx1151) |
@@ -106,6 +110,21 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 |--------|----------|------|---------|-------------|
 | `acestep_device` | `--acestep-device` | DEVICES | "" | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically |
 | `acestep_backend` | `--acestep` | BACKEND | "" | ACE-Step backend to use |
+
+#### `amica` — AMICA DX12
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `amica_args` | `--amica-args` | ARGS | "" | Custom arguments to pass to amica-engine (--adapter, --arch, --weights-vram-mib) |
+
+#### `amica-image` — AMICA DX12 Image
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `amica_args` | `--amica-args` | ARGS | "" | Custom arguments to pass to amica-engine (--adapter, --arch, --weights-vram-mib) |
+| `steps` | — | SIZE | 0 | Number of denoising steps (0 = the engine's default) |
+| `width` | — | SIZE | 0 | Output image width; must match the bundle (0 = the bundle's) |
+| `height` | — | SIZE | 0 | Output image height; must match the bundle (0 = the bundle's) |
 
 #### `ds4` — DwarfStar4
 
