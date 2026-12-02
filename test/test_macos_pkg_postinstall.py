@@ -238,6 +238,18 @@ while True:
 """
 
 
+OSASCRIPT_STUB = r"""#!PYTHON
+import json
+import os
+import sys
+import time
+
+STATE = os.environ["STUB_STATE_DIR"]
+with open(os.path.join(STATE, "events.jsonl"), "a") as fh:
+    fh.write(json.dumps(dict(event="dialog", argv=sys.argv[1:], t=time.time())) + "\n")
+"""
+
+
 KILLALL_STUB = r"""#!PYTHON
 import json
 import os
@@ -311,6 +323,8 @@ class PkgHarness:
     def _write_stubs(self):
         self._write(self.bin / "launchctl", LAUNCHCTL_STUB)
         self._write(self.bin / "killall", KILLALL_STUB)
+        # no macOS here: the dialog is the user-facing recovery path, so it is stubbed and logged
+        self._write(self.bin / "osascript", OSASCRIPT_STUB)
         for name in ("chown", "chmod", "xattr"):
             self._write(self.bin / name, "#!PYTHON\nimport sys\nsys.exit(0)\n")
         self._write(self.bin / "stat", "#!PYTHON\nprint(501)\n")
@@ -344,12 +358,20 @@ class PkgHarness:
 
     # -- driving ----------------------------------------------------------
 
-    def env(self, **extra):
+    def write_config(self, port):
+        """The CLI's config.json: the postinstall reads the server port from it."""
+        config = self.root / "usr" / "local" / "etc" / "lemonade" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"port": port}) + "\n", encoding="utf-8")
+
+    def env(self, _port_env=True, **extra):
         env = dict(os.environ)
         env["PATH"] = "%s:/usr/bin:/bin" % self.bin
         env["STUB_STATE_DIR"] = str(self.state)
         env["STUB_PORT"] = str(self.port)
-        env["LEMONADE_PKG_DAEMON_PORT"] = str(self.port)
+        env.pop("LEMONADE_PKG_DAEMON_PORT", None)
+        if _port_env:
+            env["LEMONADE_PKG_DAEMON_PORT"] = str(self.port)
         env.pop("STUB_DRAIN_SECONDS", None)
         env.pop("STUB_IGNORE_SIGTERM", None)
         env.update({key: str(value) for key, value in extra.items()})
@@ -377,11 +399,11 @@ class PkgHarness:
         self.wait_listening()
         return self.job_pid()
 
-    def run_postinstall(self, **extra):
+    def run_postinstall(self, _port_env=True, **extra):
         started = time.time()
         completed = subprocess.run(
             ["/bin/bash", str(self.script), "/tmp/fake.pkg", str(self.root)],
-            env=self.env(**extra),
+            env=self.env(_port_env=_port_env, **extra),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -419,6 +441,9 @@ class PkgHarness:
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+    def dialogs(self):
+        return [item["argv"] for item in self.events_named("dialog")]
 
     def events_named(self, event, label=None):
         return [
@@ -478,16 +503,21 @@ class PostinstallUpgradeTests(unittest.TestCase):
         self.assertIsNotNone(self.pkg.job_pid())
         self.assertTrue(_port_is_listening(self.pkg.port))
 
-    def test_upgrade_fails_loudly_when_the_old_daemon_hangs(self):
+    def test_upgrade_reports_recovery_when_the_old_daemon_hangs(self):
+        """A hung predecessor is a recoverable install: files in place, one command to start.
+
+        Installer treats a non-zero postinstall exit as "installation failed" and skips the
+        tray, which is wrong here: everything is installed and the next step is a manual
+        `launchctl bootstrap`. So the exit is 0 and the dialog carries the instructions.
+        """
         old_pid = self.pkg.start_daemon(STUB_IGNORE_SIGTERM="1")
 
         result = self.pkg.run_postinstall(
             STUB_IGNORE_SIGTERM="1", LEMONADE_PKG_STOP_TIMEOUT=2
         )
 
-        self.assertNotEqual(result.returncode, 0, "a hung daemon must fail the install")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("still running after 2s", result.stderr)
-        self.assertIn("refusing to load the new LaunchDaemon", result.stderr)
         self.assertNotIn(
             "Loading Server Daemon",
             result.stdout,
@@ -501,7 +531,25 @@ class PostinstallUpgradeTests(unittest.TestCase):
         self.assertLess(result.elapsed, 30)
         self.assertTrue(self.pkg.daemon_alive(old_pid))
 
-    def test_port_held_by_an_unmanaged_process_fails_loudly(self):
+        # the setup steps run anyway, so the manual command below is enough
+        daemon_plist = self.pkg.root / "Library" / "LaunchDaemons" / (DAEMON_LABEL + ".plist")
+        self.assertTrue(daemon_plist.exists())
+        self.assertTrue(
+            (self.pkg.root / "usr" / "local" / "share" / "lemonade-server").exists()
+        )
+        self.assertTrue(
+            (self.pkg.root / "Library" / "Application Support" / "Lemonade" / "server_models.json").exists()
+        )
+
+        dialogs = self.pkg.dialogs()
+        self.assertEqual(len(dialogs), 1, "no recovery dialog was shown")
+        title, message = dialogs[0][-2], dialogs[0][-1]
+        self.assertIn("installed", title)
+        self.assertIn("launchctl bootstrap system", message)
+        self.assertIn(str(daemon_plist), message)
+        self.assertIn("nothing is broken", message.lower())
+
+    def test_port_held_by_an_unmanaged_process_reports_recovery(self):
         holder = subprocess.Popen(
             [sys.executable, str(self.pkg.root / "usr" / "local" / "bin" / "lemond")],
             env=self.pkg.env(STUB_IGNORE_SIGTERM="1"),
@@ -514,9 +562,33 @@ class PostinstallUpgradeTests(unittest.TestCase):
             STUB_IGNORE_SIGTERM="1", LEMONADE_PKG_STOP_TIMEOUT=2
         )
 
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("held by PID(s)", result.stderr)
         self.assertEqual(self.pkg.events_named("bootstrap", DAEMON_LABEL), [])
+        self.assertEqual(len(self.pkg.dialogs()), 1)
+
+    def test_port_comes_from_config_json(self):
+        """A server moved off the packaged port must not fail the start check."""
+        self.pkg.write_config(self.pkg.port)
+
+        result = self.pkg.run_postinstall(_port_env=False)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("port: %d" % self.pkg.port, result.stdout)
+        self.assertIsNotNone(self.pkg.job_pid())
+        self.assertTrue(_port_is_listening(self.pkg.port))
+
+    def test_port_defaults_to_the_packaged_port_without_a_config(self):
+        config = self.pkg.root / "usr" / "local" / "etc" / "lemonade" / "config.json"
+        self.assertFalse(config.exists())
+
+        result = self.pkg.run_postinstall(_port_env=False)
+
+        # no config and no override: the packaged port is 13305, so the start check
+        # cannot see this harness's fake daemon and reports the recovery path instead
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("13305", result.stderr + result.stdout)
+        self.assertEqual(len(self.pkg.dialogs()), 1)
 
 
 class PostinstallScriptShapeTests(unittest.TestCase):
@@ -535,8 +607,30 @@ class PostinstallScriptShapeTests(unittest.TestCase):
         for probe in ("job_is_loaded", "pid_is_alive", "port_is_free"):
             self.assertIn(probe, helper)
 
-        # A wait that times out has to abort the install, not fall through.
-        self.assertIn("exit 1", self.text[wait_at : self.load_at])
+        # A wait that times out stops the *load*, not the install: the files must
+        # land so a manual `launchctl bootstrap` is enough (review, itomek).
+        stop_block = self.text[wait_at : self.text.index("# 2. ENSURE BINARIES")]
+        self.assertIn("STOP_FAILED=1", stop_block)
+        self.assertNotIn("exit 1", stop_block)
+
+    def test_recovers_with_a_dialog_instead_of_a_failed_install(self):
+        for path in ("$STOP_FAILED", "$DAEMON_LOADED"):
+            self.assertIn(path, self.text)
+        self.assertIn("show_dialog() {", self.text)
+        self.assertIn("sudo launchctl bootstrap system", self.text)
+        # Installer reads a non-zero exit as "the installation failed"; from the
+        # daemon load onwards nothing may fail the install any more. (The
+        # APP_SUPPORT_DIR guards above it abort a malformed package on purpose.)
+        tail = self.text[self.text.index("DAEMON_LOADED=0"):]
+        self.assertNotIn("exit 1", tail)
+        self.assertEqual(tail.count("show_dialog \""), 2)
+
+    def test_reads_the_server_port_from_config(self):
+        self.assertIn('CONFIG_FILE="${CONFIG_DIR}/config.json"', self.text)
+        self.assertIn("packaged_port", self.text)
+        self.assertIn("plutil -extract port", self.text)
+        # 13305 stays only as the fallback for a config that does not exist yet
+        self.assertIn('DAEMON_PORT="${DAEMON_PORT:-13305}"', self.text)
 
     def test_has_no_fixed_delay_before_the_load(self):
         for line in self.text[: self.load_at].splitlines():
