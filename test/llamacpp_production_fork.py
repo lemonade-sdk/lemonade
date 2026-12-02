@@ -153,7 +153,7 @@ def main():
             server.port, "/v1/backends/schema?representation=2"
         )
         assert (
-            status == 200 and len(before_schema["recipes"]) == 20
+            status == 200 and len(before_schema["recipes"]) == 21
         ), "ProductionBaselineHasNoFork"
         health = request(server.port, "/v1/health")[1]
         assert health["all_models_loaded"] == [], "ProductionBaselineNoModels"
@@ -197,7 +197,7 @@ def main():
     with Server(args.build / "lemond", root, env_overrides=env) as server:
         status, schema, _ = request(server.port, "/v1/backends/schema?representation=2")
         assert (
-            status == 200 and len(schema["recipes"]) == 22
+            status == 200 and len(schema["recipes"]) == 23
         ), "ProductionForkDiscoveredAndFinalized"
         assert (
             schema["export_registry_id"]
@@ -224,7 +224,9 @@ def main():
             research_llama_backend="cpu",
             research_llama_args="--test-transcript " + str(transcript),
         )
-        status, loaded, _ = request(server.port, "/v1/load", body=options)
+        status, loaded, _ = request(
+            server.port, "/v1/load", key="admin-test-key", body=options
+        )
         assert status == 200, ("ProductionForkLoadsCPUFake", status, loaded)
         body = dict(
             model="user.ActivationFake",

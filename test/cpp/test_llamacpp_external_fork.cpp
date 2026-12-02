@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
             std::ofstream(directory / "backends.d" / (std::string(id) + ".json")) << export_fixture::read_bytes(std::string("external/") + id + ".json");
         bootstrap_backend_catalog(directory.string());
         const auto* catalog = backend_catalog();
-        check(catalog && catalog->registrations().size() == 24, "ExternalForkDeclarationToProcessExact:published");
+        check(catalog && catalog->registrations().size() == 25, "ExternalForkDeclarationToProcessExact:published");
         if (catalog) for (const auto& row : catalog->registrations()) if (row.configured_entry && row.configured_entry->executable_definition) {
             const auto& token = row.configured_entry->executable_definition->compiled().authorized();
             const auto& key = token.definition().key;

@@ -24,7 +24,7 @@ struct RoutingHelperTestHook {
 using namespace runtime_fixture;
 namespace {
 const DefinitionKey llama{DefinitionNamespace::Builtin, "llamacpp", 1};
-const std::vector<std::string> recipes{"llamacpp", "llamacpp-hrx", "whispercpp", "moonshine", "kokoro", "sd-cpp",
+const std::vector<std::string> recipes{"llamacpp", "llamacpp-hrx", "loom", "whispercpp", "moonshine", "kokoro", "sd-cpp",
     "flm", "ryzenai-llm", "vllm", "thenoise", "ds4", "cloud", "thinksound", "acestep", "onnxruntime", "trellis", "openmoss", "gufo", "rocmfpx", "halogen"};
 
 void failed(const CatalogBuildResult& result, const std::string& name) {

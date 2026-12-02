@@ -17,6 +17,16 @@
     "dynamic_models": false,
     "options": [
       {
+        "name": "thinksound_device",
+        "cli_flag": "--thinksound-device",
+        "default_value": "",
+        "type_name": "DEVICES",
+        "value_type": "string",
+        "help": "GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically",
+        "group": "Audio Generation Options",
+        "unset_values": [null, -1, ""]
+      },
+      {
         "name": "thinksound_backend",
         "cli_flag": "--thinksound",
         "default_value": "",
@@ -90,7 +100,8 @@
     "arg_variants": [],
     "bin_variants": ["vulkan", "rocm", "cuda"],
     "config_extra": {},
-    "streams_model_from_storage": false
+    "streams_model_from_storage": false,
+    "common_gpu_visibility": true
   },
   "install": {
     "strategy": "github_release",

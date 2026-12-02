@@ -7,7 +7,7 @@
   "active": false,
   "registry_validated": false,
   "repository": "ghcr.io/peonist-ai/halogen-flash-server",
-  "pin": "0.19.1@sha256:7ab5c3dfd77acb2387603f1807069cac3494e678f413c0670745ba2df74c0f0e",
+  "pin": "0.21.0@sha256:382e8296ff68fcd7deda7847a3bf4b55882d31041bec6bfb2dffe4ea9bb90de6",
   "owner_digest": "sha256:b77ec6ac0140c8a63c7a42fd044dff9d2004b9b75055c904e95b9a62c6c25029",
   "authored_lines": 146,
   "defaults": null,

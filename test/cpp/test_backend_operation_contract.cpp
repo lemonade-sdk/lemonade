@@ -59,6 +59,7 @@ const std::vector<ExpectedBackend> k_expected_backends = {
                    Op::Classification, Op::Slots, Op::SlotAction, Op::Tokenize}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {}},
     {"llamacpp-hrx", {Op::ChatCompletion, Op::Completion, Op::Responses, Op::Embeddings, Op::Reranking,
                        Op::Slots, Op::SlotAction, Op::Tokenize}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {}},
+    {"loom", {Op::ChatCompletion}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {Op::Completion, Op::Responses}},
     {"ds4", {Op::ChatCompletion, Op::Completion, Op::Responses}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {}},
     {"ryzenai-llm", {Op::ChatCompletion, Op::Completion, Op::Responses}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {}},
     {"vllm", {Op::ChatCompletion, Op::Completion, Op::Responses}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {}},
@@ -73,7 +74,7 @@ const std::vector<ExpectedBackend> k_expected_backends = {
                 {Op::ChatCompletion, Op::Completion, Op::Responses}},
     {"sd-cpp", {Op::ImageGeneration, Op::ImageEdits, Op::ImageVariations, Op::Upscale},
                 {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {Op::ChatCompletion, Op::Completion, Op::Responses}},
-    {"thenoise", {Op::ImageGeneration, Op::ImageEdits, Op::Upscale},
+    {"thenoise", {Op::ImageGeneration, Op::ImageEdits, Op::Upscale, Op::Model3DGeneration},
                   {Op::ChatCompletion, Op::Completion, Op::Responses}, {}, {Op::ChatCompletion, Op::Completion, Op::Responses}},
     {"onnxruntime", {Op::Classification}, {Op::ChatCompletion, Op::Completion, Op::Responses}, {},
                      {Op::ChatCompletion, Op::Completion, Op::Responses}},
@@ -148,7 +149,7 @@ void check_complete_matrix() {
     static_assert(k_backend_operation_count == 18);
     static_assert(k_operation_delivery_count == 3);
     static_assert(k_operation_model_types.size() == 9);
-    check(backends::all_registrations().size() == 22, "every registered backend has an independent fixture");
+    check(backends::all_registrations().size() == 23, "every registered backend has an independent fixture");
     std::set<std::string> seen;
     for (const auto& registration : backends::all_registrations()) {
         const auto found = std::find_if(k_expected_backends.begin(), k_expected_backends.end(), [&](const auto& item) {

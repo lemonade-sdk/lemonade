@@ -17,6 +17,16 @@
     "dynamic_models": false,
     "options": [
       {
+        "name": "trellis_device",
+        "cli_flag": "--trellis-device",
+        "default_value": "",
+        "type_name": "DEVICES",
+        "value_type": "string",
+        "help": "GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically",
+        "group": "3D Generation Options",
+        "unset_values": [null, -1, ""]
+      },
+      {
         "name": "trellis_backend",
         "cli_flag": "--trellis",
         "default_value": "",
@@ -98,7 +108,8 @@
     "arg_variants": [],
     "bin_variants": ["vulkan", "rocm", "cuda", "cuda12"],
     "config_extra": {},
-    "streams_model_from_storage": false
+    "streams_model_from_storage": false,
+    "common_gpu_visibility": true
   },
   "install": {
     "strategy": "github_release",

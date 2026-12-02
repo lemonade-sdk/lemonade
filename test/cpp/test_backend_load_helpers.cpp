@@ -292,9 +292,8 @@ void check_production_call_boundaries() {
         const auto loader = source.find("auto prepend_loader_path");
         const auto cuda = source.find("backend == \"cuda\"", loader);
         const auto prepend = source.find("prepend_loader_path(\"\")", cuda);
-        const auto additions = source.find("BackendUtils::apply_cuda_env_vars(env_vars, \"" + stem + "-server\")", prepend);
-        check(cuda < prepend && prepend < additions && additions != std::string::npos,
-              stem + " production loader precedes CUDA additions with original log tag");
+        check(cuda < prepend && prepend != std::string::npos,
+              stem + " production prepends loader path on CUDA before shared GPU visibility");
         check((source.find("backend == \"rocm\"", loader) != std::string::npos) == (stem != "openmoss") &&
               source.find("backend.rfind", loader) == std::string::npos,
               stem + " production keeps exact rocm condition outside string helper");

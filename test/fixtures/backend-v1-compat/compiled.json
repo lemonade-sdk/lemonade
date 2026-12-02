@@ -405,6 +405,12 @@
             "definition": "thinksound",
             "message": "External named flags are forbidden",
             "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "thinksound",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/1/cli_flag"
           }
         ],
         "required": [
@@ -432,11 +438,11 @@
           }
         ]
       },
-      "digest": "sha256:a157cbfac9b8986a89605981f2282ef79d8cdb9635e426f4ae9d6cc5853389d7",
+      "digest": "sha256:54886646cbe31d54cf92c83869dfa441392b2e6976a61acc957ce8198bd9db3a",
       "expressions": "sha256:30993c8241a3335284053545b1f51aeff8f8bb7d1968607cb58b46482c9d2712",
       "programs": "sha256:5e19ebd12123bb61cef32e20b7754c97beb3df4d07f3ce0e35a21f52c834b614",
-      "records": "sha256:a157cbfac9b8986a89605981f2282ef79d8cdb9635e426f4ae9d6cc5853389d7",
-      "source_bytes": "sha256:be23d5316a254c75e457120b9593a9afb2c0eaaf7cec6621a141900e2f820982"
+      "records": "sha256:54886646cbe31d54cf92c83869dfa441392b2e6976a61acc957ce8198bd9db3a",
+      "source_bytes": "sha256:8fbe710df6ec43eaa23662ac3208156bb81f5528dda027988d90684706d5984e"
     },
     "trellis": {
       "diagnostics": {
@@ -460,6 +466,12 @@
             "definition": "trellis",
             "message": "External named flags are forbidden",
             "pointer": "/metadata/options/1/cli_flag"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "trellis",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/2/cli_flag"
           },
           {
             "code": "reserved_hook",
@@ -493,11 +505,11 @@
           }
         ]
       },
-      "digest": "sha256:897cd1915df0399c172cda05ee77bec2188e5b53f0e44449c4274343c7334379",
+      "digest": "sha256:ca7cedae3813c09de117bd88c8b3ccf9063e15b89b2d1785a529ebc2b6e008e5",
       "expressions": "sha256:c18f562ebff47f290469d5cb8e5c6dc56d4ce59783f7fb2612ac549ee9073bc0",
       "programs": "sha256:08317cfe87571f392d393d0cd3518dbbe5b3da46ec396dface2bbebf30ebbf9c",
-      "records": "sha256:897cd1915df0399c172cda05ee77bec2188e5b53f0e44449c4274343c7334379",
-      "source_bytes": "sha256:2d9e33609898e59f2b6c2f3b559ea7fc710ff6c697ca8f0dd1aee0991eac6fe7"
+      "records": "sha256:ca7cedae3813c09de117bd88c8b3ccf9063e15b89b2d1785a529ebc2b6e008e5",
+      "source_bytes": "sha256:1ece807da693944ed4e50b71dbf3efa3e67b1b2d8388d84be226c74715fb0722"
     }
   },
   "features": {
@@ -579,7 +591,7 @@
       "probe",
       "offset"
     ],
-    "schema": "sha256:43c4c93ac73f3cc88d9773c2ad55cdadc83f6497987c9ca8b449ceef4efff818",
+    "schema": "sha256:a5f6bf1905df503841cd8ffa7e3cadfa16de32b002150c083dc75e9a0402df38",
     "transports": [
       "http_json:json.v1",
       "http_json:json.v1:get",

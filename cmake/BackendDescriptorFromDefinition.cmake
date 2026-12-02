@@ -12,7 +12,7 @@ set(_LEMON_DESCRIPTOR_METADATA_KEYS
     uses_ctx_size dynamic_models options support supported_modes required_checkpoints
     default_capabilities web_display_name rocm_channels exposes_prometheus_metrics
     rocm_requires_cwsr_fix version_policy self_manages_downloads takes_args arg_variants
-    bin_variants config_extra streams_model_from_storage)
+    bin_variants config_extra streams_model_from_storage common_gpu_visibility)
 set(_LEMON_SERVER_METADATA_KEYS server_name log_category log_level_policy)
 set(_LEMON_DESCRIPTOR_OPTION_KEYS name cli_flag default_value type_name help group)
 set(_LEMON_CONTRACT_OPTION_KEYS value_type enum minimum maximum unset_values ui)
@@ -414,6 +414,7 @@ function(lemon_backend_descriptor_from_definition out stem recipe definition_pat
     _lemon_definition_string_array(_bin_variants "${metadata}" bin_variants ${_m})
     _lemon_descriptor_config_extra(_config_extra "${metadata}")
     _lemon_definition_bool(_streams_model_from_storage "${metadata}" streams_model_from_storage ${_m} OFF)
+    _lemon_definition_bool(_common_gpu_visibility "${metadata}" common_gpu_visibility ${_m} OFF)
 
     set(${out} "namespace lemon::backends::${stem} {
 
@@ -441,6 +442,7 @@ ${_options}${_support}    d.supported_modes = ${_supported_modes};
     d.bin_variants = ${_bin_variants};
     d.config_extra = ${_config_extra};
     d.streams_model_from_storage = ${_streams_model_from_storage};
+    d.common_gpu_visibility = ${_common_gpu_visibility};
     return d;
 }();
 

@@ -98,6 +98,7 @@ enum class LegacyOperationProfile : uint8_t {
     TheNoise,
     AceStep,
     OpenMoss,
+    Loom,
     Count
 };
 

@@ -21,7 +21,7 @@ int main() {
     check(good.catalog && good.stages.resolved && good.stages.authorized && good.stages.catalog_admitted &&
         good.stages.compiled && good.stages.bound && good.stages.executable, "WholeMixedGraphFinalizes");
     if (!good.catalog) { dump_errors(good); return finish(); }
-    check(good.catalog->registrations().size() == 25 && !backend_catalog(), "PrivateBuildNeverPublishes");
+    check(good.catalog->registrations().size() == 26 && !backend_catalog(), "PrivateBuildNeverPublishes");
     const auto before = good.catalog->export_schema();
     auto changed = parent;
     changed["merge"]["metadata"]["display_name"] = "Changed parent";

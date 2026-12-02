@@ -720,8 +720,13 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     std::string direct_url;
     if (!force && has_existing_backend && spec->install_params_fn) {
         try {
-            direct_url = spec->install_params_fn(
-                resolved_backend, get_version_from_config(recipe, resolved_backend)).url;
+            const std::string pin_recipe = spec->effective_pin_recipe();
+            direct_url = spec->install_params_fn(backends::configured_install_context(
+                *spec, resolved_backend,
+                (spec->definition || spec->executable_definition)
+                    ? backends::BackendUtils::get_bin_config_value(recipe, resolved_backend) : "",
+                get_version_from_config(pin_recipe, resolved_backend),
+                install_platform(*spec, resolved_backend))).url;
         } catch (const std::exception&) {
             // get_install_params below reports the same failure.
         }

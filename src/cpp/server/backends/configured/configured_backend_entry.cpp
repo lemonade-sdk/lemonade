@@ -49,6 +49,7 @@ BackendDescriptor descriptor_from(const BackendDefinition& definition) {
     descriptor.bin_variants = metadata.value("bin_variants", std::vector<std::string>{});
     descriptor.config_extra = metadata.value("config_extra", json::object());
     descriptor.streams_model_from_storage = metadata.value("streams_model_from_storage", false);
+    descriptor.common_gpu_visibility = metadata.value("common_gpu_visibility", false);
     if (definition.origin == DefinitionOrigin::External) for (const auto& option : metadata.at("options")) {
         const std::string name = option["name"];
         const std::string key = backend_option_config_key(name);

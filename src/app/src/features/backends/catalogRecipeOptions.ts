@@ -2,7 +2,7 @@ import type { BackendRecipe } from './backendSchema';
 import { catalogRecipe, catalogRecipes } from './catalogState';
 
 export type CatalogCapability =
-  | 'chat' | 'omni' | 'image' | 'audio' | 'audio-generation'
+  | 'chat' | 'omni' | 'image' | 'video' | 'audio' | 'audio-generation'
   | 'tts' | 'model3d' | 'embedding' | 'reranking' | 'classification';
 
 const MODE_CAPABILITIES: Record<string, CatalogCapability[]> = {
@@ -11,6 +11,7 @@ const MODE_CAPABILITIES: Record<string, CatalogCapability[]> = {
   reranking: ['reranking'],
   transcription: ['audio'],
   image: ['image'],
+  video: ['video'],
   tts: ['tts'],
   'audio-generation': ['audio-generation'],
   classification: ['classification'],

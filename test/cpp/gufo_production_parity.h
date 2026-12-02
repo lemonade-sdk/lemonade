@@ -33,7 +33,7 @@ void production_gufo_protocols(const fs::path& scratch, const Fixture& fixture, 
     FakeHost host;
     auto containers = std::make_shared<utils::ContainerManager>(host.host());
     BackendManager manager(containers);
-    BackendManagerTestAccess::pins(manager, Json{{"gufo", {{"rocm", "0.34.0@sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133"}}}});
+    BackendManagerTestAccess::pins(manager, Json{{"gufo", {{"rocm", "0.37.0@sha256:9548e9946c18cab9d135dd5dc2fad47e7bae0285d6240c100bb36a855bb1d4dc"}}}});
     auto services = std::make_shared<Services>(manager);
     httplib::Server http;
     Json observed = Json::array();

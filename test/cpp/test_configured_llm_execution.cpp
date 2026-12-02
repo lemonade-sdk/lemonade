@@ -147,7 +147,7 @@ int main(int argc, char**) {
             Server frontend(config, root.string(), root.string());
             auto& router = MediaResponseTestHook::router(frontend);
             auto& models = MediaResponseTestHook::models(frontend);
-            models.register_user_model("user.fixture", {{"recipe", recipe()}, {"checkpoint", "fixture/repo"}});
+            models.register_user_model("user.fixture", {{"recipe", recipe()}, {"checkpoint", "fixture/repo"}}, "", false);
             Fixture fixture(http.port); auto server = arm(fixture); load(*server); auto* resident = server.get();
             RoutingHelperTestHook::add(router, std::move(server));
             const auto identity = RoutingHelperTestHook::identity(router, resident);

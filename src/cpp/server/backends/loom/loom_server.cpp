@@ -398,7 +398,9 @@ json get_loopback_json(int port, const std::string& path) {
 
 LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
                        BackendManager* backend_manager)
-    : WrappedServer("loom-serve", log_level, model_manager, backend_manager) {}
+    : WrappedServer("loom-serve", log_level, model_manager, backend_manager) {
+    bind_legacy_operations(LegacyOperationProfile::Loom, *this);
+}
 
 InstallParams LoomServer::get_install_params(const std::string& backend, const std::string& version) {
     if (backend != kBackend) {

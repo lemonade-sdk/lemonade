@@ -17,6 +17,7 @@ namespace fs = std::filesystem;
 namespace lemon {
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
+    namespace utils { class ContainerManager; }
 }
 
 namespace lemon::backends {

@@ -104,7 +104,7 @@ int main() {
         "hook-free v2 candidate completes executable validation");
     check(active.export_schema() == before && !backend_catalog(), "private candidate cannot publish");
     BackendCatalog executable({{"", root().dump(), DefinitionOrigin::External}});
-    check(executable.registrations().size() == 23 && !backend_catalog(), "hook-free v2 construction finalizes without publication");
+    check(executable.registrations().size() == 24 && !backend_catalog(), "hook-free v2 construction finalizes without publication");
     value = child("child", "missing");
     auto response = active.validate(value.dump());
     check(response["diagnostics"][0]["code"] == "missing_parent" && response["diagnostics"][0]["pointer"] == "/extends/external", "candidate missing dependency response");

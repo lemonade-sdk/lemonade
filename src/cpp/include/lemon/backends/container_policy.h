@@ -19,7 +19,6 @@ struct ContainerUser {
 
 struct ContainerPolicy {
     std::string repository;
-    std::vector<std::string> former_images;
     ContainerPinSource pin;
     std::vector<std::string> devices;
     std::vector<std::string> cap_add;
@@ -28,6 +27,7 @@ struct ContainerPolicy {
     std::string teardown;
     int stop_grace_seconds = 10;
     std::optional<ContainerUser> user;
+    std::vector<std::string> former_images;
 };
 
 }

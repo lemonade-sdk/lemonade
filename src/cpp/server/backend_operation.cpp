@@ -270,9 +270,11 @@ OperationBindings legacy_operation_bindings(LegacyOperationProfile profile, Oper
         }
     }
     for (const auto id : {"chat.streaming", "completion.streaming", "responses.streaming"}) {
-        const bool implemented = chat_backend &&
-            (std::string_view(id) != "responses.streaming" ||
-             (profile != LegacyOperationProfile::Cloud && profile != LegacyOperationProfile::FastFlowLM));
+        const bool implemented =
+            (profile == LegacyOperationProfile::Loom && std::string_view(id) == "chat.streaming") ||
+            (chat_backend &&
+             (std::string_view(id) != "responses.streaming" ||
+              (profile != LegacyOperationProfile::Cloud && profile != LegacyOperationProfile::FastFlowLM)));
         add(id, chat_modes, implemented ? OperationProvenance::Implemented : OperationProvenance::LegacyForwarding);
     }
     switch (profile) {
@@ -295,7 +297,7 @@ OperationBindings legacy_operation_bindings(LegacyOperationProfile profile, Oper
             for (const auto id : {"image", "image.edits", "image.variations", "upscale"}) add(id);
             break;
         case LegacyOperationProfile::TheNoise:
-            for (const auto id : {"image", "image.edits", "upscale"}) add(id);
+            for (const auto id : {"image", "image.edits", "upscale", "mesh"}) add(id);
             rejections.push_back({BackendOperation::ImageVariations, OperationDelivery::Buffered,
                                   k_all_operation_model_types, OperationProvenance::Implemented});
             break;
@@ -304,6 +306,9 @@ OperationBindings legacy_operation_bindings(LegacyOperationProfile profile, Oper
             add("speech.buffered", tts);
             add("speech.streaming", tts);
             add("audio", audio);
+            break;
+        case LegacyOperationProfile::Loom:
+            add("chat.buffered");
             break;
         default: break;
     }

@@ -178,7 +178,11 @@ BackendOps::InstallCheck ConfiguredV2BackendOps::check_install(const std::string
 std::string ConfiguredV2BackendOps::resolve_checkpoint_path(const ModelInfo& model, const CheckpointResolveContext& context) const {
     if (runner_->halogen_contract()) return BackendOps::resolve_checkpoint_path(model, context);
     if (runner_->llamacpp_decision_contract() && context.type == "rulehead") return BackendOps::resolve_checkpoint_path(model, context);
-    return runner_->resolve_artifact(context);
+    std::string resolved = runner_->resolve_artifact(context);
+    if (resolved.empty() && !context.type.empty() && context.type != "main" && context.repo_id != context.main_repo_id) {
+        return BackendOps::resolve_checkpoint_path(model, context);
+    }
+    return resolved;
 }
 bool ConfiguredV2BackendOps::is_downloaded(const ModelInfo& model, const BackendOpsContext& context) const {
     return BackendOps::is_downloaded(model, context);

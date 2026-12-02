@@ -289,7 +289,7 @@ void check_registration() {
     const auto& d = entry->descriptor;
     const auto& compiled = registered_descriptor("trellis");
     descriptor(d, compiled);
-    check(d.recipe == "trellis" && d.binary == "trellis-server" && d.supported_modes == std::vector<std::string>{"3d"} && d.options.size() == 2 && d.support.size() == 4 && d.config_defaults() == json{{"backend", "auto"}, {"args", ""}, {"vulkan_bin", "builtin"}, {"rocm_bin", "builtin"}, {"cuda_bin", "builtin"}, {"cuda12_bin", "builtin"}}, "independent TRELLIS descriptor literals");
+    check(d.recipe == "trellis" && d.binary == "trellis-server" && d.supported_modes == std::vector<std::string>{"3d"} && d.options.size() == 3 && d.support.size() == 4 && d.config_defaults() == json{{"backend", "auto"}, {"args", ""}, {"vulkan_bin", "builtin"}, {"rocm_bin", "builtin"}, {"cuda_bin", "builtin"}, {"cuda12_bin", "builtin"}}, "independent TRELLIS descriptor literals");
     check(entry->compatibility == TrustedCompatibility::LegacyNonChatSse && !entry->launch_compatibility.device_on_backend_selection && entry->launch_compatibility.load_log, "TRELLIS carries the legacy SSE and load-log attachments");
     check(trellis::capabilities() == CAP_MODEL_3D, "TRELLIS capability export");
     const auto* spec = trellis::spec();

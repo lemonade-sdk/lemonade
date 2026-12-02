@@ -199,8 +199,8 @@ int main() {
         {
             Server frontend(config, root.string(), root.string());
             auto& models = MediaResponseTestHook::models(frontend);
-            models.register_user_model("user.fixture", {{"recipe", "thinksound"}, {"checkpoint", "fixture/repo"}});
-            models.register_user_model("user.wrong", {{"recipe", "llamacpp"}, {"checkpoint", "fixture/repo:wrong.gguf"}});
+            models.register_user_model("user.fixture", {{"recipe", "thinksound"}, {"checkpoint", "fixture/repo"}}, "", false);
+            models.register_user_model("user.wrong", {{"recipe", "llamacpp"}, {"checkpoint", "fixture/repo:wrong.gguf"}}, "", false);
             EffectsFixture fixture(http.port); auto server = arm(fixture); load(*server);
             server->set_model_metadata("user.fixture", "fixture/repo", ModelType::AUDIO_GENERATION, DEVICE_CPU, empty_options());
             WrappedServer* resident = server.get();
@@ -244,11 +244,12 @@ int main() {
     check(definition_entry->descriptor.config_defaults() == expected_defaults && registered_descriptor("thinksound").config_defaults() == expected_defaults, "configured and compiled config defaults match independent literal");
     for (const auto* descriptor : {&definition_entry->descriptor, &registered_descriptor("thinksound")}) {
         check(descriptor->recipe == "thinksound" && descriptor->display_name == "ThinkSound" && descriptor->binary == "ts-server" && descriptor->config_section.empty() && descriptor->default_device == DEVICE_GPU && descriptor->slot_policy == SlotPolicy::Standard && descriptor->selectable_backend && !descriptor->uses_ctx_size && !descriptor->dynamic_models && descriptor->supported_modes == std::vector<std::string>{"audio-generation"} && descriptor->rocm_channels == std::vector<std::string>{"stable"}, "configured and compiled descriptor identity literals");
-        check(descriptor->options.size() == 1 && descriptor->options[0].name == "thinksound_backend" && descriptor->options[0].cli_flag == "--thinksound" && descriptor->options[0].default_value == "" && descriptor->options[0].type_name == "BACKEND" && descriptor->options[0].help == "ThinkSound backend to use" && descriptor->options[0].group == "Audio Generation Options", "configured and compiled option and CLI metadata literals");
+        check(descriptor->options.size() == 2 && descriptor->options[0].name == "thinksound_device" && descriptor->options[0].cli_flag == "--thinksound-device" && descriptor->options[1].name == "thinksound_backend" && descriptor->options[1].cli_flag == "--thinksound" && descriptor->options[1].default_value == "" && descriptor->options[1].type_name == "BACKEND" && descriptor->options[1].help == "ThinkSound backend to use" && descriptor->options[1].group == "Audio Generation Options", "configured and compiled option and CLI metadata literals");
     }
     auto selected = backends::create_server("thinksound", BackendContext{"error"});
     check(dynamic_cast<ConfiguredServer*>(selected.get()) && backends::thinksound::spec() == &definition_entry->spec && backends::thinksound::ops() == definition_entry->ops.get(), "registered factory/spec/ops are the configured entry");
-    auto external_doc = json::parse(k_thinksound_definition); external_doc["metadata"]["options"][0]["cli_flag"] = "";
+    auto external_doc = json::parse(k_thinksound_definition);
+    for (auto& opt : external_doc["metadata"]["options"]) opt["cli_flag"] = "";
     const auto external = BackendDefinitionStore().validate({"external.json", external_doc.dump(), DefinitionOrigin::External});
     bool rejected = false;
     try { ConfiguredBackendEntry bad(external.definition, TrustedCompatibility::LegacyNonChatSse); } catch (const std::invalid_argument&) { rejected = true; }

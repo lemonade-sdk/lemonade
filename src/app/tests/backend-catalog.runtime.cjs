@@ -40,7 +40,7 @@ for (const stream of ['install', 'pull']) {
   assert.match(client, new RegExp(`_fetch\\('/api/v1/${stream}'[\\s\\S]*?_readForConnection\\(connection, reader\\)`),
     `the ${stream} stream must stop when the connection changes`);
 }
-assert.match(client, /new WebSocket\(wsUrl\);\s*const current = this\._bindSocketToConnection\(socket, connection\);/,
+assert.match(client, /new WebSocket\(wsUrl(?:,\s*this\._webSocketProtocols\(\))?\);\s*const current = this\._bindSocketToConnection\(socket, connection\);/,
   'WebSocket streams must be bound to the connection that opened them');
 assert.doesNotMatch(client, /resp\.blob\(\)[\s\S]{0,200}createObjectURL/,
   'generated files must go through the connection-bound download helper');

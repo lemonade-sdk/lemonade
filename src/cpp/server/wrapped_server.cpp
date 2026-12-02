@@ -458,11 +458,23 @@ void WrappedServer::start_server_with_policy(std::unique_ptr<ServerProcess> proc
     ServerCommand launch = command;
     if (descriptor_ && descriptor_->common_gpu_visibility) {
         const std::string& recipe = descriptor_->recipe;
-        const std::string backend = recipe_options_.get_option(recipe + "_backend");
-        const std::string device = recipe_options_.get_option(recipe + "_device");
+        const auto backend_val = recipe_options_.get_option(recipe + "_backend");
+        const auto device_val = recipe_options_.get_option(recipe + "_device");
+        const std::string backend = backend_val.is_string() ? backend_val.get<std::string>() : "";
+        const std::string device = device_val.is_string() ? device_val.get<std::string>() : "";
         const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
-        backends::BackendUtils::apply_accelerator_device_env_vars(
-            launch.env, server_name_, runtime, device);
+        const bool configured_launch = !backend_execution.empty();
+        if (!configured_launch || (!device.empty() && device != "auto")) {
+            if (configured_launch) {
+                launch.env.erase(
+                    std::remove_if(launch.env.begin(), launch.env.end(), [](const auto& kv) {
+                        return kv.first == "CUDA_VISIBLE_DEVICES" || kv.first == "__NV_PRIME_RENDER_OFFLOAD";
+                    }),
+                    launch.env.end());
+            }
+            backends::BackendUtils::apply_accelerator_device_env_vars(
+                launch.env, server_name_, runtime, device);
+        }
     }
     const std::string host = process->start(launch);
     if (auto* container = dynamic_cast<ContainerProcess*>(process.get()); container && !backend_execution.empty()) {

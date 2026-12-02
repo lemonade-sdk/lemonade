@@ -663,6 +663,9 @@
         },
         "streams_model_from_storage": {
           "type": "boolean"
+        },
+        "common_gpu_visibility": {
+          "type": "boolean"
         }
       },
       "required": [],
