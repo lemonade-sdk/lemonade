@@ -194,6 +194,13 @@ assert.match(
   /if \(expectedBaseUrl !== undefined && this\.baseUrl !== expectedBaseUrl\) \{[\s\S]{0,120}\}\s*const result = await this\._json\('\/api\/v1\/load'/,
   'a bound load must check the server right before /load is sent',
 );
+for (const [field, key] of [['frames', 'video_frames'], ['width', 'width'], ['height', 'height'], ['steps', 'steps']]) {
+  assert.match(
+    sources.chat,
+    new RegExp(`\\.\\.\\.\\(sent\\('${field}'\\) \\? \\{ ${key}: videoSettings\\.${field} \\} : \\{\\}\\)`),
+    `an unedited video ${field} must be left to the model's server default`,
+  );
+}
 assert.match(
   sources.chat,
   /onRetry=\{msg\.role === 'assistant' && i > lastVideoJobIndex \?/,

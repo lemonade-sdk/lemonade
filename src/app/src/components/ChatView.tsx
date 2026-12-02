@@ -3233,11 +3233,15 @@ ${finalText}`
         });
       } else if (model.capability === 'video') {
         if (!text) throw new Error(t('Video mode needs a text prompt.'));
+        // A field the user did not edit is left out so the server applies the
+        // model's own default (Wan Turbo 4 steps, LTX 8) instead of the GUI's.
+        const edited = videoSettingsEditedRef.current;
+        const sent = (key: keyof VideoSettings) => edited.model === model.name && edited.fields.has(key);
         await followVideoJob(convoId, model, control => api.videoGeneration(model.name, text, {
-          video_frames: videoSettings.frames,
-          width: videoSettings.width,
-          height: videoSettings.height,
-          steps: videoSettings.steps,
+          ...(sent('frames') ? { video_frames: videoSettings.frames } : {}),
+          ...(sent('width') ? { width: videoSettings.width } : {}),
+          ...(sent('height') ? { height: videoSettings.height } : {}),
+          ...(sent('steps') ? { steps: videoSettings.steps } : {}),
           // -1 asks the server for a random seed; leaving it out gives a fixed one.
           seed: videoSettings.seed === '' ? -1 : videoSettings.seed,
         }, control));
