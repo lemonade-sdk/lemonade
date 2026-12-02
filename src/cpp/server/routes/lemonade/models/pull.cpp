@@ -241,6 +241,10 @@ public:
                 write_plain_error(res, kInvalidSource, e.what());
                 return;
             }
+            // A registry scheme or URL can wrap a path on this machine.
+            if (!authorize_backend_args(req, res)) {
+                return;
+            }
             // The helper may have rewritten a provider URL into an owner/repo id.
             checkpoint = req.value(kCheckpoint, "");
 
