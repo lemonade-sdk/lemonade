@@ -55,6 +55,9 @@ constexpr const char* kDefaultChatModel       = "Qwen3.5-4B-MTP-GGUF";
 constexpr const char* kDefaultTranscribeModel = "Whisper-Tiny";
 constexpr const char* kDefaultImageModel      = "SD-Turbo";
 
+// The request cap cpp-httplib (v0.31+) puts on an /audio/transcriptions upload.
+constexpr std::size_t kMaxAudioPathBytes = 100 * 1024 * 1024;
+
 bool is_notification(const json& message) {
     return !message.contains("id");
 }
@@ -561,19 +564,34 @@ json McpServer::tool_transcribe_audio(const json& arguments) {
     }
     if (has_path) {
         const std::string path = arguments["audio_path"].get<std::string>();
+        const auto root = mcp_image_sandbox_root();
+        // One message for every refusal, so it can't reveal what exists outside the sandbox.
+        const std::string rejected =
+            "`audio_path` must name a readable file inside the MCP image sandbox (" +
+            utils::path_to_utf8(root) + "). Set LEMONADE_MCP_IMAGE_DIR to change the sandbox root.";
         std::error_code ec;
-        if (!std::filesystem::exists(path, ec) || ec) {
-            throw std::runtime_error("audio_path not found: " + path);
+        std::filesystem::path resolved;
+        try {
+            resolved = std::filesystem::canonical(
+                sanitize_sandboxed_path(path, root, "audio_path"), ec);
+        } catch (const std::runtime_error&) {
+            throw std::invalid_argument(rejected);
         }
-        std::ifstream in(path, std::ios::binary);
-        if (!in) {
-            throw std::runtime_error("Failed to open audio_path: " + path);
+        const auto rel = resolved.lexically_relative(std::filesystem::canonical(root));
+        if (ec || rel.empty() || rel == "." || *rel.begin() == ".." ||
+            !std::filesystem::is_regular_file(resolved, ec)) {
+            throw std::invalid_argument(rejected);
         }
-        std::ostringstream buf;
-        buf << in.rdbuf();
-        audio_data = buf.str();
-        if (audio_data.empty()) {
-            throw std::runtime_error("audio_path is empty: " + path);
+        std::ifstream in(resolved, std::ios::binary | std::ios::ate);
+        if (!in) throw std::invalid_argument(rejected);
+        const auto size = in.tellg();
+        if (size <= 0 || size > static_cast<std::streamoff>(kMaxAudioPathBytes)) {
+            throw std::invalid_argument("`audio_path` is empty or exceeds the 100 MiB audio limit");
+        }
+        audio_data.resize(static_cast<std::size_t>(size));
+        in.seekg(0);
+        if (!in.read(audio_data.data(), static_cast<std::streamsize>(audio_data.size()))) {
+            throw std::invalid_argument(rejected);
         }
         if (filename.empty()) {
             filename = std::filesystem::path(path).filename().string();
@@ -1673,8 +1691,10 @@ std::vector<McpTool> McpServer::build_tools() {
                 {"description",
                  "Transcribe an audio clip with a Whisper-class model. The "
                  "Lemonade MCP server always runs on the same machine as the "
-                 "caller, so prefer `audio_path` (an absolute path to a local "
-                 "audio file: wav, mp3, m4a, ogg, flac, webm). Use "
+                 "caller, so prefer `audio_path` (a local audio file: wav, mp3, "
+                 "m4a, ogg, flac, webm). For safety, `audio_path` reads are "
+                 "confined to a sandbox directory (<cache_dir>/mcp-images, or "
+                 "LEMONADE_MCP_IMAGE_DIR if set); paths outside it are rejected. Use "
                  "`audio_base64` only when you genuinely have audio bytes in "
                  "memory. If both are provided, `audio_path` takes precedence. `model` is "
                  "OPTIONAL: when omitted, the server reuses an already-loaded "
@@ -1689,7 +1709,7 @@ std::vector<McpTool> McpServer::build_tools() {
                         {"allow_download", {{"type", "boolean"},
                                             {"description", "Permit downloading the default model when none is loaded or downloaded. Defaults to false."}}},
                         {"audio_path",    {{"type", "string"},
-                                           {"description", "Path to a local audio file. Preferred over `audio_base64`; absolute paths avoid working-directory ambiguity."}}},
+                                           {"description", "Path to a local audio file of at most 100 MiB inside the MCP image sandbox (<cache_dir>/mcp-images or LEMONADE_MCP_IMAGE_DIR). Relative paths resolve against the sandbox root; absolute paths must stay within it. Preferred over `audio_base64`."}}},
                         {"audio_base64",  {{"type", "string"}, {"description", "Base64-encoded audio data. Used when `audio_path` is not provided."}}},
                         {"filename",      {{"type", "string"}, {"description", "Original audio filename, used as an input-format hint."}}},
                         {"language",      {{"type", "string"}, {"description", "Optional source language hint."}}},

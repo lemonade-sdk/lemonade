@@ -6,7 +6,7 @@ Requires a Lemonade server to already be running on port 13305.
 Covers the JSON-RPC 2.0 envelope plus the pre-existing MCP tool catalog:
 - lemonade_list_models
 - lemonade_chat
-- lemonade_transcribe_audio   (smoke-tested via schema only; needs Whisper)
+- lemonade_transcribe_audio   (schema and audio_path refusals; transcription needs Whisper)
 - lemonade_generate_image     (smoke-tested via schema only; needs SD)
 - lemonade_omni
 - lemonade_docs
@@ -19,7 +19,10 @@ Usage:
 
 import json
 import os
+import re
+import shutil
 import sys
+import tempfile
 import uuid
 
 # Make the `utils` package importable when this file is executed directly.
@@ -36,6 +39,7 @@ from utils.test_models import (  # noqa: E402
 )
 
 MCP_URL = f"http://localhost:{PORT}/mcp"
+SPEECH_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_speech.wav")
 
 
 def _auth_headers():
@@ -600,6 +604,51 @@ class McpGatewayTests(ServerTestBase):
                 headers=_auth_headers(),
                 timeout=TIMEOUT_DEFAULT,
             )
+
+    def test_021g_transcribe_confines_audio_path_to_the_sandbox(self):
+        """audio_path escapes and non-files get one refusal, which never echoes the path."""
+        token = uuid.uuid4().hex
+        outside_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside_dir, ignore_errors=True)
+        outside_wav = os.path.join(outside_dir, f"outside-{token}.wav")
+        shutil.copyfile(SPEECH_WAV, outside_wav)
+
+        def refusal(audio_path):
+            result = _call_tool(
+                "lemonade_transcribe_audio",
+                {"model": "Whisper-Tiny", "audio_path": audio_path},
+            )
+            self.assertTrue(result["isError"], msg=f"{audio_path}: {result}")
+            text = result["content"][0]["text"]
+            self.assertNotIn(audio_path, text)
+            return text
+
+        rejected = refusal(outside_wav)
+        match = re.search(r"sandbox \((.+)\)\. Set LEMONADE_MCP_IMAGE_DIR", rejected)
+        self.assertIsNotNone(match, msg=rejected)
+        sandbox = match.group(1)
+
+        oversized = os.path.join(sandbox, f"oversized-{token}.wav")
+        with open(oversized, "wb") as f:
+            f.truncate(100 * 1024 * 1024 + 1)
+        self.addCleanup(os.remove, oversized)
+        self.assertNotEqual(refusal(oversized), rejected)
+
+        refused = [
+            os.path.join(outside_dir, f"missing-{token}.wav"),
+            os.path.relpath(outside_wav, sandbox),
+            os.path.join(sandbox, f"missing-{token}.wav"),
+        ]
+        if os.name == "posix":
+            link = os.path.join(sandbox, f"link-{token}.wav")
+            os.symlink(outside_wav, link)
+            self.addCleanup(os.remove, link)
+            fifo = os.path.join(sandbox, f"fifo-{token}.wav")
+            os.mkfifo(fifo)
+            self.addCleanup(os.remove, fifo)
+            refused += [link, fifo, "/dev/zero"]
+        for audio_path in refused:
+            self.assertEqual(refusal(audio_path), rejected, msg=audio_path)
 
     def test_022_omni_rejects_non_collection_model(self):
         """

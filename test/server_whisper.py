@@ -18,8 +18,11 @@ Usage:
 import asyncio
 import base64
 import os
+import re
+import shutil
 import struct
 import time
+import uuid
 import wave
 
 import requests
@@ -832,6 +835,49 @@ class WhisperTests(ServerTestBase):
             "Transcription should not be empty",
         )
         print(f"[OK] Manual commit transcription result: {transcript}")
+
+    def test_009_mcp_transcribes_audio_path_inside_sandbox(self):
+        """The MCP transcription tool reads an audio_path inside the MCP sandbox."""
+        model = self._load_whisper_model_or_fail()
+
+        def transcribe(audio_path):
+            response = requests.post(
+                f"http://localhost:{PORT}/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "lemonade_transcribe_audio",
+                        "arguments": {"model": model, "audio_path": audio_path},
+                    },
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            response.raise_for_status()
+            return response.json()["result"]
+
+        refused = transcribe(os.path.abspath(self._test_audio_path))
+        self.assertTrue(refused["isError"], refused)
+        match = re.search(
+            r"sandbox \((.+)\)\. Set LEMONADE_MCP_IMAGE_DIR",
+            refused["content"][0]["text"],
+        )
+        self.assertIsNotNone(match, refused)
+        sandbox = match.group(1)
+        if not os.access(sandbox, os.W_OK):
+            self.skipTest(f"The server's MCP sandbox {sandbox} is not writable here")
+
+        name = f"mcp-{uuid.uuid4().hex}.wav"
+        shutil.copyfile(self._test_audio_path, os.path.join(sandbox, name))
+        self.addCleanup(os.remove, os.path.join(sandbox, name))
+        result = transcribe(name)
+        self.assertFalse(result["isError"], result)
+        transcript = result["content"][0]["text"]
+        self.assertGreater(
+            len(transcript.strip()), 0, "Transcription should not be empty"
+        )
+        print(f"[OK] MCP audio_path transcription result: {transcript}")
 
 
 if __name__ == "__main__":
