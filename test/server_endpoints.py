@@ -1346,6 +1346,12 @@ class EndpointTests(ServerTestBase):
 
     def test_010b_load_model_with_no_mmproj(self):
         """--no-mmproj is accepted in llamacpp_args and suppresses --mmproj."""
+        self.addCleanup(
+            requests.post,
+            f"{self.base_url}/load",
+            json={"model_name": ENDPOINT_TEST_MODEL, "llamacpp_args": None},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
         response = requests.post(
             f"{self.base_url}/load",
             json={
@@ -1361,12 +1367,6 @@ class EndpointTests(ServerTestBase):
         command = loaded_model["launch_command"]
         self.assertIn("--no-mmproj", command)
         self.assertNotIn("--mmproj", command)
-
-        requests.post(
-            f"{self.base_url}/load",
-            json={"model_name": ENDPOINT_TEST_MODEL, "llamacpp_args": None},
-            timeout=TIMEOUT_MODEL_OPERATION,
-        )
         print("[OK] Loaded model with --no-mmproj")
 
     def test_011_load_model_save_options(self):
