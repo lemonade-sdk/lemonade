@@ -1,6 +1,6 @@
 {
   "major": 1,
-  "released": false,
+  "released": true,
   "rows": {
     "C-01": {
       "control": "gated",

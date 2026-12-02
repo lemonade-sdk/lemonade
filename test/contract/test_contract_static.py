@@ -43,7 +43,7 @@ def _route_specs():
         with open(path, "r", encoding="utf-8", errors="ignore") as handle:
             text = handle.read()
         methods = re.search(r"s\.methods\s*=\s*\{([^}]*)\}", text)
-        paths = re.search(r"s\.paths\s*=\s*\{((?:\s*\"[^\"]*\"\s*,?)+)\}", text)
+        paths = re.search(r"s\.paths\s*=\s*\{((?:\"[^\"]*\"|[^\"{}])*)\}", text)
         if not methods or not paths:
             continue
         prefixes = re.search(r"s\.prefixes\s*=\s*Prefixes::(\w+)", text)

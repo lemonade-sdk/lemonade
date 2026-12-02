@@ -7,7 +7,7 @@ Apps such as Unsloth Studio and AnythingLLM embed or drive `lemond` and pin the 
 | File | What it holds |
 |---|---|
 | `test/contract/contract.json` | The rows `C-01`...`C-28`: routes, locked fields with types, and behavior rules. IDs are stable for the life of a major. |
-| `test/contract/contract-lock.json` | Every locked field of the current major. Once `released` is true, a field may not be removed or retyped, a row may not be dropped, and a gated row may not be downgraded. |
+| `test/contract/contract-lock.json` | Every locked field of the current major. While `released` is true, a field may not be removed or retyped, a row may not be dropped, and a gated row may not be downgraded. |
 | `test/contract/consumers/*.json` | Each downstream app and the row IDs it depends on, traced to its source. |
 | `test/contract/test_contract_static.py` | Offline checks: spec, lock, consumer references, and agreement with the route sources, `server_models.json`, `backend_versions.json` and `defaults.json`. |
 | `test/contract/server_contract.py` | One live test per row against a running server, plus a launched `lemond` for authentication (C-09) and the launch interface (C-15). |
@@ -41,7 +41,7 @@ In CI, `api_contract.yml` runs the static checks on every PR. The `API contract 
 2. Run `python test/contract/test_contract_static.py --update` and commit the refreshed lock in the same PR.
 3. For a breaking change to a released major, bump `major`, add a release note, and tell the affected consumers.
 
-When the first release that ships a major is cut, set `"released": true` in `contract-lock.json`; from then on the lock enforces the no-removals rule.
+Major 1 is locked (`"released": true` in `contract-lock.json`) because the surface it records already ships to these apps. A new major starts unreleased; set `released` to true when the first release that ships it is cut.
 
 ## Adding a consumer
 
