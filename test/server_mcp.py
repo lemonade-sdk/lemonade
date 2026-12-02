@@ -651,10 +651,14 @@ class McpGatewayTests(ServerTestBase):
                 link = os.path.join(sandbox, f"link-{token}.wav")
                 os.symlink(outside_wav, link)
                 self.addCleanup(os.remove, link)
+                linked_dir = os.path.join(sandbox, f"dir-{token}")
+                os.symlink(outside_dir, linked_dir, target_is_directory=True)
+                self.addCleanup(os.remove, linked_dir)
                 fifo = os.path.join(sandbox, f"fifo-{token}.wav")
                 os.mkfifo(fifo)
                 self.addCleanup(os.remove, fifo)
-                for audio_path in [link, fifo]:
+                through_dir = os.path.join(linked_dir, os.path.basename(outside_wav))
+                for audio_path in [link, through_dir, fifo]:
                     self.assertEqual(refusal(audio_path), rejected, msg=audio_path)
 
     def test_022_omni_rejects_non_collection_model(self):

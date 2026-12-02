@@ -1,7 +1,9 @@
 #include <lemon/utils/safe_fs.h>
 #include <lemon/utils/path_utils.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -11,7 +13,11 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/param.h>
+#endif
 #endif
 
 namespace lemon {
@@ -140,6 +146,108 @@ bool path_inside_lexically(const std::filesystem::path& path, const std::filesys
     const std::filesystem::path relative = path.lexically_relative(root);
     return !relative.empty() && !relative.is_absolute() &&
            *relative.begin() != std::filesystem::path("..");
+}
+
+std::error_code read_file_inside(const std::filesystem::path& path,
+                                 const std::filesystem::path& root, std::size_t max_bytes,
+                                 std::string& contents) {
+    contents.clear();
+    std::error_code ec;
+    const std::filesystem::path base = std::filesystem::canonical(root, ec);
+    if (ec) return ec;
+    const std::error_code refused = std::make_error_code(std::errc::permission_denied);
+#ifdef _WIN32
+    // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+    const std::error_code result = [&]() -> std::error_code {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(handle, &info)) {
+            return std::error_code(static_cast<int>(GetLastError()), std::system_category());
+        }
+        if (GetFileType(handle) != FILE_TYPE_DISK ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+            info.nNumberOfLinks != 1) {
+            return refused;
+        }
+        std::wstring opened(MAX_PATH, L'\0');
+        DWORD length = GetFinalPathNameByHandleW(handle, opened.data(),
+                                                 static_cast<DWORD>(opened.size()), FILE_NAME_NORMALIZED);
+        if (length >= opened.size()) {
+            opened.resize(length);
+            length = GetFinalPathNameByHandleW(handle, opened.data(),
+                                               static_cast<DWORD>(opened.size()), FILE_NAME_NORMALIZED);
+        }
+        if (length == 0 || length >= opened.size()) return refused;
+        opened.resize(length);
+        // std::filesystem::canonical drops the \\?\ prefix, so the root has none to match.
+        if (opened.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+            opened = L"\\\\" + opened.substr(8);
+        } else if (opened.rfind(L"\\\\?\\", 0) == 0) {
+            opened.erase(0, 4);
+        }
+        if (!path_inside_lexically(opened, base)) return refused;
+        const std::uint64_t size =
+            (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        if (size > max_bytes) return std::make_error_code(std::errc::file_too_large);
+        contents.resize(static_cast<std::size_t>(size));
+        std::size_t total = 0;
+        while (total < contents.size()) {
+            const DWORD want = static_cast<DWORD>((std::min)(contents.size() - total,
+                                                             std::size_t{1} << 30));
+            DWORD got = 0;
+            if (!ReadFile(handle, contents.data() + total, want, &got, nullptr)) {
+                return std::error_code(static_cast<int>(GetLastError()), std::system_category());
+            }
+            if (got == 0) break;
+            total += got;
+        }
+        contents.resize(total);
+        return {};
+    }();
+    CloseHandle(handle);
+#else
+    // O_NONBLOCK keeps a FIFO swapped in after an earlier check from blocking the open.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return std::error_code(errno, std::generic_category());
+    const std::error_code result = [&]() -> std::error_code {
+        struct stat st {};
+        if (::fstat(fd, &st) != 0) return std::error_code(errno, std::generic_category());
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return refused;
+#ifdef __APPLE__
+        char opened[MAXPATHLEN];
+        if (::fcntl(fd, F_GETPATH, opened) == -1) {
+            return std::error_code(errno, std::generic_category());
+        }
+#else
+        std::error_code link_ec;
+        const std::filesystem::path opened =
+            std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), link_ec);
+        if (link_ec) return link_ec;
+#endif
+        if (!path_inside_lexically(opened, base)) return refused;
+        if (static_cast<std::uintmax_t>(st.st_size) > max_bytes) {
+            return std::make_error_code(std::errc::file_too_large);
+        }
+        contents.resize(static_cast<std::size_t>(st.st_size));
+        std::size_t total = 0;
+        while (total < contents.size()) {
+            const ssize_t got = ::read(fd, contents.data() + total, contents.size() - total);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0) return std::error_code(errno, std::generic_category());
+            if (got == 0) break;
+            total += static_cast<std::size_t>(got);
+        }
+        contents.resize(total);
+        return {};
+    }();
+    ::close(fd);
+#endif
+    if (result) contents.clear();
+    return result;
 }
 
 bool is_safe_path_component(const std::string& name) {

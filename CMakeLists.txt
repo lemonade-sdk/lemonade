@@ -3364,6 +3364,19 @@ if(BUILD_TESTING AND EXISTS "${_EXTRA_DIR_UPDATES_TEST_SRC}")
     add_cpp_ci_test(ExtraDirUpdatesTest CI ON COMMAND test_extra_dir_updates)
 endif()
 
+set(_READ_FILE_INSIDE_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_read_file_inside.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_READ_FILE_INSIDE_TEST_SRC}")
+    add_executable(test_read_file_inside
+        test/cpp/test_read_file_inside.cpp
+    )
+    target_link_libraries(test_read_file_inside PRIVATE lemonade-server-core)
+
+    include(CTest)
+    add_cpp_ci_test(ReadFileInsideTest CI ON COMMAND test_read_file_inside)
+endif()
+
 set(_REGISTRY_PROVENANCE_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_registry_provenance.cpp"
 )

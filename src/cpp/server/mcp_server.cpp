@@ -25,6 +25,7 @@
 #include "lemon/server/video_store.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/safe_fs.h"
 #include "lemon/version.h"
 #include "lemon/web_search.h"
 
@@ -569,31 +570,18 @@ json McpServer::tool_transcribe_audio(const json& arguments) {
         const std::string rejected =
             "`audio_path` must name a readable file inside the MCP image sandbox (" +
             utils::path_to_utf8(root) + "). Set LEMONADE_MCP_IMAGE_DIR to change the sandbox root.";
-        std::error_code ec;
         std::filesystem::path resolved;
         try {
-            resolved = std::filesystem::canonical(
-                sanitize_sandboxed_path(path, root, "audio_path"), ec);
+            resolved = sanitize_sandboxed_path(path, root, "audio_path");
         } catch (const std::runtime_error&) {
             throw std::invalid_argument(rejected);
         }
-        std::error_code root_ec;
-        const auto rel = resolved.lexically_relative(std::filesystem::canonical(root, root_ec));
-        if (ec || root_ec || rel.empty() || rel == "." || *rel.begin() == ".." ||
-            !std::filesystem::is_regular_file(resolved, ec)) {
-            throw std::invalid_argument(rejected);
-        }
-        std::ifstream in(resolved, std::ios::binary | std::ios::ate);
-        if (!in) throw std::invalid_argument(rejected);
-        const auto size = in.tellg();
-        if (size <= 0 || size > static_cast<std::streamoff>(kMaxAudioPathBytes)) {
+        const std::error_code ec =
+            utils::read_file_inside(resolved, root, kMaxAudioPathBytes, audio_data);
+        if (ec == std::errc::file_too_large || (!ec && audio_data.empty())) {
             throw std::invalid_argument("`audio_path` is empty or exceeds the 100 MiB audio limit");
         }
-        audio_data.resize(static_cast<std::size_t>(size));
-        in.seekg(0);
-        if (!in.read(audio_data.data(), static_cast<std::streamsize>(audio_data.size()))) {
-            throw std::invalid_argument(rejected);
-        }
+        if (ec) throw std::invalid_argument(rejected);
         if (filename.empty()) {
             filename = std::filesystem::path(path).filename().string();
         }
