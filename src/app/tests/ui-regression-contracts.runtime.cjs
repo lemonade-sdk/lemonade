@@ -186,6 +186,16 @@ assert.match(
 );
 assert.match(
   sources.chat,
+  /if \(stillHere\(\)\) \{\s*await loadModelForChat\(model\.name, [^;]*, undefined, job\?\.baseUrl\);/,
+  'the reload after a stop must be bound to the server that ran the job',
+);
+assert.match(
+  sources.api,
+  /if \(expectedBaseUrl !== undefined && this\.baseUrl !== expectedBaseUrl\) \{[\s\S]{0,120}\}\s*const result = await this\._json\('\/api\/v1\/load'/,
+  'a bound load must check the server right before /load is sent',
+);
+assert.match(
+  sources.chat,
   /onRetry=\{msg\.role === 'assistant' && i > lastVideoJobIndex \?/,
   'Retry must not drop a video job that can still be resumed',
 );

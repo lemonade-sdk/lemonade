@@ -1674,8 +1674,9 @@ class LemonadeAPI {
     recipeOptions?: Record<string, unknown>,
     modelInfo?: ModelInfo | null,
     argumentSource: ModelLoadArgumentSource = 'local-overrides',
+    expectedBaseUrl?: string,
   ): Promise<unknown> {
-    return this._loadModel(modelName, recipeOptions, modelInfo, argumentSource, false);
+    return this._loadModel(modelName, recipeOptions, modelInfo, argumentSource, false, expectedBaseUrl);
   }
 
   private async _loadModel(
@@ -1684,6 +1685,7 @@ class LemonadeAPI {
     modelInfo: ModelInfo | null | undefined,
     argumentSource: ModelLoadArgumentSource,
     restart: boolean,
+    expectedBaseUrl?: string,
   ): Promise<unknown> {
     await this._assertModelNotDownloading(modelName);
     const target = modelName.trim().toLowerCase();
@@ -1737,6 +1739,11 @@ class LemonadeAPI {
           }
         }
         await this.unloadModel(modelName);
+      }
+      // The awaits above can span a connection change, so the server is checked
+      // again right before the load is sent.
+      if (expectedBaseUrl !== undefined && this.baseUrl !== expectedBaseUrl) {
+        throw new Error('Connection changed before the model load was sent');
       }
       const result = await this._json('/api/v1/load', { method: 'POST', body });
       this._notifyModelsChanged();

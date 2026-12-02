@@ -2054,6 +2054,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     modelName: string,
     info: ModelInfo | null,
     recipeOptions?: Record<string, unknown>,
+    expectedBaseUrl?: string,
   ) => {
     const api = await getApiClient();
     const target = info || findModelInfoByName(knownModelInfos, modelName) || null;
@@ -2073,7 +2074,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       if (!preflight.ok) throw new Error(routerPreflightError(preflight));
       return { mode: 'router', status: 'ready', virtual: true };
     }
-    return api.loadModel(modelName, recipeOptions, target);
+    return api.loadModel(modelName, recipeOptions, target, undefined, expectedBaseUrl);
   }, [knownModelInfos, loadedModels]);
 
   const waitForExistingModelDownload = useCallback(async (modelName: string): Promise<boolean> => {
@@ -3036,7 +3037,7 @@ ${finalText}`
         && (!job || api.baseUrl === job.baseUrl);
       try {
         if (stillHere()) {
-          await loadModelForChat(model.name, findModelInfoByName(knownModelInfos, model.name) || null);
+          await loadModelForChat(model.name, findModelInfoByName(knownModelInfos, model.name) || null, undefined, job?.baseUrl);
           await Promise.resolve(onRefresh());
           if (stillHere()) onModelSelect(model.name, { navigate: false });
         }
