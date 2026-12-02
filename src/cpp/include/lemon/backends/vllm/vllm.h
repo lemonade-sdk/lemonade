@@ -36,7 +36,7 @@ inline const BackendDescriptor descriptor = {
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},  // single rocm artifact, no stable/nightly channels
-    /*exposes_prometheus_metrics*/ false,
+    /*exposes_prometheus_metrics*/ true,
     /*rocm_requires_cwsr_fix*/ true,
     /*version_policy*/  VersionPolicy::Exact,
     /*self_manages_downloads*/ false,
@@ -44,6 +44,11 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {},
     /*config_extra*/    nlohmann::json::object(),
+    /*streams_model_from_storage*/ false,
+    /*containers*/      {},
+    /*mode_capability_requirements*/ {},
+    /*common_gpu_visibility*/ false,
+    /*prometheus_metrics_prefix*/ "vllm",
 };
 
 }  // namespace vllm
