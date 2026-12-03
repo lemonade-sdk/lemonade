@@ -25,6 +25,21 @@ class MockHTTPSHandler(http.server.BaseHTTPRequestHandler):
         pass  # Suppress output
 
 
+class RecordingHTTPServer(http.server.HTTPServer):
+    """Records TLS handshake failures so the test can see the client reject the cert."""
+
+    def __init__(self, *args, **kwargs):
+        self.tls_failures = []
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        try:
+            return super().get_request()
+        except ssl.SSLError as e:
+            self.tls_failures.append(str(e))
+            raise
+
+
 def run_test():
     with tempfile.TemporaryDirectory() as tmpdir:
         key_path = os.path.join(tmpdir, "key.pem")
@@ -59,7 +74,7 @@ def run_test():
             sys.exit(1)
 
         # Start Mock HTTPS Server on ephemeral port
-        server = http.server.HTTPServer(("127.0.0.1", 0), MockHTTPSHandler)
+        server = RecordingHTTPServer(("127.0.0.1", 0), MockHTTPSHandler)
         server.health_checked = False
         port = server.server_port
 
@@ -95,6 +110,7 @@ def run_test():
             env["XDG_RUNTIME_DIR"] = runtime_dir
             env["RUNTIME_DIRECTORY"] = runtime_dir
             server.health_checked = False
+            server.tls_failures.clear()
 
             proc = subprocess.Popen(
                 [
@@ -116,6 +132,8 @@ def run_test():
                 if server.health_checked:
                     reached = True
                     break
+                if not skip_verify and server.tls_failures:
+                    break
                 if proc.poll() is not None:
                     break
                 time.sleep(0.1)
@@ -130,19 +148,29 @@ def run_test():
                     out, err = proc.communicate(timeout=1)
                 except Exception:
                     pass
-            return reached, out, err
+            return reached, list(server.tls_failures), out, err
 
         # With verification disabled the TLS handshake must complete.
-        success, stdout_data, stderr_data = run_tray(skip_verify=True, wait=5)
+        success, _, stdout_data, stderr_data = run_tray(skip_verify=True, wait=5)
 
-        # By default the untrusted self-signed certificate must be rejected,
-        # so the health check must never reach the server.
+        # By default the untrusted self-signed certificate must be rejected. Require
+        # evidence of the rejection (the client aborting the handshake with a
+        # certificate alert) so a startup failure or timeout cannot pass.
         rejected = False
         if success:
-            reached, _, _ = run_tray(skip_verify=False, wait=3)
-            rejected = not reached
+            reached, failures, out2, err2 = run_tray(skip_verify=False, wait=10)
+            alert = any(
+                marker in f.upper()
+                for f in failures
+                for marker in ("UNKNOWN_CA", "CERTIFICATE", "BAD_CERT")
+            )
+            rejected = (not reached) and alert
             if not rejected:
-                stderr_data = "Untrusted certificate was accepted by default"
+                stdout_data = out2
+                stderr_data = (
+                    f"Certificate rejection not observed "
+                    f"(health reached={reached}, handshake failures={failures})\n{err2}"
+                )
 
         server.shutdown()
         server.server_close()
