@@ -13,6 +13,7 @@ namespace lemon {
 using json = nlohmann::json;
 
 class DownloadManager;
+namespace backends::loom { struct SdkRelease; }
 
 class BackendManager {
 public:
@@ -27,6 +28,8 @@ public:
                          bool force = false,
                          DownloadProgressCallback progress_cb = nullptr,
                          std::atomic<bool>* cancel = nullptr);
+    std::string ensure_loom_release(const backends::loom::SdkRelease& release,
+                                    std::atomic<bool>* cancel = nullptr);
     void uninstall_backend(const std::string& recipe, const std::string& backend);
     static std::string canonical_backend_name(const std::string& recipe, const std::string& backend);
 
@@ -82,6 +85,7 @@ public:
 private:
     DownloadManager* download_manager_ = nullptr; // Set by Server; absent in standalone contexts.
 
+    std::mutex& install_mutex(const std::string& recipe, const std::string& backend);
     std::mutex install_locks_mutex_;
     std::unordered_map<std::string, std::mutex> install_locks_;
 
