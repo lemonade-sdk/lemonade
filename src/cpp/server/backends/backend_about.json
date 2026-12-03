@@ -259,5 +259,67 @@
       "license": "See image metadata",
       "project_url": "https://github.com/orgs/peonist-ai/packages/container/package/halogen-flash-server"
     }
+  },
+  "vllm": {
+    "rocm": {
+      "description": "vLLM, the high-throughput serving engine for batched requests, packaged with ROCm PyTorch.",
+      "author": "vLLM project",
+      "publisher": "AMD",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/vllm-project/vllm"
+    }
+  },
+  "sd-cpp": {
+    "metal": {
+      "description": "stable-diffusion.cpp image generation accelerated by Metal on Apple Silicon GPUs.",
+      "author": "leejet",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/leejet/stable-diffusion.cpp"
+    },
+    "cuda": {
+      "description": "stable-diffusion.cpp image generation on NVIDIA GPUs.",
+      "author": "leejet",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/leejet/stable-diffusion.cpp"
+    },
+    "vulkan": {
+      "description": "Cross-platform stable-diffusion.cpp GPU runtime for most AMD and NVIDIA GPUs.",
+      "author": "leejet",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/leejet/stable-diffusion.cpp"
+    },
+    "rocm": {
+      "description": "stable-diffusion.cpp specialized for AMD GPUs, built against ROCm from TheRock.",
+      "author": "leejet",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/leejet/stable-diffusion.cpp"
+    },
+    "cpu": {
+      "description": "stable-diffusion.cpp on the CPU alone.",
+      "author": "leejet",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/leejet/stable-diffusion.cpp"
+    }
+  },
+  "thenoise": {
+    "rocm": {
+      "description": "Lemonade's PyTorch image, video and 3D generation engine, tuned for AMD GPUs.",
+      "author": "lemonade-sdk",
+      "publisher": "lemonade-sdk",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/lemonade-sdk/thenoise"
+    },
+    "cuda": {
+      "description": "Lemonade's PyTorch image, video and 3D generation engine, on NVIDIA GPUs.",
+      "author": "lemonade-sdk",
+      "publisher": "lemonade-sdk",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/lemonade-sdk/thenoise"
+    }
   }
 }

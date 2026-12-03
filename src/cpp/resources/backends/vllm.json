@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "id": "vllm",
+  "recipe": "vllm",
+  "kind": "local",
+  "metadata": {
+    "display_name": "vLLM ROCm",
+    "server_name": "vllm-server",
+    "log_category": "vLLM",
+    "log_level_policy": "passthrough",
+    "binary": "vllm-server",
+    "config_section": "",
+    "default_device": "gpu",
+    "slot_policy": "standard",
+    "selectable_backend": true,
+    "uses_ctx_size": true,
+    "dynamic_models": false,
+    "options": [
+      {
+        "name": "vllm_backend",
+        "cli_flag": "--vllm",
+        "default_value": "",
+        "type_name": "BACKEND",
+        "value_type": "string",
+        "help": "vLLM backend to use",
+        "group": "vLLM Options",
+        "unset_values": [null, -1, "", "auto"],
+        "ui": {
+          "label": "Backend",
+          "control": "select",
+          "order": 10,
+          "choices": "supported_backends"
+        }
+      },
+      {
+        "name": "vllm_args",
+        "cli_flag": "--vllm-args",
+        "default_value": "",
+        "type_name": "ARGS",
+        "value_type": "string",
+        "help": "Custom arguments to pass to vllm-server",
+        "group": "vLLM Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "Custom Arguments",
+          "control": "text",
+          "order": 20
+        }
+      }
+    ],
+    "support": [
+      {
+        "backend": "rocm",
+        "tier": "experimental",
+        "format": "python",
+        "supported_os": ["linux"],
+        "devices": {
+          "amd_gpu": ["gfx1150", "gfx1151", "gfx110X", "gfx120X", "gfx942", "gfx950"]
+        },
+        "device_summary": "Strix Halo iGPU (gfx1151)",
+        "arch_gates": {}
+      }
+    ],
+    "supported_modes": ["chat"],
+    "required_checkpoints": ["main"],
+    "default_capabilities": [],
+    "web_display_name": "",
+    "rocm_channels": [],
+    "exposes_prometheus_metrics": false,
+    "rocm_requires_cwsr_fix": true,
+    "version_policy": "exact",
+    "self_manages_downloads": false,
+    "takes_args": true,
+    "arg_variants": [],
+    "bin_variants": [],
+    "config_extra": {},
+    "streams_model_from_storage": false
+  },
+  "download_protocols": ["hf-hub"],
+  "telemetry": {
+    "prometheus_metrics": {
+      "path": "/metrics",
+      "mappings": [
+        {
+          "metric": "vllm:kv_cache_usage_perc",
+          "attribute": "llm.vllm.gpu_cache_usage_factor"
+        },
+        {
+          "metric": "vllm:num_requests_waiting",
+          "attribute": "llm.vllm.num_requests_waiting"
+        },
+        {
+          "metric": "vllm:num_requests_running",
+          "attribute": "llm.vllm.num_requests_running"
+        }
+      ]
+    }
+  },
+  "install": {
+    "strategy": "direct_url",
+    "install_recipe": "vllm",
+    "pin_recipe": "vllm",
+    "supports_split_archive": false,
+    "asset_backend": "identity",
+    "cases": [
+      {
+        "backend": ["rocm"],
+        "os": ["linux"],
+        "version_prefix": "vllm-portable-",
+        "version_prefix_error": {
+          "concat": [
+            "vLLM ROCm version '",
+            {"ref": "/install/raw_version"},
+            "' is not an AMD vLLM bundle (vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle."
+          ]
+        },
+        "filename": {
+          "concat": [{"ref": "/install/version"}, ".tar.gz"]
+        },
+        "url": {
+          "concat": [
+            "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/",
+            {"ref": "/install/version"},
+            ".tar.gz"
+          ]
+        }
+      }
+    ],
+    "errors": {
+      "backend": {
+        "concat": [
+          "vLLM backend '",
+          {"ref": "/install/raw_backend"},
+          "' is not supported. Supported: rocm"
+        ]
+      },
+      "os": "vLLM ROCm is only supported on Linux"
+    }
+  },
+  "artifacts": {},
+  "launch": {
+    "profile": "vllm_rocm",
+    "startup_hints": ["gfx1151_cwsr", "posix_c_toolchain"],
+    "prepare_order": ["backend", "install", "artifacts", "program", "ports"],
+    "backend": {
+      "option": "vllm_backend",
+      "fallback": "first_supported_or_default",
+      "default_backend": "rocm"
+    },
+    "program": {
+      "source": "managed",
+      "install_policy": "always"
+    },
+    "ports": [
+      {
+        "name": "http",
+        "reject_zero": true,
+        "error": "Failed to find an available port"
+      }
+    ],
+    "argv": [],
+    "environment": {
+      "preset": "inherit",
+      "set": [
+        {
+          "name": "FLASH_ATTENTION_TRITON_AMD_ENABLE",
+          "value": "TRUE"
+        },
+        {
+          "name": "PYTHONNOUSERSITE",
+          "value": "1"
+        }
+      ]
+    },
+    "working_directory": "inherit",
+    "output": {
+      "inherit_levels": ["info", "debug", "trace"],
+      "filter": true
+    },
+    "readiness": {
+      "port": "http",
+      "path": "/health",
+      "timeout": "global"
+    },
+    "watchdog": {
+      "policy": "standard",
+      "port": "http",
+      "path": "/health"
+    }
+  },
+  "operations": [
+    {
+      "operation": "chat_completion",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_json",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "port": "http",
+        "timeout": "global",
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      },
+      "request_context_fit": {
+        "tokenize_path": "/tokenize",
+        "threshold": 8192,
+        "legacy_max_tokens_alias": true
+      }
+    },
+    {
+      "operation": "chat_completion",
+      "delivery": "streaming",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_sse",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "port": "http",
+        "timeout": "global",
+        "stream_codec": "openai_sse.v1"
+      },
+      "request": {
+        "base": "identity"
+      },
+      "request_context_fit": {
+        "tokenize_path": "/tokenize",
+        "threshold": 8192,
+        "legacy_max_tokens_alias": true
+      },
+      "streaming_telemetry": {
+        "include_usage": true,
+        "fallback_tps": true
+      }
+    },
+    {
+      "operation": "completion",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_json",
+        "method": "POST",
+        "path": "/v1/completions",
+        "port": "http",
+        "timeout": "global",
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      },
+      "request_context_fit": {
+        "tokenize_path": "/tokenize",
+        "threshold": 8192,
+        "legacy_max_tokens_alias": true
+      }
+    },
+    {
+      "operation": "completion",
+      "delivery": "streaming",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_sse",
+        "method": "POST",
+        "path": "/v1/completions",
+        "port": "http",
+        "timeout": "global",
+        "stream_codec": "openai_sse.v1"
+      },
+      "request": {
+        "base": "identity"
+      },
+      "request_context_fit": {
+        "tokenize_path": "/tokenize",
+        "threshold": 8192,
+        "legacy_max_tokens_alias": true
+      },
+      "streaming_telemetry": {
+        "include_usage": true,
+        "fallback_tps": true
+      }
+    },
+    {
+      "operation": "responses",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_json",
+        "method": "POST",
+        "path": "/v1/responses",
+        "port": "http",
+        "timeout": "global",
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "responses",
+      "delivery": "streaming",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "http_sse",
+        "method": "POST",
+        "path": "/v1/responses",
+        "port": "http",
+        "timeout": "global",
+        "stream_codec": "openai_sse.v1"
+      },
+      "request": {
+        "base": "identity"
+      },
+      "streaming_telemetry": {
+        "include_usage": false,
+        "fallback_tps": true
+      }
+    }
+  ],
+  "hooks": {},
+  "rationale": [
+    {
+      "subject": "/install/cases/0/url",
+      "text": "vLLM ROCm downloads AMD portable multi-arch tarballs directly and rejects legacy lemonade-sdk/vllm-rocm pins.",
+      "source": "12302fd52:src/cpp/server/backends/vllm/vllm_server.cpp:259",
+      "tests": ["vllm_cdna_gating"]
+    },
+    {
+      "subject": "/telemetry/prometheus_metrics",
+      "text": "vLLM exposes KV cache usage and request queue depth over Prometheus /metrics.",
+      "source": "12302fd52:src/cpp/server/backends/vllm/vllm_server.cpp:724",
+      "tests": ["telemetry_helpers"]
+    },
+    {
+      "subject": "/operations/0/request_context_fit",
+      "text": "Oversized max_tokens values are clamped against max_model_len via /tokenize before generation or streaming begins.",
+      "source": "12302fd52:src/cpp/server/backends/vllm/vllm_server.cpp:620",
+      "tests": ["wave2_configured_backends"]
+    }
+  ]
+}

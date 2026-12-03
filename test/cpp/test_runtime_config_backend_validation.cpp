@@ -1,5 +1,8 @@
 #include <lemon/backends/backend_descriptor_registry.h>
 #include <lemon/backends/llamacpp/llamacpp.h>
+#include <lemon/backends/backend_utils.h>
+#include <lemon/backends/configured/backend_spec_utils.h>
+#include <lemon/backends/configured/configured_backend_ops.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
 #include <lemon/runtime_config.h>
 
@@ -147,7 +150,9 @@ int main() {
 
 #if defined(__linux__) && defined(__x86_64__)
     try {
-        const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        const auto* spec = lemon::backends::thenoise::spec();
+        const auto cuda = spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "cuda", "", "test-tag", lemon::backends::native_platform()));
         if (cuda.repo == "lemonade-sdk/thenoise" &&
             cuda.filename == "test-tag-cuda-x64.tar.gz") {
             std::puts("[PASS] TheNoise CUDA uses the shared Linux release asset");
@@ -161,7 +166,9 @@ int main() {
     }
 #else
     try {
-        (void)lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        const auto* spec = lemon::backends::thenoise::spec();
+        (void)spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "cuda", "", "test-tag", lemon::backends::native_platform()));
         std::puts("[FAIL] TheNoise CUDA is accepted outside Linux x86_64");
         ++failures;
     } catch (const std::runtime_error&) {

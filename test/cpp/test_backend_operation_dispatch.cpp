@@ -153,13 +153,19 @@ public:
         this->set_state(ModelState::READY);
     }
     bool is_backend_alive() const override { return true; }
+};
+
+class TransportAttachHelper : public WrappedServer {
+public:
+    using WrappedServer::WrappedServer;
+    void load(const std::string&, const ModelInfo&, const RecipeOptions&, bool) override {}
     static void attach_transport(WrappedServer& server, int port, ModelType mode = ModelType::LLM) {
         if (dynamic_cast<backends::ConfiguredServer*>(&server) && (server.get_descriptor()->recipe == "llamacpp" || server.get_descriptor()->recipe == "llamacpp-hrx")) {
             backends::ConfiguredServerTestAccess::load(server, port, "client-fixture", [] { return std::make_unique<RunningFakeProcess>(); }, mode);
             return;
         }
-        server.*(&LocalServer::port_) = port;
-        server.*(&LocalServer::process_) = std::make_unique<RunningFakeProcess>();
+        server.*(&TransportAttachHelper::port_) = port;
+        server.*(&TransportAttachHelper::process_) = std::make_unique<RunningFakeProcess>();
         RecipeOptions options;
         options.set_option("llamacpp_backend", "");
         server.set_model_metadata("client-fixture", "upstream-fixture", mode, DEVICE_CPU, options);
@@ -168,7 +174,7 @@ public:
 };
 
 std::unique_ptr<WrappedServer> configured(std::unique_ptr<WrappedServer> server, int port = 0, ModelType mode = ModelType::LLM) {
-    if (port) LocalServer<backends::SDServer>::attach_transport(*server, port, mode);
+    if (port) TransportAttachHelper::attach_transport(*server, port, mode);
     return server;
 }
 
@@ -234,19 +240,19 @@ void check_rejections() {
     auto kokoro = backends::kokoro::create(backends::BackendContext{"error"});
     auto whisper = backends::whispercpp::create(backends::BackendContext{"error"});
     auto moonshine = backends::moonshine::create(backends::BackendContext{"error"});
-    backends::SDServer sd("error", nullptr, nullptr);
-    backends::TheNoiseServer noise("error", nullptr, nullptr);
+    auto sd = backends::sdcpp::create(backends::BackendContext{"error"});
+    auto noise = backends::thenoise::create(backends::BackendContext{"error"});
     for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
         const std::string label = operation == Op::ChatCompletion ? "chat completion" : operation == Op::Completion ? "text completion" : "responses";
         check(kokoro->dispatch_completion_operation(operation, {}) == unsupported("Kokoro does not support text completion. Use audio speech endpoints instead.", true), "exact Kokoro exceptional rejection");
         check(whisper->dispatch_completion_operation(operation, {}) == unsupported("Whisper models do not support " + label + ". Use audio transcription endpoints instead.", true), "exact Whisper exceptional rejection");
         check(moonshine->dispatch_completion_operation(operation, {}) == unsupported("Moonshine models do not support " + label + ". Use audio transcription endpoints instead.", true), "exact Moonshine exceptional rejection");
         const auto title = operation == Op::ChatCompletion ? "Chat completion" : operation == Op::Completion ? "Text completion" : "Responses";
-        check(sd.dispatch_completion_operation(operation, {}) == unsupported(std::string(title) + " not supported by sd-cpp (image generation model)"), "SD rejection retains absence of code field");
-        check(noise.dispatch_completion_operation(operation, {}) == unsupported(std::string(title) + " not supported by thenoise (image generation model)"), "TheNoise rejection retains absence of code field");
+        check(sd->dispatch_completion_operation(operation, {}) == unsupported(std::string(title) + " not supported by sd-cpp (image generation model)"), "SD rejection retains absence of code field");
+        check(noise->dispatch_completion_operation(operation, {}) == unsupported(std::string(title) + " not supported by thenoise (image generation model)"), "TheNoise rejection retains absence of code field");
     }
-    check(!operation_adapter<IImageServer>(noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE), "TheNoise variations are not a positive binding");
-    auto* rejected = operation_rejection_adapter<IImageServer>(noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE);
+    check(!operation_adapter<IImageServer>(*noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE), "TheNoise variations are not a positive binding");
+    auto* rejected = operation_rejection_adapter<IImageServer>(*noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE);
     check(rejected && rejected->image_variations({}) == unsupported("Image variations not supported by thenoise"), "TheNoise rejection adapter preserves exact payload");
     auto openmoss = backends::openmoss::create(backends::BackendContext{"error"});
     check(!operation_adapter<ITextToSpeechServer>(*openmoss, Op::TextToSpeech, Delivery::Buffered, ModelType::AUDIO_GENERATION), "OpenMoss audio mode cannot dispatch speech");
@@ -427,9 +433,9 @@ void check_rejection_transport_isolation(FakeHttpBackend& upstream) {
     auto kokoro = configured(backends::kokoro::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TTS);
     auto whisper = configured(backends::whispercpp::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
     auto moonshine = configured(backends::moonshine::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
-    LocalServer<backends::SDServer> sd(upstream.port(), ModelType::IMAGE);
-    LocalServer<backends::TheNoiseServer> noise(upstream.port(), ModelType::IMAGE);
-    for (auto* server : std::vector<WrappedServer*>{kokoro.get(), whisper.get(), moonshine.get(), &sd, &noise}) {
+    auto sd = configured(backends::sdcpp::create(backends::BackendContext{"error"}), upstream.port(), ModelType::IMAGE);
+    auto noise = configured(backends::thenoise::create(backends::BackendContext{"error"}), upstream.port(), ModelType::IMAGE);
+    for (auto* server : std::vector<WrappedServer*>{kokoro.get(), whisper.get(), moonshine.get(), sd.get(), noise.get()}) {
         const auto before = upstream.request_count();
         for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
             check(!server->supports_operation(operation, Delivery::Buffered, server->get_model_type()) &&
@@ -438,7 +444,7 @@ void check_rejection_transport_isolation(FakeHttpBackend& upstream) {
         check(upstream.request_count() == before, "exceptional buffered rejections never reach fake HTTP transport");
     }
     const auto before = upstream.request_count();
-    auto* rejection = operation_rejection_adapter<IImageServer>(noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE);
+    auto* rejection = operation_rejection_adapter<IImageServer>(*noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE);
     check(rejection && rejection->image_variations({}) == unsupported("Image variations not supported by thenoise") &&
           upstream.request_count() == before, "TheNoise rejection adapter never reaches transport on a ready image server");
 }
@@ -485,7 +491,7 @@ void check_router_fallback_dispatch(FakeHttpBackend& upstream) {
     auto fallback = RoutingHelperTestHook::create_backend(router, model);
     check(dynamic_cast<backends::ConfiguredServer*>(fallback.get()) != nullptr && fallback->get_descriptor() == backends::descriptor_for("llamacpp"),
           "actual router factory uses the canonical finalized llama.cpp fallback for an unknown recipe");
-    LocalServer<backends::SDServer>::attach_transport(*fallback, upstream.port());
+    TransportAttachHelper::attach_transport(*fallback, upstream.port());
     for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
         const auto before = upstream.request_count();
         const auto response = fallback->dispatch_completion_operation(operation, json{{"model", "client-fixture"}});

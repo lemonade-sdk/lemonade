@@ -7,8 +7,28 @@
 
 #include <httplib.h>
 
+#include <lemon/backends/configured/configured_server.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
 #include <lemon/utils/json_utils.h>
+
+namespace lemon::backends {
+struct ConfiguredServerTestAccess {
+    struct AliveProcess final : ServerProcess {
+        AliveProcess() : ServerProcess({}) {}
+        std::string start(const ServerCommand&) override { return "127.0.0.1"; }
+        bool running() const override { return true; }
+        void stop() override {}
+    };
+    static void attach(ConfiguredServer& server, int port) {
+        server.port_ = port;
+        server.process_ = std::make_unique<AliveProcess>();
+        server.set_state(ModelState::READY);
+    }
+    static void set_options(ConfiguredServer& server, const json& values) {
+        server.recipe_options_ = RecipeOptions("thenoise", values);
+    }
+};
+}
 
 namespace {
 using lemon::json;
@@ -18,16 +38,21 @@ void check(const char* name, bool ok) {
     if (!ok) ++failures;
 }
 
-class FakeTheNoise : public lemon::backends::TheNoiseServer {
+class FakeTheNoise {
 public:
-    explicit FakeTheNoise(int port) : TheNoiseServer("error", nullptr, nullptr) {
-        port_ = port;
-        set_state(lemon::ModelState::READY);
+    explicit FakeTheNoise(int port)
+        : server_(lemon::backends::thenoise::configured_entry(), lemon::backends::BackendContext{"error"}) {
+        lemon::backends::ConfiguredServerTestAccess::attach(server_, port);
     }
-    bool is_backend_alive() const override { return true; }
     void options(const json& values) {
-        recipe_options_ = lemon::RecipeOptions("thenoise", values);
+        lemon::backends::ConfiguredServerTestAccess::set_options(server_, values);
     }
+    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr) {
+        return server_.video_generations(request, cancel);
+    }
+
+private:
+    lemon::backends::ConfiguredServer server_;
 };
 
 const std::string clip_bytes("\x1a\x45\xdf\xa3\0video", 10);

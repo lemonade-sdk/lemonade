@@ -7,11 +7,45 @@
 #include <thread>
 
 #include <httplib.h>
+#include <lemon/backends/configured/configured_server.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/http_client.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/server/image_responses.h>
+
+namespace lemon::backends {
+struct ConfiguredServerTestAccess {
+    static void attach(ConfiguredServer& server, int port, std::unique_ptr<ServerProcess> proc) {
+        server.port_ = port;
+        server.process_ = std::move(proc);
+        server.model_type_ = ModelType::MESH;
+        server.recipe_options_ = RecipeOptions("thenoise", json::object());
+        server.set_state(ModelState::READY);
+    }
+    static void set_process(ConfiguredServer& server, std::unique_ptr<ServerProcess> proc) {
+        server.process_ = std::move(proc);
+    }
+    static void set_type(ConfiguredServer& server, ModelType type) { server.model_type_ = type; }
+    static void set_options(ConfiguredServer& server, const json& values) {
+        server.recipe_options_ = RecipeOptions("thenoise", values);
+    }
+    static bool start_watchdog(ConfiguredServer& server) {
+        server.start_backend_watchdog("/health");
+        return server.backend_watchdog_running();
+    }
+    static bool watchdog_running(const ConfiguredServer& server) { return server.backend_watchdog_running(); }
+    static void stop(ConfiguredServer& server) { server.stop_server(); }
+    static json run_job(ConfiguredServer& server, const std::string& kind, const json& body,
+                        const utils::RequestCancelToken& cancel, json& status,
+                        utils::HttpResponse& content, long content_timeout,
+                        std::chrono::milliseconds render_timeout,
+                        std::chrono::milliseconds poll_interval) {
+        return server.run_thenoise_job(kind, body, cancel, status, content, content_timeout,
+                                                render_timeout, poll_interval);
+    }
+};
+}
 
 namespace {
 using lemon::json;
@@ -40,34 +74,40 @@ private:
     std::atomic<bool>* release_;
 };
 
-class FakeMeshModel : public lemon::backends::TheNoiseServer {
+class FakeMeshModel {
 public:
-    FakeMeshModel(int port, int& stops) : TheNoiseServer("error", nullptr, nullptr) {
-        port_ = port;
-        process_ = std::make_unique<FakeMeshProcess>(stops);
-        model_type_ = lemon::ModelType::MESH;
-        recipe_options_ = lemon::RecipeOptions("thenoise", json::object());
-        set_state(lemon::ModelState::READY);
+    FakeMeshModel(int port, int& stops)
+        : server_(lemon::backends::thenoise::configured_entry(), lemon::backends::BackendContext{"error"}) {
+        lemon::backends::ConfiguredServerTestAccess::attach(server_, port, std::make_unique<FakeMeshProcess>(stops));
+    }
+    void model_3d_generations(const json& request, httplib::DataSink& sink) {
+        server_.model_3d_generations(request, sink);
+    }
+    json image_generations(const json& request) { return server_.image_generations(request); }
+    json image_edits(const json& request) { return server_.image_edits(request); }
+    bool is_backend_alive() const { return server_.is_backend_alive(); }
+    void request_backend_reset_from_watchdog(const std::string& reason) {
+        server_.request_backend_reset_from_watchdog(reason);
     }
     json short_job(const std::string& kind) {
         json job_status;
         lemon::utils::HttpResponse content;
-        return run_job(kind, {{"image", "aW1hZ2U="}}, {}, job_status, content, 120,
-                       std::chrono::milliseconds(100), std::chrono::milliseconds(10));
+        return lemon::backends::ConfiguredServerTestAccess::run_job(
+            server_, kind, {{"image", "aW1hZ2U="}}, {}, job_status, content, 120,
+            std::chrono::milliseconds(100), std::chrono::milliseconds(10));
     }
-    bool start_watchdog() {
-        start_backend_watchdog("/health");
-        return backend_watchdog_running();
-    }
-    bool watchdog_running() const { return backend_watchdog_running(); }
+    bool start_watchdog() { return lemon::backends::ConfiguredServerTestAccess::start_watchdog(server_); }
+    bool watchdog_running() const { return lemon::backends::ConfiguredServerTestAccess::watchdog_running(server_); }
     void block_process_stop(int& stops, std::atomic<bool>& entered, std::atomic<bool>& release) {
-        process_ = std::make_unique<FakeMeshProcess>(stops, &entered, &release);
+        lemon::backends::ConfiguredServerTestAccess::set_process(
+            server_, std::make_unique<FakeMeshProcess>(stops, &entered, &release));
     }
-    void stop() { stop_server(); }
-    void type(lemon::ModelType type) { model_type_ = type; }
-    void options(const json& values) {
-        recipe_options_ = lemon::RecipeOptions("thenoise", values);
-    }
+    void stop() { lemon::backends::ConfiguredServerTestAccess::stop(server_); }
+    void type(lemon::ModelType type) { lemon::backends::ConfiguredServerTestAccess::set_type(server_, type); }
+    void options(const json& values) { lemon::backends::ConfiguredServerTestAccess::set_options(server_, values); }
+
+private:
+    lemon::backends::ConfiguredServer server_;
 };
 
 std::string generate(FakeMeshModel& model, json request = json::object()) {

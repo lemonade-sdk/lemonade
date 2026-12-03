@@ -200,7 +200,7 @@ public:
         const bool complete = position("artifacts") != order.end() && position("program") != order.end() && position("ports") != order.end();
         const bool installs_first = install_phase ? position("backend") < position("install") && position("install") < position("program") && position("install") < position("ports") : position("program") < position("ports");
         if (!complete || !(position("backend") < position("program") && installs_first)) error("invalid_relationship", "/launch/prepare_order", "Preparation dependency order violated");
-        if (install_phase && (launch["program"]["source"] != "managed" || doc["install"]["strategy"] != "github_release")) error("invalid_relationship", "/launch/prepare_order", "Separate installation requires a managed release program");
+        if (install_phase && (launch["program"]["source"] != "managed" || (doc["install"]["strategy"] != "github_release" && doc["install"]["strategy"] != "direct_url"))) error("invalid_relationship", "/launch/prepare_order", "Separate installation requires a managed release program");
         if (position("custom_args") != order.end() && !launch.contains("custom_args")) error("invalid_relationship", "/launch/prepare_order", "A custom_args phase requires custom_args");
         const auto top_hooks = doc.value("hooks", json::object());
         if ((position("hook") != order.end()) != top_hooks.contains("launch")) error("invalid_relationship", "/launch/prepare_order", "A hook phase requires exactly one launch hook");
@@ -274,12 +274,16 @@ public:
         auto& install = doc["install"];
         if (install["strategy"] == "hook" || install.contains("hook")) error("unknown_hook", "/install/hook", "Install hook not installed");
         install["cases"] = install.value("cases", json::array());
-        if (install["strategy"] == "github_release" && install["cases"].empty()) error("required", "/install/cases", "Release cases required");
+        if ((install["strategy"] == "github_release" || install["strategy"] == "direct_url") && install["cases"].empty()) error("required", "/install/cases", "Release cases required");
         for (size_t i = 0; i < install["cases"].size(); ++i) {
             const std::string p = "/install/cases/" + std::to_string(i);
+            if (install["strategy"] == "github_release" && !install["cases"][i].contains("repo")) error("required", p + "/repo", "GitHub release case requires repo");
+            if (install["strategy"] == "direct_url" && !install["cases"][i].contains("url")) error("required", p + "/url", "Direct URL install case requires url");
             if (install.value("supports_split_archive", false) && install["cases"][i].contains("sha256")) error("unsupported_feature", p + "/sha256", "Combined split archive digest is not installed");
             expression(definition, p + "/filename");
+            if (install["cases"][i].contains("url")) expression(definition, p + "/url");
             if (install["cases"][i].contains("version_override")) expression(definition, p + "/version_override");
+            if (install["cases"][i].contains("version_prefix_error")) expression(definition, p + "/version_prefix_error");
             for (size_t j = 0; j < i; ++j) {
                 bool overlap = true;
                 for (const auto* axis : {"backend", "os", "machine_arch", "arch"}) {
@@ -344,10 +348,31 @@ public:
                 const bool bytes_transport = program.kind == "http_bytes" && media_operation && program.codec == "raw_bytes.v1" && !transport.contains("response_codec");
                 const bool async_job_transport = program.kind == "http_async_job" && operation == BackendOperation::AudioGeneration && mode == OperationDelivery::Buffered && program.codec == "raw_bytes.v1" && !transport.contains("response_codec") && transport.contains("async_job");
                 const bool multipart_transport = program.kind == "multipart" && operation == BackendOperation::Transcription && mode == OperationDelivery::Buffered && program.codec == "transcription_body.v1" && !transport.contains("stream_codec");
+                const bool sdcpp_json_transport = program.kind == "sdcpp_image_json" && operation == BackendOperation::ImageGeneration && mode == OperationDelivery::Buffered && program.codec == "json.v1";
+                const bool sdcpp_multipart_transport = program.kind == "sdcpp_image_multipart" && (operation == BackendOperation::ImageEdits || operation == BackendOperation::ImageVariations) && mode == OperationDelivery::Buffered && program.codec == "json.v1";
+                const bool thenoise_job_transport = program.kind == "thenoise_job" && ((operation == BackendOperation::ImageGeneration || operation == BackendOperation::ImageEdits) && program.codec == "json.v1" || (operation == BackendOperation::Model3DGeneration && program.codec == "raw_bytes.v1")) && mode == OperationDelivery::Buffered && transport.contains("job_kind");
+                const bool cli_upscale_transport = program.kind == "cli_upscale" && operation == BackendOperation::Upscale && mode == OperationDelivery::Buffered && program.codec == "base64.v1" && transport.contains("cli_upscale");
                 const bool realtime_transport = program.kind == "realtime" && operation == BackendOperation::StreamingTranscription && program.codec == "jsonl.v1" && program.path == "/" && !transport.contains("response_codec");
-                const auto method = realtime_transport ? "TCP" : operation == BackendOperation::Slots ? "GET" : "POST";
+                const auto method = realtime_transport ? "TCP" : cli_upscale_transport ? "CLI" : operation == BackendOperation::Slots ? "GET" : "POST";
                 if (transport.contains("async_job") && program.kind != "http_async_job") error("invalid_relationship", p + "/transport/async_job", "Async job configuration requires http_async_job transport");
-                if (program.method != method || !(json_transport || sse_transport || bytes_transport || async_job_transport || multipart_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
+                if (program.method != method || !(json_transport || sse_transport || bytes_transport || async_job_transport || multipart_transport || sdcpp_json_transport || sdcpp_multipart_transport || thenoise_job_transport || cli_upscale_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
+                program.job_kind = transport.value("job_kind", "");
+                program.synthetic_prompt = transport.value("synthetic_prompt", "");
+                program.include_flow_shift = transport.value("include_flow_shift", true);
+                if (cli_upscale_transport) {
+                    const auto& cli = transport["cli_upscale"];
+                    CliUpscaleConfig cfg;
+                    if (cli.contains("binary")) cfg.binary = cli["binary"];
+                    cfg.backend_option = cli.value("backend_option", "");
+                    cfg.device_option = cli.value("device_option", "");
+                    cfg.default_backend = cli.value("default_backend", "");
+                    cfg.rocm_channel_fallback = cli.value("rocm_channel_fallback", "");
+                    cfg.install_if_missing = cli.value("install_if_missing", false);
+                    cfg.bundled_python_windows = cli.value("bundled_python_windows", false);
+                    cfg.args = cli["args"].get<std::vector<std::string>>();
+                    cfg.factor_flag = cli.value("factor_flag", "");
+                    program.cli_upscale = std::move(cfg);
+                }
                 if (async_job_transport) {
                     const auto& job = transport["async_job"];
                     AsyncJobConfig cfg;
@@ -439,6 +464,21 @@ public:
                 }
                 program.companion_swap = std::move(cfg);
             }
+            if (record.contains("request_context_fit")) {
+                const auto& fit = record["request_context_fit"];
+                program.request_context_fit = RequestContextFit{
+                    fit["tokenize_path"].get<std::string>(),
+                    fit["threshold"].get<int64_t>(),
+                    fit.value("legacy_max_tokens_alias", false)
+                };
+            }
+            if (record.contains("streaming_telemetry")) {
+                const auto& st = record["streaming_telemetry"];
+                program.streaming_telemetry = StreamingTelemetryConfig{
+                    st.value("include_usage", false),
+                    st.value("fallback_tps", false)
+                };
+            }
             if ((operation == BackendOperation::AudioGeneration || operation == BackendOperation::TextToSpeech) && program.formats.empty()) error("required", p + "/formats", "Media formats required");
             for (size_t j = 0; j < i; ++j) {
                 const auto& previous = doc["operations"][j];
@@ -491,10 +531,10 @@ json installed_definition_features() {
     json hooks = json::array();
     for (const auto& hook : installed_hook_manifest()) hooks.push_back(hook.stage + ":" + hook.id + (hook.operation.empty() ? "" : ":" + hook.operation));
     return {{"definition_schema_version", 1}, {"schema", schema_digest(k_backend_definition_schema)},
-        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "http_async_job:raw_bytes.v1", "multipart:transcription_body.v1", "realtime:jsonl.v1:tcp"}},
-        {"operations", {"chat_completion", "completion", "responses", "embeddings", "reranking", "classification", "transcription", "streaming_transcription", "text_to_speech", "audio_generation", "model_3d_generation", "slots", "slot_action", "tokenize"}},
+        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "http_async_job:raw_bytes.v1", "sdcpp_image_json:json.v1", "sdcpp_image_multipart:json.v1", "thenoise_job:json.v1", "thenoise_job:raw_bytes.v1", "cli_upscale:base64.v1", "multipart:transcription_body.v1", "realtime:jsonl.v1:tcp"}},
+        {"operations", {"chat_completion", "completion", "responses", "embeddings", "reranking", "classification", "transcription", "streaming_transcription", "text_to_speech", "audio_generation", "image_generation", "image_edits", "image_variations", "upscale", "model_3d_generation", "slots", "slot_action", "tokenize"}},
         {"ports", {"standard", "probe", "offset"}},
-        {"install", {"github_release", "external_only", "machine_arch"}},
+        {"install", {"github_release", "direct_url", "external_only", "machine_arch"}},
         {"launch", {"install_phase", "hook_phase", "custom_args_phase", "platform_requirement", "custom_arg_defaults", "fixed_backend_by_os", "device_by_backend", "posix_executable_loader_path", "posix_rocm_loader_path", "environment_order"}},
         {"expressions", {"literal", "ref", "concat", "string", "coalesce", "present", "eq", "gt", "all", "any", "not", "when", "parent_path", "path_join"}},
         {"artifact", {"default", "active_snapshot", "sentinel_directory:first_existing", "sentinel_file:first_existing", "extension_file:sorted_first", "layout:sibling", "acquires_lazily", "optional", "check:nonempty", "files_from:variant_directory"}},

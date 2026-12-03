@@ -16,10 +16,12 @@ int main() {
     values.push_back({{"schema_version", 2}, {"id", "node-over"}, {"recipe", "node-over"}});
     const auto over = snapshot(values, builtins);
     check(!over.snapshot && has_code(over.diagnostics, "limit_exceeded"), "1025 definitions rejected before retention");
-    values.resize(1005);
+    values.resize(1004);
     const auto rows_over = admit(values);
     check(!rows_over.catalog && has_code(rows_over.diagnostics, "limit_exceeded"), "public row bound includes compiled-only recipes");
-    for (int i = 1005; i < 1011 - LEMON_C8_SOURCE_COUNT - LEMON_C9_SOURCE_COUNT; ++i) values.push_back({{"schema_version", 2}, {"id", "node-" + std::to_string(i)}, {"recipe", "node-" + std::to_string(i)}});
+    const int remaining = 1008 - LEMON_C8_SOURCE_COUNT - LEMON_C9_SOURCE_COUNT;
+    if (static_cast<int>(values.size()) > remaining) values.resize(remaining);
+    for (int i = static_cast<int>(values.size()); i < remaining; ++i) values.push_back({{"schema_version", 2}, {"id", "node-" + std::to_string(i)}, {"recipe", "node-" + std::to_string(i)}});
     check(snapshot(values).snapshot != nullptr, "builtin sources charged once in 1024 count");
     values.push_back({{"schema_version", 2}, {"id", "node-over"}, {"recipe", "node-over"}});
     check(!snapshot(values).snapshot, "builtin sources cannot bypass definition count");

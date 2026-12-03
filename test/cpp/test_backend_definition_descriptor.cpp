@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
     const std::string fixture_bytes{std::istreambuf_iterator<char>(fixture_stream), std::istreambuf_iterator<char>()};
     check(std::string(k_fixture_source) == fixture_bytes,"synthetic embedded bytes match fixture exactly");
     check(Json::parse(k_fixture_source) == read(fixture_path),"synthetic embedded source matches fixture");
-    check(definitions == 15,"all fifteen public definitions exercised");
+    check(definitions == 18,"all eighteen public definitions exercised");
     check(dormant_definitions == 3, "TwoPrivateSelectorsAndRetainedNativeDs4Exercised");
     check(fixture_descriptor_peer() == &v2_fixture::descriptor,"named inline descriptor address equal across translation units");
     auto declaration = fixture_resolved_definition().declaration;

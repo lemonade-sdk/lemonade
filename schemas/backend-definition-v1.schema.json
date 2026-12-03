@@ -86,9 +86,117 @@
         },
         "responses": {
           "type": "string"
+        },
+        "image_variations": {
+          "type": "string"
+        },
+        "omit_code": {
+          "type": "boolean"
         }
       },
       "required": [],
+      "additionalProperties": false
+    },
+    "download_protocols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "runtime_devices": {
+      "type": "object",
+      "properties": {
+        "backends": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "flag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rocm_channel_fallback": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "backends",
+        "flag"
+      ],
+      "additionalProperties": false
+    },
+    "telemetry": {
+      "type": "object",
+      "properties": {
+        "prometheus_metrics": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mappings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "metric": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "attribute": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "metric",
+                  "attribute"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "path",
+            "mappings"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "video": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "enum": [
+            "sdcpp_async_poll",
+            "thenoise_job_api"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "rejected_formats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rejected_format_error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
       "additionalProperties": false
     },
     "rationale": {
@@ -467,6 +575,15 @@
             ]
           }
         },
+        "machine_arch": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "x86_64",
+              "aarch64"
+            ]
+          }
+        },
         "devices": {
           "type": "object",
           "additionalProperties": {
@@ -713,10 +830,20 @@
           "type": "string",
           "minLength": 1
         },
+        "url": {
+          "$ref": "#/$defs/expression"
+        },
         "filename": {
           "$ref": "#/$defs/expression"
         },
         "version_override": {
+          "$ref": "#/$defs/expression"
+        },
+        "version_prefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version_prefix_error": {
           "$ref": "#/$defs/expression"
         },
         "sha256": {
@@ -725,10 +852,15 @@
         },
         "requires_rocm_asset_family": {
           "type": "boolean"
+        },
+        "requires_rocm_arch": {
+          "type": "boolean"
+        },
+        "requires_cuda_arch": {
+          "type": "boolean"
         }
       },
       "required": [
-        "repo",
         "filename"
       ],
       "additionalProperties": false
@@ -739,6 +871,7 @@
         "strategy": {
           "enum": [
             "github_release",
+            "direct_url",
             "external_only",
             "none",
             "hook"
@@ -757,6 +890,15 @@
           "enum": [
             "identity",
             "collapse_rocm_prefix"
+          ]
+        },
+        "rocm_channel_fallback": {
+          "type": "string"
+        },
+        "version_transform": {
+          "enum": [
+            "identity",
+            "strip_middle_digits"
           ]
         },
         "default_versions": {
@@ -1000,8 +1142,12 @@
                 "fallback": {
                   "enum": [
                     "first_supported",
+                    "first_supported_or_default",
                     "none"
                   ]
+                },
+                "default_backend": {
+                  "type": "string"
                 },
                 "on_empty": {
                   "type": "object",
@@ -1036,6 +1182,22 @@
               "gpu",
               "npu",
               "none"
+            ]
+          }
+        },
+        "profile": {
+          "enum": [
+            "vllm_rocm",
+            "sdcpp",
+            "thenoise"
+          ]
+        },
+        "startup_hints": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "gfx1151_cwsr",
+              "posix_c_toolchain"
             ]
           }
         },
@@ -1515,6 +1677,70 @@
       ],
       "additionalProperties": false
     },
+    "cli_upscale": {
+      "type": "object",
+      "properties": {
+        "binary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "windows": {
+                  "type": "string"
+                },
+                "linux": {
+                  "type": "string"
+                },
+                "macos": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "windows",
+                "linux",
+                "macos"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "backend_option": {
+          "type": "string"
+        },
+        "device_option": {
+          "type": "string"
+        },
+        "default_backend": {
+          "type": "string"
+        },
+        "rocm_channel_fallback": {
+          "type": "string"
+        },
+        "install_if_missing": {
+          "type": "boolean"
+        },
+        "bundled_python_windows": {
+          "type": "boolean"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "factor_flag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "args"
+      ],
+      "additionalProperties": false
+    },
     "transport": {
       "type": "object",
       "properties": {
@@ -1524,6 +1750,10 @@
             "http_sse",
             "http_bytes",
             "http_async_job",
+            "sdcpp_image_json",
+            "sdcpp_image_multipart",
+            "thenoise_job",
+            "cli_upscale",
             "multipart",
             "realtime"
           ]
@@ -1558,6 +1788,18 @@
         },
         "async_job": {
           "$ref": "#/$defs/async_job"
+        },
+        "job_kind": {
+          "type": "string"
+        },
+        "synthetic_prompt": {
+          "type": "string"
+        },
+        "include_flow_shift": {
+          "type": "boolean"
+        },
+        "cli_upscale": {
+          "$ref": "#/$defs/cli_upscale"
         }
       },
       "required": [
@@ -1676,6 +1918,40 @@
         },
         "companion_swap": {
           "$ref": "#/$defs/companion_swap"
+        },
+        "request_context_fit": {
+          "type": "object",
+          "properties": {
+            "tokenize_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "legacy_max_tokens_alias": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "tokenize_path",
+            "threshold"
+          ],
+          "additionalProperties": false
+        },
+        "streaming_telemetry": {
+          "type": "object",
+          "properties": {
+            "include_usage": {
+              "type": "boolean"
+            },
+            "fallback_tps": {
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
         },
         "request": {
           "$ref": "#/$defs/request"

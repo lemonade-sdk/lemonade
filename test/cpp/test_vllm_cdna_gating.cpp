@@ -5,6 +5,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "lemon/backends/backend_utils.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
+#include "lemon/backends/configured/configured_backend_ops.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/system_info.h"
@@ -170,8 +173,11 @@ int main() {
     // detected arch and the version recorded is the pin itself.
     for (const char* arch : {"gfx1151", "gfx942"}) {
         SystemInfo::set_rocm_arch_override(arch);
-        const auto params = lemon::backends::VLLMServer::get_install_params(
-            "rocm", "vllm-portable-rocm-device-all-0.1.0-py314-x64");
+        const auto* spec = lemon::backends::vllm::spec();
+        auto plat = lemon::backends::native_platform();
+        plat.rocm_arch = arch;
+        const auto params = spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "rocm", "", "vllm-portable-rocm-device-all-0.1.0-py314-x64", plat));
         SystemInfo::set_rocm_arch_override("");
         expect(params.repo.empty() && params.version_override.empty(),
                std::string(arch) + ": vllm:rocm is not a GitHub release and keeps the pin as its version");
@@ -185,7 +191,10 @@ int main() {
     {
         bool rejected = false;
         try {
-            lemon::backends::VLLMServer::get_install_params("rocm", "vllm0.20.1-rocm7.12.0");
+            const auto* spec = lemon::backends::vllm::spec();
+            (void)spec->install_params_fn(lemon::backends::configured_install_context(
+                *spec, "rocm", "", "vllm0.20.1-rocm7.12.0",
+                lemon::backends::native_platform()));
         } catch (const std::runtime_error& e) {
             rejected = std::string(e.what()).find("rocm_bin to 'builtin'") != std::string::npos;
         }

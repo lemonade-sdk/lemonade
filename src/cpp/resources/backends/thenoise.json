@@ -1,0 +1,535 @@
+{
+  "schema_version": 1,
+  "id": "thenoise",
+  "recipe": "thenoise",
+  "kind": "local",
+  "metadata": {
+    "display_name": "TheNoise",
+    "server_name": "thenoise-server",
+    "log_category": "TheNoise",
+    "log_level_policy": "passthrough",
+    "binary": {
+      "windows": "thenoise.bat",
+      "linux": "thenoise",
+      "macos": "thenoise"
+    },
+    "config_section": "thenoise",
+    "default_device": "gpu",
+    "slot_policy": "standard",
+    "selectable_backend": true,
+    "uses_ctx_size": false,
+    "dynamic_models": false,
+    "options": [
+      {
+        "name": "thenoise_backend",
+        "cli_flag": "--thenoise",
+        "default_value": "",
+        "type_name": "BACKEND",
+        "value_type": "string",
+        "help": "TheNoise backend to use",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1, "", "auto"],
+        "ui": {
+          "label": "Backend",
+          "control": "select",
+          "order": 10,
+          "choices": "supported_backends"
+        }
+      },
+      {
+        "name": "thenoise_device",
+        "cli_flag": "--thenoise-device",
+        "default_value": "",
+        "type_name": "DEVICES",
+        "value_type": "string",
+        "help": "GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "Device",
+          "control": "text",
+          "order": 20
+        }
+      },
+      {
+        "name": "steps",
+        "cli_flag": "",
+        "default_value": 20,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Number of denoising steps",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Steps",
+          "control": "number",
+          "order": 30
+        }
+      },
+      {
+        "name": "cfg_scale",
+        "cli_flag": "",
+        "default_value": 7.0,
+        "type_name": "SIZE",
+        "value_type": "number",
+        "help": "CFG scale (<= 1.0 disables CFG)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "CFG Scale",
+          "control": "number",
+          "order": 40
+        }
+      },
+      {
+        "name": "width",
+        "cli_flag": "",
+        "default_value": 512,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Output image width",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Width",
+          "control": "number",
+          "order": 50
+        }
+      },
+      {
+        "name": "height",
+        "cli_flag": "",
+        "default_value": 512,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Output image height",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Height",
+          "control": "number",
+          "order": 60
+        }
+      },
+      {
+        "name": "sampler",
+        "cli_flag": "",
+        "default_value": "",
+        "type_name": "ARGS",
+        "value_type": "string",
+        "help": "Denoising solver (e.g. euler, er_sde, unipc)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "Sampler",
+          "control": "text",
+          "order": 70
+        }
+      },
+      {
+        "name": "octree_resolution",
+        "cli_flag": "",
+        "default_value": 0,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Mesh extraction grid resolution (8-768; 0 = model default)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Octree Resolution",
+          "control": "number",
+          "order": 80
+        }
+      },
+      {
+        "name": "triangles",
+        "cli_flag": "",
+        "default_value": 0.05,
+        "type_name": "SIZE",
+        "value_type": "number",
+        "help": "Fraction of mesh triangles to retain (0.001-1.0)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Triangles",
+          "control": "number",
+          "order": 90
+        }
+      },
+      {
+        "name": "video_frames",
+        "cli_flag": "",
+        "default_value": 33,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Number of video frames",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Video Frames",
+          "control": "number",
+          "order": 100
+        }
+      },
+      {
+        "name": "fps",
+        "cli_flag": "",
+        "default_value": 16,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Video frames per second",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "FPS",
+          "control": "number",
+          "order": 110
+        }
+      },
+      {
+        "name": "flow_shift",
+        "cli_flag": "",
+        "default_value": 0.0,
+        "type_name": "SIZE",
+        "value_type": "number",
+        "help": "Video flow shift (0 = model default)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Flow Shift",
+          "control": "number",
+          "order": 120
+        }
+      },
+      {
+        "name": "negative_prompt",
+        "cli_flag": "",
+        "default_value": "",
+        "type_name": "ARGS",
+        "value_type": "string",
+        "help": "Negative prompt",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "Negative Prompt",
+          "control": "text",
+          "order": 130
+        }
+      },
+      {
+        "name": "qwen_vae_enhance",
+        "cli_flag": "",
+        "default_value": false,
+        "type_name": "BOOL",
+        "value_type": "boolean",
+        "help": "Nyquist notch post-filter (removes 2px grid artifacts)",
+        "group": "TheNoise Options",
+        "unset_values": [null],
+        "ui": {
+          "label": "Qwen VAE Enhance",
+          "control": "checkbox",
+          "order": 140
+        }
+      },
+      {
+        "name": "film_grain",
+        "cli_flag": "",
+        "default_value": 0.0,
+        "type_name": "SIZE",
+        "value_type": "number",
+        "help": "Film grain strength (0.0-10.0)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Film Grain",
+          "control": "number",
+          "order": 150
+        }
+      },
+      {
+        "name": "sharpening",
+        "cli_flag": "",
+        "default_value": 0.0,
+        "type_name": "SIZE",
+        "value_type": "number",
+        "help": "RCAS sharpening strength (0.0-1.0)",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1],
+        "ui": {
+          "label": "Sharpening",
+          "control": "number",
+          "order": 160
+        }
+      },
+      {
+        "name": "lora_specs",
+        "cli_flag": "",
+        "default_value": "",
+        "type_name": "ARGS",
+        "value_type": "string",
+        "help": "Comma-separated LoRA specs, e.g. \"style:0.8,sub/detail:0.5\"",
+        "group": "TheNoise Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "LoRA Specs",
+          "control": "text",
+          "order": 170
+        }
+      },
+      {
+        "name": "soft_pixel_cap",
+        "cli_flag": "",
+        "default_value": 0,
+        "type_name": "SIZE",
+        "value_type": "integer",
+        "help": "Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default)",
+        "group": "TheNoise Options",
+        "user_configurable": false,
+        "unset_values": [null, -1]
+      }
+    ],
+    "support": [
+      {
+        "backend": "rocm",
+        "tier": "core",
+        "format": "python",
+        "supported_os": ["linux", "windows"],
+        "devices": {
+          "amd_gpu": ["gfx103X", "gfx110X", "gfx120X", "gfx1150", "gfx1151", "gfx1152"]
+        },
+        "device_summary": "Supported AMD ROCm families",
+        "arch_gates": {}
+      },
+      {
+        "backend": "cuda",
+        "tier": "experimental",
+        "format": "python",
+        "supported_os": ["linux"],
+        "machine_arch": ["x86_64"],
+        "devices": {
+          "nvidia_gpu": []
+        },
+        "device_summary": "NVIDIA GPUs",
+        "arch_gates": {}
+      }
+    ],
+    "supported_modes": ["image", "video", "3d"],
+    "required_checkpoints": ["main"],
+    "default_capabilities": [],
+    "web_display_name": "thenoise",
+    "rocm_channels": [],
+    "exposes_prometheus_metrics": false,
+    "rocm_requires_cwsr_fix": true,
+    "version_policy": "exact",
+    "self_manages_downloads": false,
+    "takes_args": false,
+    "arg_variants": [],
+    "bin_variants": ["rocm", "cuda"],
+    "config_extra": {
+      "lora_dir": "",
+      "upscaler_dir": ""
+    },
+    "streams_model_from_storage": false
+  },
+  "video": {
+    "protocol": "thenoise_job_api"
+  },
+  "install": {
+    "strategy": "github_release",
+    "install_recipe": "thenoise",
+    "pin_recipe": "thenoise",
+    "supports_split_archive": true,
+    "asset_backend": "identity",
+    "cases": [
+      {
+        "backend": ["cuda"],
+        "os": ["linux"],
+        "machine_arch": ["x86_64"],
+        "repo": "lemonade-sdk/thenoise",
+        "filename": {
+          "concat": [{"ref": "/install/version"}, "-cuda-x64.tar.gz"]
+        }
+      },
+      {
+        "backend": ["rocm"],
+        "os": ["windows"],
+        "repo": "lemonade-sdk/thenoise",
+        "filename": {
+          "concat": [
+            {"ref": "/install/version"},
+            "-",
+            {"ref": "/platform/rocm_asset_family"},
+            "-win-x64.zip"
+          ]
+        }
+      },
+      {
+        "backend": ["rocm"],
+        "os": ["linux", "macos"],
+        "repo": "lemonade-sdk/thenoise",
+        "filename": {
+          "concat": [
+            {"ref": "/install/version"},
+            "-",
+            {"ref": "/platform/rocm_asset_family"},
+            "-x64.tar.gz"
+          ]
+        }
+      }
+    ],
+    "errors": {
+      "backend": {
+        "concat": [
+          "TheNoise backend '",
+          {"ref": "/install/backend"},
+          "' is not supported. Supported: rocm, cuda (Linux)"
+        ]
+      },
+      "os": "TheNoise CUDA is supported on Linux x86_64 only",
+      "machine_arch": "TheNoise CUDA is supported on Linux x86_64 only"
+    }
+  },
+  "artifacts": {},
+  "launch": {
+    "profile": "thenoise",
+    "prepare_order": ["backend", "install", "artifacts", "program", "ports"],
+    "backend": {
+      "option": "thenoise_backend",
+      "fallback": "first_supported",
+      "on_empty": {
+        "operation": "TheNoise generation",
+        "target": "this system: no supported GPU backend detected"
+      }
+    },
+    "program": {
+      "source": "managed",
+      "install_policy": "always"
+    },
+    "ports": [
+      {
+        "name": "http",
+        "reject_zero": true,
+        "error": "Failed to find an available port"
+      }
+    ],
+    "argv": [],
+    "environment": {
+      "preset": "inherit",
+      "set": []
+    },
+    "working_directory": "inherit",
+    "output": {
+      "inherit_levels": ["debug", "trace"],
+      "filter": true
+    },
+    "readiness": {
+      "port": "http",
+      "path": "/health",
+      "timeout": 300
+    },
+    "watchdog": {
+      "policy": "standard",
+      "port": "http",
+      "path": "/health"
+    }
+  },
+  "operations": [
+    {
+      "operation": "image_generation",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "thenoise_job",
+        "job_kind": "text2image",
+        "method": "POST",
+        "path": "/jobs/text2image",
+        "port": "http",
+        "timeout": 300,
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "image_edits",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "thenoise_job",
+        "job_kind": "edit",
+        "method": "POST",
+        "path": "/jobs/edit",
+        "port": "http",
+        "timeout": 300,
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "upscale",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "cli_upscale",
+        "method": "CLI",
+        "path": "/",
+        "port": "http",
+        "timeout": 300,
+        "response_codec": "base64.v1",
+        "cli_upscale": {
+          "backend_option": "thenoise_backend",
+          "device_option": "thenoise_device",
+          "install_if_missing": true,
+          "bundled_python_windows": true,
+          "args": ["upscale", "--pixel-upscaler", "{model}", "--input", "{input}", "--out", "{output}"],
+          "factor_flag": "--upscale-factor"
+        }
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "model_3d_generation",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "thenoise_job",
+        "job_kind": "mesh",
+        "method": "POST",
+        "path": "/jobs/mesh",
+        "port": "http",
+        "timeout": 300,
+        "stream_codec": "raw_bytes.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    }
+  ],
+  "unsupported_messages": {
+    "omit_code": true,
+    "chat_completion": "Chat completion not supported by thenoise (image generation model)",
+    "completion": "Text completion not supported by thenoise (image generation model)",
+    "responses": "Responses not supported by thenoise (image generation model)",
+    "image_variations": "Image variations not supported by thenoise"
+  },
+  "hooks": {},
+  "rationale": [
+    {
+      "subject": "/metadata/support/1/machine_arch",
+      "text": "TheNoise CUDA release bundles are built for Linux x86_64 only.",
+      "source": "12302fd52:src/cpp/include/lemon/backends/thenoise/thenoise.h:53",
+      "tests": ["runtime_config_backend_validation"]
+    },
+    {
+      "subject": "/video",
+      "text": "TheNoise executes image, video, and 3D mesh generation through its /jobs/{kind} polling and cancellation API.",
+      "source": "12302fd52:src/cpp/server/backends/thenoise/thenoise_server.cpp:748",
+      "tests": ["thenoise_video_poll", "thenoise_mesh_transport"]
+    }
+  ]
+}

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
@@ -24,7 +25,8 @@ struct ConfiguredServerServices {
 class ConfiguredServer final : public WrappedServer, public IEmbeddingsServer, public IRerankingServer,
                                public IClassificationServer, public ISystemOneServer, public ITranscriptionServer, public IStreamingTranscriptionServer,
                                public ISlotsServer, public ITokenizerServer, public ITextToSpeechServer,
-                               public IAudioGenerationServer, public IModel3DServer {
+                               public IAudioGenerationServer, public IModel3DServer,
+                               public IImageServer, public IVideoServer, public IUpscaleServer {
 public:
     ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry> entry, const BackendContext& context,
                      ConfiguredServerServices services = {});
@@ -47,6 +49,14 @@ public:
     void audio_speech(const json& request, httplib::DataSink& sink) override;
     void audio_generations(const json& request, httplib::DataSink& sink) override;
     void model_3d_generations(const json& request, httplib::DataSink& sink) override;
+    json image_generations(const json& request) override;
+    json image_edits(const json& request) override;
+    json image_variations(const json& request) override;
+    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr) override;
+    std::string upscale_via_cli(const std::string& b64_image, const std::string& upscale_model_path, double upscale_factor) override;
+    std::map<std::string, nlohmann::json> get_additional_telemetry() override;
+    std::string get_additional_telemetry_url() const override;
+    std::function<std::map<std::string, nlohmann::json>(const std::string&)> get_additional_telemetry_parser() const override;
     std::vector<std::string> supported_audio_formats() const override;
     std::vector<std::string> supported_streaming_audio_formats() const override;
     AudioFormatMetadata audio_format_metadata(const std::string& format) const override;
@@ -73,14 +83,22 @@ private:
                                         std::chrono::steady_clock::time_point deadline);
     LaunchPlan build_v1_plan_with_fresh_ports(ResolvedLaunchInputs inputs) const;
     void start_v1_process(const LaunchPlan& plan, const ResolvedLaunchInputs& inputs, long timeout_override = -1);
+    json run_thenoise_job(const std::string& kind, const json& body,
+                                   const utils::RequestCancelToken& cancel, json& status,
+                                   utils::HttpResponse& content, long content_timeout,
+                                   std::chrono::milliseconds render_timeout,
+                                   std::chrono::milliseconds poll_interval);
     const std::shared_ptr<const ConfiguredBackendEntry> entry_;
     ConfiguredServerServices services_;
     MappingContext mapping_;
     ResolvedLaunchInputs last_inputs_;
     LaunchPlan last_plan_;
+    std::filesystem::path profile_temp_dir_;
+    int64_t max_model_len_ = 0;
     std::map<std::string, std::string> companion_cache_;
     mutable std::shared_mutex request_mutex_;
     std::mutex inference_mutex_;
+    std::mutex mesh_mutex_;
     std::atomic<bool> process_swap_in_progress_{false};
     std::shared_ptr<const ExecutionSession> session_;
     std::shared_ptr<llamacpp::DecisionRuntime> decision_;

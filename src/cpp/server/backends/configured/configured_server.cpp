@@ -1,4 +1,5 @@
 #include "backend_definition_runner_internal.h"
+#include "configured_wave2_runtime_internal.h"
 #include "lemon/audio_types.h"
 #include "lemon/backends/configured/backend_hook_registry.h"
 #include "lemon/backends/configured/configured_artifact_bridge.h"
@@ -37,6 +38,16 @@ bool executable(const OperationProgram& program) {
         return program.kind == "http_bytes" && program.codec == "raw_bytes.v1";
     if (operation == BackendOperation::Transcription)
         return program.kind == "multipart" && program.codec == "transcription_body.v1" && program.method == "POST";
+    if (operation == BackendOperation::ImageGeneration && program.kind == "sdcpp_image_json")
+        return program.codec == "json.v1" && program.method == "POST";
+    if ((operation == BackendOperation::ImageEdits || operation == BackendOperation::ImageVariations) && program.kind == "sdcpp_image_multipart")
+        return program.codec == "json.v1" && program.method == "POST";
+    if ((operation == BackendOperation::ImageGeneration || operation == BackendOperation::ImageEdits) && program.kind == "thenoise_job")
+        return program.codec == "json.v1" && program.method == "POST" && !program.job_kind.empty();
+    if (operation == BackendOperation::Model3DGeneration && program.kind == "thenoise_job")
+        return program.codec == "raw_bytes.v1" && program.method == "POST" && !program.job_kind.empty();
+    if (operation == BackendOperation::Upscale && program.kind == "cli_upscale")
+        return program.codec == "base64.v1" && program.method == "CLI" && program.cli_upscale.has_value();
     if (operation == BackendOperation::StreamingTranscription) return program.kind == "realtime" && program.codec == "jsonl.v1" && program.method == "TCP";
     if (program.description.delivery != OperationDelivery::Buffered) return program.kind == "http_sse" && program.codec == "openai_sse.v1";
     return program.kind == "http_json" && program.codec == "json.v1" && program.method == (operation == BackendOperation::Slots ? "GET" : "POST");
@@ -152,6 +163,8 @@ ConfiguredServer::ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry>
     adapters.text_to_speech = this;
     adapters.audio_generation = this;
     adapters.model_3d = this;
+    adapters.image = this;
+    adapters.upscale = this;
     adapters.completion_rejections = {
         [](WrappedServer& server, const json& request) { return server.chat_completion(request); },
         [](WrappedServer& server, const json& request) { return server.completion(request); },
@@ -169,7 +182,14 @@ ConfiguredServer::ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry>
             adapters.completion_implementations[static_cast<size_t>(binding.description.operation)] = true;
     }
     const bool compatibility = entry_->compatibility == TrustedCompatibility::LegacyNonChatSse;
-    bind_operations(OperationBindings(adapters, entry_->bindings, compatibility));
+    std::vector<OperationDescription> rejections;
+    if (entry_->definition) {
+        const auto msgs = entry_->definition->records.value("unsupported_messages", json::object());
+        if (msgs.contains("image_variations")) {
+            rejections.push_back({BackendOperation::ImageVariations, OperationDelivery::Buffered, k_all_operation_model_types, OperationProvenance::Implemented});
+        }
+    }
+    bind_operations(OperationBindings(adapters, entry_->bindings, compatibility, std::move(rejections)));
     set_descriptor(&entry_->published_descriptor());
 }
 
@@ -180,6 +200,10 @@ ConfiguredServer::~ConfiguredServer() {
 void ConfiguredServer::unload() {
     std::unique_lock<std::shared_mutex> lock(request_mutex_);
     stop_server();
+    if (!profile_temp_dir_.empty()) {
+        const std::string category = entry_->definition ? entry_->definition->records["metadata"]["log_category"].get<std::string>() : server_name_;
+        runtime::cleanup_profile_temp_dir(profile_temp_dir_, category);
+    }
 }
 
 bool ConfiguredServer::is_backend_alive() const {
@@ -238,6 +262,35 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
     }
     const std::string category = entry_->definition->records["metadata"]["log_category"];
     const auto& log = entry_->launch_compatibility.load_log;
+    if (entry_->definition->records.at("launch").contains("profile")) {
+        runtime::ProfileLaunchRequest req{
+            *entry_->definition, entry_->spec, *entry_->ops, name, model, options, log_level_,
+            model_manager_, backend_manager_, load_cancel_flag(),
+            [this] { return choose_port(); },
+            [this](DeviceType device) { device_type_ = device; }
+        };
+        auto prepared = runtime::prepare_profile_launch(req);
+        std::unique_lock<std::shared_mutex> lock(request_mutex_);
+        runtime::cleanup_profile_temp_dir(profile_temp_dir_, category);
+        profile_temp_dir_ = std::move(prepared.temp_dir);
+        max_model_len_ = prepared.max_model_len;
+        const auto hints = entry_->definition->records.at("launch").value("startup_hints", std::vector<std::string>{});
+        try {
+            auto proc = prepared.custom_process ? std::move(prepared.custom_process)
+                                                : services_.make_process(prepared.plan.output, prepared.plan.working_directory);
+            start_server_with_policy(std::move(proc), prepared.plan.command, prepared.plan.readiness_timeout_seconds,
+                {prepared.plan.command.ready_endpoint, prepared.plan.watchdog_enabled, true},
+                {{"definition_id", entry_->definition->id}, {"definition_hash", entry_->definition->digest},
+                 {"execution_id", entry_->definition->digest}, {"backend", prepared.backend}});
+        } catch (const std::runtime_error& error) {
+            runtime::cleanup_profile_temp_dir(profile_temp_dir_, category);
+            max_model_len_ = 0;
+            if (load_cancelled()) throw;
+            if (!hints.empty()) throw std::runtime_error(runtime::append_startup_hints(error.what(), hints));
+            throw;
+        }
+        return;
+    }
     LaunchPlanner planner;
     planner.require_platform(*entry_->definition, *services_.launch);
     if (!log) LOG(INFO, category.c_str()) << "Loading model: " << name << std::endl;
@@ -335,10 +388,29 @@ json ConfiguredServer::send_json(const MappedRequest& mapped, const json& reques
 }
 json ConfiguredServer::send_completion(BackendOperation operation, const json& request) {
     if (entry_->runner_) return send_v2(operation, request);
-    if (const auto* selected = program(operation, OperationDelivery::Buffered)) return send_json(RequestMapper().map(*selected, mapping_, request), request);
+    if (const auto* selected = program(operation, OperationDelivery::Buffered)) {
+        json prepared = request;
+        if (selected->request_context_fit) {
+            runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+                get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+                [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+                [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+                [this] { stop_server(); },
+                [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+                [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+                [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+                [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+            prepared = runtime::fit_context_max_tokens(*selected->request_context_fit, bridge, request);
+        }
+        return send_json(RequestMapper().map(*selected, mapping_, prepared), prepared);
+    }
     const auto messages = entry_->definition->records.value("unsupported_messages", json::object());
     const std::string name(backend_operation_name(operation));
-    if (messages.contains(name)) return json{{"error", {{"message", messages[name]}, {"type", "unsupported_operation"}, {"code", "model_not_applicable"}}}};
+    if (messages.contains(name)) {
+        json err = {{"message", messages[name]}, {"type", "unsupported_operation"}};
+        if (!messages.value("omit_code", false)) err["code"] = "model_not_applicable";
+        return json{{"error", err}};
+    }
     if (operation == BackendOperation::ChatCompletion) return WrappedServer::chat_completion(request);
     if (operation == BackendOperation::Completion) return WrappedServer::completion(request);
     return WrappedServer::responses(request);
@@ -730,7 +802,153 @@ void ConfiguredServer::audio_generations(const json& request, httplib::DataSink&
 }
 void ConfiguredServer::model_3d_generations(const json& request, httplib::DataSink& sink) {
     const auto& selected = bound(BackendOperation::Model3DGeneration);
-    installed_backend_hooks().target<SinkOperationHook>(selected.handler, HookStage::SinkOperation)(hook_context(), request, sink);
+    if (!selected.handler.empty()) {
+        installed_backend_hooks().target<SinkOperationHook>(selected.handler, HookStage::SinkOperation)(hook_context(), request, sink);
+        return;
+    }
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    runtime::thenoise_model_3d_generations(bridge, request, sink);
+}
+json ConfiguredServer::image_generations(const json& request) {
+    const auto& selected = bound(BackendOperation::ImageGeneration);
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    if (selected.kind == "sdcpp_image_json") return runtime::sdcpp_image_generations(bridge, request);
+    if (selected.kind == "thenoise_job") return runtime::thenoise_image_generations(bridge, request);
+    throw std::invalid_argument("Image generation adapter is not bound");
+}
+json ConfiguredServer::image_edits(const json& request) {
+    const auto& selected = bound(BackendOperation::ImageEdits);
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    if (selected.kind == "sdcpp_image_multipart") return runtime::sdcpp_image_edits(bridge, request);
+    if (selected.kind == "thenoise_job") return runtime::thenoise_image_edits(bridge, request);
+    throw std::invalid_argument("Image edits adapter is not bound");
+}
+json ConfiguredServer::image_variations(const json& request) {
+    if (const auto* selected = program(BackendOperation::ImageVariations, OperationDelivery::Buffered)) {
+        runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+            get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+            [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+            [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+            [this] { stop_server(); },
+            [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+        return runtime::sdcpp_image_variations(bridge, *selected, request);
+    }
+    if (entry_->definition) {
+        const auto msgs = entry_->definition->records.value("unsupported_messages", json::object());
+        if (msgs.contains("image_variations")) {
+            json err = {{"message", msgs["image_variations"]}, {"type", "unsupported_operation"}};
+            if (!msgs.value("omit_code", false)) err["code"] = "model_not_applicable";
+            return json{{"error", err}};
+        }
+    }
+    return ErrorResponse::from_exception(UnsupportedOperationException("Image variations", entry_->descriptor.recipe));
+}
+json ConfiguredServer::video_generations(const json& request, std::atomic<bool>* cancel) {
+    if (!entry_->definition || !entry_->definition->records.contains("video")) {
+        return ErrorResponse::from_exception(
+            UnsupportedOperationException("Video generation", device_type_to_string(get_device_type())));
+    }
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    const std::string protocol = entry_->definition->records.at("video").at("protocol").get<std::string>();
+    if (protocol == "sdcpp_async_poll") return runtime::sdcpp_video_generations(bridge, request, cancel);
+    if (protocol == "thenoise_job_api") return runtime::thenoise_video_generations(bridge, request, cancel);
+    return ErrorResponse::from_exception(
+        UnsupportedOperationException("Video generation", device_type_to_string(get_device_type())));
+}
+std::string ConfiguredServer::upscale_via_cli(const std::string& b64_image, const std::string& upscale_model_path, double upscale_factor) {
+    const auto& selected = bound(BackendOperation::Upscale);
+    if (!selected.cli_upscale) throw std::invalid_argument("Upscale adapter is not bound");
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    return runtime::execute_cli_upscale(bridge, *selected.cli_upscale, b64_image, upscale_model_path, upscale_factor);
+}
+json ConfiguredServer::run_thenoise_job(const std::string& kind, const json& body,
+                                                 const utils::RequestCancelToken& cancel, json& status,
+                                                 utils::HttpResponse& content, long content_timeout,
+                                                 std::chrono::milliseconds render_timeout,
+                                                 std::chrono::milliseconds poll_interval) {
+    runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+        get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+        [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+        [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+        [this] { stop_server(); },
+        [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+        [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+        [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+        [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+    return runtime::thenoise_run_job(bridge, kind, body, cancel, status, content, content_timeout, render_timeout, poll_interval);
+}
+std::map<std::string, nlohmann::json> ConfiguredServer::get_additional_telemetry() {
+    const std::string url = get_additional_telemetry_url();
+    const auto parser = get_additional_telemetry_parser();
+    if (url.empty() || !parser) return {};
+    try {
+        const auto response = utils::HttpClient::get(url, {}, 1, utils::HttpSecurityPolicy::TrustedLoopback);
+        if (response.status_code == 200) return parser(response.body);
+    } catch (const std::exception&) {
+    }
+    return {};
+}
+std::string ConfiguredServer::get_additional_telemetry_url() const {
+    if (!entry_->definition || get_backend_port() <= 0) return "";
+    const auto& records = entry_->definition->records;
+    if (!records.contains("telemetry") || !records["telemetry"].contains("prometheus_metrics")) return "";
+    return "http://127.0.0.1:" + std::to_string(get_backend_port()) +
+           records["telemetry"]["prometheus_metrics"].at("path").get<std::string>();
+}
+std::function<std::map<std::string, nlohmann::json>(const std::string&)> ConfiguredServer::get_additional_telemetry_parser() const {
+    if (!entry_->definition) return {};
+    const auto& records = entry_->definition->records;
+    if (!records.contains("telemetry") || !records["telemetry"].contains("prometheus_metrics")) return {};
+    std::vector<std::pair<std::string, std::string>> mappings;
+    for (const auto& item : records["telemetry"]["prometheus_metrics"].at("mappings")) {
+        mappings.emplace_back(item.at("metric").get<std::string>(), item.at("attribute").get<std::string>());
+    }
+    return [mappings = std::move(mappings)](const std::string& body) {
+        return runtime::parse_prometheus_metrics_text(body, mappings);
+    };
 }
 std::vector<std::string> ConfiguredServer::supported_audio_formats() const {
     const auto* selected = media(OperationDelivery::Buffered);
@@ -782,6 +1000,55 @@ void ConfiguredServer::forward_streaming_request(const std::string& endpoint, co
         if (path != endpoint) continue;
         if (const auto* selected = program(operation, OperationDelivery::Streaming)) {
             const long effective_timeout = selected->timeout_seconds == 0 ? timeout : selected->timeout_seconds;
+            if (selected->request_context_fit || selected->streaming_telemetry) {
+                std::string outgoing = body;
+                const auto start = std::chrono::steady_clock::now();
+                if (sse) {
+                    try {
+                        json parsed = json::parse(body);
+                        if (selected->request_context_fit) {
+                            runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
+                                get_model_name(), get_model_type(), get_recipe_options(), max_model_len_, &mesh_mutex_,
+                                [this] { return is_backend_alive(); }, [this] { return get_base_url(); },
+                                [this] { return get_process_id(); }, [this] { note_backend_activity(); },
+                                [this] { stop_server(); },
+                                [this] { return std::make_shared<BackendRequestScope>(*this, BackendRequestKind::NonStreaming); },
+                                [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+                                [this](const std::string& p, long t) { return WrappedServer::forward_get_request(p, t); },
+                                [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); }};
+                            parsed = runtime::fit_context_max_tokens(*selected->request_context_fit, bridge, parsed);
+                        }
+                        if (selected->streaming_telemetry && selected->streaming_telemetry->include_usage) {
+                            json& stream_options = parsed["stream_options"];
+                            if (!stream_options.is_object()) stream_options = json::object();
+                            stream_options["include_usage"] = true;
+                        }
+                        outgoing = parsed.dump();
+                    } catch (...) {
+                    }
+                }
+                if (selected->streaming_telemetry && selected->streaming_telemetry->fallback_tps) {
+                    StreamingProxy::TelemetryData telemetry;
+                    bool has_telemetry = false;
+                    WrappedServer::forward_streaming_request(selected->path, outgoing, sink, sse, effective_timeout,
+                        [&telemetry, &has_telemetry](const StreamingProxy::TelemetryData& reported) {
+                            has_telemetry = true;
+                            telemetry = reported;
+                        });
+                    if (has_telemetry) {
+                        if (sse && telemetry.output_tokens > 0 && telemetry.tokens_per_second <= 0.0) {
+                            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                            const double decode = elapsed - telemetry.time_to_first_token;
+                            const double denom = decode > 0.0 ? decode : elapsed;
+                            if (denom > 1e-6) telemetry.tokens_per_second = telemetry.output_tokens / denom;
+                        }
+                        if (callback) callback(telemetry);
+                    }
+                } else {
+                    WrappedServer::forward_streaming_request(selected->path, outgoing, sink, sse, effective_timeout, std::move(callback));
+                }
+                return;
+            }
             if (selected->identity && selected->remove.empty() && selected->set.empty() && selected->request_hooks.empty()) {
                 WrappedServer::forward_streaming_request(selected->path, body, sink, sse, effective_timeout, std::move(callback));
                 return;

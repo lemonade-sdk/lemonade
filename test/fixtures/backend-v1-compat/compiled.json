@@ -561,6 +561,7 @@
     ],
     "install": [
       "github_release",
+      "direct_url",
       "external_only",
       "machine_arch"
     ],
@@ -587,6 +588,10 @@
       "streaming_transcription",
       "text_to_speech",
       "audio_generation",
+      "image_generation",
+      "image_edits",
+      "image_variations",
+      "upscale",
       "model_3d_generation",
       "slots",
       "slot_action",
@@ -597,13 +602,18 @@
       "probe",
       "offset"
     ],
-    "schema": "sha256:f5275e1220c53eb98e64d415bcde8223ae30b49c90d67ddaf1eaab05e0561374",
+    "schema": "sha256:d6834fdafe749483888370d377ca5601e80371116f1243ca92199d3689ab1edc",
     "transports": [
       "http_json:json.v1",
       "http_json:json.v1:get",
       "http_sse:openai_sse.v1",
       "http_bytes:raw_bytes.v1",
       "http_async_job:raw_bytes.v1",
+      "sdcpp_image_json:json.v1",
+      "sdcpp_image_multipart:json.v1",
+      "thenoise_job:json.v1",
+      "thenoise_job:raw_bytes.v1",
+      "cli_upscale:base64.v1",
       "multipart:transcription_body.v1",
       "realtime:jsonl.v1:tcp"
     ],

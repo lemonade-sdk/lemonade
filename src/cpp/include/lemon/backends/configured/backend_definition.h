@@ -79,6 +79,26 @@ struct CompanionSwapConfig {
     std::string encoding;
     std::vector<std::pair<std::string, Expression>> request_set;
 };
+struct RequestContextFit {
+    std::string tokenize_path;
+    int64_t threshold = 8192;
+    bool legacy_max_tokens_alias = false;
+};
+struct StreamingTelemetryConfig {
+    bool include_usage = false;
+    bool fallback_tps = false;
+};
+struct CliUpscaleConfig {
+    json binary;
+    std::string backend_option;
+    std::string device_option;
+    std::string default_backend;
+    std::string rocm_channel_fallback;
+    bool install_if_missing = false;
+    bool bundled_python_windows = false;
+    std::vector<std::string> args;
+    std::string factor_flag;
+};
 struct OperationProgram {
     OperationDescription description;
     std::string kind, method, path, port, codec, handler;
@@ -87,6 +107,12 @@ struct OperationProgram {
     std::map<std::string, FormatMetadata> format_metadata;
     std::optional<AsyncJobConfig> async_job;
     std::optional<CompanionSwapConfig> companion_swap;
+    std::optional<RequestContextFit> request_context_fit;
+    std::optional<StreamingTelemetryConfig> streaming_telemetry;
+    std::optional<CliUpscaleConfig> cli_upscale;
+    std::string job_kind;
+    std::string synthetic_prompt;
+    bool include_flow_shift = true;
     bool identity = false;
     bool omit_missing = false;
     std::vector<std::string> remove;

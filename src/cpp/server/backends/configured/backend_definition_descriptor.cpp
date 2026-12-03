@@ -40,8 +40,23 @@ BackendDescriptor descriptor_from_declaration(const nlohmann::json& declaration,
     descriptor.selectable_backend = metadata.value("selectable_backend", false);
     descriptor.uses_ctx_size = metadata.value("uses_ctx_size", false);
     descriptor.dynamic_models = metadata.value("dynamic_models", false);
-    for (const auto& option : metadata.value("options", nlohmann::json::array())) descriptor.options.push_back({option["name"], option.value("cli_flag", ""), option["default_value"], option.value("type_name", ""), option.value("help", ""), option.value("group", "")});
+    for (const auto& option : metadata.value("options", nlohmann::json::array())) {
+        descriptor.options.push_back({option["name"], option.value("cli_flag", ""), option["default_value"],
+            option.value("type_name", ""), option.value("help", ""), option.value("group", ""),
+            option.value("user_configurable", true)});
+    }
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
+    const std::string host_arch = "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    const std::string host_arch = "aarch64";
+#else
+    const std::string host_arch = "";
+#endif
     for (const auto& row : metadata.value("support", nlohmann::json::array())) {
+        if (row.contains("machine_arch") && !host_arch.empty()) {
+            const auto arches = row["machine_arch"].get<std::vector<std::string>>();
+            if (std::find(arches.begin(), arches.end(), host_arch) == arches.end()) continue;
+        }
         BackendSupport support;
         support.backend = row["backend"];
         const auto tier = row["tier"].get<std::string>();

@@ -21,7 +21,12 @@ BackendDescriptor descriptor_from(const BackendDefinition& definition) {
     descriptor.uses_ctx_size = metadata.value("uses_ctx_size", false);
     descriptor.dynamic_models = metadata.value("dynamic_models", false);
     for (const auto& option : metadata.at("options")) descriptor.options.push_back({option["name"], option.value("cli_flag", ""), option["default_value"], option.value("type_name", ""), option.value("help", ""), option.value("group", ""), option.value("user_configurable", true)});
+    const auto host_arch = native_platform().machine_arch;
     for (const auto& row : metadata.value("support", json::array())) {
+        if (row.contains("machine_arch")) {
+            const auto arches = row["machine_arch"].get<std::vector<std::string>>();
+            if (std::find(arches.begin(), arches.end(), host_arch) == arches.end()) continue;
+        }
         BackendSupport support;
         support.backend = row["backend"];
         const auto tier = row["tier"].get<std::string>();

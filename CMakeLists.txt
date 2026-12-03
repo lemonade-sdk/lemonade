@@ -1285,6 +1285,7 @@ set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/backend_artifact_services.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_v2_backend_ops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_wave2_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/container_execution.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/launch_planner.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/configured_backend_ops.cpp
@@ -4551,6 +4552,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_wave1_con
     add_executable(test_wave1_configured_backends test/cpp/test_wave1_configured_backends.cpp)
     target_link_libraries(test_wave1_configured_backends PRIVATE lemonade-server-core)
     add_cpp_ci_test(Wave1ConfiguredBackendsTest CI ON COMMAND test_wave1_configured_backends)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_wave2_configured_backends.cpp")
+    add_executable(test_wave2_configured_backends test/cpp/test_wave2_configured_backends.cpp)
+    target_link_libraries(test_wave2_configured_backends PRIVATE lemonade-server-core)
+    add_cpp_ci_test(Wave2ConfiguredBackendsTest CI ON COMMAND test_wave2_configured_backends)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_definition.cpp")
