@@ -3749,7 +3749,8 @@
             "reasoning",
             "mtp"
         ],
-        "size": 116.4
+        "size": 116.4,
+        "min_resident_gb": 107.0
     },
     "Sage-A1.5-Loom": {
         "checkpoint": "loom-fun/InternScience-Sage-A1.5-loom",
