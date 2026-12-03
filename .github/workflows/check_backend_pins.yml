@@ -1,0 +1,48 @@
+name: Check Backend Pins
+
+# A PR that changes a llamacpp or sd-cpp pin in backend_versions.json, or the
+# files a backend descriptor makes Lemonade download for one, must pin a
+# release holding every file Lemonade downloads for that backend. See
+# .github/scripts/backend_pins.py for the rules.
+
+on:
+  pull_request:
+    paths:
+      - "src/cpp/resources/backend_versions.json"
+      - "src/cpp/include/lemon/backends/llamacpp/llamacpp.h"
+      - "src/cpp/include/lemon/backends/sdcpp/sdcpp.h"
+      - ".github/scripts/backend_pins.py"
+      - ".github/scripts/test_backend_pins.py"
+      - ".github/scripts/update_backend_versions.py"
+      - ".github/scripts/update_sdcpp_versions.py"
+      - ".github/workflows/check_backend_pins.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-pins:
+    name: Check changed llamacpp and sd-cpp pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The PR merge commit and its first parent, the base branch.
+          fetch-depth: 2
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test the pin check
+        run: python .github/scripts/test_backend_pins.py -v
+
+      - name: Check the pins this PR changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/backend_pins.py --base-ref HEAD^1
