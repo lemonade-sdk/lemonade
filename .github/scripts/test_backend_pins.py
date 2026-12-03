@@ -6,6 +6,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,7 +34,7 @@ update_llamacpp = load("update_backend_versions")
 update_sdcpp = load("update_sdcpp_versions")
 
 VERSIONS = {
-    "therock": {"version": "10.2.0"},
+    "therock": {"version": "10.2.0", "architectures": ["gfx1100", "gfx1151"]},
     "rocm_asset_families": {
         "comment": "ignored",
         "gfx1100": "gfx110X",
@@ -138,6 +140,15 @@ class DescriptorTests(unittest.TestCase):
         linux = bp.rocm_targets(rocm, families, "linux", "nightly")
         self.assertIn("gfx1100", linux)
         self.assertIn("gfx110X", linux)
+
+    def test_an_isa_without_a_mapping_needs_its_own_archive(self):
+        rocm = self.support["llamacpp"]["rocm"]
+        families = {"gfx1200": "gfx120X"}
+        self.assertNotIn("gfx1100", bp.rocm_targets(rocm, families, "linux", "nightly"))
+        self.assertIn(
+            "gfx1100",
+            bp.rocm_targets(rocm, families, "linux", "nightly", ["gfx1100"]),
+        )
 
     def test_rocm_archives_use_each_servers_version_format(self):
         _, llama = bp.downloads(
@@ -264,6 +275,35 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(len(result.warnings), 7)
 
+    def test_sd_arm64_cuda_sm_121_is_required(self):
+        names = [
+            name
+            for name in complete("sd-cpp", "cuda", "master-10-abc1234")
+            if not name.endswith("arm64.tar.xz")
+        ]
+        result = self.check(
+            "sd-cpp", "cuda", "master-10-abc1234", make_release(names), self.SD
+        )
+        self.assertEqual(
+            result.problems,
+            ["missing sd-master-abc1234-ubuntu-cuda-sm_121-arm64.tar.xz"],
+        )
+
+    def test_a_removed_isa_mapping_fails_rocm_nightly(self):
+        names = complete("llamacpp", "rocm-nightly", "b1300")
+        versions = copy.deepcopy(VERSIONS)
+        del versions["rocm_asset_families"]["gfx1100"]
+        result = checker(
+            {("lemonade-sdk/llamacpp-rocm", "b1300"): make_release(names)}, versions
+        ).check("llamacpp", "rocm-nightly", "b1300")
+        self.assertEqual(
+            result.problems,
+            [
+                "missing llama-b1300-windows-rocm-gfx1100-x64.zip",
+                "missing llama-b1300-ubuntu-rocm-gfx1100-x64.zip",
+            ],
+        )
+
     def test_llamacpp_arm64_cuda_builds_are_required(self):
         names = [
             n for n in complete("llamacpp", "cuda", "b200") if "sm_75-arm64" not in n
@@ -305,6 +345,20 @@ class ChangedPinTests(unittest.TestCase):
             [("llamacpp", "rocm-nightly", "b1300")],
         )
 
+    def test_a_removed_isa_mapping_rechecks_rocm_nightly(self):
+        head = copy.deepcopy(VERSIONS)
+        del head["rocm_asset_families"]["gfx1100"]
+        self.assertEqual(
+            bp.changed_pins(head, VERSIONS, self.support, self.support),
+            [("llamacpp", "rocm-nightly", "b1300")],
+        )
+
+    def test_changed_download_rules_recheck_every_pin_of_the_recipe(self):
+        self.assertEqual(
+            bp.changed_pins(VERSIONS, VERSIONS, self.support, self.support, {"sd-cpp"}),
+            [pin for pin in bp.pins(VERSIONS) if pin[0] == "sd-cpp"],
+        )
+
     def test_a_new_tag_is_checked(self):
         head = copy.deepcopy(VERSIONS)
         head["sd-cpp"]["cuda"] = "master-30-0123456"
@@ -338,6 +392,98 @@ class ChangedPinTests(unittest.TestCase):
             bp.changed_pins(VERSIONS, VERSIONS, head, self.support),
             [("llamacpp", "cuda", "b200")],
         )
+
+
+class DownloadRuleTests(unittest.TestCase):
+    def base(self, edits=None, missing=()):
+        def show(path):
+            if path in missing:
+                raise subprocess.CalledProcessError(128, "git show")
+            text = Path(path).read_text(encoding="utf-8")
+            for old, new in (edits or {}).get(path, []):
+                self.assertIn(old, text)
+                text = text.replace(old, new)
+            return text
+
+        return show
+
+    def test_unchanged_rules_recheck_nothing(self):
+        self.assertEqual(bp.changed_rules(self.base()), set())
+
+    def test_a_renamed_archive_rechecks_its_recipe(self):
+        path = "src/cpp/server/backends/sdcpp/sdcpp_server.cpp"
+        edits = {path: [("-bin-win-vulkan-x64.zip", "-bin-windows-vulkan-x64.zip")]}
+        self.assertEqual(bp.changed_rules(self.base(edits)), {"sd-cpp"})
+
+    def test_a_changed_isa_lookup_rechecks_llamacpp(self):
+        path = "src/cpp/server/system_info.cpp"
+        edits = {
+            path: [
+                ('"rocm_asset_families", json::object()', '"families", json::object()')
+            ]
+        }
+        self.assertEqual(bp.changed_rules(self.base(edits)), {"llamacpp"})
+
+    def test_code_outside_the_rules_rechecks_nothing(self):
+        path = "src/cpp/server/system_info.cpp"
+        edits = {
+            path: [
+                (
+                    "std::string SystemInfo::select_rocm_arch",
+                    "std::string  SystemInfo::select_rocm_arch",
+                )
+            ]
+        }
+        self.assertEqual(bp.changed_rules(self.base(edits)), set())
+
+    def test_a_changed_or_new_script_rechecks_everything(self):
+        edits = {bp.SELF_PATH: [("class PinCheckError", "class  PinCheckError")]}
+        self.assertEqual(bp.changed_rules(self.base(edits)), set(bp.RULE_SOURCES))
+        self.assertEqual(
+            bp.changed_rules(self.base(missing={bp.SELF_PATH})), set(bp.RULE_SOURCES)
+        )
+
+    def test_a_moved_rule_function_is_an_error(self):
+        with self.assertRaises(bp.PinCheckError):
+            bp.function_bodies("x.cpp", ["Gone::get_install_params"], "int f() {}")
+
+    def test_the_rules_name_what_the_servers_download(self):
+        support = {r: bp.read_support(p) for r, p in bp.DESCRIPTORS.items()}
+        sources = {
+            "llamacpp": (
+                "src/cpp/server/backends/llamacpp/llamacpp_server.cpp",
+                "LlamaCppServer::get_install_params",
+            ),
+            "sd-cpp": (
+                "src/cpp/server/backends/sdcpp/sdcpp_server.cpp",
+                "SDServer::get_install_params",
+            ),
+        }
+        for recipe, (path, function) in sources.items():
+            (body,) = bp.function_bodies(path, [function])
+            patterns = {
+                ".+".join(re.escape(part) for part in re.findall(r'"([^"]*)"', value))
+                for value in re.findall(r"params\.filename\s*=([^;]*);", body)
+            }
+            repos = set(re.findall(r'params\.repo\s*=\s*"([^"]*)"', body))
+            names, used = set(), set()
+            for backend, tag in VERSIONS[recipe].items():
+                if bp.CONTAINER_PIN_RE.search(tag):
+                    continue
+                repo, wanted = bp.downloads(recipe, backend, tag, VERSIONS, support)
+                used.add(repo)
+                names |= {item.name for item in wanted}
+            self.assertEqual(used, repos)
+            for name in names:
+                self.assertTrue(
+                    any(re.fullmatch(p, name) for p in patterns),
+                    f"{path} names no download like {name}",
+                )
+            for pattern in patterns:
+                self.assertTrue(
+                    any(re.fullmatch(pattern, name) for name in names),
+                    f"backend_pins.py has no rule for {pattern} in {path}",
+                )
 
 
 class UpdaterTests(unittest.TestCase):

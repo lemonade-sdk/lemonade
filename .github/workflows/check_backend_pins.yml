@@ -1,9 +1,9 @@
 name: Check Backend Pins
 
-# A PR that changes a llamacpp or sd-cpp pin in backend_versions.json, or the
-# files a backend descriptor makes Lemonade download for one, must pin a
-# release holding every file Lemonade downloads for that backend. See
-# .github/scripts/backend_pins.py for the rules.
+# A PR that changes a llamacpp or sd-cpp pin in backend_versions.json, the
+# files a backend descriptor makes Lemonade download for one, or the code that
+# names those files, must pin a release holding every file Lemonade downloads
+# for that backend. See .github/scripts/backend_pins.py for the rules.
 
 on:
   pull_request:
@@ -11,11 +11,15 @@ on:
       - "src/cpp/resources/backend_versions.json"
       - "src/cpp/include/lemon/backends/llamacpp/llamacpp.h"
       - "src/cpp/include/lemon/backends/sdcpp/sdcpp.h"
+      - "src/cpp/server/backends/llamacpp/llamacpp_server.cpp"
+      - "src/cpp/server/backends/sdcpp/sdcpp_server.cpp"
+      - "src/cpp/server/system_info.cpp"
       - ".github/scripts/backend_pins.py"
       - ".github/scripts/test_backend_pins.py"
       - ".github/scripts/update_backend_versions.py"
       - ".github/scripts/update_sdcpp_versions.py"
       - ".github/workflows/check_backend_pins.yml"
+  merge_group:
 
 permissions:
   contents: read
@@ -31,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The PR merge commit and its first parent, the base branch.
+          # The merge commit and its first parent, the branch it merges into.
           fetch-depth: 2
 
       - name: Setup Python

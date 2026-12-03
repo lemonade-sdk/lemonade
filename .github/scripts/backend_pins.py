@@ -18,7 +18,7 @@ skipped.
 
 Usage:
     python .github/scripts/backend_pins.py                       # every pin
-    python .github/scripts/backend_pins.py --base-ref origin/main  # pins whose downloads differ
+    python .github/scripts/backend_pins.py --base-ref origin/main  # pins whose downloads or rules differ
 """
 
 from __future__ import annotations
@@ -40,6 +40,23 @@ DESCRIPTORS = {
     "llamacpp": "src/cpp/include/lemon/backends/llamacpp/llamacpp.h",
     "sd-cpp": "src/cpp/include/lemon/backends/sdcpp/sdcpp.h",
 }
+# The server functions that name the downloads, mirrored by the rules below.
+RULE_SOURCES = {
+    "llamacpp": {
+        "src/cpp/server/backends/llamacpp/llamacpp_server.cpp": (
+            "LlamaCppServer::get_install_params",
+            "get_therock_version",
+        ),
+        "src/cpp/server/system_info.cpp": ("SystemInfo::rocm_asset_family",),
+    },
+    "sd-cpp": {
+        "src/cpp/server/backends/sdcpp/sdcpp_server.cpp": (
+            "SDServer::get_install_params",
+            "get_therock_version",
+        ),
+    },
+}
+SELF_PATH = ".github/scripts/backend_pins.py"
 CONTAINER_PIN_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 ARCHIVE_SUFFIXES = (".tar.gz", ".tar.xz", ".zip", ".7z")
 ROW_RE = re.compile(r'\{"([\w-]+)",\s*BackendTier::\w+,\s*BackendFormat::\w+,')
@@ -152,16 +169,24 @@ def _matches_family(arch: str, token: str) -> bool:
     )
 
 
-def rocm_targets(row: SupportRow, families: dict, os_name: str, channel: str) -> list:
+def rocm_targets(
+    row: SupportRow, families: dict, os_name: str, channel: str, isas=()
+) -> list:
     """Asset targets Lemonade can download, as SystemInfo::backend_supports_arch
-    and rocm_asset_family() resolve them."""
+    and rocm_asset_family() resolve them. `isas` are the concrete GPU ISAs
+    Lemonade knows besides the ones the families list."""
     archs = row.devices.get("amd_gpu")
     if not archs:
         raise PinCheckError("the ROCm descriptor row lists no AMD GPU targets")
     targets = set()
-    # The runtime maps the detected ISA (e.g. gfx1100) through the families, so
-    # each listed ISA under a supported family token decides its own archive.
-    concrete = {k for k in families if any(_matches_family(k, t) for t in archs)}
+    # The runtime maps the detected ISA (e.g. gfx1100) through the families and
+    # uses an unlisted one verbatim, so each known ISA under a supported family
+    # token decides its own archive.
+    concrete = {
+        isa
+        for isa in set(families) | set(isas)
+        if any(_matches_family(isa, t) for t in archs)
+    }
     for arch in set(archs) | concrete:
         gate = row.gates.get(arch)
         if gate is None:
@@ -215,6 +240,7 @@ def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
         )
     if backend == "rocm-nightly":
         families = versions.get("rocm_asset_families", {})
+        isas = versions.get("therock", {}).get("architectures", [])
         return (
             row,
             "lemonade-sdk/llamacpp-rocm",
@@ -223,7 +249,11 @@ def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
                 os_name: [
                     f"llama-{tag}-{prefix}-rocm-{target}-x64.zip"
                     for target in rocm_targets(
-                        _row(support, "llamacpp", row), families, os_name, "nightly"
+                        _row(support, "llamacpp", row),
+                        families,
+                        os_name,
+                        "nightly",
+                        isas,
                     )
                 ]
                 for os_name, prefix in (("windows", "windows"), ("linux", "ubuntu"))
@@ -307,7 +337,10 @@ def _sdcpp_files(backend: str, tag: str, versions: dict, support: dict):
                 "windows": [f"{sd}-windows-cuda-{sm}-x64.zip" for sm in sms],
                 "linux": [f"{sd}-ubuntu-cuda-{sm}-x64.tar.xz" for sm in sms]
                 + [
-                    Download(f"{sd}-ubuntu-cuda-{sm}-arm64.tar.xz", optional=True)
+                    # Only sm_121 is built for arm64 so far.
+                    Download(
+                        f"{sd}-ubuntu-cuda-{sm}-arm64.tar.xz", optional=sm != "sm_121"
+                    )
                     for sm in sms
                 ],
             },
@@ -513,10 +546,51 @@ def pins(versions: dict) -> list:
     return selected
 
 
+def function_bodies(path: str, names, text: str | None = None) -> list:
+    """The bodies of the named C++ functions defined in a source file."""
+    if text is None:
+        text = Path(path).read_text(encoding="utf-8")
+    bodies = []
+    for name in names:
+        body = None
+        for match in re.finditer(rf"\b{re.escape(name)}\s*\(", text):
+            close = text.find(")", match.end())
+            brace = re.match(r"\s*\{", text[close + 1 :]) if close != -1 else None
+            if brace:
+                body = _braced(text, close + brace.end())
+                break
+        if body is None:
+            raise PinCheckError(f"{path}: cannot find the definition of {name}")
+        bodies.append(body)
+    return bodies
+
+
+def changed_rules(show) -> set:
+    """The recipes whose download rules differ from base's: the server functions
+    that name the downloads, or this script. `show(path)` returns base's file."""
+    try:
+        if show(SELF_PATH) != Path(SELF_PATH).read_text(encoding="utf-8"):
+            return set(RULE_SOURCES)
+    except subprocess.CalledProcessError:
+        return set(RULE_SOURCES)
+    changed = set()
+    for recipe, sources in RULE_SOURCES.items():
+        for path, names in sources.items():
+            head = function_bodies(path, names)
+            try:
+                base = function_bodies(path, names, show(path))
+            except (PinCheckError, subprocess.CalledProcessError):
+                base = None
+            if base != head:
+                changed.add(recipe)
+    return changed
+
+
 def changed_pins(
-    head: dict, base: dict, head_support: dict, base_support: dict
+    head: dict, base: dict, head_support: dict, base_support: dict, rules=()
 ) -> list:
-    """The head pins whose tag or downloaded files differ from base's."""
+    """The head pins whose tag or downloaded files differ from base's, and every
+    pin of a recipe in `rules`, whose download rules themselves changed."""
 
     def plan(versions, support, recipe, backend, tag):
         try:
@@ -528,8 +602,11 @@ def changed_pins(
     for recipe, backend, tag in pins(head):
         section = base.get(recipe)
         base_tag = section.get(backend) if isinstance(section, dict) else None
-        if base_tag != tag or plan(base, base_support, recipe, backend, tag) != plan(
-            head, head_support, recipe, backend, tag
+        if (
+            recipe in rules
+            or base_tag != tag
+            or plan(base, base_support, recipe, backend, tag)
+            != plan(head, head_support, recipe, backend, tag)
         ):
             changed.append((recipe, backend, tag))
     return changed
@@ -542,8 +619,8 @@ def main(argv=None) -> int:
     parser.add_argument("--versions", default=VERSIONS_PATH)
     parser.add_argument(
         "--base-ref",
-        help="Check only the pins whose tag or downloaded files differ from this git ref's "
-        "backend_versions.json and backend descriptors",
+        help="Check only the pins whose tag, downloaded files or download rules differ "
+        "from this git ref's",
     )
     args = parser.parse_args(argv)
 
@@ -566,7 +643,9 @@ def main(argv=None) -> int:
                 recipe: read_support(path, show(path))
                 for recipe, path in DESCRIPTORS.items()
             }
-            selected = changed_pins(versions, base, checker.support, base_support)
+            selected = changed_pins(
+                versions, base, checker.support, base_support, changed_rules(show)
+            )
             if not selected:
                 print(f"No llamacpp or sd-cpp pin differs from {args.base_ref}.")
                 return 0
