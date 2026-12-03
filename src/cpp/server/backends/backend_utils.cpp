@@ -13,6 +13,7 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/utils/safe_fs.h"
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -1473,9 +1474,7 @@ namespace lemon::backends {
         constexpr const char* kRocblasDepthFile = "rocblas_path_depth.txt";
 #endif
 
-        // The \\?\ prefix below turns off Win32 path normalization, so a "." or
-        // ".." component left in the path makes every call against it fail.
-        // fs::absolute() does not remove them; lexically_normal() does.
+        // fs::absolute() leaves "." and ".." components in place; lexically_normal() removes them.
         fs::path normalized_absolute(const fs::path& p) {
             std::error_code ec;
             fs::path absolute = fs::absolute(p, ec);
@@ -1502,30 +1501,9 @@ namespace lemon::backends {
                              : BackendUtils::get_therock_install_dir(arch, version)));
         }
 
-        // MSVC's std::filesystem never applies the Win32 long-path prefix, so
-        // both walking and deleting stop at MAX_PATH.
-        // The prefix requires an absolute, backslashed path.
-        fs::path long_path(const fs::path& p) {
-#ifdef _WIN32
-            static const std::wstring kPrefix = L"\\\\?\\";
-            if (p.native().rfind(kPrefix, 0) == 0) {
-                return p;
-            }
-            const std::wstring native = normalized_absolute(p).native();
-            // \\server\share has to take the UNC form; prefixing it as-is would
-            // produce \\?\\\server, which Windows rejects.
-            if (native.rfind(L"\\\\", 0) == 0) {
-                return fs::path(kPrefix + L"UNC" + native.substr(1));
-            }
-            return fs::path(kPrefix + native);
-#else
-            return p;
-#endif
-        }
-
         void remove_rocm_tree(const fs::path& dir, std::error_code& ec) {
             ec.clear();
-            fs::remove_all(long_path(dir), ec);
+            fs::remove_all(utils::long_path(dir), ec);
         }
 
 #ifdef _WIN32
@@ -1534,20 +1512,20 @@ namespace lemon::backends {
         // install that is actually too deep.
         void write_rocblas_depth(const fs::path& root, size_t depth) {
             const fs::path tmp = root / (std::string(kRocblasDepthFile) + ".tmp");
-            std::ofstream f(long_path(tmp), std::ios::trunc);
+            std::ofstream f(utils::long_path(tmp), std::ios::trunc);
             f << depth;
             f.close();
             if (!f) {
                 return;
             }
             std::error_code ec;
-            if (!utils::atomic_replace_file(long_path(tmp), long_path(root / kRocblasDepthFile),
+            if (!utils::atomic_replace_file(utils::long_path(tmp), utils::long_path(root / kRocblasDepthFile),
                                             ec)) {
                 LOG(WARNING, "BackendUtils")
                     << "Could not record the rocBLAS path depth (" << ec.message()
                     << "); it will be measured again on the next load" << std::endl;
                 std::error_code rm_ec;
-                fs::remove(long_path(tmp), rm_ec);
+                fs::remove(utils::long_path(tmp), rm_ec);
             }
         }
 #endif
@@ -1581,7 +1559,7 @@ namespace lemon::backends {
             // Prefixed before the existence check as well: an install directory
             // that is itself past MAX_PATH would otherwise look absent, and
             // "absent" reads as a pass.
-            const fs::path scan_root = long_path(root);
+            const fs::path scan_root = utils::long_path(root);
             std::error_code ec;
             const fs::file_status root_status = fs::status(scan_root, ec);
             if (root_status.type() == fs::file_type::not_found ||
@@ -1684,7 +1662,7 @@ namespace lemon::backends {
         }
         if (*depth == 0) {
             std::error_code ec;
-            if (fs::is_directory(long_path(root), ec)) {
+            if (fs::is_directory(utils::long_path(root), ec)) {
                 // Not fatal: rocBLAS finds its own files relative to its module,
                 // so inference may well work. We just cannot vouch for the
                 // lengths. CI fails on this condition so the layout gets fixed.
@@ -1730,7 +1708,7 @@ namespace lemon::backends {
         // Unsynchronised on purpose: measure_rocblas_max_path() holds the lock
         // for the scan, and two threads racing here just write the same value.
         size_t depth = 0;
-        std::ifstream f(long_path(root / kRocblasDepthFile));
+        std::ifstream f(utils::long_path(root / kRocblasDepthFile));
         if (!(f >> depth) || depth == 0) {
             std::error_code scan_ec;
             const std::optional<size_t> measured =

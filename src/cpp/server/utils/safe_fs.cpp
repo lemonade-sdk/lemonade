@@ -132,6 +132,28 @@ std::error_code probe_directory_writable(const std::filesystem::path& dir) {
 #endif
 }
 
+std::filesystem::path long_path(const std::filesystem::path& path) {
+#ifdef _WIN32
+    static const std::wstring kPrefix = L"\\\\?\\";
+    if (path.native().rfind(kPrefix, 0) == 0) {
+        return path;
+    }
+    // The prefix turns off Win32 normalization, so the path is normalized here.
+    std::error_code ec;
+    std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+    if (ec) absolute = path;
+    const std::wstring native = absolute.lexically_normal().make_preferred().native();
+    // \\server\share has to take the UNC form; prefixing it as-is would
+    // produce \\?\\\server, which Windows rejects.
+    if (native.rfind(L"\\\\", 0) == 0) {
+        return std::filesystem::path(kPrefix + L"UNC" + native.substr(1));
+    }
+    return std::filesystem::path(kPrefix + native);
+#else
+    return path;
+#endif
+}
+
 bool path_inside(const std::filesystem::path& path, const std::filesystem::path& root) {
     if (path.empty() || root.empty()) return false;
     std::error_code ec;

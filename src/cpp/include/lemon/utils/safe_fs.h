@@ -30,6 +30,11 @@ inline constexpr auto safe_dir_options = std::filesystem::directory_options::ski
 inline constexpr auto safe_dir_options = std::filesystem::directory_options::none;
 #endif
 
+// The path with Win32's \\?\ long-path prefix, made absolute and normalized as the prefix
+// requires; MSVC's std::filesystem never adds it, so its calls stop at MAX_PATH. Other
+// platforms get the path back unchanged.
+std::filesystem::path long_path(const std::filesystem::path& path);
+
 // Whether a path sits under a root, resolved first, so a symlink out of the tree
 // does not read as inside it.
 bool path_inside(const std::filesystem::path& path, const std::filesystem::path& root);
