@@ -13,6 +13,7 @@ namespace lemon {
 using json = nlohmann::json;
 
 class DownloadManager;
+namespace backends::loom { struct SdkRelease; }
 
 class BackendManager {
 public:
@@ -27,6 +28,8 @@ public:
                          bool force = false,
                          DownloadProgressCallback progress_cb = nullptr,
                          std::atomic<bool>* cancel = nullptr);
+    std::string ensure_loom_release(const backends::loom::SdkRelease& release,
+                                    std::atomic<bool>* cancel = nullptr);
     void uninstall_backend(const std::string& recipe, const std::string& backend);
     static std::string canonical_backend_name(const std::string& recipe, const std::string& backend);
 
@@ -58,6 +61,7 @@ public:
         std::string filename;
         std::string version;
         std::string archive_subdir;
+        std::string url;  // Direct download URL; empty for GitHub releases
     };
 
     // Unlike the enrichment helpers above, this returns the repo and lets
@@ -81,6 +85,7 @@ public:
 private:
     DownloadManager* download_manager_ = nullptr; // Set by Server; absent in standalone contexts.
 
+    std::mutex& install_mutex(const std::string& recipe, const std::string& backend);
     std::mutex install_locks_mutex_;
     std::unordered_map<std::string, std::mutex> install_locks_;
 
