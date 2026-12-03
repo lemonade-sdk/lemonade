@@ -448,14 +448,31 @@ std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info)
     std::vector<ModelFileInfo> files;
     files.reserve(info.resolved_paths.size());
 
-    const auto normalized_path = [](const std::string& value) {
-        fs::path path = utils::path_from_utf8(value).lexically_normal();
-        if (!path.has_filename() && path != path.root_path()) path = path.parent_path();
-        return path;
+    const auto has_parent_reference = [](const fs::path& path) {
+        return std::find(path.begin(), path.end(), fs::path("..")) != path.end();
+    };
+    const auto display_path = [&](const fs::path& path) {
+        fs::path result = has_parent_reference(path) ? path : path.lexically_normal();
+        if (!result.has_filename() && result != result.root_path()) result = result.parent_path();
+        return result;
+    };
+    const auto identity_path = [&](const fs::path& path) {
+        if (!has_parent_reference(path)) return display_path(path);
+
+        std::error_code ec;
+        fs::path result = fs::weakly_canonical(path, ec);
+        if (ec) {
+            LOG(WARNING, kLog) << "Failed to resolve model file identity for '"
+                               << utils::path_to_utf8(path) << "': " << ec.message() << std::endl;
+            return display_path(path);
+        }
+        return result;
     };
     std::map<fs::path, std::string> explicit_roles;
-    for (const auto& [role, path] : info.resolved_paths) {
-        if (!path.empty()) explicit_roles.emplace(normalized_path(path), role);
+    for (const auto& [role, resolved_path] : info.resolved_paths) {
+        if (!resolved_path.empty()) {
+            explicit_roles.emplace(identity_path(utils::path_from_utf8(resolved_path)), role);
+        }
     }
     std::set<fs::path> listed_paths;
     for (const auto& [role, resolved_path] : info.resolved_paths) {
@@ -463,17 +480,19 @@ std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info)
             continue;
         }
 
-        auto checkpoint_files = gguf_files(utils::path_to_utf8(normalized_path(resolved_path)));
+        auto checkpoint_files = gguf_files(resolved_path);
         std::sort(checkpoint_files.begin(), checkpoint_files.end());
         for (const auto& file_path : checkpoint_files) {
-            const fs::path path = normalized_path(file_path);
-            if (!listed_paths.insert(path).second) continue;
+            const fs::path path = utils::path_from_utf8(file_path);
+            const fs::path key = identity_path(path);
+            if (!listed_paths.insert(key).second) continue;
+            const fs::path metadata_path = display_path(path);
             const bool path_exists = safe_exists(path);
-            const auto explicit_role = explicit_roles.find(path);
+            const auto explicit_role = explicit_roles.find(key);
 
             ModelFileInfo file;
-            file.name = utils::path_to_utf8(path.filename());
-            file.path = utils::path_to_utf8(path);
+            file.name = utils::path_to_utf8(metadata_path.filename());
+            file.path = utils::path_to_utf8(metadata_path);
             file.role = explicit_role != explicit_roles.end() ? explicit_role->second : role;
             file.exists = path_exists;
             file.size_bytes = path_exists ? size_bytes(path) : 0;

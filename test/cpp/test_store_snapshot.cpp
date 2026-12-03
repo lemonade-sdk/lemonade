@@ -379,6 +379,41 @@ static void test_shared_checkpoint_inventory(const Fixture& fx) {
     check("model size counts a shared directory once", info.size == 0.010);
 }
 
+static void test_symlink_parent_reference_inventory(const Fixture& fx) {
+    const fs::path root = fx.root / "symlink-parent-reference";
+    const fs::path cache = root / "cache";
+    const fs::path target = root / "other";
+    const fs::path target_file = target / "model.gguf";
+    const fs::path link = cache / "link";
+    const fs::path unrelated_file = cache / "model.gguf";
+    fs::create_directories(cache);
+    fs::create_directories(target / "models");
+    write_file(target_file, kGguf);
+    fs::resize_file(target_file, 128);
+    write_file(unrelated_file, kGguf);
+    fs::resize_file(unrelated_file, 256);
+
+    std::error_code ec;
+    fs::create_directory_symlink(target / "models", link, ec);
+    if (ec) {
+        std::printf("[SKIP] symlink traversal unavailable (%s)\n", ec.message().c_str());
+        return;
+    }
+
+    const fs::path traversing_path = link / ".." / target_file.filename();
+    ModelInfo info;
+    info.resolved_paths = {
+        {"main", path_to_utf8(traversing_path)},
+        {"main_alias", path_to_utf8(target_file)},
+    };
+    auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
+    const auto files = store.list_files(info);
+    check("symlink followed by .. deduplicates filesystem-equivalent paths", files.size() == 1);
+    check("symlink traversal preserves the original target for file metadata",
+          files.size() == 1 && path_from_utf8(files[0].path) == traversing_path &&
+              files[0].exists && files[0].size_bytes == 128);
+}
+
 static void test_cleanup_orphaned_cache(ModelManager& manager, const Fixture& fx) {
     json dry = manager.cleanup_orphaned_cache(true);
     const auto& found = dry["orphaned_files"];
@@ -425,6 +460,7 @@ int main() {
         test_list_model_files(manager, fx);
         test_list_sharded_model_files(manager, fx);
         test_shared_checkpoint_inventory(fx);
+        test_symlink_parent_reference_inventory(fx);
         test_cleanup_orphaned_cache(manager, fx);
     }
 
