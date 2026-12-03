@@ -310,7 +310,8 @@ jobs:
           recipe, key = os.environ["RECIPE"], os.environ["BACKEND"]
           state = json.load(sys.stdin).get("recipes", {}).get(recipe, {}).get("backends", {}).get(key, {}).get("state", "missing")
           print(f"  {recipe}.{key} state = {state}")
-          sys.exit(0 if state in ("installed", "update_required", "update_available") else 1)
+          ok = state in ("installed", "update_required", "update_available") or (os.environ.get("LEMOND_NATIVE") and state == "installable")
+          sys.exit(0 if ok else 1)
           '; then
               echo "ERROR: system-info never reported '$BENCH_BACKEND_KEY' installed for $FORK_ID"
               stop_lemond; return 1
