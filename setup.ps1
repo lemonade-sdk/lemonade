@@ -201,6 +201,76 @@ if ($env:LEMONADE_SKIP_FRONTEND_DEPS -eq "1" -or $env:LEMONADE_SKIP_FRONTEND_DEP
 
 Write-Host ""
 
+# Check and install OpenSSL 3 (static MSVC libraries required by CMake)
+Write-Info "Checking OpenSSL installation..."
+
+function Find-OpenSSLRoot {
+    $candidates = @()
+    if ($env:OPENSSL_ROOT_DIR) {
+        $candidates += $env:OPENSSL_ROOT_DIR
+    }
+    $candidates += @(
+        "C:\Program Files\OpenSSL",
+        "C:\Program Files\OpenSSL-Win64",
+        "C:\OpenSSL-Win64"
+    )
+
+    foreach ($dir in $candidates) {
+        if (-not $dir -or -not (Test-Path (Join-Path $dir "include\openssl\evp.h"))) {
+            continue
+        }
+        $staticLibPaths = @(
+            (Join-Path $dir "lib\VC\x64\MT\libcrypto_static.lib"),
+            (Join-Path $dir "lib\VC\static\libcrypto64MT.lib"),
+            (Join-Path $dir "lib\libcrypto_static.lib")
+        )
+        foreach ($libPath in $staticLibPaths) {
+            if (Test-Path $libPath) {
+                return $dir
+            }
+        }
+    }
+    return $null
+}
+
+$opensslRoot = Find-OpenSSLRoot
+if ($opensslRoot) {
+    Write-Success "OpenSSL is already installed at $opensslRoot"
+} else {
+    Write-Info "OpenSSL 3 (static MSVC libraries) not found; installing via winget..."
+    $opensslInstalled = $false
+
+    if (Command-Exists "winget") {
+        & winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE -eq 0) {
+            $opensslRoot = Find-OpenSSLRoot
+            if ($opensslRoot) {
+                $opensslInstalled = $true
+            }
+        } else {
+            Write-Warning "winget OpenSSL install failed (exit code $LASTEXITCODE)"
+        }
+    } else {
+        Write-Warning "winget not available, cannot install OpenSSL automatically"
+    }
+
+    if (-not $opensslInstalled) {
+        Write-Error-Custom "OpenSSL 3 developer libraries (static MSVC) are required to build Lemonade on Windows."
+        Write-Info "Install via winget: winget install --exact --id ShiningLight.OpenSSL.Dev"
+        Write-Info "Or download Win64 OpenSSL (full/dev, not Light) from https://slproweb.com/products/Win32OpenSSL.html"
+        Write-Info "If installed to a custom directory, set OPENSSL_ROOT_DIR before running setup.ps1."
+        exit 1
+    }
+
+    Write-Success "OpenSSL installed at $opensslRoot"
+}
+
+if ($opensslRoot -and -not $env:OPENSSL_ROOT_DIR) {
+    $env:OPENSSL_ROOT_DIR = $opensslRoot
+}
+
+Write-Host ""
+
 # Clean and create build directory, but preserve FetchContent cache when present.
 Write-Info "Preparing build directory..."
 

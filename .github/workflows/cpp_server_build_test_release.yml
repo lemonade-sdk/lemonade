@@ -1119,6 +1119,9 @@ jobs:
           if ! command -v ninja >/dev/null 2>&1; then
             brew install ninja
           fi
+          if [ ! -d "/opt/homebrew/opt/openssl@3" ] && [ ! -d "/usr/local/opt/openssl@3" ]; then
+            brew install openssl@3
+          fi
 
       - name: Build embeddable archive
         shell: bash
