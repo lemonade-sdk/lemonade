@@ -450,12 +450,32 @@ static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
     };
     auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
     const auto files = store.list_files(info);
+#ifdef _WIN32
+    check("Win32 parent traversal resolves and deduplicates the existing file",
+          files.size() == 1 && files[0].exists && files[0].size_bytes == (1u << 20) &&
+              path_from_utf8(files[0].path) == unresolved_path);
+#else
     check("unresolved parent traversal remains distinct from an existing file",
           files.size() == 2 && !files[0].exists && files[0].size_bytes == 0 &&
               files[1].exists && files[1].size_bytes == (1u << 20));
+#endif
     lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
     check("unresolved parent traversal does not suppress existing file size",
           info.size == 0.001);
+
+#ifdef _WIN32
+    const fs::path extended_path = fs::path(L"\\\\?\\" + dir.native()) /
+                                   "missing" / ".." / existing_file.filename();
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(extended_path)},
+        {"z_existing", path_to_utf8(existing_file)},
+    };
+    const auto extended_files = store.list_files(info);
+    check("extended-length parent traversal retains native missing-path semantics",
+          extended_files.size() == 2 && !extended_files[0].exists &&
+              extended_files[0].size_bytes == 0 && extended_files[1].exists &&
+              extended_files[1].size_bytes == (1u << 20));
+#endif
 
     const fs::path first = dir / "shard-00001-of-00002.gguf";
     const fs::path second = dir / "shard-00002-of-00002.gguf";
@@ -466,8 +486,20 @@ static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
         {"z_existing", path_to_utf8(first)},
     };
     const auto shards = store.list_files(info);
+#ifdef _WIN32
+    check("Win32 parent traversal discovers and deduplicates the shard family",
+          shards.size() == 2 && shards[0].exists && shards[1].exists);
+    fs::remove(first);
+    info.resolved_paths = {
+        {"main", path_to_utf8(dir / "missing" / ".." / first.filename())},
+    };
+    const auto missing_shard = store.list_files(info);
+    check("Win32 parent traversal discovers shards when the checkpoint is missing",
+          missing_shard.size() == 2 && !missing_shard[0].exists && missing_shard[1].exists);
+#else
     check("unresolved parent traversal does not discover unrelated shards",
           shards.size() == 3 && !shards[0].exists && shards[1].exists && shards[2].exists);
+#endif
 }
 
 static void test_cleanup_orphaned_cache(ModelManager& manager, const Fixture& fx) {

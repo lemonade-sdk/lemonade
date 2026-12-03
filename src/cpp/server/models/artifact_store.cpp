@@ -452,6 +452,10 @@ std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info)
         return std::find(path.begin(), path.end(), fs::path("..")) != path.end();
     };
     const auto has_unresolved_parent_reference = [&](const fs::path& path) {
+#ifdef _WIN32
+        // Win32 normalizes ordinary paths before lookup, but not extended-length paths.
+        if (path.native().compare(0, 4, L"\\\\?\\") != 0) return false;
+#endif
         fs::path prefix;
         for (const auto& component : path) {
             if (component == fs::path("..") && !prefix.empty() &&
