@@ -225,28 +225,6 @@ std::vector<std::string> capability_labels(const json& m) {
             }
         }
     }
-        // Lowercase for matching: providers without metadata (Together) use
-        // mixed case in ids, e.g. "Qwen/Qwen2.5-VL-72B-Instruct" — a
-        // case-sensitive "-vl" would miss it.
-        std::string id = m["id"].get<std::string>();
-        std::transform(id.begin(), id.end(), id.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (id_contains(id, "gpt-4o") || id_contains(id, "gpt-4.1") ||
-            id_contains(id, "gpt-5") || id_contains(id, "-vl") ||
-            id_contains(id, "vision") || id_contains(id, "llava") ||
-            id_contains(id, "pixtral")) {
-            vision = true;
-        }
-        // Modern OpenAI chat / reasoning models all support tool calling.
-        if (id_contains(id, "gpt-4") || id_contains(id, "gpt-5") ||
-            id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4")) {
-            tools = true;
-        }
-        if (id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4") ||
-            id_contains(id, "reason") || id_contains(id, "-thinking")) {
-            reasoning = true;
-        }
-    }
 
     if (vision) labels.push_back("vision");
     if (tools) labels.push_back("tool-calling");
