@@ -596,6 +596,9 @@ lemonade export Qwen3-0.6B-GGUF --output model.json && cat model.json
 The `update-models` command checks and updates downloaded models against upstream repositories. By default, model synchronization runs in the background.
 
 > [!NOTE]
+> **Loom models:** each Loom model runs on the Loom SDK release its card names. If an update moves a card to another SDK release, Lemonade downloads that release the next time it loads the model. If a card moves to a card format newer than your Lemonade reads, Lemonade keeps the newest revision it can read (from the card's SDK tags) until you update Lemonade.
+
+> [!NOTE]
 > Because model synchronization operates as an administrative control routing, executing `lemonade update-models` requires appropriate credentials when server-side API authentication is enabled. The client will automatically propagate the `LEMONADE_ADMIN_API_KEY` (or the standard `LEMONADE_API_KEY` if no distinct administrative key is configured) as a bearer token.
 
 ```bash

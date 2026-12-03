@@ -17,6 +17,8 @@ class CloudProviderRegistry;
 namespace models {
 struct CheckpointRef;
 class ArtifactLayout;
+class FetchableRepository;
+struct RepoListing;
 class ModelArtifactStore;
 }  // namespace models
 
@@ -188,6 +190,11 @@ public:
         (void)resolved_path;
         return "";
     }
+
+    // The revision a download would fetch now, which update checks compare the
+    // local snapshot against. Default: the repository's default branch.
+    virtual models::RepoListing latest_listing(const models::FetchableRepository& repository,
+                                               const std::string& repo_id) const;
 
     // Download a model's artifacts. Default: the shared remote-registry download.
     virtual void download_model(const ModelInfo& info, bool do_not_upgrade,

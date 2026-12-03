@@ -181,7 +181,8 @@ UpdateScanResult run_update_scan(const UpdateScanDeps& deps,
                 }
             }
 
-            const RepoListing latest = repository->list(entry.repo_id, "");
+            const RepoListing latest =
+                backends::ops_for(probe_placement.recipe)->latest_listing(*repository, entry.repo_id);
 
             if (latest.revision.id.empty()) {
                 for (const auto& model_name : entry.model_names) {

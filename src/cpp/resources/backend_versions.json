@@ -87,12 +87,6 @@
           "llama-hrx-b129-bin-manylinux-hrx-x64.tar.gz": "sha256:309e124c2c532980c5541cc2857f187a2a3f5cc82b781d01c05ebb498b524058"
         }
       },
-      "ROCm/hrx-system": {
-        "v0.2.0": {
-          "hrx_loom-0.2.0-py3-none-win_amd64.whl": "sha256:14c133b032eb3b9c9b59b2092b7f564699fd2ec69fc8c1d04874e74be30664fa",
-          "hrx_loom-0.2.0-py3-none-manylinux_2_39_x86_64.whl": "sha256:5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438"
-        }
-      },
       "gufo-org/gufo": {
         "v0.37.0": {
           "gufo-v0.37.0-windows-x86_64.zip": "sha256:617c339cc1706473b395bd92132540531f1d56e743fa0b716836928981e64d6e"
@@ -129,23 +123,6 @@
         "ROCm/ggml-staging-automation": {
           "hrx-b129": {
             "llama-hrx-b129-bin-manylinux-hrx-x64.tar.gz": "sha256:309e124c2c532980c5541cc2857f187a2a3f5cc82b781d01c05ebb498b524058"
-          }
-        },
-        "ROCm/hrx-system": {
-          "v0.2.0": {
-            "SHA256SUMS": "sha256:a7ce840e1d2ca96a92294d00d7c14a4146dd2e8ecb2c19224366b7c7be6ae35f",
-            "amdf-info-0.2.0-manylinux_2_39_x86_64.zip": "sha256:1cfd270ab59f549c5b6869a395bf3dfd1b83bc9e50c65d58bfa6ac5e72aa9b5e",
-            "amdf-info-0.2.0-win_amd64.zip": "sha256:8a09632a96bd351833129fb348d44424f922443a6d92022da0111529f902d377",
-            "hrx_loom-0.2.0+asan-py3-none-manylinux_2_39_x86_64.whl": "sha256:4e28098eca407b80e79985d89a7d9e0582acf565f5ac4acc66d08778234694de",
-            "hrx_loom-0.2.0+asan-py3-none-win_amd64.whl": "sha256:f53fbe8ce24ad4fac43f5420568f4b4910c52016dbcdb80532432a1fd2f9e4af",
-            "hrx_loom-0.2.0+debug-py3-none-manylinux_2_39_x86_64.whl": "sha256:34e3a9cced384a54ba48240547f7faafe3344f719a1c15330890052f65beba02",
-            "hrx_loom-0.2.0+debug-py3-none-win_amd64.whl": "sha256:b6a11bfc50dbff19ef3f03936518365a65f23ed743cf494f0ade08102b9cb808",
-            "hrx_loom-0.2.0+tracy-py3-none-manylinux_2_39_x86_64.whl": "sha256:95716ce835c16a27caf2a9cd6f7e8ecb0654e3d6e7d6f312c1f8ff2721754445",
-            "hrx_loom-0.2.0+tracy-py3-none-win_amd64.whl": "sha256:a4dac16a39d5c0b17fb62012540c8c7d257dc3bb73a9a402f425ca139f008eb6",
-            "hrx_loom-0.2.0-py3-none-manylinux_2_39_x86_64.whl": "sha256:5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
-            "hrx_loom-0.2.0-py3-none-win_amd64.whl": "sha256:14c133b032eb3b9c9b59b2092b7f564699fd2ec69fc8c1d04874e74be30664fa",
-            "loom-serve-0.2.0-manylinux_2_39_x86_64.zip": "sha256:95896ce88045407145542ef79b5ca44595d20c62effe8561f7b92915a77f5eaa",
-            "loom-serve-0.2.0-win_amd64.zip": "sha256:7864cbd21bb054296245b5e78623767a5a20f460a1e402529c14e38c5c321976"
           }
         },
         "ggml-org/llama.cpp": {
@@ -573,9 +550,6 @@
   },
   "llamacpp-hrx": {
     "hrx": "hrx-b129"
-  },
-  "loom": {
-    "hrx": "v0.2.0"
   },
   "whispercpp": {
     "cpu": "v1.8.4",
