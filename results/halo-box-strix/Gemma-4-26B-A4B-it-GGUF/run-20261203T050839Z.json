@@ -1,0 +1,143 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b11580"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M",
+        "mmproj": "unsloth/gemma-4-26B-A4B-it-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Gemma-4-26B-A4B-it-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 2412.882998,
+                "mean": 2406.711592,
+                "min": 2400.014419,
+                "p50": 2407.237359,
+                "p95": 2412.3184341
+              },
+              "failed_runs": 0,
+              "input_tokens": 3119,
+              "memory_peak_gb": 23.4,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 1607.5323793289044,
+              "tps": {
+                "max": 42.1833198272704,
+                "mean": 42.05187902514528,
+                "min": 41.94603091201709,
+                "p50": 42.02628633614836,
+                "p95": 42.167616478158195
+              },
+              "ttft_ms": {
+                "max": 1946.725,
+                "mean": 1940.2563333333335,
+                "min": 1933.328,
+                "p50": 1940.716,
+                "p95": 1946.1241
+              },
+              "vram_peak_gb": 18.05687713623047
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 20908.84169,
+                "mean": 20878.636286000004,
+                "min": 20842.705224,
+                "p50": 20884.361944,
+                "p95": 20906.3937154
+              },
+              "failed_runs": 0,
+              "input_tokens": 24035,
+              "memory_peak_gb": 23.5,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 1183.9546529751424,
+              "tps": {
+                "max": 37.862106209186145,
+                "mean": 37.82457367626007,
+                "min": 37.78139683789594,
+                "p50": 37.83021798169814,
+                "p95": 37.85891738643735
+              },
+              "ttft_ms": {
+                "max": 20323.34,
+                "mean": 20300.629,
+                "min": 20273.962,
+                "p50": 20304.585,
+                "p95": 20321.4645
+              },
+              "vram_peak_gb": 18.63010025024414
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-03T05:08:39Z",
+      "accuracy": {
+        "passed": 45,
+        "total": 45,
+        "score": 1.0,
+        "questions_version": "7806a316d254",
+        "failures": [],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-03T05:08:39Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1079",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "47018031809",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47018031809",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d06-143952466145"
+}
