@@ -109,6 +109,10 @@ export function deploymentKindFromLabels(labels?: readonly string[] | null): Mod
   return 'unknown';
 }
 
+export function usesFixedImagePreset(recipe?: string | null): boolean {
+  return normalizeModelType(recipe) === 'loom';
+}
+
 export function modelStructure(recipe?: string | null): ModelStructure {
   const r = normalizeModelType(recipe);
   if (r === OMNI_COLLECTION_RECIPE || r.startsWith(OMNI_COLLECTION_PREFIX) || r === 'collection') return 'omni';
