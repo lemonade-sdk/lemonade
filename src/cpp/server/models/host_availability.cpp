@@ -1,6 +1,5 @@
 #include <lemon/models/host_availability.h>
 
-#include <lemon/backends/backend_descriptor_registry.h>
 #include <lemon/models/model_info.h>
 #include <lemon/runtime_config.h>
 #include <lemon/system_info.h>
@@ -220,9 +219,6 @@ BackendAvailability probe_backend_availability(
         if (recipe_availability.unsupported_reason.empty()) {
             recipe_availability.guest_backend_missing_reason =
                 SystemInfo::check_guest_backend_installed(recipe, system_info);
-        }
-        if (const auto* desc = backends::descriptor_for(recipe)) {
-            recipe_availability.streams_model_from_storage = desc->streams_model_from_storage;
         }
         availability.recipes.emplace(recipe, std::move(recipe_availability));
     }

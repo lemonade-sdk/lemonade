@@ -59,9 +59,6 @@ std::set<std::string> recipes_missing_all_models(
     const std::set<std::string>& size_filtered_recipes,
     const std::set<std::string>& visible_recipes);
 
-// Declared resident footprint, or the whole model when nothing smaller is known.
-double streaming_working_set_gb(double min_resident_gb, double size_gb);
-
 // An unknown pool (<= 0) hides nothing.
 bool streaming_model_exceeds_pool(double working_set_gb, double pool_gb);
 

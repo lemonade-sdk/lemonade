@@ -34,7 +34,7 @@ static BackendAvailability machine_without_npu() {
     availability.largest_mem_pool_gb = 48.0;
     availability.processor = "Declared for the test";
     availability.recipes["ryzenai-llm"] =
-        RecipeAvailability{"the test machine has no NPU", "", false};
+        RecipeAvailability{"the test machine has no NPU", ""};
     return availability;
 }
 

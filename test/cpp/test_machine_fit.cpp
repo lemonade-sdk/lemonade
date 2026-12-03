@@ -96,8 +96,6 @@ static void test_the_probe_answers() {
     check("the GTT opt-in reaches the filter", on.assume_dgpu_gtt);
     check("a recipe is asked about once, however many models name it",
           on.recipes.count("llamacpp") == 1 && on.recipes.size() == 3);
-    check("a backend that reads its model from disk says so",
-          on.recipe("ds4").streams_model_from_storage);
     check("a recipe with no hardware gating of its own is never held back",
           on.recipe("cloud").unsupported_reason.empty());
 
@@ -174,7 +172,7 @@ static void test_disabled_filtering_passes_everything() {
     BackendAvailability availability = supported_machine();
     availability.filtering_disabled = true;
     // Unsupported and enormous, yet nothing may be hidden.
-    availability.recipes["llamacpp"] = RecipeAvailability{"no backend here", "", false};
+    availability.recipes["llamacpp"] = RecipeAvailability{"no backend here", ""};
 
     std::map<std::string, ModelInfo> models;
     models["Huge"] = model("llamacpp", 5000.0);
@@ -188,8 +186,8 @@ static void test_disabled_filtering_passes_everything() {
 
 static void test_collections_and_cloud_are_always_visible() {
     BackendAvailability availability = supported_machine();
-    availability.recipes["collection.omni"] = RecipeAvailability{"missing", "", false};
-    availability.recipes["cloud"] = RecipeAvailability{"missing", "", false};
+    availability.recipes["collection.omni"] = RecipeAvailability{"missing", ""};
+    availability.recipes["cloud"] = RecipeAvailability{"missing", ""};
 
     std::map<std::string, ModelInfo> models;
     models["Omni"] = model("collection.omni", 9000.0);
@@ -206,9 +204,8 @@ static void test_collections_and_cloud_are_always_visible() {
 
 static void test_backend_missing_rejections() {
     BackendAvailability availability = supported_machine();
-    availability.recipes["ds4"] = RecipeAvailability{"ds4 is not supported", "", false};
-    availability.recipes["whispercpp"] = RecipeAvailability{"", "whisper backend not installed",
-                                                            false};
+    availability.recipes["ds4"] = RecipeAvailability{"ds4 is not supported", ""};
+    availability.recipes["whispercpp"] = RecipeAvailability{"", "whisper backend not installed"};
 
     std::map<std::string, ModelInfo> models;
     models["Unsupported"] = model("ds4", 1.0);
@@ -263,29 +260,37 @@ static void test_memory_fit_rules() {
 }
 
 static void test_streaming_models_filter_on_working_set() {
-    BackendAvailability availability = supported_machine();
-    RecipeAvailability streaming;
-    streaming.streams_model_from_storage = true;
-    availability.recipes["llamacpp"] = streaming;
+    BackendAvailability availability = supported_machine();  // 32 GB RAM, 20 GB pool
 
-    // 81 GB on disk but only 16 GB resident: fits a 20 GB pool.
+    // 81 GB on disk but only 16 GB resident: fits the 20 GB pool.
     ModelInfo streams_small = model("llamacpp", 81.0);
     streams_small.min_resident_gb = 16.0;
-    // No declared resident footprint, so the whole model must fit the pool.
-    ModelInfo streams_all = model("llamacpp", 81.0);
+    // 81 GB on disk, 24 GB resident: fits 80% of RAM but not the 20 GB pool.
+    ModelInfo streams_large = model("llamacpp", 81.0);
+    streams_large.min_resident_gb = 24.0;
+    // No declared resident footprint, so the whole model must fit.
+    ModelInfo resident = model("llamacpp", 81.0);
+    // Another model on the same backend still gets the RAM check.
+    ModelInfo resident_fits = model("llamacpp", 24.0);
 
     std::map<std::string, ModelInfo> models;
     models["SmallResident"] = streams_small;
-    models["FullResident"] = streams_all;
+    models["LargeResident"] = streams_large;
+    models["FullResident"] = resident;
+    models["FitsRam"] = resident_fits;
 
     const FilterResult result = filter_hardware(models, availability);
-    check("a streaming model fits on its working set",
+    check("a model with min_resident_gb fits on its working set",
           result.visible.count("SmallResident") == 1);
-    check("a streaming model without a declared footprint uses its full size",
+    check("a working set is checked against the device pool, not RAM",
+          result.visible.count("LargeResident") == 0);
+    check("a model without min_resident_gb uses its full size",
           result.visible.count("FullResident") == 0);
+    check("a model without min_resident_gb keeps the 80% RAM check",
+          result.visible.count("FitsRam") == 1);
     check("the streaming rejection is a memory-fit cause",
-          cause_for(result, "FullResident") &&
-              *cause_for(result, "FullResident") == RejectCause::MemoryFit);
+          cause_for(result, "LargeResident") &&
+              *cause_for(result, "LargeResident") == RejectCause::MemoryFit);
 }
 
 static void test_locally_owned_models_are_exempt() {
@@ -326,7 +331,7 @@ static void test_empty_recipes() {
 
 static void test_backend_missing_does_not_report_empty_recipe() {
     BackendAvailability availability = supported_machine();
-    availability.recipes["ds4"] = RecipeAvailability{"not supported", "", false};
+    availability.recipes["ds4"] = RecipeAvailability{"not supported", ""};
 
     std::map<std::string, ModelInfo> models;
     models["Unsupported"] = model("ds4", 1.0);

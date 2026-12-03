@@ -68,7 +68,6 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {},
     /*config_extra*/    nlohmann::json::object(),
-    /*streams_model_from_storage*/ false,
     // The release that publishes the image also attaches the Windows build, which
     // runs on the host.
     /*containers*/ {

@@ -82,8 +82,8 @@ struct ModelInfo {
     bool update_available = false; // Whether a newer remote-registry version exists
     std::optional<bool> auto_update = std::nullopt; // Optional per-model auto-update override
     double size = 0.0;   // Model size in GB
-    // Resident working set for a streaming backend; 0 = filter on full `size`.
-    // See streaming_working_set_gb() / filter_for_host.
+    // Resident working set of a model that streams from disk; 0 = the whole
+    // model must be resident. See filter_hardware().
     double min_resident_gb = 0.0;
     int64_t max_context_window = 0;  // Static model-supported text context, when known
     int64_t max_output_tokens = 0;    // Static model-supported completion/output token limit, when known
