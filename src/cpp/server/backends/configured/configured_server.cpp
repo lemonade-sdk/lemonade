@@ -1,11 +1,22 @@
 #include "backend_definition_runner_internal.h"
+#include "lemon/audio_types.h"
 #include "lemon/backends/configured/backend_hook_registry.h"
+#include "lemon/backends/configured/configured_artifact_bridge.h"
 #include "lemon/backends/configured/configured_server.h"
+#include "lemon/backends/configured/multipart_audio_fields.h"
 #include "lemon/backends/llamacpp/llamacpp_decision.h"
 #include "lemon/container_process.h"
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/aixlog.hpp"
+#include "lemon/utils/http_client.h"
+#include "lemon/utils/json_utils.h"
+#include "lemon/utils/url_utils.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <thread>
 
 namespace lemon::backends {
 namespace {
@@ -20,10 +31,78 @@ OperationHandlerIdentity identity(BackendOperation operation, OperationDelivery 
 bool executable(const OperationProgram& program) {
     const auto operation = program.description.operation;
     if (!program.handler.empty()) return program.kind.empty();
-    if (operation == BackendOperation::AudioGeneration || operation == BackendOperation::TextToSpeech) return program.kind == "http_bytes" && program.codec == "raw_bytes.v1";
+    if (operation == BackendOperation::AudioGeneration && program.kind == "http_async_job")
+        return program.codec == "raw_bytes.v1" && program.method == "POST" && program.async_job.has_value();
+    if (operation == BackendOperation::AudioGeneration || operation == BackendOperation::TextToSpeech)
+        return program.kind == "http_bytes" && program.codec == "raw_bytes.v1";
+    if (operation == BackendOperation::Transcription)
+        return program.kind == "multipart" && program.codec == "transcription_body.v1" && program.method == "POST";
     if (operation == BackendOperation::StreamingTranscription) return program.kind == "realtime" && program.codec == "jsonl.v1" && program.method == "TCP";
     if (program.description.delivery != OperationDelivery::Buffered) return program.kind == "http_sse" && program.codec == "openai_sse.v1";
     return program.kind == "http_json" && program.codec == "json.v1" && program.method == (operation == BackendOperation::Slots ? "GET" : "POST");
+}
+class ProcessSwapGuard {
+public:
+    explicit ProcessSwapGuard(std::atomic<bool>& flag) : flag_(flag) {
+        flag_.store(true, std::memory_order_release);
+    }
+    ~ProcessSwapGuard() {
+        flag_.store(false, std::memory_order_release);
+    }
+    ProcessSwapGuard(const ProcessSwapGuard&) = delete;
+    ProcessSwapGuard& operator=(const ProcessSwapGuard&) = delete;
+private:
+    std::atomic<bool>& flag_;
+};
+std::string replace_all_placeholder(std::string text, const std::string& token, const std::string& value) {
+    size_t pos = 0;
+    while ((pos = text.find(token, pos)) != std::string::npos) {
+        text.replace(pos, token.size(), value);
+        pos += value.size();
+    }
+    return text;
+}
+std::string trim_lower(const std::string& text) {
+    const size_t begin = text.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return "";
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    std::string out = text.substr(begin, end - begin + 1);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+std::string extract_multipart_part(const std::string& body, const MultipartPartExtract& cfg) {
+    const size_t hpos = body.find(cfg.content_type_prefix);
+    if (hpos == std::string::npos) return "";
+    size_t bstart = body.find("\r\n\r\n", hpos);
+    if (bstart == std::string::npos) return "";
+    bstart += 4;
+    const size_t bend = body.find(cfg.boundary_marker, bstart);
+    if (bend == std::string::npos) return "";
+    return body.substr(bstart, bend - bstart);
+}
+std::string string_field(const json& obj, const std::string& key) {
+    const auto it = obj.find(key);
+    return (it != obj.end() && it->is_string()) ? it->get<std::string>() : std::string();
+}
+bool sink_cancelled(const httplib::DataSink& sink) {
+    return sink.is_writable && !sink.is_writable();
+}
+long remaining_seconds(std::chrono::steady_clock::time_point deadline) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return 0;
+    const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+    return std::max<long>(1, (remaining_ms + 999) / 1000);
+}
+std::string audio_content_type_for(const std::string& filename) {
+    const std::string ext = std::filesystem::path(filename).extension().string();
+    if (ext == ".mp3") return "audio/mpeg";
+    if (ext == ".wav") return "audio/wav";
+    if (ext == ".m4a") return "audio/mp4";
+    if (ext == ".ogg") return "audio/ogg";
+    if (ext == ".flac") return "audio/flac";
+    if (ext == ".webm") return "audio/webm";
+    return "audio/wav";
 }
 const std::pair<BackendOperation, std::string_view> endpoints[] = {
     {BackendOperation::ChatCompletion, "/v1/chat/completions"},
@@ -94,7 +173,21 @@ ConfiguredServer::ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry>
     set_descriptor(&entry_->published_descriptor());
 }
 
-void ConfiguredServer::load(const std::string& name, const ModelInfo& model, const RecipeOptions& options, bool) {
+ConfiguredServer::~ConfiguredServer() {
+    unload();
+}
+
+void ConfiguredServer::unload() {
+    std::unique_lock<std::shared_mutex> lock(request_mutex_);
+    stop_server();
+}
+
+bool ConfiguredServer::is_backend_alive() const {
+    return process_swap_in_progress_.load(std::memory_order_acquire)
+        || WrappedServer::is_backend_alive();
+}
+
+void ConfiguredServer::load(const std::string& name, const ModelInfo& model, const RecipeOptions& options, bool do_not_upgrade) {
     if (entry_->runner_) {
         auto cancel = current_request_cancel_context();
         const auto outer = cancel.should_cancel;
@@ -153,23 +246,70 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
     if (entry_->launch_compatibility.device_on_backend_selection) context.backend_selected = [this] {
         device_type_ = *entry_->launch_compatibility.device_on_backend_selection;
     };
+    context.device_selected = [this](DeviceType device) { device_type_ = device; };
     if (log && log->prepared) context.phase_prepared = [&](const std::string& phase, const json& values) { log->prepared(category, phase, values); };
     const auto inputs = planner.prepare(*entry_->definition, entry_->spec, context, *services_.launch);
-    mapping_.values = inputs.values;
+    const std::string selected_backend = inputs.values.at("launch").at("backend").get<std::string>();
+    const auto artifacts = entry_->definition->records.value("artifacts", json::object());
+    for (const auto& [artifact_name, artifact] : artifacts.items()) {
+        if (!artifact.value("acquires_lazily", false)) continue;
+        bool should_acquire = true;
+        if (artifact.contains("acquire_on_backends")) {
+            const auto& allowed = artifact["acquire_on_backends"];
+            should_acquire = std::find(allowed.begin(), allowed.end(), selected_backend) != allowed.end();
+        }
+        if (should_acquire) {
+            runtime::acquire_lazy_artifact(model_manager_, model, artifact.at("role").get<std::string>(),
+                inputs.values["artifacts"].value("main", ""), do_not_upgrade, category);
+        }
+    }
     const auto plan = planner.plan(*entry_->definition, inputs);
+    std::unique_lock<std::shared_mutex> lock(request_mutex_);
+    mapping_.values = inputs.values;
+    last_inputs_ = inputs;
+    last_plan_ = plan;
+    companion_cache_.clear();
     if (!log) LOG(INFO, category.c_str()) << "Starting " << plan.command.program << " on port " << plan.command.port << std::endl;
     else if (log->starting) log->starting(category, inputs.values, plan.command);
     const auto hooks = entry_->definition->records.value("hooks", json::object());
     try {
-        start_server_with_policy(services_.make_process(plan.output, plan.working_directory), plan.command,
-                     plan.readiness_timeout_seconds, {plan.command.ready_endpoint, plan.watchdog_enabled, true},
-                     {{"definition_id", entry_->definition->id}, {"definition_hash", entry_->definition->digest},
-                      {"execution_id", entry_->definition->digest}, {"backend", inputs.values.at("launch").at("backend")}});
+        start_v1_process(plan, inputs);
     } catch (const std::runtime_error& error) {
         if (!hooks.contains("start_failure") || load_cancelled()) throw;
         const auto details = installed_backend_hooks().target<StartFailureHook>(hooks["start_failure"]["id"].get<std::string>(), HookStage::StartFailure)(plan.command.program, plan.command.args);
         throw std::runtime_error(std::string(error.what()) + (details.empty() ? "" : ": " + details));
     }
+}
+void ConfiguredServer::start_v1_process(const LaunchPlan& plan, const ResolvedLaunchInputs& inputs, long timeout_override) {
+    const long timeout = timeout_override > 0 ? timeout_override : plan.readiness_timeout_seconds;
+    start_server_with_policy(services_.make_process(plan.output, plan.working_directory), plan.command,
+                 timeout, {plan.command.ready_endpoint, plan.watchdog_enabled, true},
+                 {{"definition_id", entry_->definition->id}, {"definition_hash", entry_->definition->digest},
+                  {"execution_id", entry_->definition->digest}, {"backend", inputs.values.at("launch").at("backend")}});
+}
+LaunchPlan ConfiguredServer::build_v1_plan_with_fresh_ports(ResolvedLaunchInputs inputs) const {
+    const auto& launch = entry_->definition->records.at("launch");
+    for (const auto& port : launch.at("ports")) {
+        const auto strategy = port.value("strategy", "standard");
+        int number = 0;
+        if (strategy == "offset") {
+            number = inputs.values["launch"]["ports"][port["base"].get<std::string>()].get<int>() + port["offset"].get<int>();
+        } else if (strategy == "probe") {
+            for (int attempt = 0, start = 8001, span = port.value("span", 1); attempt < port.value("attempts", 1); ++attempt) {
+                const int candidate = services_.launch->find_free_port(start);
+                if (candidate == 0) break;
+                int free_count = 1;
+                while (free_count < span && services_.launch->find_free_port(candidate + free_count) == candidate + free_count) ++free_count;
+                if (free_count == span) { number = candidate; break; }
+                start = candidate + 1;
+            }
+        } else {
+            number = services_.launch->allocate_port();
+        }
+        if (port["reject_zero"] == true && number == 0) throw std::runtime_error(port["error"].get<std::string>());
+        inputs.values["launch"]["ports"][port["name"].get<std::string>()] = number;
+    }
+    return LaunchPlanner().plan(*entry_->definition, inputs);
 }
 const OperationProgram* ConfiguredServer::program(BackendOperation operation, OperationDelivery delivery) const {
     if (!entry_->definition) return nullptr;
@@ -264,7 +404,41 @@ json ConfiguredServer::classify(const json& request) {
 }
 json ConfiguredServer::audio_transcriptions(const json& request) {
     const auto& selected = bound(BackendOperation::Transcription);
-    return installed_backend_hooks().target<OperationHook>(selected.handler, HookStage::Operation)(hook_context(), request);
+    if (!selected.handler.empty()) {
+        return installed_backend_hooks().target<OperationHook>(selected.handler, HookStage::Operation)(hook_context(), request);
+    }
+    const std::string category = entry_->definition->records["metadata"]["log_category"];
+    try {
+        if (!request.contains("file_data")) {
+            throw std::runtime_error("Missing 'file_data' in request");
+        }
+        const std::string audio_data = request["file_data"].get<std::string>();
+        if (audio_data.empty()) {
+            throw std::runtime_error("Empty audio data");
+        }
+        const std::string filename = request.value("filename", "audio.wav");
+        utils::MultipartField audio_file;
+        audio_file.name = "file";
+        audio_file.data = audio_data;
+        audio_file.filename = std::filesystem::path(filename).filename().string();
+        audio_file.content_type = audio_content_type_for(filename);
+        const std::string response_format = request.value("response_format", "json");
+        const auto fields = configured::build_transcription_multipart_fields(std::move(audio_file), request, false);
+        const std::string url = get_base_url() + selected.path;
+        LOG(DEBUG, category.c_str()) << "Sending multipart request to " << url << std::endl;
+        utils::HttpResponse res;
+        {
+            std::lock_guard<std::mutex> lock(inference_mutex_);
+            res = utils::HttpClient::post_multipart(url, fields, selected.timeout_seconds, utils::HttpSecurityPolicy::TrustedLoopback);
+        }
+        if (res.status_code != 200) {
+            throw std::runtime_error(entry_->descriptor.binary + " returned status " +
+                                     std::to_string(res.status_code) + ": " + res.body);
+        }
+        return audio::interpret_transcription_body(res.body, response_format);
+    } catch (const std::exception& e) {
+        return json{{"error", {{"message", std::string("Transcription failed: ") + e.what()}, {"type", "audio_processing_error"}}}};
+    }
 }
 std::string ConfiguredServer::get_streaming_address() {
     const auto* selected = program(BackendOperation::StreamingTranscription, OperationDelivery::Realtime);
@@ -273,18 +447,285 @@ std::string ConfiguredServer::get_streaming_address() {
     return mapping_.values.contains(port) ? "tcp://127.0.0.1:" + std::to_string(mapping_.values.at(port).get<int>()) : "";
 }
 const OperationProgram* ConfiguredServer::media(OperationDelivery delivery) const {
+    const auto mode_mask = operation_model_type_mask(get_model_type());
+    if (const auto* speech = program(BackendOperation::TextToSpeech, delivery);
+        speech && (speech->description.model_types & mode_mask)) return speech;
+    if (delivery == OperationDelivery::Buffered) {
+        if (const auto* audio = program(BackendOperation::AudioGeneration, delivery);
+            audio && (audio->description.model_types & mode_mask)) return audio;
+    }
     if (const auto* speech = program(BackendOperation::TextToSpeech, delivery)) return speech;
     return delivery == OperationDelivery::Buffered ? program(BackendOperation::AudioGeneration, delivery) : nullptr;
+}
+bool ConfiguredServer::execute_async_stage(const AsyncJobConfig& cfg, const std::string& path, const std::string& body,
+                                           const std::string& category, std::string& result, std::string& error) {
+    const std::string stage = !path.empty() && path[0] == '/' ? path.substr(1) : path;
+    const auto cancel = WrappedServer::current_request_cancel_context();
+    auto cancelled = [&]() {
+        if (!cancel.cancelled()) return false;
+        LOG(INFO, category.c_str()) << stage << " cancelled" << std::endl;
+        error = stage + " cancelled";
+        return true;
+    };
+    try {
+        if (cancelled()) return false;
+        const std::string base = get_base_url();
+        const auto submit = utils::HttpClient::post(
+            base + path, body, {{"Content-Type", "application/json"}},
+            cfg.submit_timeout, utils::HttpSecurityPolicy::TrustedLoopback, cancel);
+        if (cancelled()) return false;
+        if (submit.status_code != 200) {
+            LOG(ERROR, category.c_str()) << stage << " submit failed (HTTP " << submit.status_code << "): " << submit.body << std::endl;
+            error = stage + " submit failed (HTTP " + std::to_string(submit.status_code) + ")";
+            return false;
+        }
+        const std::string job_id = json::parse(submit.body).value(cfg.id_field, std::string());
+        if (job_id.empty()) {
+            LOG(ERROR, category.c_str()) << stage << " submit returned no job id: " << submit.body << std::endl;
+            error = stage + " submit returned no job id";
+            return false;
+        }
+        const std::string poll_url = base + replace_all_placeholder(cfg.poll_path_template, "{id}", job_id);
+        std::string status;
+        for (int i = 0; i < cfg.max_polls; ++i) {
+            if (cancelled()) return false;
+            const auto poll = utils::HttpClient::get(poll_url, {}, cfg.poll_timeout, utils::HttpSecurityPolicy::TrustedLoopback, 0, cancel);
+            if (cancelled()) return false;
+            if (poll.status_code == 200) {
+                try { status = json::parse(poll.body).value(cfg.status_field, std::string()); }
+                catch (...) { status.clear(); }
+            }
+            if (std::find(cfg.terminal_statuses.begin(), cfg.terminal_statuses.end(), status) != cfg.terminal_statuses.end()) break;
+            if (cancelled()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.poll_interval_ms));
+        }
+        if (status != cfg.done_status) {
+            LOG(ERROR, category.c_str()) << stage << " job " << job_id << " ended with status '" << status << "'" << std::endl;
+            error = stage + " job ended with status '" + status + "'";
+            return false;
+        }
+        if (cancelled()) return false;
+        const std::string result_url = base + replace_all_placeholder(cfg.result_path_template, "{id}", job_id);
+        const auto fetched = utils::HttpClient::get(result_url, {}, cfg.result_timeout, utils::HttpSecurityPolicy::TrustedLoopback, 0, cancel);
+        if (cancelled()) return false;
+        if (fetched.status_code != 200) {
+            LOG(ERROR, category.c_str()) << "fetching " << stage << " job result failed (HTTP " << fetched.status_code << ")" << std::endl;
+            error = "fetching " + stage + " job result failed (HTTP " + std::to_string(fetched.status_code) + ")";
+            return false;
+        }
+        result = fetched.body;
+        return true;
+    } catch (const std::exception&) {
+        if (cancelled()) return false;
+        throw;
+    }
+}
+void ConfiguredServer::run_async_job(const OperationProgram& selected, const json& request, httplib::DataSink& sink) {
+    const std::string category = entry_->definition->records["metadata"]["log_category"];
+    auto fail = [&sink](const std::string& message) {
+        const std::string payload = json{{"error", {{"message", message}, {"type", "backend_error"}}}}.dump();
+        sink.write(payload.data(), payload.size());
+    };
+    try {
+        if (WrappedServer::current_request_cancel_context().cancelled()) {
+            fail("audio generation cancelled");
+            return;
+        }
+        const auto& cfg = *selected.async_job;
+        auto mapped = RequestMapper().map(selected, mapping_, request);
+        std::string main_body;
+        std::string error;
+        if (cfg.pre_stage) {
+            const auto& pre = *cfg.pre_stage;
+            const std::string field_val = string_field(request, pre.request_field);
+            const std::string normalized = trim_lower(field_val);
+            const bool skip_pre = normalized.empty() || normalized == trim_lower(pre.sentinel_value);
+            if (!skip_pre) {
+                json pre_context = mapping_.values;
+                pre_context["request"] = request;
+                for (const auto& [destination, expr] : pre.set) {
+                    const auto val = expr.evaluate(pre_context);
+                    if (val) mapped.body[json::json_pointer(destination)] = *val;
+                }
+                const std::string pre_stage_name = !pre.path.empty() && pre.path[0] == '/' ? pre.path.substr(1) : pre.path;
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    fail(pre_stage_name + " cancelled");
+                    return;
+                }
+                if (!execute_async_stage(cfg, pre.path, mapped.body.dump(), category, main_body, error)) {
+                    fail(error);
+                    return;
+                }
+            } else {
+                mapped.body[pre.fallback_field] = pre.fallback_value;
+                main_body = mapped.body.dump();
+            }
+        } else {
+            main_body = mapped.body.dump();
+        }
+        const std::string main_stage_name = !selected.path.empty() && selected.path[0] == '/' ? selected.path.substr(1) : selected.path;
+        if (WrappedServer::current_request_cancel_context().cancelled()) {
+            fail(main_stage_name + " cancelled");
+            return;
+        }
+        std::string result;
+        if (!execute_async_stage(cfg, selected.path, main_body, category, result, error)) {
+            fail(error);
+            return;
+        }
+        if (cfg.result_extract) {
+            result = extract_multipart_part(result, *cfg.result_extract);
+            if (result.empty()) {
+                LOG(ERROR, category.c_str()) << cfg.result_extract->missing_error << std::endl;
+                fail(cfg.result_extract->missing_error);
+                return;
+            }
+        }
+        sink.write(result.data(), result.size());
+    } catch (const std::exception& e) {
+        LOG(ERROR, category.c_str()) << "audio_generations failed: " << e.what() << std::endl;
+        fail(e.what());
+    }
+}
+std::string ConfiguredServer::render_companion_sample(const CompanionSwapConfig& cfg, const std::string& trigger,
+                                                      const std::string& artifact_path, httplib::DataSink& sink,
+                                                      std::chrono::steady_clock::time_point deadline) {
+    const std::string category = entry_->definition->records["metadata"]["log_category"];
+    ResolvedLaunchInputs companion_inputs = last_inputs_;
+    companion_inputs.values["artifacts"]["main"] = artifact_path;
+    const LaunchPlan companion_plan = build_v1_plan_with_fresh_ports(std::move(companion_inputs));
+    auto designer = services_.make_process(companion_plan.output, companion_plan.working_directory);
+    const std::string base = "http://" + utils::bracket_host_if_ipv6(designer->start(companion_plan.command)) + ":"
+                             + std::to_string(companion_plan.command.port);
+    bool ready = false;
+    while (!ready && std::chrono::steady_clock::now() < deadline) {
+        if (sink_cancelled(sink)) throw std::runtime_error("voice design cancelled by client");
+        if (!designer->running()) throw std::runtime_error("voice-design backend exited during startup");
+        try {
+            const long health_timeout = std::min<long>(2, remaining_seconds(deadline));
+            if (health_timeout <= 0) break;
+            const auto health = utils::HttpClient::get(
+                base + companion_plan.command.ready_endpoint, {}, health_timeout,
+                utils::HttpSecurityPolicy::TrustedLoopback);
+            ready = (health.status_code == 200);
+        } catch (const std::exception&) {
+            ready = false;
+        }
+        if (!ready && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    }
+    if (!ready) throw std::runtime_error("voice-design backend timed out while becoming ready");
+    if (sink_cancelled(sink)) throw std::runtime_error("voice design cancelled by client");
+    const long post_timeout = remaining_seconds(deadline);
+    if (post_timeout <= 0) throw std::runtime_error("voice design deadline expired before generation");
+    json eval_ctx = mapping_.values;
+    eval_ctx["request"] = {{"trigger", trigger}};
+    json body = json::object();
+    for (const auto& [destination, expr] : cfg.request_set) {
+        const auto val = expr.evaluate(eval_ctx);
+        if (val) body[json::json_pointer(destination)] = *val;
+    }
+    int backend_status = 200;
+    std::string response_body;
+    const auto response = utils::HttpClient::post_stream(
+        base + cfg.endpoint, body.dump(),
+        [&response_body](const char* data, size_t length) {
+            response_body.append(data, length);
+            return true;
+        },
+        {{"Content-Type", "application/json"}}, post_timeout,
+        [&backend_status](int status) { backend_status = status; },
+        utils::HttpSecurityPolicy::TrustedLoopback,
+        [&sink]() { return sink_cancelled(sink); });
+    if (sink_cancelled(sink)) throw std::runtime_error("voice design cancelled by client");
+    if (response.curl_code != 0) throw std::runtime_error("voice design transport failed: " + response.curl_error);
+    const int status = backend_status != 200 ? backend_status : response.status_code;
+    if (status != 200 || response_body.empty()) {
+        throw std::runtime_error("voice design failed: HTTP " + std::to_string(status));
+    }
+    designer->stop();
+    LOG(INFO, category.c_str()) << "Companion subprocess released" << std::endl;
+    return utils::JsonUtils::base64_encode(response_body);
+}
+std::string ConfiguredServer::run_companion_swap(const CompanionSwapConfig& cfg, const std::string& trigger,
+                                                 const std::string& artifact_path, httplib::DataSink& sink) {
+    if (const auto cached = companion_cache_.find(trigger); cached != companion_cache_.end()) {
+        return cached->second;
+    }
+    const std::string category = entry_->definition->records["metadata"]["log_category"];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(cfg.deadline_seconds);
+    ProcessSwapGuard swap_guard(process_swap_in_progress_);
+    LOG(INFO, category.c_str()) << "Running companion swap for: " << trigger << std::endl;
+    stop_server();
+    std::string sample;
+    try {
+        sample = render_companion_sample(cfg, trigger, artifact_path, sink, deadline);
+        const long restart_timeout = remaining_seconds(deadline);
+        if (restart_timeout <= 0) {
+            throw std::runtime_error("voice design deadline expired before speech restart");
+        }
+        const LaunchPlan restarted = build_v1_plan_with_fresh_ports(last_inputs_);
+        last_plan_ = restarted;
+        start_v1_process(restarted, last_inputs_, restart_timeout);
+    } catch (...) {
+        try {
+            const LaunchPlan recovery = build_v1_plan_with_fresh_ports(last_inputs_);
+            last_plan_ = recovery;
+            start_v1_process(recovery, last_inputs_, cfg.recovery_seconds);
+        } catch (const std::exception& e) {
+            LOG(ERROR, category.c_str())
+                << "Main model failed to restart after an unsuccessful companion swap: "
+                << e.what() << std::endl;
+        }
+        throw;
+    }
+    companion_cache_[trigger] = sample;
+    return sample;
+}
+json ConfiguredServer::apply_companion_swap(const CompanionSwapConfig& cfg, const json& request, httplib::DataSink& sink) {
+    json forwarded = request;
+    const std::string trigger = string_field(forwarded, cfg.trigger_field);
+    forwarded.erase(cfg.trigger_field);
+    if (trigger.empty() || (!cfg.skip_if_present.empty() && forwarded.contains(cfg.skip_if_present))) {
+        return forwarded;
+    }
+    const std::string artifact_path = mapping_.values.contains("artifacts")
+        ? mapping_.values["artifacts"].value(cfg.artifact, std::string()) : std::string();
+    if (artifact_path.empty()) {
+        throw std::runtime_error(cfg.missing_artifact_error);
+    }
+    forwarded[cfg.target_field] = run_companion_swap(cfg, trigger, artifact_path, sink);
+    return forwarded;
 }
 void ConfiguredServer::audio_speech(const json& request, httplib::DataSink& sink) {
     const auto* selected = program(BackendOperation::TextToSpeech, OperationDelivery::Buffered);
     if (!selected) selected = program(BackendOperation::TextToSpeech, OperationDelivery::Streaming);
     if (!selected) throw std::invalid_argument("Text to speech adapter is not bound");
+    if (selected->companion_swap) {
+        const auto& cfg = *selected->companion_swap;
+        const std::string trigger = string_field(request, cfg.trigger_field);
+        const bool needs_swap = !trigger.empty() && (cfg.skip_if_present.empty() || !request.contains(cfg.skip_if_present));
+        if (needs_swap) {
+            std::unique_lock<std::shared_mutex> lock(request_mutex_);
+            const json prepared = apply_companion_swap(cfg, request, sink);
+            transport_.send_stream(RequestMapper().map(*selected, mapping_, prepared), sink);
+            return;
+        }
+        std::shared_lock<std::shared_mutex> lock(request_mutex_);
+        transport_.send_stream(RequestMapper().map(*selected, mapping_, request), sink);
+        return;
+    }
     transport_.send_stream(RequestMapper().map(*selected, mapping_, request), sink);
 }
 void ConfiguredServer::audio_generations(const json& request, httplib::DataSink& sink) {
     const auto* selected = program(BackendOperation::AudioGeneration, OperationDelivery::Buffered);
     if (!selected) throw std::invalid_argument("Audio generation adapter is not bound");
+    std::shared_lock<std::shared_mutex> lock(request_mutex_);
+    if (selected->kind == "http_async_job") {
+        run_async_job(*selected, request, sink);
+        return;
+    }
     transport_.send_stream(RequestMapper().map(*selected, mapping_, request), sink);
 }
 void ConfiguredServer::model_3d_generations(const json& request, httplib::DataSink& sink) {
@@ -300,11 +741,32 @@ std::vector<std::string> ConfiguredServer::supported_streaming_audio_formats() c
     return selected ? selected->formats : std::vector<std::string>{};
 }
 AudioFormatMetadata ConfiguredServer::audio_format_metadata(const std::string& format) const {
+    auto materialize = [&](const FormatMetadata& fm) {
+        AudioFormatMetadata result{fm.content_type, fm.headers};
+        if (!fm.option_headers.empty()) {
+            const RecipeOptions options = get_recipe_options();
+            for (const auto& [header, opt] : fm.option_headers) {
+                const int value = options.int_option(opt.option).value_or(0);
+                if (!opt.omit_nonpositive || value > 0) {
+                    result.headers[header] = std::to_string(value);
+                }
+            }
+        }
+        return result;
+    };
     for (const auto delivery : {OperationDelivery::Buffered, OperationDelivery::Streaming}) {
         const auto* selected = media(delivery);
         if (!selected) continue;
         const auto found = selected->format_metadata.find(format);
-        if (found != selected->format_metadata.end()) return {found->second.content_type, found->second.headers};
+        if (found != selected->format_metadata.end()) return materialize(found->second);
+    }
+    if (entry_->definition) {
+        for (const auto& op : entry_->definition->operations) {
+            if (op.description.operation != BackendOperation::TextToSpeech &&
+                op.description.operation != BackendOperation::AudioGeneration) continue;
+            const auto found = op.format_metadata.find(format);
+            if (found != op.format_metadata.end()) return materialize(found->second);
+        }
     }
     return {};
 }

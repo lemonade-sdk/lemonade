@@ -118,6 +118,82 @@
       "project_url": "https://github.com/pwilkin/thinksound.cpp"
     }
   },
+  "acestep": {
+    "cuda": {
+      "description": "ACE-Step 1.5 music generation in C++/GGML, on NVIDIA GPUs.",
+      "author": "ServeurpersoCom (acestep.cpp)",
+      "publisher": "Piotr Wilkin (pwilkin)",
+      "license": "MIT",
+      "project_url": "https://github.com/ServeurpersoCom/acestep.cpp"
+    },
+    "vulkan": {
+      "description": "ACE-Step 1.5 music generation in C++/GGML, on Vulkan-capable GPUs.",
+      "author": "ServeurpersoCom (acestep.cpp)",
+      "publisher": "Piotr Wilkin (pwilkin)",
+      "license": "MIT",
+      "project_url": "https://github.com/ServeurpersoCom/acestep.cpp"
+    },
+    "rocm": {
+      "description": "ACE-Step 1.5 music generation in C++/GGML, specialized for AMD GPUs.",
+      "author": "ServeurpersoCom (acestep.cpp)",
+      "publisher": "Piotr Wilkin (pwilkin)",
+      "license": "MIT",
+      "project_url": "https://github.com/ServeurpersoCom/acestep.cpp"
+    }
+  },
+  "openmoss": {
+    "cuda": {
+      "description": "MOSS speech and sound-effect models in C++/GGML on top of llama.cpp, on NVIDIA GPUs.",
+      "author": "Piotr Wilkin (pwilkin)",
+      "publisher": "Piotr Wilkin (pwilkin)",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/pwilkin/openmoss"
+    },
+    "vulkan": {
+      "description": "MOSS speech and sound-effect models in C++/GGML on top of llama.cpp, on Vulkan-capable GPUs.",
+      "author": "Piotr Wilkin (pwilkin)",
+      "publisher": "Piotr Wilkin (pwilkin)",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/pwilkin/openmoss"
+    }
+  },
+  "whispercpp": {
+    "npu": {
+      "description": "whisper.cpp with its encoder offloaded to the Ryzen AI NPU.",
+      "author": "ggml-org",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/ggml-org/whisper.cpp"
+    },
+    "metal": {
+      "description": "whisper.cpp accelerated by Metal on Apple Silicon GPUs.",
+      "author": "ggml-org",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/ggml-org/whisper.cpp"
+    },
+    "vulkan": {
+      "description": "Cross-platform whisper.cpp GPU runtime for most AMD and NVIDIA GPUs.",
+      "author": "ggml-org",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/ggml-org/whisper.cpp"
+    },
+    "rocm": {
+      "description": "whisper.cpp specialized for AMD GPUs, built against ROCm from TheRock.",
+      "author": "ggml-org",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/ggml-org/whisper.cpp"
+    },
+    "cpu": {
+      "description": "whisper.cpp on the CPU alone.",
+      "author": "ggml-org",
+      "publisher": "lemonade-sdk",
+      "license": "MIT",
+      "project_url": "https://github.com/ggml-org/whisper.cpp"
+    }
+  },
   "onnxruntime": {
     "cpu": {
       "description": "Microsoft's ONNX Runtime on the CPU, serving the small classifiers the router uses.",

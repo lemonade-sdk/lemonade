@@ -54,6 +54,21 @@ std::vector<std::pair<std::string, std::string>> EffectLaunchServices::environme
         result.emplace_back("LD_LIBRARY_PATH", value);
         return result;
     }
+    if (preset == "posix_rocm_loader_path") {
+        if (platform().os == "windows") return result;
+        auto value = std::filesystem::path(executable).parent_path().string();
+        if (backend == "rocm") {
+            const auto arch = effects_.rocm_arch();
+            if (!arch.empty()) {
+                const auto dirs = effects_.runtime_directories(arch);
+                if (!dirs.empty()) value = dirs + ":" + value;
+            }
+        }
+        const auto inherited = effects_.inherited_posix_loader();
+        if (inherited && !inherited->empty()) value += ":" + *inherited;
+        result.emplace_back("LD_LIBRARY_PATH", value);
+        return result;
+    }
     const bool cuda = backend.rfind("cuda", 0) == 0;
     if (preset == "bundled_accelerator_runtime" && backend != "rocm" && !cuda) return result;
     std::string directories;
@@ -127,6 +142,7 @@ ResolvedLaunchInputs LaunchPlanner::prepare(const BackendDefinition& definition,
             for (const auto& [name, artifact] : artifacts.items()) {
                 const std::string role = artifact.at("role");
                 auto path = context.model_info.resolved_path(role);
+                const bool required = artifact.value("required", true);
                 bool valid;
                 if (artifact.value("absolute_checkpoint_fallback", false)) {
                     if (path.empty() || !services.exists(path)) {
@@ -135,10 +151,13 @@ ResolvedLaunchInputs LaunchPlanner::prepare(const BackendDefinition& definition,
                     }
                     valid = !path.empty() && services.exists(path);
                 } else valid = !path.empty() && (artifact.value("check", "exists") == "nonempty" || services.exists(path));
+                if (!required && !valid) path.clear();
                 values["artifacts"][name] = path;
-                json::json_pointer pointer("/artifacts");
-                pointer /= name; pointer /= "missing_error";
-                if (!valid) throw std::runtime_error(definition.required_value(pointer.to_string(), values).get<std::string>());
+                if (required && !valid) {
+                    json::json_pointer pointer("/artifacts");
+                    pointer /= name; pointer /= "missing_error";
+                    throw std::runtime_error(definition.required_value(pointer.to_string(), values).get<std::string>());
+                }
             }
         } else if (phase == "backend") {
             const auto& selection = launch.at("backend");
@@ -147,11 +166,21 @@ ResolvedLaunchInputs LaunchPlanner::prepare(const BackendDefinition& definition,
                 const std::string option = selection.at("option");
                 backend = context.options.get_option(option).get<std::string>();
                 values["options"][option] = backend;
-                if (backend.empty()) backend = first_supported_backend(services.supported_backends(definition.recipe),
-                    selection["on_empty"]["operation"], selection["on_empty"]["target"]);
+                if (backend.empty() && selection.value("fallback", "first_supported") == "first_supported") {
+                    backend = first_supported_backend(services.supported_backends(definition.recipe),
+                        selection["on_empty"]["operation"], selection["on_empty"]["target"]);
+                }
                 services.validate_backend(definition.recipe, backend);
             }
             values["launch"]["backend"] = backend;
+            if (launch.contains("device_by_backend") && context.device_selected) {
+                const auto& mapping = launch["device_by_backend"];
+                const std::string dev = mapping.contains(backend)
+                    ? mapping[backend].get<std::string>()
+                    : metadata.value("default_device", "gpu");
+                const DeviceType resolved = dev == "cpu" ? DEVICE_CPU : dev == "npu" ? DEVICE_NPU : dev == "none" ? DEVICE_NONE : DEVICE_GPU;
+                context.device_selected(resolved);
+            }
             if (context.backend_selected) context.backend_selected();
         } else if (phase == "custom_args") {
             validate_custom_arguments(launch["custom_args"], custom_text);

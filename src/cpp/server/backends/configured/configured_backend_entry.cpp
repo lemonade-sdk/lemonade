@@ -20,7 +20,7 @@ BackendDescriptor descriptor_from(const BackendDefinition& definition) {
     descriptor.selectable_backend = metadata.value("selectable_backend", false);
     descriptor.uses_ctx_size = metadata.value("uses_ctx_size", false);
     descriptor.dynamic_models = metadata.value("dynamic_models", false);
-    for (const auto& option : metadata.at("options")) descriptor.options.push_back({option["name"], option.value("cli_flag", ""), option["default_value"], option.value("type_name", ""), option.value("help", ""), option.value("group", "")});
+    for (const auto& option : metadata.at("options")) descriptor.options.push_back({option["name"], option.value("cli_flag", ""), option["default_value"], option.value("type_name", ""), option.value("help", ""), option.value("group", ""), option.value("user_configurable", true)});
     for (const auto& row : metadata.value("support", json::array())) {
         BackendSupport support;
         support.backend = row["backend"];

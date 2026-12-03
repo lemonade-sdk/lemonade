@@ -4547,6 +4547,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thinksoun
     add_cpp_ci_test(ThinkSoundOracleTest CI ON COMMAND test_thinksound_oracle)
 endif()
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_wave1_configured_backends.cpp")
+    add_executable(test_wave1_configured_backends test/cpp/test_wave1_configured_backends.cpp)
+    target_link_libraries(test_wave1_configured_backends PRIVATE lemonade-server-core)
+    add_cpp_ci_test(Wave1ConfiguredBackendsTest CI ON COMMAND test_wave1_configured_backends)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_definition.cpp")
     add_executable(test_backend_definition test/cpp/test_backend_definition.cpp)
     target_compile_definitions(test_backend_definition PRIVATE LEMON_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")

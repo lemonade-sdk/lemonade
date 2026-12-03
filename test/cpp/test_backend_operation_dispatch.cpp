@@ -168,7 +168,7 @@ public:
 };
 
 std::unique_ptr<WrappedServer> configured(std::unique_ptr<WrappedServer> server, int port = 0, ModelType mode = ModelType::LLM) {
-    if (port) LocalServer<backends::WhisperServer>::attach_transport(*server, port, mode);
+    if (port) LocalServer<backends::SDServer>::attach_transport(*server, port, mode);
     return server;
 }
 
@@ -232,14 +232,14 @@ public:
 
 void check_rejections() {
     auto kokoro = backends::kokoro::create(backends::BackendContext{"error"});
-    backends::WhisperServer whisper("error", nullptr, nullptr);
+    auto whisper = backends::whispercpp::create(backends::BackendContext{"error"});
     auto moonshine = backends::moonshine::create(backends::BackendContext{"error"});
     backends::SDServer sd("error", nullptr, nullptr);
     backends::TheNoiseServer noise("error", nullptr, nullptr);
     for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
         const std::string label = operation == Op::ChatCompletion ? "chat completion" : operation == Op::Completion ? "text completion" : "responses";
         check(kokoro->dispatch_completion_operation(operation, {}) == unsupported("Kokoro does not support text completion. Use audio speech endpoints instead.", true), "exact Kokoro exceptional rejection");
-        check(whisper.dispatch_completion_operation(operation, {}) == unsupported("Whisper models do not support " + label + ". Use audio transcription endpoints instead.", true), "exact Whisper exceptional rejection");
+        check(whisper->dispatch_completion_operation(operation, {}) == unsupported("Whisper models do not support " + label + ". Use audio transcription endpoints instead.", true), "exact Whisper exceptional rejection");
         check(moonshine->dispatch_completion_operation(operation, {}) == unsupported("Moonshine models do not support " + label + ". Use audio transcription endpoints instead.", true), "exact Moonshine exceptional rejection");
         const auto title = operation == Op::ChatCompletion ? "Chat completion" : operation == Op::Completion ? "Text completion" : "Responses";
         check(sd.dispatch_completion_operation(operation, {}) == unsupported(std::string(title) + " not supported by sd-cpp (image generation model)"), "SD rejection retains absence of code field");
@@ -248,14 +248,14 @@ void check_rejections() {
     check(!operation_adapter<IImageServer>(noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE), "TheNoise variations are not a positive binding");
     auto* rejected = operation_rejection_adapter<IImageServer>(noise, Op::ImageVariations, Delivery::Buffered, ModelType::IMAGE);
     check(rejected && rejected->image_variations({}) == unsupported("Image variations not supported by thenoise"), "TheNoise rejection adapter preserves exact payload");
-    backends::OpenMossServer openmoss("error", nullptr, nullptr);
-    check(!operation_adapter<ITextToSpeechServer>(openmoss, Op::TextToSpeech, Delivery::Buffered, ModelType::AUDIO_GENERATION), "OpenMoss audio mode cannot dispatch speech");
-    check(!operation_adapter<IAudioGenerationServer>(openmoss, Op::AudioGeneration, Delivery::Buffered, ModelType::TTS), "OpenMoss speech mode cannot dispatch audio generation");
+    auto openmoss = backends::openmoss::create(backends::BackendContext{"error"});
+    check(!operation_adapter<ITextToSpeechServer>(*openmoss, Op::TextToSpeech, Delivery::Buffered, ModelType::AUDIO_GENERATION), "OpenMoss audio mode cannot dispatch speech");
+    check(!operation_adapter<IAudioGenerationServer>(*openmoss, Op::AudioGeneration, Delivery::Buffered, ModelType::TTS), "OpenMoss speech mode cannot dispatch audio generation");
     check(operation_metadata_adapter<ITextToSpeechServer>(kokoro.get(), Op::TextToSpeech, Delivery::Buffered)->supported_audio_formats() ==
           std::vector<std::string>({"mp3", "wav", "opus", "pcm"}), "buffered Kokoro formats preserve pre-mode-check metadata");
     check(operation_metadata_adapter<ITextToSpeechServer>(kokoro.get(), Op::TextToSpeech, Delivery::Streaming)->supported_streaming_audio_formats() ==
           std::vector<std::string>({"pcm"}), "Kokoro streaming remains PCM-only");
-    const auto pcm = openmoss.audio_format_metadata("pcm");
+    const auto pcm = operation_metadata_adapter<ITextToSpeechServer>(openmoss.get(), Op::TextToSpeech, Delivery::Buffered)->audio_format_metadata("pcm");
     check(pcm.content_type == "audio/pcm" && pcm.headers.empty(), "pre-load PCM MIME is exact without invented sample rate or channels");
     FallbackSpeechServer fallback;
     auto* metadata = operation_metadata_adapter<ITextToSpeechServer>(&fallback, Op::TextToSpeech, Delivery::Streaming);
@@ -313,8 +313,8 @@ void check_flm_dispatch(FakeHttpBackend& upstream) {
 }
 
 void check_whisper_wire(FakeHttpBackend& upstream) {
-    LocalServer<backends::WhisperServer> whisper(upstream.port(), ModelType::TRANSCRIPTION);
-    auto* adapter = operation_adapter<ITranscriptionServer>(whisper, Op::Transcription, Delivery::Buffered, ModelType::TRANSCRIPTION);
+    auto whisper = configured(backends::whispercpp::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
+    auto* adapter = operation_adapter<ITranscriptionServer>(*whisper, Op::Transcription, Delivery::Buffered, ModelType::TRANSCRIPTION);
     const auto response = adapter->audio_transcriptions({{"file_data", "fixture-audio"}, {"filename", "fixture.mp3"}, {"language", "pl"}});
     check(response == json{{"text", "fixture transcription"}} && upstream.last_path() == "/inference" &&
           upstream.field("file") == "fixture-audio" && upstream.field("language") == "pl", "Whisper live in-memory multipart path survives and sends exact fields");
@@ -425,11 +425,11 @@ void check_default_rejection_framing() {
 
 void check_rejection_transport_isolation(FakeHttpBackend& upstream) {
     auto kokoro = configured(backends::kokoro::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TTS);
-    LocalServer<backends::WhisperServer> whisper(upstream.port(), ModelType::TRANSCRIPTION);
+    auto whisper = configured(backends::whispercpp::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
     auto moonshine = configured(backends::moonshine::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
     LocalServer<backends::SDServer> sd(upstream.port(), ModelType::IMAGE);
     LocalServer<backends::TheNoiseServer> noise(upstream.port(), ModelType::IMAGE);
-    for (auto* server : std::vector<WrappedServer*>{kokoro.get(), &whisper, moonshine.get(), &sd, &noise}) {
+    for (auto* server : std::vector<WrappedServer*>{kokoro.get(), whisper.get(), moonshine.get(), &sd, &noise}) {
         const auto before = upstream.request_count();
         for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
             check(!server->supports_operation(operation, Delivery::Buffered, server->get_model_type()) &&
@@ -485,7 +485,7 @@ void check_router_fallback_dispatch(FakeHttpBackend& upstream) {
     auto fallback = RoutingHelperTestHook::create_backend(router, model);
     check(dynamic_cast<backends::ConfiguredServer*>(fallback.get()) != nullptr && fallback->get_descriptor() == backends::descriptor_for("llamacpp"),
           "actual router factory uses the canonical finalized llama.cpp fallback for an unknown recipe");
-    LocalServer<backends::WhisperServer>::attach_transport(*fallback, upstream.port());
+    LocalServer<backends::SDServer>::attach_transport(*fallback, upstream.port());
     for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
         const auto before = upstream.request_count();
         const auto response = fallback->dispatch_completion_operation(operation, json{{"model", "client-fixture"}});

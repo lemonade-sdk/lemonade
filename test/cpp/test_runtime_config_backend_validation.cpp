@@ -1,6 +1,6 @@
+#include <lemon/backends/backend_descriptor_registry.h>
 #include <lemon/backends/llamacpp/llamacpp.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
-#include <lemon/backends/whispercpp/whispercpp.h>
 #include <lemon/runtime_config.h>
 
 #include <nlohmann/json.hpp>
@@ -121,8 +121,8 @@ int main() {
     }
 
     expect_args_variant(lemon::backends::llamacpp::descriptor, "cuda", "--threads 4");
-    expect_args_variant(lemon::backends::whispercpp::descriptor, "vulkan", "--convert");
-    expect_args_variant(lemon::backends::whispercpp::descriptor, "rocm", "--convert");
+    expect_args_variant(*lemon::backends::descriptor_for("whispercpp"), "vulkan", "--convert");
+    expect_args_variant(*lemon::backends::descriptor_for("whispercpp"), "rocm", "--convert");
 
     // _bin / _args keys must name a backend variant the section actually has.
     expect_unknown_key("flm", "flm_bin", "builtin");

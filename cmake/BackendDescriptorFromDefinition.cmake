@@ -14,7 +14,7 @@ set(_LEMON_DESCRIPTOR_METADATA_KEYS
     rocm_requires_cwsr_fix version_policy self_manages_downloads takes_args arg_variants
     bin_variants config_extra streams_model_from_storage common_gpu_visibility)
 set(_LEMON_SERVER_METADATA_KEYS server_name log_category log_level_policy)
-set(_LEMON_DESCRIPTOR_OPTION_KEYS name cli_flag default_value type_name help group)
+set(_LEMON_DESCRIPTOR_OPTION_KEYS name cli_flag default_value type_name help group user_configurable)
 set(_LEMON_CONTRACT_OPTION_KEYS value_type enum minimum maximum unset_values ui)
 set(_LEMON_DESCRIPTOR_SUPPORT_KEYS backend tier format supported_os devices device_summary arch_gates)
 
@@ -239,7 +239,8 @@ function(_lemon_descriptor_options out metadata)
             _lemon_definition_string(_type_name "${_option}" type_name "${_where}")
             _lemon_definition_string(_help "${_option}" help "${_where}")
             _lemon_definition_string(_group "${_option}" group "${_where}")
-            string(APPEND _rows "        {${_name}, ${_cli_flag}, ${_default_value}, ${_type_name}, ${_help}, ${_group}},\n")
+            _lemon_definition_bool(_user_configurable "${_option}" user_configurable "${_where}" ON)
+            string(APPEND _rows "        {${_name}, ${_cli_flag}, ${_default_value}, ${_type_name}, ${_help}, ${_group}, ${_user_configurable}},\n")
         endforeach()
     endif()
     if("${_rows}" STREQUAL "")

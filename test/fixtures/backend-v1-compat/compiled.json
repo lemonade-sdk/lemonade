@@ -518,6 +518,10 @@
       "active_snapshot",
       "sentinel_directory:first_existing",
       "sentinel_file:first_existing",
+      "extension_file:sorted_first",
+      "layout:sibling",
+      "acquires_lazily",
+      "optional",
       "check:nonempty",
       "files_from:variant_directory"
     ],
@@ -567,7 +571,9 @@
       "platform_requirement",
       "custom_arg_defaults",
       "fixed_backend_by_os",
+      "device_by_backend",
       "posix_executable_loader_path",
+      "posix_rocm_loader_path",
       "environment_order"
     ],
     "operations": [
@@ -591,12 +597,14 @@
       "probe",
       "offset"
     ],
-    "schema": "sha256:a5f6bf1905df503841cd8ffa7e3cadfa16de32b002150c083dc75e9a0402df38",
+    "schema": "sha256:f5275e1220c53eb98e64d415bcde8223ae30b49c90d67ddaf1eaab05e0561374",
     "transports": [
       "http_json:json.v1",
       "http_json:json.v1:get",
       "http_sse:openai_sse.v1",
       "http_bytes:raw_bytes.v1",
+      "http_async_job:raw_bytes.v1",
+      "multipart:transcription_body.v1",
       "realtime:jsonl.v1:tcp"
     ],
     "unsupported_messages": [

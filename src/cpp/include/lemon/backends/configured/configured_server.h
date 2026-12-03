@@ -5,6 +5,12 @@
 #include "lemon/backends/configured/configured_backend_entry.h"
 #include "lemon/backends/configured/launch_planner.h"
 
+#include <atomic>
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <shared_mutex>
+
 namespace lemon::backends {
 
 struct ExecutionSession;
@@ -22,7 +28,10 @@ class ConfiguredServer final : public WrappedServer, public IEmbeddingsServer, p
 public:
     ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry> entry, const BackendContext& context,
                      ConfiguredServerServices services = {});
+    ~ConfiguredServer() override;
     void load(const std::string& model_name, const ModelInfo& model_info, const RecipeOptions& options, bool do_not_upgrade = false) override;
+    void unload() override;
+    bool is_backend_alive() const override;
     json chat_completion(const json& request) override;
     json completion(const json& request) override;
     json responses(const json& request) override;
@@ -53,9 +62,26 @@ private:
     json send_json(const MappedRequest& mapped, const json& request);
     json send_completion(BackendOperation operation, const json& request);
     json send_v2(BackendOperation operation, const json& request, int slot_id = -1, const std::string& action = "");
+    void run_async_job(const OperationProgram& selected, const json& request, httplib::DataSink& sink);
+    bool execute_async_stage(const AsyncJobConfig& cfg, const std::string& path, const std::string& body,
+                             const std::string& category, std::string& result, std::string& error);
+    json apply_companion_swap(const CompanionSwapConfig& cfg, const json& request, httplib::DataSink& sink);
+    std::string run_companion_swap(const CompanionSwapConfig& cfg, const std::string& trigger,
+                                   const std::string& artifact_path, httplib::DataSink& sink);
+    std::string render_companion_sample(const CompanionSwapConfig& cfg, const std::string& trigger,
+                                        const std::string& artifact_path, httplib::DataSink& sink,
+                                        std::chrono::steady_clock::time_point deadline);
+    LaunchPlan build_v1_plan_with_fresh_ports(ResolvedLaunchInputs inputs) const;
+    void start_v1_process(const LaunchPlan& plan, const ResolvedLaunchInputs& inputs, long timeout_override = -1);
     const std::shared_ptr<const ConfiguredBackendEntry> entry_;
     ConfiguredServerServices services_;
     MappingContext mapping_;
+    ResolvedLaunchInputs last_inputs_;
+    LaunchPlan last_plan_;
+    std::map<std::string, std::string> companion_cache_;
+    mutable std::shared_mutex request_mutex_;
+    std::mutex inference_mutex_;
+    std::atomic<bool> process_swap_in_progress_{false};
     std::shared_ptr<const ExecutionSession> session_;
     std::shared_ptr<llamacpp::DecisionRuntime> decision_;
     const BackendTransport transport_;

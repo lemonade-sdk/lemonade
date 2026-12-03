@@ -423,6 +423,9 @@
           "type": "array",
           "items": {}
         },
+        "user_configurable": {
+          "type": "boolean"
+        },
         "ui": {
           "$ref": "#/$defs/ui"
         }
@@ -719,6 +722,9 @@
         "sha256": {
           "type": "string",
           "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "requires_rocm_asset_family": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -816,17 +822,38 @@
             "default",
             "active_snapshot",
             "sentinel_directory",
-            "sentinel_file"
+            "sentinel_file",
+            "extension_file"
           ]
         },
         "import_resolution": {
           "enum": [
             "default",
-            "sentinel_directory"
+            "sentinel_directory",
+            "extension_file"
           ]
         },
         "absolute_checkpoint_fallback": {
           "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "layout": {
+          "enum": [
+            "snapshot",
+            "sibling"
+          ]
+        },
+        "acquires_lazily": {
+          "type": "boolean"
+        },
+        "acquire_on_backends": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "check": {
           "enum": [
@@ -837,9 +864,14 @@
         "sentinel": {
           "type": "string"
         },
+        "extension": {
+          "type": "string",
+          "minLength": 1
+        },
         "selection": {
           "enum": [
             "first_existing",
+            "sorted_first",
             "unique"
           ]
         },
@@ -967,7 +999,8 @@
                 },
                 "fallback": {
                   "enum": [
-                    "first_supported"
+                    "first_supported",
+                    "none"
                   ]
                 },
                 "on_empty": {
@@ -989,12 +1022,22 @@
               },
               "required": [
                 "option",
-                "fallback",
-                "on_empty"
+                "fallback"
               ],
               "additionalProperties": false
             }
           ]
+        },
+        "device_by_backend": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "cpu",
+              "gpu",
+              "npu",
+              "none"
+            ]
+          }
         },
         "program": {
           "type": "object",
@@ -1150,6 +1193,7 @@
                 "inherit",
                 "executable_loader_path",
                 "posix_executable_loader_path",
+                "posix_rocm_loader_path",
                 "bundled_accelerator_runtime"
               ]
             },
@@ -1278,6 +1322,199 @@
       ],
       "additionalProperties": false
     },
+    "async_job": {
+      "type": "object",
+      "properties": {
+        "id_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "poll_path_template": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result_path_template": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "done_status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "terminal_statuses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "submit_timeout": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "poll_timeout": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "result_timeout": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "poll_interval_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_polls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "result_extract": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "multipart_part"
+              ]
+            },
+            "content_type_prefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "boundary_marker": {
+              "type": "string",
+              "minLength": 1
+            },
+            "missing_error": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "content_type_prefix",
+            "boundary_marker",
+            "missing_error"
+          ],
+          "additionalProperties": false
+        },
+        "pre_stage": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "request_field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sentinel_value": {
+              "type": "string"
+            },
+            "fallback_field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fallback_value": {
+              "type": "string"
+            },
+            "set": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          },
+          "required": [
+            "path",
+            "request_field",
+            "sentinel_value",
+            "fallback_field",
+            "fallback_value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id_field",
+        "poll_path_template",
+        "result_path_template",
+        "status_field",
+        "done_status",
+        "terminal_statuses",
+        "submit_timeout",
+        "poll_timeout",
+        "result_timeout",
+        "poll_interval_ms",
+        "max_polls"
+      ],
+      "additionalProperties": false
+    },
+    "companion_swap": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trigger_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skip_if_present": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "missing_artifact_error": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deadline_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "recovery_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "encoding": {
+          "enum": [
+            "base64"
+          ]
+        },
+        "request_set": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/expression"
+          }
+        }
+      },
+      "required": [
+        "artifact",
+        "trigger_field",
+        "target_field",
+        "missing_artifact_error",
+        "deadline_seconds",
+        "recovery_seconds",
+        "endpoint",
+        "encoding",
+        "request_set"
+      ],
+      "additionalProperties": false
+    },
     "transport": {
       "type": "object",
       "properties": {
@@ -1286,6 +1523,7 @@
             "http_json",
             "http_sse",
             "http_bytes",
+            "http_async_job",
             "multipart",
             "realtime"
           ]
@@ -1317,6 +1555,9 @@
         },
         "stream_codec": {
           "type": "string"
+        },
+        "async_job": {
+          "$ref": "#/$defs/async_job"
         }
       },
       "required": [
@@ -1408,11 +1649,33 @@
                 "additionalProperties": {
                   "type": "string"
                 }
+              },
+              "option_headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "option": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "omit_nonpositive": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "option"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "required": [],
             "additionalProperties": false
           }
+        },
+        "companion_swap": {
+          "$ref": "#/$defs/companion_swap"
         },
         "request": {
           "$ref": "#/$defs/request"

@@ -30,9 +30,54 @@ struct Expression {
     std::vector<Expression> children;
     std::optional<json> evaluate(const json& context) const;
 };
+struct OptionHeader {
+    std::string option;
+    bool omit_nonpositive = false;
+};
 struct FormatMetadata {
     std::string content_type;
     std::map<std::string, std::string> headers;
+    std::map<std::string, OptionHeader> option_headers;
+};
+struct MultipartPartExtract {
+    std::string content_type_prefix;
+    std::string boundary_marker;
+    std::string missing_error;
+};
+struct AsyncPreStage {
+    std::string path;
+    std::string request_field;
+    std::string sentinel_value;
+    std::string fallback_field;
+    std::string fallback_value;
+    std::vector<std::pair<std::string, Expression>> set;
+};
+struct AsyncJobConfig {
+    std::string id_field;
+    std::string poll_path_template;
+    std::string result_path_template;
+    std::string status_field;
+    std::string done_status;
+    std::vector<std::string> terminal_statuses;
+    long submit_timeout = 60;
+    long poll_timeout = 30;
+    long result_timeout = 120;
+    long poll_interval_ms = 1000;
+    int max_polls = 1200;
+    std::optional<MultipartPartExtract> result_extract;
+    std::optional<AsyncPreStage> pre_stage;
+};
+struct CompanionSwapConfig {
+    std::string artifact;
+    std::string trigger_field;
+    std::string skip_if_present;
+    std::string target_field;
+    std::string missing_artifact_error;
+    long deadline_seconds = 300;
+    long recovery_seconds = 60;
+    std::string endpoint;
+    std::string encoding;
+    std::vector<std::pair<std::string, Expression>> request_set;
 };
 struct OperationProgram {
     OperationDescription description;
@@ -40,6 +85,8 @@ struct OperationProgram {
     long timeout_seconds = 0;
     std::vector<std::string> formats;
     std::map<std::string, FormatMetadata> format_metadata;
+    std::optional<AsyncJobConfig> async_job;
+    std::optional<CompanionSwapConfig> companion_swap;
     bool identity = false;
     bool omit_missing = false;
     std::vector<std::string> remove;

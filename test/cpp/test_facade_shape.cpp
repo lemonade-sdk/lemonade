@@ -304,7 +304,6 @@ int main() {
         "src/cpp/server/backends/backend_ops.cpp",                   // ArtifactRef, artifacts
         "src/cpp/server/backends/configured/backend_artifact_services.cpp",  // interrupted_download
         "src/cpp/server/backends/loom/loom_server.cpp",              // the bundle's own layout
-        "src/cpp/server/backends/whispercpp/whispercpp_server.cpp",  // the lazy side cache
         "src/cpp/server/hf_variants.cpp",                            // variant reads via source
         "src/cpp/server/model_registry.cpp",                         // RegistryId
         "src/cpp/server/model_registry.h",                           // the adapter's own side

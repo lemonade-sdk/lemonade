@@ -176,7 +176,16 @@ int main() {
     malformed([](auto& doc) { doc["hooks"]["launch"] = {{"id", "kokoro.voice_index"}, {"params", json::object()}}; }, "invalid_relationship", "/launch/prepare_order");
     malformed([](auto& doc) { doc["launch"]["prepare_order"] = {"artifacts", "backend", "hook", "program", "ports"}; doc["hooks"]["launch"] = {{"id", "llamacpp.gguf"}, {"params", json::object()}}; }, "unknown_hook", "/hooks/launch/id");
     malformed([](auto& doc) { doc["artifacts"]["main"]["cache_resolution"] = "sentinel_file"; }, "invalid_relationship", "/artifacts/main/sentinel");
-    malformed([](auto& doc) { auto speech = doc["operations"][0]; speech["operation"] = "text_to_speech"; speech["model_modes"] = {"tts"}; doc["operations"].push_back(speech); }, "unsupported_feature", "/operations/1");
+    {
+        auto dual = baseline;
+        auto speech = dual["operations"][0];
+        speech["operation"] = "text_to_speech";
+        speech["model_modes"] = {"tts"};
+        dual["operations"].push_back(speech);
+        check(store.validate({"dual.json", dual.dump(), DefinitionOrigin::Builtin}).definition != nullptr,
+              "disjoint text_to_speech and audio_generation operations validate together");
+    }
+    malformed([](auto& doc) { auto speech = doc["operations"][0]; speech["operation"] = "text_to_speech"; speech["model_modes"] = {"audio-generation"}; doc["operations"].push_back(speech); }, "operation_overlap", "/operations/1");
     malformed([](auto& doc) { doc["unsupported_messages"] = {{"embeddings", "no"}}; }, "unknown_key", "/unsupported_messages/embeddings");
     malformed([](auto& doc) { doc["launch"]["backend"] = {{"fixed", {{"linux", "cpu"}}}}; }, "invalid_shape", "/launch/backend");
     malformed([](auto& doc) { doc["launch"]["ports"][0]["span"] = 3; }, "invalid_relationship", "/launch/ports/0");

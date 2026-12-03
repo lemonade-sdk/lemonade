@@ -1,5 +1,12 @@
 #include "backend_runtime_services_internal.h"
+#include "lemon/backends/configured/configured_artifact_bridge.h"
+#include "lemon/model_manager.h"
+#include "lemon/models/artifact_layout.h"
+#include "lemon/models/artifact_ref.h"
+#include "lemon/models/artifact_source.h"
+#include "lemon/models/artifact_transfer.h"
 #include "lemon/models/download_markers.h"
+#include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/path_utils.h"
 
 #include <algorithm>
@@ -363,6 +370,49 @@ std::vector<utils::ContainerMount> ArtifactServices::container_mounts(const std:
     }
     std::sort(mounts.begin(), mounts.end(), [](const auto& a, const auto& b) { return a.destination < b.destination; });
     return mounts;
+}
+
+const models::ArtifactLayout* configured_sibling_layout() {
+    return &models::sibling_layout();
+}
+
+std::string configured_checkpoint_type(const models::CheckpointRef& checkpoint) {
+    return checkpoint.checkpoint_type;
+}
+
+void acquire_lazy_artifact(ModelManager* model_manager,
+                           const ModelInfo& model_info,
+                           const std::string& role,
+                           const std::string& beside_path,
+                           bool do_not_upgrade,
+                           const std::string& log_category) {
+    if (model_manager == nullptr || model_info.checkpoint(role).empty()) {
+        LOG(INFO, log_category.c_str()) << "No lazy artifact available for role: " << role << std::endl;
+        return;
+    }
+    try {
+        const auto source = model_manager->source_for(model_info, role);
+        const auto presence = source->present();
+        if (presence.complete && do_not_upgrade) {
+            LOG(INFO, log_category.c_str()) << "Lazy artifact already exists: " << presence.path << std::endl;
+            return;
+        }
+        const auto acquisition = source->acquisition();
+        if (acquisition.kind != models::Acquisition::Kind::Plan) {
+            LOG(WARNING, log_category.c_str())
+                << "Lazy artifact offers nothing to fetch for: " << model_info.checkpoint(role)
+                << std::endl;
+            return;
+        }
+        LOG(INFO, log_category.c_str())
+            << "Downloading lazy artifact into: " << acquisition.plan.download_path << std::endl;
+        models::ArtifactTransfer::with_default_transfers().execute(
+            acquisition.plan, source->auth_headers(), nullptr, {});
+        LOG(INFO, log_category.c_str()) << "Lazy artifact ready beside: " << beside_path << std::endl;
+    } catch (const std::exception& e) {
+        LOG(WARNING, log_category.c_str()) << "Failed to download lazy artifact (" << role << "): " << e.what() << std::endl;
+        LOG(WARNING, log_category.c_str()) << "Continuing without lazy artifact (may cause runtime errors)" << std::endl;
+    }
 }
 
 }

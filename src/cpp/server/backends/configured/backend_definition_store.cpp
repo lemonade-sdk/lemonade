@@ -207,6 +207,7 @@ public:
         if (top_hooks.contains("launch")) hook(top_hooks["launch"], "/hooks/launch", "launch");
         if (top_hooks.contains("start_failure")) hook(top_hooks["start_failure"], "/hooks/start_failure", "start_failure");
         if (launch["backend"].contains("option") && !option_names.count(launch["backend"]["option"])) error("invalid_reference", "/launch/backend/option", "Undeclared option");
+        if (launch["backend"].contains("option") && launch["backend"].value("fallback", "first_supported") == "first_supported" && !launch["backend"].contains("on_empty")) error("required", "/launch/backend/on_empty", "Fallback requires on_empty");
         std::set<std::string> ports;
         std::map<std::string, int> spans;
         for (size_t i = 0; i < launch["ports"].size(); ++i) {
@@ -236,19 +237,32 @@ public:
         for (const auto& [name, artifact] : artifacts.items()) {
             const std::string p = "/artifacts/" + escape(name);
             const auto cache = artifact.value("cache_resolution", "default");
-            if (cache == "sentinel_directory" || cache == "sentinel_file" || artifact.value("import_resolution", "default") == "sentinel_directory") {
+            const auto import_mode = artifact.value("import_resolution", "default");
+            if (cache == "sentinel_directory" || cache == "sentinel_file" || import_mode == "sentinel_directory") {
                 const std::string sentinel = artifact.value("sentinel", "");
                 if (sentinel.empty() || sentinel == "." || sentinel == ".." || sentinel.find_first_of("/\\:") != std::string::npos || sentinel.find('\0') != std::string::npos) {
                     error("invalid_relationship", p + "/sentinel", "Sentinel must be a nonempty single filename");
                 }
                 if (artifact.value("selection", "") != "first_existing") error("unsupported_feature", p + "/selection", "Sentinel selection must be first_existing");
             }
+            if (cache == "extension_file" || import_mode == "extension_file") {
+                const std::string ext = artifact.value("extension", "");
+                if (ext.empty() || ext.find_first_of("/\\:") != std::string::npos || ext.find('\0') != std::string::npos) {
+                    error("invalid_relationship", p + "/extension", "Extension must be a nonempty filename suffix");
+                }
+                if (cache == "extension_file" && artifact.contains("selection") && artifact["selection"] != "sorted_first") {
+                    error("unsupported_feature", p + "/selection", "Extension selection must be sorted_first");
+                }
+            }
+            if (artifact.contains("acquire_on_backends") && !artifact.value("acquires_lazily", false)) {
+                error("invalid_relationship", p + "/acquire_on_backends", "Backend acquisition filter requires acquires_lazily");
+            }
             if (artifact.contains("files_from")) {
                 if (artifact["role"] != "main" || artifact.contains("files") || !artifact.contains("files_error")) error("invalid_relationship", p + "/files_from", "Variant directory selection owns main-checkpoint files");
                 else expression(definition, p + "/files_error");
             } else if (artifact.contains("files_error")) error("invalid_relationship", p + "/files_error", "File errors require variant directory selection");
             if (artifact.contains("missing_error")) expression(definition, p + "/missing_error");
-            else error("required", p + "/missing_error", "Load artifact error is required");
+            else if (artifact.value("required", true)) error("required", p + "/missing_error", "Load artifact error is required");
             if (artifact.contains("hook") != (artifact["strategy"] == "hook")) error("invalid_relationship", p + "/hook", "Artifact hook requires the hook strategy");
             else if (artifact.contains("hook")) {
                 hook(artifact["hook"], p + "/hook", "artifacts");
@@ -328,9 +342,51 @@ public:
                 const bool sse_transport = program.kind == "http_sse" && mode == OperationDelivery::Streaming && operation <= BackendOperation::Responses && program.codec == "openai_sse.v1" && !transport.contains("response_codec");
                 const bool media_operation = (operation == BackendOperation::AudioGeneration && mode == OperationDelivery::Buffered) || operation == BackendOperation::TextToSpeech;
                 const bool bytes_transport = program.kind == "http_bytes" && media_operation && program.codec == "raw_bytes.v1" && !transport.contains("response_codec");
+                const bool async_job_transport = program.kind == "http_async_job" && operation == BackendOperation::AudioGeneration && mode == OperationDelivery::Buffered && program.codec == "raw_bytes.v1" && !transport.contains("response_codec") && transport.contains("async_job");
+                const bool multipart_transport = program.kind == "multipart" && operation == BackendOperation::Transcription && mode == OperationDelivery::Buffered && program.codec == "transcription_body.v1" && !transport.contains("stream_codec");
                 const bool realtime_transport = program.kind == "realtime" && operation == BackendOperation::StreamingTranscription && program.codec == "jsonl.v1" && program.path == "/" && !transport.contains("response_codec");
                 const auto method = realtime_transport ? "TCP" : operation == BackendOperation::Slots ? "GET" : "POST";
-                if (program.method != method || !(json_transport || sse_transport || bytes_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
+                if (transport.contains("async_job") && program.kind != "http_async_job") error("invalid_relationship", p + "/transport/async_job", "Async job configuration requires http_async_job transport");
+                if (program.method != method || !(json_transport || sse_transport || bytes_transport || async_job_transport || multipart_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
+                if (async_job_transport) {
+                    const auto& job = transport["async_job"];
+                    AsyncJobConfig cfg;
+                    cfg.id_field = job["id_field"];
+                    cfg.poll_path_template = job["poll_path_template"];
+                    cfg.result_path_template = job["result_path_template"];
+                    cfg.status_field = job["status_field"];
+                    cfg.done_status = job["done_status"];
+                    cfg.terminal_statuses = job["terminal_statuses"].get<std::vector<std::string>>();
+                    cfg.submit_timeout = job["submit_timeout"];
+                    cfg.poll_timeout = job["poll_timeout"];
+                    cfg.result_timeout = job["result_timeout"];
+                    cfg.poll_interval_ms = job["poll_interval_ms"];
+                    cfg.max_polls = job["max_polls"];
+                    if (cfg.poll_path_template.empty() || cfg.poll_path_template[0] != '/' || cfg.poll_path_template.find("{id}") == std::string::npos) error("invalid_value", p + "/transport/async_job/poll_path_template", "Poll path template requires leading '/' and {id}");
+                    if (cfg.result_path_template.empty() || cfg.result_path_template[0] != '/' || cfg.result_path_template.find("{id}") == std::string::npos) error("invalid_value", p + "/transport/async_job/result_path_template", "Result path template requires leading '/' and {id}");
+                    if (job.contains("result_extract")) {
+                        const auto& ex = job["result_extract"];
+                        cfg.result_extract = MultipartPartExtract{ex["content_type_prefix"], ex["boundary_marker"], ex["missing_error"]};
+                    }
+                    if (job.contains("pre_stage")) {
+                        const auto& pre = job["pre_stage"];
+                        AsyncPreStage stage;
+                        stage.path = pre["path"];
+                        if (stage.path.empty() || stage.path[0] != '/') error("invalid_value", p + "/transport/async_job/pre_stage/path", "Pre-stage path requires leading '/'");
+                        stage.request_field = pre["request_field"];
+                        stage.sentinel_value = pre["sentinel_value"];
+                        stage.fallback_field = pre["fallback_field"];
+                        stage.fallback_value = pre["fallback_value"];
+                        const auto pre_set = pre.value("set", json::object());
+                        for (const auto& [destination, value] : pre_set.items()) {
+                            const std::string sp = p + "/transport/async_job/pre_stage/set/" + escape(destination);
+                            pointer_valid(destination, sp, false);
+                            stage.set.emplace_back(destination, compile(value, sp));
+                        }
+                        cfg.pre_stage = std::move(stage);
+                    }
+                    program.async_job = std::move(cfg);
+                }
             }
             for (const auto& previous : definition.operations) if (previous.description.operation == operation && previous.description.delivery == mode && (previous.description.model_types & mask)) error("operation_overlap", p, "Overlapping operation cells");
             const auto& request = record["request"];
@@ -352,13 +408,45 @@ public:
             }
             program.formats = record.value("formats", std::vector<std::string>{});
             const auto formats = record.value("format_metadata", json::object());
-            for (const auto& [format, metadata] : formats.items()) program.format_metadata.emplace(format, FormatMetadata{metadata.value("content_type", ""), metadata.value("headers", std::map<std::string, std::string>{})});
+            for (const auto& [format, metadata] : formats.items()) {
+                FormatMetadata fm{metadata.value("content_type", ""), metadata.value("headers", std::map<std::string, std::string>{}), {}};
+                const auto option_headers = metadata.value("option_headers", json::object());
+                for (const auto& [header, opt] : option_headers.items()) {
+                    const std::string opt_name = opt["option"];
+                    if (!option_names.count(opt_name)) error("invalid_reference", p + "/format_metadata/" + escape(format) + "/option_headers/" + escape(header), "Undeclared option");
+                    fm.option_headers.emplace(header, OptionHeader{opt_name, opt.value("omit_nonpositive", false)});
+                }
+                program.format_metadata.emplace(format, std::move(fm));
+            }
+            if (record.contains("companion_swap")) {
+                const auto& swap = record["companion_swap"];
+                CompanionSwapConfig cfg;
+                cfg.artifact = swap["artifact"];
+                if (!artifacts.contains(cfg.artifact)) error("invalid_reference", p + "/companion_swap/artifact", "Undeclared companion artifact");
+                cfg.trigger_field = swap["trigger_field"];
+                cfg.skip_if_present = swap.value("skip_if_present", "");
+                cfg.target_field = swap["target_field"];
+                cfg.missing_artifact_error = swap["missing_artifact_error"];
+                cfg.deadline_seconds = swap["deadline_seconds"];
+                cfg.recovery_seconds = swap["recovery_seconds"];
+                cfg.endpoint = swap["endpoint"];
+                if (cfg.endpoint.empty() || cfg.endpoint[0] != '/') error("invalid_value", p + "/companion_swap/endpoint", "Companion endpoint requires leading '/'");
+                cfg.encoding = swap["encoding"];
+                for (const auto& [destination, value] : swap["request_set"].items()) {
+                    const std::string sp = p + "/companion_swap/request_set/" + escape(destination);
+                    pointer_valid(destination, sp, false);
+                    cfg.request_set.emplace_back(destination, compile(value, sp));
+                }
+                program.companion_swap = std::move(cfg);
+            }
             if ((operation == BackendOperation::AudioGeneration || operation == BackendOperation::TextToSpeech) && program.formats.empty()) error("required", p + "/formats", "Media formats required");
             for (size_t j = 0; j < i; ++j) {
                 const auto& previous = doc["operations"][j];
                 const bool speech = previous["operation"] == "text_to_speech" && record["operation"] == "text_to_speech";
-                if ((previous["operation"] == "text_to_speech" && record["operation"] == "audio_generation") || (previous["operation"] == "audio_generation" && record["operation"] == "text_to_speech")) error("unsupported_feature", p, "One media operation family per definition");
-                if (speech && (previous.value("transport", json()) != record.value("transport", json()) || previous["request"] != record["request"])) error("invalid_relationship", p, "Speech deliveries share one transport and request");
+                const bool cross_media = (previous["operation"] == "text_to_speech" && record["operation"] == "audio_generation") ||
+                                         (previous["operation"] == "audio_generation" && record["operation"] == "text_to_speech");
+                if (cross_media && (definition.operations[j].description.model_types & mask)) error("operation_overlap", p, "Text-to-speech and audio-generation modes must be disjoint");
+                if (speech && (previous.value("transport", json()) != record.value("transport", json()) || previous["request"] != record["request"] || previous.value("companion_swap", json()) != record.value("companion_swap", json()))) error("invalid_relationship", p, "Speech deliveries share one transport and request");
             }
             definition.operations.push_back(std::move(program));
         }
@@ -403,13 +491,13 @@ json installed_definition_features() {
     json hooks = json::array();
     for (const auto& hook : installed_hook_manifest()) hooks.push_back(hook.stage + ":" + hook.id + (hook.operation.empty() ? "" : ":" + hook.operation));
     return {{"definition_schema_version", 1}, {"schema", schema_digest(k_backend_definition_schema)},
-        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "realtime:jsonl.v1:tcp"}},
+        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "http_async_job:raw_bytes.v1", "multipart:transcription_body.v1", "realtime:jsonl.v1:tcp"}},
         {"operations", {"chat_completion", "completion", "responses", "embeddings", "reranking", "classification", "transcription", "streaming_transcription", "text_to_speech", "audio_generation", "model_3d_generation", "slots", "slot_action", "tokenize"}},
         {"ports", {"standard", "probe", "offset"}},
         {"install", {"github_release", "external_only", "machine_arch"}},
-        {"launch", {"install_phase", "hook_phase", "custom_args_phase", "platform_requirement", "custom_arg_defaults", "fixed_backend_by_os", "posix_executable_loader_path", "environment_order"}},
+        {"launch", {"install_phase", "hook_phase", "custom_args_phase", "platform_requirement", "custom_arg_defaults", "fixed_backend_by_os", "device_by_backend", "posix_executable_loader_path", "posix_rocm_loader_path", "environment_order"}},
         {"expressions", {"literal", "ref", "concat", "string", "coalesce", "present", "eq", "gt", "all", "any", "not", "when", "parent_path", "path_join"}},
-        {"artifact", {"default", "active_snapshot", "sentinel_directory:first_existing", "sentinel_file:first_existing", "check:nonempty", "files_from:variant_directory"}},
+        {"artifact", {"default", "active_snapshot", "sentinel_directory:first_existing", "sentinel_file:first_existing", "extension_file:sorted_first", "layout:sibling", "acquires_lazily", "optional", "check:nonempty", "files_from:variant_directory"}},
         {"unsupported_messages", {"chat_completion", "completion", "responses"}}, {"hooks", hooks}, {"hook_origins", {"builtin"}}};
 }
 

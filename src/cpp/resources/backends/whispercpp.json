@@ -1,0 +1,347 @@
+{
+  "schema_version": 1,
+  "id": "whispercpp",
+  "recipe": "whispercpp",
+  "kind": "local",
+  "metadata": {
+    "display_name": "Whisper.cpp",
+    "server_name": "whisper-server",
+    "log_category": "WhisperServer",
+    "log_level_policy": "passthrough",
+    "binary": {
+      "windows": "whisper-server.exe",
+      "linux": "whisper-server",
+      "macos": "whisper-server"
+    },
+    "config_section": "",
+    "default_device": "cpu",
+    "slot_policy": "standard",
+    "selectable_backend": true,
+    "uses_ctx_size": false,
+    "dynamic_models": false,
+    "options": [
+      {
+        "name": "whispercpp_backend",
+        "cli_flag": "--whispercpp",
+        "default_value": "",
+        "type_name": "BACKEND",
+        "value_type": "string",
+        "help": "WhisperCpp backend to use",
+        "group": "Whisper.cpp Options",
+        "unset_values": [null, -1, "", "auto"],
+        "ui": {
+          "label": "Backend",
+          "control": "select",
+          "order": 10,
+          "choices": "supported_backends"
+        }
+      },
+      {
+        "name": "whispercpp_args",
+        "cli_flag": "--whispercpp-args",
+        "default_value": "",
+        "type_name": "ARGS",
+        "value_type": "string",
+        "help": "Custom arguments to pass to whisper-server",
+        "group": "Whisper.cpp Options",
+        "unset_values": [null, -1, ""],
+        "ui": {
+          "label": "Custom Arguments",
+          "control": "text",
+          "order": 20
+        }
+      }
+    ],
+    "support": [
+      {
+        "backend": "npu",
+        "tier": "core",
+        "format": "native",
+        "supported_os": ["windows"],
+        "devices": {
+          "amd_npu": ["XDNA2"]
+        },
+        "device_summary": "XDNA2 NPU",
+        "arch_gates": {}
+      },
+      {
+        "backend": "metal",
+        "tier": "core",
+        "format": "native",
+        "supported_os": ["macos"],
+        "devices": {
+          "metal": []
+        },
+        "device_summary": "Apple Silicon GPU",
+        "arch_gates": {}
+      },
+      {
+        "backend": "vulkan",
+        "tier": "core",
+        "format": "native",
+        "supported_os": ["windows", "linux"],
+        "devices": {
+          "cpu": ["x86_64"],
+          "amd_gpu": []
+        },
+        "device_summary": "x86_64 CPU",
+        "arch_gates": {}
+      },
+      {
+        "backend": "rocm",
+        "tier": "core",
+        "format": "native",
+        "supported_os": ["windows", "linux"],
+        "devices": {
+          "amd_gpu": ["gfx1150", "gfx1151", "gfx110X", "gfx120X"]
+        },
+        "device_summary": "Supported AMD ROCm iGPU/dGPU families*",
+        "arch_gates": {}
+      },
+      {
+        "backend": "cpu",
+        "tier": "core",
+        "format": "native",
+        "supported_os": ["windows", "linux"],
+        "devices": {
+          "cpu": ["x86_64"]
+        },
+        "device_summary": "x86_64 CPU",
+        "arch_gates": {}
+      }
+    ],
+    "supported_modes": ["transcription"],
+    "required_checkpoints": ["main"],
+    "default_capabilities": ["realtime-transcription"],
+    "web_display_name": "whisper.cpp",
+    "rocm_channels": [],
+    "exposes_prometheus_metrics": false,
+    "rocm_requires_cwsr_fix": false,
+    "version_policy": "exact",
+    "self_manages_downloads": false,
+    "takes_args": true,
+    "arg_variants": ["cpu", "npu", "vulkan", "rocm"],
+    "bin_variants": ["cpu", "npu"],
+    "config_extra": {},
+    "streams_model_from_storage": false
+  },
+  "install": {
+    "strategy": "github_release",
+    "install_recipe": "whispercpp",
+    "pin_recipe": "whispercpp",
+    "supports_split_archive": false,
+    "asset_backend": "identity",
+    "cases": [
+      {
+        "backend": ["npu"],
+        "os": ["windows"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-windows-npu-x64.zip"]
+        }
+      },
+      {
+        "backend": ["cpu"],
+        "os": ["windows"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-windows-cpu-x64.zip"]
+        }
+      },
+      {
+        "backend": ["cpu"],
+        "os": ["linux"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-linux-cpu-x86_64.tar.gz"]
+        }
+      },
+      {
+        "backend": ["rocm"],
+        "os": ["windows"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "requires_rocm_asset_family": true,
+        "filename": {
+          "concat": [
+            "whisper-",
+            {"ref": "/install/version"},
+            "-windows-rocm-",
+            {"ref": "/platform/rocm_asset_family"},
+            ".zip"
+          ]
+        }
+      },
+      {
+        "backend": ["rocm"],
+        "os": ["linux"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "requires_rocm_asset_family": true,
+        "filename": {
+          "concat": [
+            "whisper-",
+            {"ref": "/install/version"},
+            "-linux-rocm-",
+            {"ref": "/platform/rocm_asset_family"},
+            ".tar.gz"
+          ]
+        }
+      },
+      {
+        "backend": ["vulkan"],
+        "os": ["windows"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-windows-vulkan-x64.zip"]
+        }
+      },
+      {
+        "backend": ["vulkan"],
+        "os": ["linux"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-linux-vulkan-x86_64.tar.gz"]
+        }
+      },
+      {
+        "backend": ["metal"],
+        "repo": "lemonade-sdk/whisper.cpp-rocm",
+        "filename": {
+          "concat": ["whisper-", {"ref": "/install/version"}, "-darwin-metal-arm64.tar.gz"]
+        }
+      }
+    ],
+    "errors": {
+      "backend": {
+        "concat": ["[WhisperServer] Unknown whisper backend: ", {"ref": "/install/backend"}]
+      },
+      "os": {
+        "coalesce": [
+          {"when": [{"eq": [{"ref": "/install/backend"}, "npu"]}, "NPU whisper.cpp only supported on Windows"]},
+          {"when": [{"eq": [{"ref": "/install/backend"}, "cpu"]}, "Unsupported platform for whisper.cpp cpu backend"]},
+          {"when": [{"eq": [{"ref": "/install/backend"}, "rocm"]}, "ROCm whisper.cpp backend is only supported on Windows and Linux"]},
+          {"when": [{"eq": [{"ref": "/install/backend"}, "vulkan"]}, "Vulkan whisper.cpp backend is only supported on Windows and Linux"]},
+          {"concat": ["Unsupported platform for whisper.cpp ", {"ref": "/install/backend"}, " backend"]}
+        ]
+      }
+    }
+  },
+  "artifacts": {
+    "main": {
+      "role": "main",
+      "strategy": "resolved_path",
+      "cache_resolution": "extension_file",
+      "import_resolution": "extension_file",
+      "extension": ".bin",
+      "selection": "sorted_first",
+      "check": "nonempty",
+      "missing_error": {
+        "concat": ["Model file not found for checkpoint: ", {"ref": "/model/checkpoint"}]
+      }
+    },
+    "npu_cache": {
+      "role": "npu_cache",
+      "strategy": "resolved_path",
+      "required": false,
+      "layout": "sibling",
+      "acquires_lazily": true,
+      "acquire_on_backends": ["npu"]
+    }
+  },
+  "launch": {
+    "prepare_order": ["backend", "install", "artifacts", "program", "ports"],
+    "backend": {
+      "option": "whispercpp_backend",
+      "fallback": "none"
+    },
+    "device_by_backend": {
+      "npu": "npu",
+      "vulkan": "gpu",
+      "metal": "gpu",
+      "cpu": "cpu",
+      "rocm": "cpu"
+    },
+    "program": {
+      "source": "managed",
+      "install_policy": "always"
+    },
+    "ports": [
+      {
+        "name": "http",
+        "reject_zero": true,
+        "error": "Failed to find an available port"
+      }
+    ],
+    "argv": [
+      {
+        "args": [
+          "-m",
+          {"ref": "/artifacts/main"},
+          "--port",
+          {"string": {"ref": "/launch/ports/http"}}
+        ]
+      }
+    ],
+    "custom_args": {
+      "option": "whispercpp_args",
+      "reserved": ["-m", "--model", "--port"],
+      "error_prefix": "Invalid custom whisper-server arguments:\n"
+    },
+    "environment": {
+      "preset": "posix_rocm_loader_path",
+      "set": []
+    },
+    "working_directory": "inherit",
+    "output": {
+      "inherit_levels": ["debug", "trace"],
+      "filter": false
+    },
+    "readiness": {
+      "port": "http",
+      "path": "/health",
+      "timeout": 600
+    },
+    "watchdog": {
+      "policy": "standard",
+      "port": "http",
+      "path": "/health"
+    }
+  },
+  "operations": [
+    {
+      "operation": "transcription",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "multipart",
+        "method": "POST",
+        "path": "/inference",
+        "port": "http",
+        "timeout": "global",
+        "response_codec": "transcription_body.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    }
+  ],
+  "unsupported_messages": {
+    "chat_completion": "Whisper models do not support chat completion. Use audio transcription endpoints instead.",
+    "completion": "Whisper models do not support text completion. Use audio transcription endpoints instead.",
+    "responses": "Whisper models do not support responses. Use audio transcription endpoints instead."
+  },
+  "hooks": {},
+  "rationale": [
+    {
+      "subject": "/artifacts/npu_cache",
+      "text": "The NPU compiled cache sits beside the .bin weights and is fetched lazily only when loading on the NPU backend.",
+      "source": "90214cc2c:src/cpp/server/backends/whispercpp/whispercpp_server.cpp:378",
+      "tests": ["whispercpp_npu_cache"]
+    },
+    {
+      "subject": "/launch/environment",
+      "text": "ROCm whisper-server needs TheRock shared libraries ahead of the executable directory on POSIX LD_LIBRARY_PATH.",
+      "source": "90214cc2c:src/cpp/server/backends/whispercpp/whispercpp_server.cpp:222",
+      "tests": ["whispercpp_rocm_loader_path"]
+    }
+  ]
+}

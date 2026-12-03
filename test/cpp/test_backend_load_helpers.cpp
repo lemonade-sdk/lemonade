@@ -275,28 +275,23 @@ void check_environment_order() {
 void check_production_call_boundaries() {
     const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
     for (const std::string stem : {"acestep", "openmoss"}) {
-        std::ifstream input(root / "src/cpp/server/backends" / stem / (stem + "_server.cpp"));
-        if (!input) throw std::runtime_error("Cannot read production wrapper fixture");
-        const std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-        const auto guard = source.find("if (backend.empty()) {");
-        const auto guard_end = source.find("\n    }", guard);
-        const auto query = source.find("SystemInfo::get_supported_backends(\"" + stem + "\")", guard);
-        const auto selection = source.find("first_supported_backend(", query);
-        check(guard < query && query < selection && selection < guard_end && guard_end != std::string::npos,
-              stem + " production supported query and selection stay inside empty-option branch");
-        const auto validation = source.find("RuntimeConfig::validate_backend_choice(\"" + stem + "\", backend)", guard_end);
-        const auto resolution = source.find("resolve_external_or_managed_binary(", validation);
-        check(guard_end < validation && validation < resolution && resolution != std::string::npos &&
-              source.find("bool /*do_not_upgrade*/") != std::string::npos,
-              stem + " production validates before binary resolution and ignores upgrade flag");
-        const auto loader = source.find("auto prepend_loader_path");
-        const auto cuda = source.find("backend == \"cuda\"", loader);
-        const auto prepend = source.find("prepend_loader_path(\"\")", cuda);
-        check(cuda < prepend && prepend != std::string::npos,
-              stem + " production prepends loader path on CUDA before shared GPU visibility");
-        check((source.find("backend == \"rocm\"", loader) != std::string::npos) == (stem != "openmoss") &&
-              source.find("backend.rfind", loader) == std::string::npos,
-              stem + " production keeps exact rocm condition outside string helper");
+        std::ifstream input(root / "src/cpp/resources/backends" / (stem + ".json"));
+        if (!input) throw std::runtime_error("Cannot read declarative backend definition");
+        const auto doc = nlohmann::json::parse(input);
+        const auto& launch = doc.at("launch");
+        check(launch.at("prepare_order") == nlohmann::json::array({"artifacts", "backend", "program", "ports"}),
+              stem + " prepares artifacts, backend, program, and ports in exact order");
+        check(launch.at("backend").at("fallback") == "first_supported",
+              stem + " falls back to first_supported when backend option is empty");
+        check(launch.at("program").at("source") == "external_or_managed",
+              stem + " resolves external or managed binary");
+        check(launch.at("environment").at("preset") == "bundled_accelerator_runtime",
+              stem + " uses bundled_accelerator_runtime loader preset");
+        const auto& support = doc.at("metadata").at("support");
+        const bool has_rocm = std::any_of(support.begin(), support.end(),
+                                          [](const auto& row) { return row.at("backend") == "rocm"; });
+        check(has_rocm == (stem != "openmoss"),
+              stem + " declares rocm support only when supported");
     }
 }
 
