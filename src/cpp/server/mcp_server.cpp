@@ -56,8 +56,9 @@ constexpr const char* kDefaultChatModel       = "Qwen3.5-4B-MTP-GGUF";
 constexpr const char* kDefaultTranscribeModel = "Whisper-Tiny";
 constexpr const char* kDefaultImageModel      = "SD-Turbo";
 
-// The request cap cpp-httplib (v0.31+) puts on an /audio/transcriptions upload.
-constexpr std::size_t kMaxAudioPathBytes = 100 * 1024 * 1024;
+// Largest file `audio_path` may name, in bytes: cpp-httplib's default request cap
+// (CPPHTTPLIB_PAYLOAD_MAX_LENGTH), which already bounds an /audio/transcriptions upload.
+constexpr std::size_t kMaxAudioFileBytes = 100 * 1024 * 1024;
 
 bool is_notification(const json& message) {
     return !message.contains("id");
@@ -577,7 +578,7 @@ json McpServer::tool_transcribe_audio(const json& arguments) {
             throw std::invalid_argument(rejected);
         }
         const std::error_code ec =
-            utils::read_file_inside(resolved, root, kMaxAudioPathBytes, audio_data);
+            utils::read_file_inside(resolved, root, kMaxAudioFileBytes, audio_data);
         if (ec == std::errc::file_too_large || (!ec && audio_data.empty())) {
             throw std::invalid_argument("`audio_path` is empty or exceeds the 100 MiB audio limit");
         }
