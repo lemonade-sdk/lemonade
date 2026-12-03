@@ -1,4 +1,6 @@
 import { test, expect, Page, type Route } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const realServerRequired = /@real-server\b/;
 
@@ -801,6 +803,101 @@ test.describe('Lemonade UI — Feature Parity', () => {
       await expect(page.getByRole('dialog', { name: workspace.dialog })).toHaveCount(0);
       await expect(trigger).toBeFocused();
     }
+  });
+
+  test('13c1 — built-in and custom image engine variants stay independently selectable', async ({ page }) => {
+    const catalog: Record<string, { recipe: string; recipe_options: Record<string, unknown> }> =
+      JSON.parse(readFileSync(resolve(__dirname, '../../cpp/resources/server_models.json'), 'utf8'));
+    const names = [
+      'Z-Image-Turbo', 'Z-Image-Turbo-TheNoise',
+      'Flux-2-Klein-4B', 'Flux-2-Klein-4B-TheNoise',
+      'Flux-2-Klein-9B-GGUF', 'Flux-2-Klein-9B-TheNoise',
+    ];
+    const models = names.map(name => ({
+      ...catalog[name], id: name, name, source: 'huggingface', registry_source: 'huggingface', downloaded: true,
+    }));
+    // Two matching built-ins are not a parent for either custom registration.
+    const customSd = { ...models[0], id: 'user.Z-Image-Turbo-SD', name: 'user.Z-Image-Turbo-SD' };
+    const customNoise = { ...models[1], id: 'user.Z-Image-Turbo-TheNoise', name: 'user.Z-Image-Turbo-TheNoise' };
+    models.push(customSd, customNoise);
+    const loads: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: Object.fromEntries(['sd-cpp', 'thenoise'].map(recipe => [recipe, {
+        default_backend: 'cpu', modality: 'Image', uses_ctx_size: false,
+        backends: { cpu: { state: 'installed', version: 'test' } },
+        options: [{ name: 'steps', type_name: 'SIZE', default: 4, cli_flag: '--steps' }],
+      }])) },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: models } });
+      const match = pathname.match(/\/api\/v1\/models\/([^/]+)\/options$/);
+      const model = match && models.find(item => item.id === decodeURIComponent(match[1]));
+      if (model) return route.fulfill({ json: {
+        model_name: model.id, recipe: model.recipe,
+        saved: {}, effective: model.recipe_options, defaults: model.recipe_options,
+        resolved_ctx_size: 0, load_command: '',
+      } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/load', route => {
+      loads.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { status: 'ok' } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+    const row = (id: string) => page.locator(`.model-list-panel__list [data-model-id="${id}"]`);
+    await expect(rows).toHaveCount(models.length);
+    for (const id of names) {
+      await expect(row(id)).toHaveCount(1);
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'false');
+    }
+    for (const id of [customSd.id, customNoise.id]) {
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'true');
+    }
+    await expect(page.locator('.model-list-panel__engine-group-heading')).toHaveCount(1);
+
+    for (const id of names) {
+      const model = models.find(m => m.id === id)!;
+      await row(id).click();
+      await expect(row(id)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('.model-list-panel__list [data-model-id][aria-selected="true"]')).toHaveCount(1);
+      await expect(page.getByRole('button', { name: `Load ${id}`, exact: true })).toBeVisible();
+      await expect(page.locator(`#config-${id}-steps`)).toHaveValue(String(model.recipe_options.steps));
+    }
+
+    // The creation action is separate from the primary model actions and only
+    // available in Configuration, for both grouped and standalone models.
+    const addVariant = page.getByRole('button', { name: 'Add engine variant', exact: true });
+    await expect(page.locator('.workspace-detail-panel__header').getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    const loadSettings = page.locator('#detail-panel-config').getByRole('region', { name: 'Load settings', exact: true });
+    await expect(loadSettings.locator('.detail-configuration__section-head').getByRole('button', { name: 'Add engine variant', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await expect(addVariant).toHaveCount(0);
+
+    // Grouped rows are individual model selections, not representative rows.
+    await row(customNoise.id).hover();
+    await expect(row(customNoise.id).locator('.workspace-list-row__anchor')).toBeVisible();
+    await row(customNoise.id).click();
+    const engines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(addVariant).toBeVisible();
+    await expect(engines.getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    await expect(engines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await engines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(customSd.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(row(customNoise.id)).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('button', { name: `Load ${customSd.id}`, exact: true })).toBeVisible();
+    await row('Flux-2-Klein-4B-TheNoise').click();
+    expect(loads).toHaveLength(0);
+    await page.getByRole('button', { name: 'Load Flux-2-Klein-4B-TheNoise', exact: true }).click();
+    await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
   });
 
   test('13c — Configuration tab shows runtime controls for a downloaded model', async ({ page }) => {

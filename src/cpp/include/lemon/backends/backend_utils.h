@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
@@ -25,6 +26,10 @@ namespace lemon::backends {
         // If set, only this directory of the extracted archive is installed, as
         // the install root (e.g. a wheel's <name>.data/scripts).
         std::string archive_subdir;
+        // Set instead of `repo` for an artifact published outside GitHub. It is
+        // fetched from this URL for every backend_source and must have a pinned SHA-256.
+        // Kept last so positional initializers of the fields above stay valid.
+        std::string url;
     };
 
     struct BackendSpec {
@@ -40,10 +45,13 @@ namespace lemon::backends {
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
 
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
+
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -121,7 +129,9 @@ namespace lemon::backends {
                                         const std::string& filename,
                                         const std::string& backend,
                                         DownloadProgressCallback progress_cb = nullptr,
-                                        const std::string& archive_subdir = "");
+                                        const std::string& archive_subdir = "",
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the
@@ -234,6 +244,8 @@ namespace lemon::backends {
 
         /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
         static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
 
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,

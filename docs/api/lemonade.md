@@ -22,8 +22,8 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/load`](#post-v1load) | Load a model |
 | `POST` | [`/v1/unload`](#post-v1unload) | Unload a model |
 | `POST` | [`/v1/audio/generations`](#post-v1audiogenerations) | Generate audio (music or sound effects) from a text prompt |
-| `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a textured 3D mesh from an image |
-| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from a text prompt |
+| `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a 3D mesh from an image |
+| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text or an image |
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
@@ -1446,7 +1446,7 @@ Format the `lyrics` value the way the ACE-Step authors recommend:
 ## `POST /v1/3d/generations`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Generates a textured 3D mesh, as a glTF-binary (`.glb`) file, from an image. It serves TRELLIS models such as `TRELLIS-3D` and is a Lemonade extension.
+Generates a mesh from an image. TRELLIS produces textured GLB meshes; TheNoise Hunyuan3D 2.1 produces geometry without textures. This is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1456,13 +1456,20 @@ Requires `LEMONADE_API_KEY` when it is set.
 |-----------|----------|-------------|--------|
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `image` | Yes | Base64-encoded PNG, JPEG, BMP or GIF image, optionally as a `data:` URL. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `resolution` | No | Cascade resolution: `512`, `1024` or `1536`. Defaults to `512`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `bg_removal` | No | Background removal mode: `threshold` or `birefnet`. Use `birefnet` for photos with real backgrounds. Defaults to the backend's own. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `uv` | No | UV atlas method. `xatlas` unwraps every face into its own atlas space for the best texture quality, but slows down on large meshes. `box` is a faster six-plane projection that can leave small artifacts in concave regions. Defaults to `xatlas`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `resolution` | No | TRELLIS cascade resolution: `512`, `1024` or `1536`. Defaults to `512`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `bg_removal` | No | TRELLIS background removal mode: `threshold` or `birefnet`. Use `birefnet` for photos with real backgrounds. Defaults to the backend's own. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `uv` | No | TRELLIS UV atlas method. `xatlas` unwraps every face into its own atlas space for the best texture quality, but slows down on large meshes. `box` is a faster six-plane projection that can leave small artifacts in concave regions. Defaults to `xatlas`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `octree_resolution` | No | TheNoise mesh extraction grid resolution (8-768). Defaults to the model's `octree_resolution` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `triangles` | No | TheNoise fraction of triangles to retain (0.001-1.0). Defaults to the model's `triangles` recipe option, else 0.05; use 1.0 for the raw detail level. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `steps` | No | TheNoise mesh denoising steps. Defaults to the model setting. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `seed` | No | Random seed for reproducibility. Defaults to the backend's own. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `response_format` | No | Output encoding. Only `glb`, the format the backend produces, is accepted. Defaults to `glb`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `response_format` or `output_format` | No | Output encoding: `glb` (default), or `stl` or `obj` (TheNoise only). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
-Reconstruction runs on the GPU (Vulkan, ROCm or CUDA) and takes minutes; higher `resolution` values take longer.
+Reconstruction runs on the GPU (Vulkan, ROCm or CUDA) and takes minutes; higher `resolution` (TRELLIS) or `octree_resolution` (TheNoise) values take longer.
+
+Backend-specific parameters are only used by the corresponding backend.
+
+TheNoise forwards additional JSON fields to its native mesh API, such as `smooth` and `floaters` (0.0-1.0).
 
 Errors carry a JSON `error` object.
 
@@ -1518,7 +1525,7 @@ Errors carry a JSON `error` object.
 ## `POST /v1/videos`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Starts generating a video from a text prompt and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
+Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1526,9 +1533,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 | Parameter | Required | Description | Status |
 |-----------|----------|-------------|--------|
-| `prompt` | Yes | The text description of the video to generate. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `prompt` | No | Text describing the video. Required without an image; image-only requests use the default prompt: Animate the image. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `negative_prompt` | No | Text describing what to avoid. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `image` | No | Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the `image-to-video` label. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `duration` | No | Length of the clip in seconds. Approximate: it is converted to frames at `fps` and rounded to the nearest count the model takes, which is 4n+1 for Wan. `video_frames` wins when both are given. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `video_frames` | No | Number of frames to generate. Defaults to the model's `video_frames` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `fps` | No | Frames per second of the returned clip. Defaults to the model's `fps` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1543,7 +1551,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 The model loads when the job starts, not during this request.
 
-The clip is kept on disk under the cache directory. Generating another video deletes the clips of deleted or evicted jobs.
+Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
 
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 
@@ -2017,6 +2025,11 @@ This endpoint does not take any parameters.
 - `telemetry` - Telemetry state.
   - `enabled` - Whether telemetry collection is active
   - `captures` - The parts of each request telemetry captures, present when `enabled` is `true`.
+  - `usage_log` - State of the [local usage log](../guide/telemetry.md#local-usage-log). Only `enabled` is present when it is off.
+    - `enabled` - Whether `telemetry.usage_log.enabled` is set
+    - `path` - Directory the files are written to
+    - `disk_usage_bytes` - Total size of the usage files in `path`
+    - `failed` - `true` after a write failed: records are dropped until the log retries, 5 minutes later
 - `pinned_helper_models` - Loaded pinned routing-helper models, counted per model type.
   - How many pinned routing-helper models of this type are loaded.
 <!-- END GENERATED: lemonade.health -->
@@ -2110,7 +2123,7 @@ This endpoint does not take any parameters.
 
 `HEAD` returns `200 OK` with an empty body.
 
-`gpu_percent` and `vram_gb` come from the primary GPU: the one with the largest known GPU-accessible memory capacity (ties broken by ID), whatever its current utilization, and not necessarily the GPU a model recipe targets. `vram_gb` keeps its historical name but reports GPU memory usage, which can be shared system memory on AMD APUs.
+`gpus` retains the order in which GPUs are first detected, rather than sorting by memory size. Devices first detected in the same poll follow platform enumeration order. Missing GPUs retain their slots for up to five minutes; after expiry they are removed and appended if rediscovered, so the primary GPU may change. The first listed GPU is primary; `gpu_percent` and `vram_gb` describe it, which need not match an inference backend's device index. `vram_gb` may include shared GPU memory on AMD APUs.
 
 GPU, VRAM and NPU telemetry depends on the operating system and installed drivers. On Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS `gpus` is empty. NVML does not report whether memory is dedicated or shared, so NVIDIA GPUs report `memory_type` as `unknown`.
 
@@ -2201,7 +2214,7 @@ The names, types, labels and help text are defined by the `metrics.describe(...)
 
 ### llama.cpp Backend Metrics
 
-Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A failed backend scrape does not fail the response.
+Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A backend label with the same name as one of those, such as `device`, is renamed `exported_device`, as Prometheus does. A failed backend scrape does not fail the response.
 
 ### Example
 
@@ -2792,10 +2805,10 @@ Lemonade does not check that the asset exists; fetch `url`, or its split-archive
 - `recipe` - The requested recipe.
 - `backend` - The requested backend.
 - `arch` - The requested `arch`, or `""` when it was omitted.
-- `repo` - GitHub repository of the release.
+- `repo` - GitHub repository of the release, or `""` for a backend published outside GitHub.
 - `version` - Release version: the pin in `backend_versions.json` unless runtime version policy overrides it.
 - `filename` - Release asset name.
-- `url` - Download URL built from `repo`, `version` and `filename`, from the configured `backend_source` (GitHub, or the ModelScope mirror).
+- `url` - Download URL built from `repo`, `version` and `filename`, from the configured `backend_source` (GitHub, or the ModelScope mirror). A backend published outside GitHub, such as `vllm`, always uses its publisher's URL.
 - `supported` - Whether Lemonade's recipe/backend support matrix accepts the architecture. An unsupported `arch` still resolves, with `false`; without `arch`, a successful answer is always `true`.
 - `supports_split_archive` - Whether the recipe supports assets published as multiple archive parts. When `true`, the real download path can consult a `.partcount` manifest.
 

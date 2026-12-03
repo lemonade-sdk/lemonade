@@ -26,7 +26,8 @@
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
   "global_timeout": 600,
   "gufo": {
@@ -132,7 +133,14 @@
         "id": []
       }
     },
-    "trust_incoming_trace_context": false
+    "trust_incoming_trace_context": false,
+    "usage_log": {
+      "content": "none",
+      "enabled": false,
+      "max_days": 90,
+      "max_size_mb": 100,
+      "path": ""
+    }
   },
   "thenoise": {
     "backend": "auto",
