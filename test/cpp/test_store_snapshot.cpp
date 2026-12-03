@@ -414,6 +414,29 @@ static void test_symlink_parent_reference_inventory(const Fixture& fx) {
               files[0].exists && files[0].size_bytes == 128);
 }
 
+static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
+    const fs::path dir = fx.root / "unresolved-parent-reference";
+    const fs::path existing_file = dir / "model.gguf";
+    const fs::path unresolved_path = dir / "missing" / ".." / existing_file.filename();
+    write_file(existing_file, kGguf);
+    fs::resize_file(existing_file, 1u << 20);
+
+    ModelInfo info;
+    info.size = 0.123;
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(unresolved_path)},
+        {"z_existing", path_to_utf8(existing_file)},
+    };
+    auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
+    const auto files = store.list_files(info);
+    check("unresolved parent traversal remains distinct from an existing file",
+          files.size() == 2 && !files[0].exists && files[0].size_bytes == 0 &&
+              files[1].exists && files[1].size_bytes == (1u << 20));
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("unresolved parent traversal does not suppress existing file size",
+          info.size == 0.001);
+}
+
 static void test_cleanup_orphaned_cache(ModelManager& manager, const Fixture& fx) {
     json dry = manager.cleanup_orphaned_cache(true);
     const auto& found = dry["orphaned_files"];
@@ -461,6 +484,7 @@ int main() {
         test_list_sharded_model_files(manager, fx);
         test_shared_checkpoint_inventory(fx);
         test_symlink_parent_reference_inventory(fx);
+        test_unresolved_parent_reference_inventory(fx);
         test_cleanup_orphaned_cache(manager, fx);
     }
 

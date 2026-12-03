@@ -451,20 +451,31 @@ std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info)
     const auto has_parent_reference = [](const fs::path& path) {
         return std::find(path.begin(), path.end(), fs::path("..")) != path.end();
     };
+    const auto has_unresolved_parent_reference = [&](const fs::path& path) {
+        fs::path prefix;
+        for (const auto& component : path) {
+            if (component == fs::path("..") && !prefix.empty() &&
+                !safe_is_directory(prefix)) {
+                return true;
+            }
+            prefix /= component;
+        }
+        return false;
+    };
     const auto display_path = [&](const fs::path& path) {
         fs::path result = has_parent_reference(path) ? path : path.lexically_normal();
         if (!result.has_filename() && result != result.root_path()) result = result.parent_path();
         return result;
     };
     const auto identity_path = [&](const fs::path& path) {
-        if (!has_parent_reference(path)) return display_path(path);
+        if (has_unresolved_parent_reference(path)) return path;
 
         std::error_code ec;
         fs::path result = fs::weakly_canonical(path, ec);
         if (ec) {
             LOG(WARNING, kLog) << "Failed to resolve model file identity for '"
                                << utils::path_to_utf8(path) << "': " << ec.message() << std::endl;
-            return display_path(path);
+            return path;
         }
         return result;
     };
