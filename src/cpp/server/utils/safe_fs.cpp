@@ -178,7 +178,7 @@ std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::
                                         std::size_t max_bytes, std::string& contents) {
     contents.clear();
     std::error_code ec;
-    const std::filesystem::path base = std::filesystem::canonical(root, ec);
+    const std::filesystem::path base = std::filesystem::canonical(long_path(root), ec);
     if (ec) return ec;
     const std::error_code refused = std::make_error_code(std::errc::permission_denied);
     const std::error_code result = [&]() -> std::error_code {
@@ -193,15 +193,16 @@ std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::
             info.nNumberOfLinks != 1) {
             return refused;
         }
-        std::wstring opened(MAX_PATH, L'\0');
-        DWORD length = GetFinalPathNameByHandleW(handle, opened.data(),
-                                                 static_cast<DWORD>(opened.size()), FILE_NAME_NORMALIZED);
-        if (length >= opened.size()) {
+        // Too small a buffer returns the size needed, terminator included; a fit returns the
+        // length without it. The \\?\ form this yields has no MAX_PATH limit.
+        std::wstring opened;
+        DWORD length = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
+        while (length > opened.size()) {
             opened.resize(length);
             length = GetFinalPathNameByHandleW(handle, opened.data(),
                                                static_cast<DWORD>(opened.size()), FILE_NAME_NORMALIZED);
         }
-        if (length == 0 || length >= opened.size()) return refused;
+        if (length == 0) return refused;
         opened.resize(length);
         // The path must still name the opened file, and as its only link.
         HANDLE named = CreateFileW(opened.c_str(), FILE_READ_ATTRIBUTES,
@@ -216,13 +217,8 @@ std::error_code read_opened_file_inside(NativeFile file, const std::filesystem::
                           named_info.nNumberOfLinks == 1;
         CloseHandle(named);
         if (!same) return refused;
-        // std::filesystem::canonical drops the \\?\ prefix, so the root has none to match.
-        if (opened.rfind(L"\\\\?\\UNC\\", 0) == 0) {
-            opened = L"\\\\" + opened.substr(8);
-        } else if (opened.rfind(L"\\\\?\\", 0) == 0) {
-            opened.erase(0, 4);
-        }
-        if (!path_inside_lexically(opened, base)) return refused;
+        // Both sides in the \\?\ form, whichever form canonical() returned.
+        if (!path_inside_lexically(opened, long_path(base))) return refused;
         const std::uint64_t size =
             (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
         if (size > max_bytes) return std::make_error_code(std::errc::file_too_large);
@@ -299,8 +295,9 @@ std::error_code read_file_inside(const std::filesystem::path& path,
     contents.clear();
 #ifdef _WIN32
     // FILE_FLAG_OPEN_REPARSE_POINT opens a symlink or junction itself, so the check below rejects it.
-    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    HANDLE handle = CreateFileW(long_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                                nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         return std::error_code(static_cast<int>(GetLastError()), std::system_category());
     }

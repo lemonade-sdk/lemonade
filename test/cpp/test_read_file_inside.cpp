@@ -68,6 +68,14 @@ int main() {
     ec = read_file_inside(root / "inside.wav", scratch / "no-such-root", 16, contents);
     check("unresolvable root is refused", static_cast<bool>(ec));
 
+    fs::path deep = root;
+    for (char c = 'a'; c < 'm'; ++c) deep /= std::string(24, c);
+    fs::create_directories(lemon::utils::long_path(deep));
+    write_file(lemon::utils::long_path(deep / "deep.wav"), "RIFF-deep");
+    ec = read_file_inside(deep / "deep.wav", root, 16, contents);
+    check("file past MAX_PATH is read",
+          deep.native().size() > 260 && !ec && contents == "RIFF-deep");
+
 #ifndef _WIN32
     fs::create_directory_symlink(outside, root / "linked-dir");
     ec = read_file_inside(root / "linked-dir" / "secret.wav", root, 16, contents);
