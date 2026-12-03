@@ -261,6 +261,7 @@ jobs:
           bindir = Path(os.environ["GITHUB_WORKSPACE"]) / ".." / "bench-binaries" / fork["fork_id"]
           binary = next(bindir.rglob(exe), None)
           recipe = fork.get("recipe", "llamacpp")
+          native = not fork.get("binary_url_linux") and not fork.get("binary_url_windows")
           for k, v in {
             "RUNNABLE": "1" if runnable else "0",
             "BENCH_MODELS": ",".join(dict.fromkeys(runnable)),
@@ -269,6 +270,7 @@ jobs:
             "BENCH_CONFIG_SECTION": fork.get("config_section", recipe),
             "BENCH_ROCM_CHANNEL": fork.get("rocm_channel", ""),
             "BENCH_BIN_FILE": str(binary.resolve()) if binary else "",
+            "LEMOND_NATIVE": "1" if native else "",
           }.items():
             print(f"{k}={shlex.quote(v)}")
           PY
@@ -277,10 +279,10 @@ jobs:
               echo "No models for $FORK_ID on this machine; skipping."
               return 0
             fi
-            if [ -z "$BENCH_BIN_FILE" ]; then
+            if [ -z "$LEMOND_NATIVE" ] && [ -z "$BENCH_BIN_FILE" ]; then
               echo "ERROR: fork binary for $FORK_ID not found"; return 1
             fi
-            BENCH_BIN_DIR="$(dirname "$BENCH_BIN_FILE")"
+            BENCH_BIN_DIR="${BENCH_BIN_FILE:+$(dirname "$BENCH_BIN_FILE")}"
             LOGS_DIR="$(pwd)/server-logs/$FORK_ID"
             CFG_DIR="$BENCH_ROOT/lemond-config/$FORK_ID"
             rm -rf "$CFG_DIR"
@@ -288,17 +290,19 @@ jobs:
 
             start_lemond || { echo "ERROR: lemond failed to start for $FORK_ID"; return 1; }
 
-            # Set rocm_channel and *_bin in ONE `config set`: two back-to-back
-            # calls left lemond mid-reload and the second call was dropped.
-            KEY="${BENCH_CONFIG_SECTION}.${BENCH_BACKEND_KEY}_bin"
-            SET_ARGS=("$KEY=$BENCH_BIN_FILE")
-            [ -n "$BENCH_ROCM_CHANNEL" ] && SET_ARGS+=("rocm_channel=$BENCH_ROCM_CHANNEL")
-            echo "Routing (atomic): config set ${SET_ARGS[*]}"
-            if ! "$LEMONADE" --port "$PORT" config set "${SET_ARGS[@]}"; then
-              wait_lemond && "$LEMONADE" --port "$PORT" config set "${SET_ARGS[@]}" \
-                || { echo "ERROR: config set failed for $FORK_ID"; stop_lemond; return 1; }
+            if [ -z "$LEMOND_NATIVE" ]; then
+              KEY="${BENCH_CONFIG_SECTION}.${BENCH_BACKEND_KEY}_bin"
+              SET_ARGS=("$KEY=$BENCH_BIN_FILE")
+              [ -n "$BENCH_ROCM_CHANNEL" ] && SET_ARGS+=("rocm_channel=$BENCH_ROCM_CHANNEL")
+              echo "Routing (atomic): config set ${SET_ARGS[*]}"
+              if ! "$LEMONADE" --port "$PORT" config set "${SET_ARGS[@]}"; then
+                wait_lemond && "$LEMONADE" --port "$PORT" config set "${SET_ARGS[@]}" \
+                  || { echo "ERROR: config set failed for $FORK_ID"; stop_lemond; return 1; }
+              fi
+              wait_lemond || { echo "ERROR: lemond not healthy after routing $FORK_ID"; stop_lemond; return 1; }
+            else
+              echo "Lemond-native backend ($BENCH_RECIPE/$BENCH_BACKEND_KEY) — no binary routing"
             fi
-            wait_lemond || { echo "ERROR: lemond not healthy after routing $FORK_ID"; stop_lemond; return 1; }
 
             if ! curl -sf "http://127.0.0.1:$PORT/api/v1/system-info" 2>/dev/null \
                 | BACKEND="$BENCH_BACKEND_KEY" RECIPE="$BENCH_RECIPE" python3 -c '
@@ -312,12 +316,14 @@ jobs:
               stop_lemond; return 1
             fi
 
-            if ! LD_LIBRARY_PATH="$BENCH_BIN_DIR:${LD_LIBRARY_PATH:-}" "$BENCH_BIN_FILE" --version \
-                > "$LOGS_DIR/fork-binary-version.txt" 2>&1; then
-              cat "$LOGS_DIR/fork-binary-version.txt" || true
-              LD_LIBRARY_PATH="$BENCH_BIN_DIR:${LD_LIBRARY_PATH:-}" ldd "$BENCH_BIN_FILE" 2>&1 | grep -i "not found" || true
-              echo "ERROR: fork binary for $FORK_ID failed to run"
-              stop_lemond; return 1
+            if [ -z "$LEMOND_NATIVE" ]; then
+              if ! LD_LIBRARY_PATH="$BENCH_BIN_DIR:${LD_LIBRARY_PATH:-}" "$BENCH_BIN_FILE" --version \
+                  > "$LOGS_DIR/fork-binary-version.txt" 2>&1; then
+                cat "$LOGS_DIR/fork-binary-version.txt" || true
+                LD_LIBRARY_PATH="$BENCH_BIN_DIR:${LD_LIBRARY_PATH:-}" ldd "$BENCH_BIN_FILE" 2>&1 | grep -i "not found" || true
+                echo "ERROR: fork binary for $FORK_ID failed to run"
+                stop_lemond; return 1
+              fi
             fi
 
             find "ci/results/$FORK_ID" -name 'run-*.json' 2>/dev/null | sort > "$SNAP_DIR/pre-bench-files" || true
@@ -332,7 +338,7 @@ jobs:
               || { tail -n 80 "$LOGS_DIR/lemond.stderr.log" 2>/dev/null || true; }
             stop_lemond
 
-            if ! grep -rqs "$BENCH_BIN_FILE" "$LOGS_DIR"; then
+            if [ -z "$LEMOND_NATIVE" ] && ! grep -rqs "$BENCH_BIN_FILE" "$LOGS_DIR"; then
               echo "ERROR: no evidence lemond launched $BENCH_BIN_FILE — dropping $FORK_ID results"
               purge_fresh_results
               rm -f ci/results/regression_report.json
