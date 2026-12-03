@@ -12,8 +12,12 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <thread>
+
+#include <httplib.h>
 
 #include <lemon/backends/cloud/cloud_server.h>
+#include <lemon/model_types.h>
 #include <lemon/utils/http_client.h>
 
 using lemon::CloudProviderRegistry;
@@ -274,6 +278,30 @@ int main() {
     }
 
     {
+        // max_input_tokens is the last fallback: max_model_len wins over it.
+        nlohmann::json model_len_wins = {
+            {"id", "omlx/model"},
+            {"max_model_len", 1048576},
+            {"max_input_tokens", 1015808}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(model_len_wins);
+        r.check(limits.first == 1048576, "max_model_len beats max_input_tokens");
+    }
+
+    {
+        // max_input_tokens is the last fallback: nested top_provider context_length wins.
+        nlohmann::json nested_wins = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"top_provider", {
+                {"context_length", 262144}
+            }}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(nested_wins);
+        r.check(limits.first == 262144, "nested top_provider context_length beats max_input_tokens");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
@@ -468,6 +496,106 @@ int main() {
         nlohmann::json body = {{"object", "list"}};
         const auto index = CloudServer::parse_model_info_index(body);
         r.check(index.empty(), "model/info: shape mismatch -> empty map");
+    }
+
+    {
+        // Duplicate model_name entries conflict: the name is dropped so
+        // discovery falls back to listing metadata.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 200}}}},
+                {{"model_name", "unique"}, {"model_info", {{"context_window", 300}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("unique") == 1,
+                "model/info: duplicate model_name is dropped, unique entry kept");
+        r.check(index.at("unique").at("context_window").get<int>() == 300,
+                "model/info: unique entry carries its own fields");
+    }
+
+    // Integration test: successful enrichment and listing-only fallback.
+    // A local httplib server stands in for the provider.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "test-model", "model_info": {
+                        "context_window": 262144,
+                        "max_output_tokens": 8192,
+                        "supports_vision": true,
+                        "reasoning_effort_levels": ["low", "medium", "high"]
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port);
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 262144,
+                        "integration: enriched context_window from model/info");
+                r.check(info.max_output_tokens == 8192,
+                        "integration: enriched max_output_tokens from model/info");
+                r.check(has_label(info.labels, "vision"),
+                        "integration: enriched vision label from model/info");
+                r.check(info.reasoning_efforts.size() == 3,
+                        "integration: enriched reasoning efforts from model/info");
+            }
+        }
+    }
+
+    // Listing-only fallback: /v1/model/info fails, discovery proceeds unenriched.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration fallback: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.status = 404;
+                res.set_content("not found", "text/plain");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port);
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration fallback: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 100000,
+                        "integration fallback: listing max_input_tokens used when model/info fails");
+                r.check(info.max_output_tokens == 4096,
+                        "integration fallback: listing max_output_tokens used when model/info fails");
+            }
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

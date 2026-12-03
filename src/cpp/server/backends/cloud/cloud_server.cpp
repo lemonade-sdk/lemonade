@@ -277,37 +277,40 @@ std::string build_public_name(const std::string& provider, const std::string& up
     return provider + "." + cleaned;
 }
 
+// Safe integer conversion shared by parse_cloud_limits and the model-info
+// enrichment path: accepts integers, unsigned integers, finite positive floats
+// and numeric strings, rejecting everything else.
+int64_t safe_to_int64(const json& v) {
+    if (v.is_number_integer() || v.is_number_unsigned()) {
+        return v.get<int64_t>();
+    }
+    if (v.is_number_float()) {
+        double d = v.get<double>();
+        if (std::isfinite(d) && d > 0 &&
+            d < static_cast<double>(std::numeric_limits<int64_t>::max())) {
+            return static_cast<int64_t>(d);
+        }
+        return 0;
+    }
+    if (v.is_string()) {
+        try {
+            const std::string s = v.get<std::string>();
+            size_t idx = 0;
+            long long val = std::stoll(s, &idx);
+            if (idx == s.size() && val > 0) {
+                return static_cast<int64_t>(val);
+            }
+        } catch (...) {}
+    }
+    return 0;
+}
+
 } // namespace
 
 std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
     if (!m.is_object()) {
         return {0, 0};
     }
-
-    auto to_int64 = [](const json& v) -> int64_t {
-        if (v.is_number_integer() || v.is_number_unsigned()) {
-            return v.get<int64_t>();
-        }
-        if (v.is_number_float()) {
-            double d = v.get<double>();
-            if (std::isfinite(d) && d > 0 &&
-                d < static_cast<double>(std::numeric_limits<int64_t>::max())) {
-                return static_cast<int64_t>(d);
-            }
-            return 0;
-        }
-        if (v.is_string()) {
-            try {
-                const std::string s = v.get<std::string>();
-                size_t idx = 0;
-                long long val = std::stoll(s, &idx);
-                if (idx == s.size() && val > 0) {
-                    return static_cast<int64_t>(val);
-                }
-            } catch (...) {}
-        }
-        return 0;
-    };
 
     std::vector<const json*> cap_scopes{&m};
     auto top_it = m.find("top_provider");
@@ -321,7 +324,7 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
             for (const char* key : keys) {
                 auto it = scope->find(key);
                 if (it != scope->end()) {
-                    int64_t val = to_int64(*it);
+                    int64_t val = safe_to_int64(*it);
                     if (val > 0) return val;
                 }
             }
@@ -329,14 +332,19 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
         return 0;
     };
 
+    // Explicit context window keys win, including the nested top_provider scope.
     int64_t ctx = find_first_positive(
         cap_scopes,
-        {"context_length", "max_context_length", "context_window", "max_context_window",
-         "max_input_tokens"});
+        {"context_length", "max_context_length", "context_window", "max_context_window"});
     // max_model_len (vLLM-style, used by oMLX and other vLLM-compatible providers)
-    // is a fallback: only consulted when no existing key is positive.
+    // is a fallback: only consulted when no explicit key is positive.
     if (ctx <= 0) {
         ctx = find_first_positive(cap_scopes, {"max_model_len"});
+    }
+    // max_input_tokens is the last fallback: LiteLLM reports the window minus
+    // the output budget, so it must never beat an explicit context key.
+    if (ctx <= 0) {
+        ctx = find_first_positive(cap_scopes, {"max_input_tokens"});
     }
     int64_t max_out = find_first_positive(
         cap_scopes,
@@ -484,13 +492,27 @@ std::map<std::string, json> CloudServer::parse_model_info_index(const json& body
     } else {
         return index;
     }
+    // LiteLLM supports multiple deployments under the same model_name. When
+    // entries conflict, drop the name entirely so discovery falls back to
+    // the listing metadata rather than depending on response ordering.
+    std::map<std::string, int> counts;
     for (const auto& entry : *arr) {
         if (!entry.is_object()) continue;
         auto name_it = entry.find("model_name");
         if (name_it == entry.end() || !name_it->is_string()) continue;
         auto info_it = entry.find("model_info");
         if (info_it == entry.end() || !info_it->is_object()) continue;
-        index[name_it->get<std::string>()] = *info_it;
+        counts[name_it->get<std::string>()]++;
+    }
+    for (const auto& entry : *arr) {
+        if (!entry.is_object()) continue;
+        auto name_it = entry.find("model_name");
+        if (name_it == entry.end() || !name_it->is_string()) continue;
+        auto info_it = entry.find("model_info");
+        if (info_it == entry.end() || !info_it->is_object()) continue;
+        const std::string name = name_it->get<std::string>();
+        if (counts[name] != 1) continue;  // conflicting entries: fall back to listing
+        index[name] = *info_it;
     }
     return index;
 }
@@ -1223,13 +1245,15 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
 
     // Best-effort enrichment from /v1/model/info. Providers that expose richer
     // per-model metadata there (e.g. LiteLLM) publish it only in that endpoint,
-    // not in the /v1/models listing. A failure here must never break discovery.
+    // not in the /v1/models listing. This is optional and runs synchronously,
+    // so it gets a shorter timeout than the listing fetch — providers that
+    // don't implement the endpoint fail fast and discovery proceeds unenriched.
     std::map<std::string, json> model_info_by_name;
     {
         const std::string info_url = upstream_url(base_url, "/model/info");
         try {
             utils::HttpResponse info_response = utils::HttpClient::get(
-                info_url, headers, /*timeout_seconds=*/15, policy);
+                info_url, headers, /*timeout_seconds=*/5, policy);
             if (info_response.status_code == 200) {
                 model_info_by_name = parse_model_info_index(json::parse(info_response.body));
             } else {
@@ -1287,18 +1311,48 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         auto info_it = model_info_by_name.find(upstream_id);
         if (info_it != model_info_by_name.end()) {
             const json& mi = info_it->second;
-            if (mi.contains("context_window") && mi["context_window"].is_number()) {
-                const int64_t cw = mi["context_window"].get<int64_t>();
+            if (mi.contains("context_window")) {
+                const int64_t cw = safe_to_int64(mi["context_window"]);
                 if (cw > 0) info.max_context_window = cw;
             }
-            if (info.max_output_tokens <= 0 && mi.contains("max_output_tokens") &&
-                mi["max_output_tokens"].is_number()) {
-                const int64_t out = mi["max_output_tokens"].get<int64_t>();
+            if (info.max_output_tokens <= 0 && mi.contains("max_output_tokens")) {
+                const int64_t out = safe_to_int64(mi["max_output_tokens"]);
                 if (out > 0) info.max_output_tokens = out;
             }
             if (info.reasoning_efforts.empty()) {
                 info.reasoning_efforts = parse_cloud_reasoning_efforts(mi);
             }
+            // Explicit model-info metadata takes precedence over the listing's
+            // ID-based heuristics: drop listing capability labels that the
+            // model-info entry explicitly reports, then add the model-info labels.
+            const bool mi_vision_meta = mi.contains("supports_image_input") ||
+                                        mi.contains("supports_vision") ||
+                                        mi.contains("vision") ||
+                                        mi.contains("modalities") ||
+                                        mi.contains("input_modalities") ||
+                                        (mi.contains("architecture") && mi["architecture"].is_object() &&
+                                         mi["architecture"].contains("input_modalities"));
+            const bool mi_tools_meta = mi.contains("supports_tools") ||
+                                       mi.contains("function_calling") ||
+                                       mi.contains("supports_function_calling") ||
+                                       mi.contains("supported_parameters") ||
+                                       mi.contains("capabilities") ||
+                                       mi.contains("supported_openai_params");
+            const bool mi_reasoning_meta = mi.contains("reasoning") ||
+                                           mi.contains("supports_reasoning") ||
+                                           mi.contains("supported_parameters");
+            std::vector<std::string> kept_labels;
+            for (const auto& label : info.labels) {
+                if (label == "cloud" || label == "chat") {
+                    kept_labels.push_back(label);
+                    continue;
+                }
+                if (label == "vision" && mi_vision_meta) continue;
+                if (label == "tool-calling" && mi_tools_meta) continue;
+                if (label == "reasoning" && mi_reasoning_meta) continue;
+                kept_labels.push_back(label);
+            }
+            info.labels = kept_labels;
             for (auto& cap : capability_labels(mi)) {
                 if (!has_label(info.labels, cap)) {
                     info.labels.push_back(std::move(cap));
