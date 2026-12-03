@@ -148,10 +148,15 @@ std::vector<std::string> capability_labels(const json& m) {
         return false;
     };
 
+    // Vision: explicit flags, modalities arrays (top-level or nested under
+    // architecture), and the LiteLLM-style modalities.input object.
     bool vision = flag("supports_image_input") || flag("supports_vision") ||
                   flag("vision") ||
                   array_has(m.value("modalities", json::array()), "image") ||
                   array_has(m.value("input_modalities", json::array()), "image");
+    if (!vision && m.contains("modalities") && m["modalities"].is_object()) {
+        vision = array_has(m["modalities"].value("input", json::array()), "image");
+    }
     if (!vision && m.contains("architecture") && m["architecture"].is_object()) {
         vision = array_has(m["architecture"].value("input_modalities", json::array()),
                            "image");
@@ -170,17 +175,56 @@ std::vector<std::string> capability_labels(const json& m) {
     bool reasoning = flag("reasoning") || flag("supports_reasoning") ||
                      array_has(params, "reasoning") ||
                      array_has(params, "include_reasoning");
+    // LiteLLM-style supports_<tier>_reasoning_effort flags.
+    for (const auto& tier : {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}) {
+        const std::string key = "supports_" + std::string(tier) + "_reasoning_effort";
+        if (flag(key.c_str())) reasoning = true;
+    }
 
     // Id-pattern fallback, consulted only when the entry carries no structured
-    // capability hints, so an authoritative "false" from a provider stands.
-    const bool has_meta = m.contains("supports_image_input") ||
-                          m.contains("supports_vision") || m.contains("vision") ||
-                          m.contains("supports_tools") ||
-                          m.contains("function_calling") ||
-                          m.contains("architecture") || m.contains("capabilities") ||
-                          m.contains("supported_parameters") ||
-                          m.contains("modalities") || m.contains("input_modalities");
-    if (!has_meta && m.contains("id") && m["id"].is_string()) {
+    // capability hints for the relevant capability, so an authoritative "false"
+    // from a provider stands. Parameter metadata (supported_parameters,
+    // supported_openai_params) is not a capability decision.
+    const bool has_vision_meta = m.contains("supports_image_input") ||
+                                 m.contains("supports_vision") || m.contains("vision") ||
+                                 m.contains("architecture") || m.contains("modalities") ||
+                                 m.contains("input_modalities");
+    const bool has_tools_meta = m.contains("supports_tools") ||
+                                m.contains("function_calling") ||
+                                m.contains("supports_function_calling") ||
+                                m.contains("capabilities") ||
+                                m.contains("supported_parameters") ||
+                                m.contains("supported_openai_params");
+    const bool has_reasoning_meta = m.contains("reasoning") ||
+                                    m.contains("supports_reasoning") ||
+                                    m.contains("supported_parameters") ||
+                                    m.contains("reasoning_effort_levels") ||
+                                    m.contains("supported_efforts");
+    if (m.contains("id") && m["id"].is_string()) {
+        std::string id = m["id"].get<std::string>();
+        std::transform(id.begin(), id.end(), id.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!has_vision_meta) {
+            if (id_contains(id, "gpt-4o") || id_contains(id, "gpt-4.1") ||
+                id_contains(id, "gpt-5") || id_contains(id, "-vl") ||
+                id_contains(id, "vision") || id_contains(id, "llava") ||
+                id_contains(id, "pixtral")) {
+                vision = true;
+            }
+        }
+        if (!has_tools_meta) {
+            if (id_contains(id, "gpt-4") || id_contains(id, "gpt-5") ||
+                id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4")) {
+                tools = true;
+            }
+        }
+        if (!has_reasoning_meta) {
+            if (id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4") ||
+                id_contains(id, "reason") || id_contains(id, "-thinking")) {
+                reasoning = true;
+            }
+        }
+    }
         // Lowercase for matching: providers without metadata (Together) use
         // mixed case in ids, e.g. "Qwen/Qwen2.5-VL-72B-Instruct" — a
         // case-sensitive "-vl" would miss it.
@@ -1325,11 +1369,15 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
             // Explicit model-info metadata takes precedence over the listing's
             // ID-based heuristics: drop listing capability labels that the
             // model-info entry explicitly reports, then add the model-info labels.
+            // Vision metadata: explicit flags, input modality arrays (top-level
+            // or nested under architecture or modalities.input). Output-only
+            // modality metadata is not a vision decision.
             const bool mi_vision_meta = mi.contains("supports_image_input") ||
                                         mi.contains("supports_vision") ||
                                         mi.contains("vision") ||
-                                        mi.contains("modalities") ||
                                         mi.contains("input_modalities") ||
+                                        (mi.contains("modalities") && mi["modalities"].is_object() &&
+                                         mi["modalities"].contains("input")) ||
                                         (mi.contains("architecture") && mi["architecture"].is_object() &&
                                          mi["architecture"].contains("input_modalities"));
             const bool mi_tools_meta = mi.contains("supports_tools") ||

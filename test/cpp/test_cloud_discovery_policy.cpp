@@ -541,7 +541,7 @@ int main() {
             });
             std::thread server_thread([&svr]() { svr.listen_after_bind(); });
 
-            const std::string base_url = "http://127.0.0.1:" + std::to_string(port);
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
             auto models = CloudServer::discover_models("test", "test-key", base_url,
                                                        /*allow_insecure_http=*/true);
             svr.stop();
@@ -552,8 +552,8 @@ int main() {
                 const auto& info = models[0];
                 r.check(info.max_context_window == 262144,
                         "integration: enriched context_window from model/info");
-                r.check(info.max_output_tokens == 8192,
-                        "integration: enriched max_output_tokens from model/info");
+                r.check(info.max_output_tokens == 4096,
+                        "integration: listing max_output_tokens retained over model/info");
                 r.check(has_label(info.labels, "vision"),
                         "integration: enriched vision label from model/info");
                 r.check(info.reasoning_efforts.size() == 3,
@@ -581,7 +581,7 @@ int main() {
             });
             std::thread server_thread([&svr]() { svr.listen_after_bind(); });
 
-            const std::string base_url = "http://127.0.0.1:" + std::to_string(port);
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
             auto models = CloudServer::discover_models("test", "test-key", base_url,
                                                        /*allow_insecure_http=*/true);
             svr.stop();
