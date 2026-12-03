@@ -219,13 +219,12 @@ function Find-OpenSSLRoot {
         if (-not $dir -or -not (Test-Path (Join-Path $dir "include\openssl\evp.h"))) {
             continue
         }
-        $staticLibPaths = @(
-            (Join-Path $dir "lib\VC\x64\MT\libcrypto_static.lib"),
-            (Join-Path $dir "lib\VC\static\libcrypto64MT.lib"),
-            (Join-Path $dir "lib\libcrypto_static.lib")
-        )
-        foreach ($libPath in $staticLibPaths) {
-            if (Test-Path $libPath) {
+        foreach ($libDir in @("lib\VC\x64\MT", "lib\VC\static", "lib")) {
+            $libFull = Join-Path $dir $libDir
+            $hasCrypto = (Test-Path (Join-Path $libFull "libcrypto_static.lib")) -or (Test-Path (Join-Path $libFull "libcrypto64MT.lib"))
+            $hasSsl = (Test-Path (Join-Path $libFull "libssl_static.lib")) -or (Test-Path (Join-Path $libFull "libssl64MT.lib"))
+            if ($hasCrypto -and $hasSsl) {
+                $script:OpenSSLLibDir = $libFull
                 return $dir
             }
         }
@@ -266,14 +265,14 @@ if ($opensslRoot) {
 }
 
 if ($opensslRoot) {
+    # Always replace any stale OPENSSL_ROOT_DIR with the root that was validated.
     $env:OPENSSL_ROOT_DIR = $opensslRoot
     # CMake 3.28's FindOpenSSL does not search lib\VC\x64\MT, so hint it explicitly
-    $opensslMtLib = Join-Path $opensslRoot "lib\VC\x64\MT"
-    if (Test-Path (Join-Path $opensslMtLib "libcrypto_static.lib")) {
+    if ($script:OpenSSLLibDir) {
         if ($env:CMAKE_LIBRARY_PATH) {
-            $env:CMAKE_LIBRARY_PATH = "$opensslMtLib;$env:CMAKE_LIBRARY_PATH"
+            $env:CMAKE_LIBRARY_PATH = "$script:OpenSSLLibDir;$env:CMAKE_LIBRARY_PATH"
         } else {
-            $env:CMAKE_LIBRARY_PATH = $opensslMtLib
+            $env:CMAKE_LIBRARY_PATH = $script:OpenSSLLibDir
         }
     }
 }

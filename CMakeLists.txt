@@ -570,7 +570,7 @@ if(NOT TARGET lemonade-digest-crypto)
         endif()
     endif()
 
-    find_package(OpenSSL REQUIRED)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
     message(STATUS "Using OpenSSL ${OPENSSL_VERSION} for HTTPS and digest verification")
 
     add_library(lemonade-digest-crypto INTERFACE)

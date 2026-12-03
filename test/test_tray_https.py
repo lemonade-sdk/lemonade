@@ -87,51 +87,70 @@ def run_test():
         runtime_dir = os.path.join(tmpdir, "runtime")
         os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
 
-        # Launch lemonade-tray pointing to mock HTTPS server
-        env = os.environ.copy()
-        env["LEMONADE_SKIP_VERIFY"] = "1"
-        env["XDG_RUNTIME_DIR"] = runtime_dir
-        env["RUNTIME_DIRECTORY"] = runtime_dir
+        def run_tray(skip_verify, wait):
+            env = os.environ.copy()
+            env.pop("LEMONADE_SKIP_VERIFY", None)
+            if skip_verify:
+                env["LEMONADE_SKIP_VERIFY"] = "1"
+            env["XDG_RUNTIME_DIR"] = runtime_dir
+            env["RUNTIME_DIRECTORY"] = runtime_dir
+            server.health_checked = False
 
-        proc = subprocess.Popen(
-            [binary_path, "--host", f"https://localhost:{port}", "--port", str(port)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
+            proc = subprocess.Popen(
+                [
+                    binary_path,
+                    "--host",
+                    f"https://localhost:{port}",
+                    "--port",
+                    str(port),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
 
-        # Poll until mock HTTPS server receives a health check request
-        start_time = time.time()
-        success = False
-        while time.time() - start_time < 5:
-            if getattr(server, "health_checked", False):
-                success = True
-                break
+            reached = False
+            start_time = time.time()
+            while time.time() - start_time < wait:
+                if server.health_checked:
+                    reached = True
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
 
-            if proc.poll() is not None:
-                # Process exited early
-                break
-
-            time.sleep(0.1)
-
-        proc.terminate()
-        stdout_data = ""
-        stderr_data = ""
-        try:
-            stdout_data, stderr_data = proc.communicate(timeout=1)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            proc.terminate()
+            out = err = ""
             try:
-                stdout_data, stderr_data = proc.communicate(timeout=1)
-            except Exception:
-                pass
+                out, err = proc.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    out, err = proc.communicate(timeout=1)
+                except Exception:
+                    pass
+            return reached, out, err
+
+        # With verification disabled the TLS handshake must complete.
+        success, stdout_data, stderr_data = run_tray(skip_verify=True, wait=5)
+
+        # By default the untrusted self-signed certificate must be rejected,
+        # so the health check must never reach the server.
+        rejected = False
+        if success:
+            reached, _, _ = run_tray(skip_verify=False, wait=3)
+            rejected = not reached
+            if not rejected:
+                stderr_data = "Untrusted certificate was accepted by default"
 
         server.shutdown()
         server.server_close()
 
-        if success:
-            print("[PASS] HTTPS Tray E2E Smoke Test passed successfully.")
+        if success and rejected:
+            print(
+                "[PASS] HTTPS Tray E2E Smoke Test passed (TLS works, untrusted cert rejected by default)."
+            )
             sys.exit(0)
         else:
             print("[FAIL] HTTPS Tray E2E Smoke Test failed.", file=sys.stderr)
