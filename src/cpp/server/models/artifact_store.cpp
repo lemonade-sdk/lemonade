@@ -491,14 +491,17 @@ std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info)
             continue;
         }
 
-        auto checkpoint_files = gguf_files(resolved_path);
+        const fs::path checkpoint_path = utils::path_from_utf8(resolved_path);
+        auto checkpoint_files = has_unresolved_parent_reference(checkpoint_path)
+                                    ? std::vector<std::string>{resolved_path}
+                                    : gguf_files(resolved_path);
         std::sort(checkpoint_files.begin(), checkpoint_files.end());
         for (const auto& file_path : checkpoint_files) {
             const fs::path path = utils::path_from_utf8(file_path);
             const fs::path key = identity_path(path);
             if (!listed_paths.insert(key).second) continue;
             const fs::path metadata_path = display_path(path);
-            const bool path_exists = safe_exists(path);
+            const bool path_exists = !has_unresolved_parent_reference(path) && safe_exists(path);
             const auto explicit_role = explicit_roles.find(key);
 
             ModelFileInfo file;

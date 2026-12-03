@@ -401,17 +401,38 @@ static void test_symlink_parent_reference_inventory(const Fixture& fx) {
     }
 
     const fs::path traversing_path = link / ".." / target_file.filename();
+#ifdef _WIN32
+    const fs::path& traversed_file = unrelated_file;
+    const std::uintmax_t traversed_size = 256;
+#else
+    const fs::path& traversed_file = target_file;
+    const std::uintmax_t traversed_size = 128;
+#endif
     ModelInfo info;
     info.resolved_paths = {
         {"main", path_to_utf8(traversing_path)},
-        {"main_alias", path_to_utf8(target_file)},
+        {"main_alias", path_to_utf8(traversed_file)},
     };
     auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
     const auto files = store.list_files(info);
     check("symlink followed by .. deduplicates filesystem-equivalent paths", files.size() == 1);
     check("symlink traversal preserves the original target for file metadata",
           files.size() == 1 && path_from_utf8(files[0].path) == traversing_path &&
-              files[0].exists && files[0].size_bytes == 128);
+              files[0].exists && files[0].size_bytes == traversed_size);
+
+    fs::create_directories(target / "models" / "sub");
+    write_file(target / "models" / "model.gguf", kGguf);
+    fs::resize_file(target / "models" / "model.gguf", 1u << 20);
+    info.resolved_paths = {
+        {"main", path_to_utf8(link / "sub" / ".." / "model.gguf")},
+        {"main_alias", path_to_utf8(link / "model.gguf")},
+    };
+    const auto alias_files = store.list_files(info);
+    check("symlink aliases with and without parent traversal share an identity",
+          alias_files.size() == 1 && alias_files[0].exists &&
+              alias_files[0].size_bytes == (1u << 20));
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("symlink aliases count the existing file size once", info.size == 0.001);
 }
 
 static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
@@ -435,6 +456,18 @@ static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
     lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
     check("unresolved parent traversal does not suppress existing file size",
           info.size == 0.001);
+
+    const fs::path first = dir / "shard-00001-of-00002.gguf";
+    const fs::path second = dir / "shard-00002-of-00002.gguf";
+    write_file(first, kGguf);
+    write_file(second, kGguf);
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(dir / "missing" / ".." / first.filename())},
+        {"z_existing", path_to_utf8(first)},
+    };
+    const auto shards = store.list_files(info);
+    check("unresolved parent traversal does not discover unrelated shards",
+          shards.size() == 3 && !shards[0].exists && shards[1].exists && shards[2].exists);
 }
 
 static void test_cleanup_orphaned_cache(ModelManager& manager, const Fixture& fx) {
