@@ -1,6 +1,7 @@
 #include "backend_definition_v2_internal.h"
 #include "lemon/backends/configured/backend_definition_descriptor.h"
 
+#include <algorithm>
 #include <map>
 
 namespace lemon::backends {
@@ -55,13 +56,28 @@ BackendDescriptor descriptor_from_declaration(const nlohmann::json& declaration,
         descriptor.support.push_back(std::move(support));
     }
     const auto containers = declaration.value("containers", nlohmann::json::object());
+    const auto& launch = declaration.at("launch");
     for (const auto& [backend, record] : containers.items()) {
+        if (launch.contains("execution")) {
+            bool active_container = false;
+            for (const auto& item : launch.at("execution").at("cases")) {
+                const auto& backends = item.at("backends");
+                if (std::find(backends.begin(), backends.end(), backend) == backends.end()) continue;
+                if (item.contains("os")) {
+                    const auto& os_list = item.at("os");
+                    if (std::find(os_list.begin(), os_list.end(), platform.os) == os_list.end()) continue;
+                }
+                if (item.at("kind") == "container") active_container = true;
+            }
+            if (!active_container) continue;
+        }
         const auto& pin = record.at("pin");
         descriptor.containers.emplace(backend, ContainerPolicy{record.at("repository"),
             {pin.at("source"), pin.at("recipe"), pin.at("backend")}, record.at("devices").get<std::vector<std::string>>(),
             record.at("cap_add").get<std::vector<std::string>>(), record.at("policy"), record.at("network"),
             record.at("teardown"), record.at("stop_grace_seconds"),
-        record.contains("user") ? std::optional<ContainerUser>(ContainerUser{record.at("user").at("uid"), record.at("user").at("gid")}) : std::nullopt});
+            record.contains("user") ? std::optional<ContainerUser>(ContainerUser{record.at("user").at("uid"), record.at("user").at("gid")}) : std::nullopt,
+            record.value("former_images", std::vector<std::string>{})});
     }
     descriptor.supported_modes = metadata.value("supported_modes", std::vector<std::string>{"chat"});
     descriptor.required_checkpoints = metadata.value("required_checkpoints", std::vector<std::string>{"main"});

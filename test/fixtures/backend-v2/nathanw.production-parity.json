@@ -8,7 +8,7 @@
   "registry_validated": false,
   "repository": "docker.io/kyuz0/amd-strix-halo-toolboxes",
   "pin": "vulkan-radv-performance@sha256:4cb3f2ecd8340b8a5928d3917969d256ea55e4a7346cd25deb2b470126c9ae0e",
-  "owner_digest": "sha256:74e821a50d34a06411afbd29215da72dcba8b01ed81f070e603b3206db4c548e",
+  "owner_digest": "sha256:0950742c168d6715b36d6aeed7308c53988dc8eac9d350afeb803b2fac938e01",
   "authored_lines": 409,
   "defaults": {
     "args": "",

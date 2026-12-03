@@ -3,6 +3,7 @@
 #include "container_activation_expectations.h"
 #include "gufo_parity_capabilities.h"
 #include "lemon/backend_manager.h"
+#include "lemon/backends/configured/backend_definition_descriptor.h"
 #include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/configured/configured_server.h"
 #include "lemon/backends/configured/container_execution.h"
@@ -124,6 +125,8 @@ public:
     unsigned installations = 0;
     std::string system_os = "linux";
     std::string allowed_backend = "rocm";
+    std::string native_binary;
+    unsigned native_installs = 0;
     std::vector<ContainerGpuNode> gpu_nodes{{2, "gfx1151"}, {1, "gfx1100"}};
     mutable unsigned gpu_queries = 0;
     std::vector<ContainerGpuNode> container_gpu_nodes() const override { ++gpu_queries; return gpu_nodes; }
@@ -136,9 +139,18 @@ public:
     void validate_backend(const std::string&, const std::string& backend) const override {
         if (backend != allowed_backend) throw std::invalid_argument("Wrong backend");
     }
-    std::string external_binary(const BackendSpec&, const std::string&) const override { throw std::logic_error("External program forbidden"); }
-    void install_backend(const std::string&, const std::string&) override { throw std::logic_error("Managed install forbidden"); }
-    std::string managed_binary(const BackendSpec&, const std::string&) const override { throw std::logic_error("Managed program forbidden"); }
+    std::string external_binary(const BackendSpec&, const std::string&) const override {
+        if (!native_binary.empty()) return "";
+        throw std::logic_error("External program forbidden");
+    }
+    void install_backend(const std::string&, const std::string&) override {
+        if (!native_binary.empty()) { ++native_installs; return; }
+        throw std::logic_error("Managed install forbidden");
+    }
+    std::string managed_binary(const BackendSpec&, const std::string&) const override {
+        if (!native_binary.empty()) return native_binary;
+        throw std::logic_error("Managed program forbidden");
+    }
     int allocate_port() override { return port; }
     int find_free_port(int) override { return port; }
     std::vector<std::pair<std::string, std::string>> environment(const std::string&, const std::string&, const std::string&, const std::string&) const override { return {}; }

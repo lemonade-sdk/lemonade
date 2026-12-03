@@ -1,7 +1,7 @@
 {
-  "source": "sha256:4feb0147bfce18c84047608f75ad0f02097b25c67acd6968d1bcad3f3e2f08f5",
-  "definition": "sha256:f8477134f16d8ccc1009ce732f6bbae4794f4c4dca16b7b2b4da4809ed64f1d6",
-  "dependencies": "sha256:3acb87c8851d6504bf3e83c8656b427b4e8d6414497fd9f2e908432c38e3c85d",
+  "source": "sha256:665f54fc2b711f97f1cf7317dcf0e21e0eb5657f696124f16dbccdaa1d90bb89",
+  "definition": "sha256:2a086ad8d3d4d3862aad855a06904a7ff5becd1945d3d774c8b12fd479a16bb5",
+  "dependencies": "sha256:4c2e075aa73f9e11ee563b3f7208a90e2fa93c3e8f00b63ed590b71d1623bfa7",
   "policy": "sha256:8ce96d4d3799253b0e48c593eefe523d00fe0ac47e520cd5da919b284a666472",
   "slots": [
     {
@@ -232,7 +232,7 @@
       "mutation_policy_digest": "sha256:c0a6dc16afbf095721eaa13dbd370c62a4d9ee028fadf19e36586d9073b5445c"
     }
   ],
-  "registry": "sha256:f6d0c760eb318c43e92e28a896335430c7f5c58b0998c7062b28bb23d8ef2015",
+  "registry": "sha256:1a7d11b4989edfa6b3d2afb569102e987c9329565d9479085ffa2c7eaf4f67aa",
   "policy_revision": 2,
   "owners": [
     {

@@ -2599,6 +2599,18 @@
         "stop_grace_seconds": {
           "const": 10,
           "type": "integer"
+        },
+        "former_images": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(docker\\.io/kyuz0|ghcr\\.io/peonist-ai|ghcr\\.io/gufo-org)/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$"
+          },
+          "minItems": 0,
+          "maxItems": 16,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -2630,6 +2642,19 @@
               "maxItems": 32,
               "uniqueItems": true
             },
+            "os": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "windows",
+                  "linux",
+                  "macos"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true
+            },
             "kind": {
               "const": "native"
             },
@@ -2658,6 +2683,19 @@
               },
               "minItems": 1,
               "maxItems": 32,
+              "uniqueItems": true
+            },
+            "os": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "windows",
+                  "linux",
+                  "macos"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 3,
               "uniqueItems": true
             },
             "kind": {
@@ -2840,6 +2878,12 @@
         "backend_fallback": {
           "type": "string",
           "minLength": 1
+        },
+        "version_mapping": {
+          "enum": [
+            "identity",
+            "container_pin_v_tag"
+          ]
         }
       },
       "required": [

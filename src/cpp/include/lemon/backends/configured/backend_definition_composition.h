@@ -100,6 +100,8 @@ struct DependencyIdentity {
     DefinitionKey document;
     std::string source_digest;
     std::string definition_hash;
+    std::string policy_source_digest;
+    std::string policy_definition_hash;
 };
 
 class ResolutionProvenance {
@@ -125,6 +127,9 @@ struct ResolvedDefinition {
     std::string source_digest;
     std::string definition_hash;
     std::string dependency_digest;
+    std::string policy_source_digest;
+    std::string policy_definition_hash;
+    std::string policy_dependency_digest;
     std::vector<DependencyIdentity> dependencies;
     std::shared_ptr<const ResolutionProvenance> provenance;
     ResolutionMetrics metrics;

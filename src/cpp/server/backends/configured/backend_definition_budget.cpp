@@ -128,4 +128,107 @@ std::string digest(std::string_view domain, const Json& value, Budget& budget) {
     return result;
 }
 
+namespace {
+
+void strip_option_presentation(Json& option) {
+    if (!option.is_object()) return;
+    option.erase("help");
+    option.erase("group");
+    option.erase("ui");
+}
+
+void strip_support_presentation(Json& support) {
+    if (!support.is_object()) return;
+    support.erase("device_summary");
+}
+
+void strip_metadata_presentation(Json& metadata) {
+    if (!metadata.is_object()) return;
+    metadata.erase("display_name");
+    metadata.erase("web_display_name");
+    metadata.erase("about");
+    if (metadata.contains("options") && metadata["options"].is_array()) {
+        for (auto& option : metadata["options"]) strip_option_presentation(option);
+    }
+    if (metadata.contains("support") && metadata["support"].is_array()) {
+        for (auto& row : metadata["support"]) strip_support_presentation(row);
+    }
+}
+
+void strip_declaration_presentation(Json& doc) {
+    if (!doc.is_object()) return;
+    doc.erase("rationale");
+    if (doc.contains("metadata") && doc["metadata"].is_object()) {
+        strip_metadata_presentation(doc["metadata"]);
+    }
+}
+
+bool is_presentation_only_edit(const Json& edit) {
+    if (!edit.is_object()) return false;
+    const auto path = edit.value("path", std::string{});
+    const auto at = edit.value("at", std::string{});
+    const bool has_match = edit.contains("match");
+    if (path == "/rationale" || path.rfind("/rationale/", 0) == 0) return true;
+    if (path == "/metadata/display_name" || path == "/metadata/web_display_name" || path == "/metadata/about") return true;
+    if (path == "/metadata/options" && has_match &&
+        (at == "/help" || at == "/group" || at == "/ui" || at.rfind("/ui/", 0) == 0)) {
+        return true;
+    }
+    if (path == "/metadata/support" && has_match && at == "/device_summary") return true;
+    return false;
+}
+
+}
+
+Json policy_declaration(const Json& declaration) {
+    Json projected = declaration;
+    strip_declaration_presentation(projected);
+    return projected;
+}
+
+Json policy_envelope(const Json& envelope) {
+    Json projected = envelope;
+    if (projected.contains("merge") && projected["merge"].is_object()) {
+        auto& merge = projected["merge"];
+        const bool had_metadata = merge.contains("metadata") && merge["metadata"].is_object();
+        strip_declaration_presentation(merge);
+        if (had_metadata && merge["metadata"].empty()) merge.erase("metadata");
+        if (merge.empty()) projected.erase("merge");
+    }
+    if (projected.contains("edits") && projected["edits"].is_array()) {
+        Json kept = Json::array();
+        for (auto edit : projected["edits"]) {
+            if (is_presentation_only_edit(edit)) continue;
+            if (edit.is_object() && edit.contains("value")) {
+                const auto op = edit.value("op", std::string{});
+                const auto path = edit.value("path", std::string{});
+                const auto at = edit.value("at", std::string{});
+                auto& value = edit["value"];
+                if (path == "/metadata" && value.is_object()) {
+                    strip_metadata_presentation(value);
+                    if (op == "merge" && value.empty()) continue;
+                } else if (path == "/metadata/options" && at.empty()) {
+                    if (value.is_object()) {
+                        strip_option_presentation(value);
+                        if (op == "merge" && value.empty()) continue;
+                    } else if (value.is_array()) {
+                        for (auto& item : value) strip_option_presentation(item);
+                    }
+                } else if (path == "/metadata/support" && at.empty()) {
+                    if (value.is_object()) {
+                        strip_support_presentation(value);
+                        if (op == "merge" && value.empty()) continue;
+                    } else if (value.is_array()) {
+                        for (auto& item : value) strip_support_presentation(item);
+                    }
+                }
+            }
+            kept.push_back(std::move(edit));
+        }
+        if (kept.empty()) projected.erase("edits");
+        else projected["edits"] = std::move(kept);
+    }
+    return projected;
+}
+
 }

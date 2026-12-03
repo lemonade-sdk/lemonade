@@ -14,10 +14,11 @@
 
 namespace lemon::backends {
 
-const execution::ExecutionCase& selected_execution_case(const execution::Program& program, const std::string& backend) {
+const execution::ExecutionCase& selected_execution_case(const execution::Program& program, const std::string& backend, const std::string& os) {
     const execution::ExecutionCase* selected = nullptr;
     for (const auto& item : program.launch.execution_cases) {
         if (std::find(item.backends.begin(), item.backends.end(), backend) == item.backends.end()) continue;
+        if (!item.os.empty() && std::find(item.os.begin(), item.os.end(), os) == item.os.end()) continue;
         if (selected) throw std::invalid_argument("Ambiguous execution case");
         selected = &item;
     }
@@ -37,7 +38,8 @@ ContainerPolicy container_policy(const execution::Program& program, const execut
     return {policy.at("repository"), {pin.at("source"), pin.at("recipe"), pin.at("backend")},
         policy.at("devices").get<std::vector<std::string>>(), policy.at("cap_add").get<std::vector<std::string>>(),
         policy.at("policy"), policy.at("network"), policy.at("teardown"), policy.at("stop_grace_seconds"),
-        policy.contains("user") ? std::optional<ContainerUser>(ContainerUser{policy.at("user").at("uid"), policy.at("user").at("gid")}) : std::nullopt};
+        policy.contains("user") ? std::optional<ContainerUser>(ContainerUser{policy.at("user").at("uid"), policy.at("user").at("gid")}) : std::nullopt,
+        policy.value("former_images", std::vector<std::string>{})};
 }
 
 std::optional<ContainerPolicy> configured_container_policy(const BackendSpec& spec, const std::string& backend) {

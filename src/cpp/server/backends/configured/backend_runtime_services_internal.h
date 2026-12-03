@@ -91,6 +91,8 @@ struct ProbeSources {
     std::function<utils::CapturedProcess(std::size_t, unsigned, const std::function<bool()>&)> version;
     std::function<bool()> kfd;
     std::function<bool()> hip_plugin;
+    std::function<std::string(const std::string&, const std::string&)> backend_pin;
+    std::function<std::string(const std::string&, const std::string&)> user_pin;
 };
 struct ProbeFiles {
     std::function<std::optional<std::string>(const std::string&)> environment;

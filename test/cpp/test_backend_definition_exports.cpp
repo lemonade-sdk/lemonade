@@ -45,9 +45,9 @@ int main() {
         return 1;
     }
     const auto value = contract();
-    check(resolved.definition->source_digest == value.expected_source_digest, "independent pinned source digest");
-    check(resolved.definition->definition_hash == value.expected_definition_hash, "independent pinned declaration digest");
-    check(resolved.definition->dependency_digest == value.expected_dependency_digest, "independent pinned dependency digest");
+    check(resolved.definition->policy_source_digest == value.expected_source_digest, "independent pinned source digest");
+    check(resolved.definition->policy_definition_hash == value.expected_definition_hash, "independent pinned declaration digest");
+    check(resolved.definition->policy_dependency_digest == value.expected_dependency_digest, "independent pinned dependency digest");
     const auto pins = Json::parse(read_bytes("export.synthetic.pins.json"));
     const auto result = v2::audit_export_contracts({value}, input.snapshot, installed_hook_abis(), pins.at("registry").get<std::string>());
     check(result.entries.empty() && !result.truncated, "complete pinned export audit");
@@ -189,9 +189,9 @@ int main() {
     check(promoted_result.definition != nullptr, "namespace supplied to the pure resolver carries no authority");
     if (promoted_result.definition) {
         auto alleged = value;
-        alleged.expected_source_digest = promoted_result.definition->source_digest;
-        alleged.expected_definition_hash = promoted_result.definition->definition_hash;
-        alleged.expected_dependency_digest = promoted_result.definition->dependency_digest;
+        alleged.expected_source_digest = promoted_result.definition->policy_source_digest;
+        alleged.expected_definition_hash = promoted_result.definition->policy_definition_hash;
+        alleged.expected_dependency_digest = promoted_result.definition->policy_dependency_digest;
         check(has_code(v2::audit_export_contracts({alleged}, promoted_snapshot.snapshot, installed_hook_abis(),
             v2::export_registry_digest({alleged}, installed_hook_abis())), "external_export_dependency"), "compiled exports cannot inherit external authority");
     }

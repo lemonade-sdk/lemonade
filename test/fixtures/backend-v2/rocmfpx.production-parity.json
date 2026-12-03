@@ -8,7 +8,7 @@
   "registry_validated": false,
   "repository": "docker.io/kyuz0/amd-strix-halo-toolboxes",
   "pin": "rocm-10.0-rocmfpx@sha256:4df326e907a469f4acc6091fa7fb68fb275c2d5a7136bacd8e47e7339a5c49f7",
-  "owner_digest": "sha256:472e8c5f7d1ce55bf86ee05aff563a23e76c1082fa11e9d7b45c4905112d20c0",
+  "owner_digest": "sha256:761b76cb63d9309fd1a2e26086107bd316a2647a867ac54ed6e2f310e5f0284f",
   "authored_lines": 291,
   "defaults": {
     "args": ""

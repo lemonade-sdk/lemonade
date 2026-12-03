@@ -81,7 +81,7 @@ json descriptor_fields(const BackendDescriptor& d) {
     for (const auto& [backend, policy] : d.containers) containers[backend] = {
         {"repository", policy.repository}, {"pin", {{"source", policy.pin.source}, {"recipe", policy.pin.recipe}, {"backend", policy.pin.backend}}},
         {"devices", policy.devices}, {"cap_add", policy.cap_add}, {"policy", policy.policy}, {"network", policy.network},
-        {"teardown", policy.teardown}, {"stop_grace_seconds", policy.stop_grace_seconds}};
+        {"teardown", policy.teardown}, {"stop_grace_seconds", policy.stop_grace_seconds}, {"former_images", policy.former_images}};
     return {
         {"containers", containers},
         {"recipe", d.recipe},
@@ -244,7 +244,7 @@ std::string ConfiguredV2BackendOps::validate_load(const ModelInfo& info) const {
 }
 void ConfiguredV2BackendOps::populate_metadata(ModelInfo& info, const BackendOpsContext&) const { runner_->populate_metadata(info); }
 std::string ConfiguredV2BackendOps::validate_registration_checkpoint(const std::string& checkpoint) const {
-    if (runner_->declaration().at("kind") == "container" && llamacpp::checkpoint_is_local(checkpoint, false)) return "";
+    if (container_capable(runner_->declaration()) && llamacpp::checkpoint_is_local(checkpoint, false)) return "";
     if (runner_->llamacpp_decision_contract()) {
         if (llamacpp::checkpoint_is_local(checkpoint, false)) return "";
         if (checkpoint.rfind("./", 0) == 0 || checkpoint.rfind("../", 0) == 0 ||

@@ -1,36 +1,20 @@
 {
   "id": "rocmfpx",
-  "digest": "sha256:472e8c5f7d1ce55bf86ee05aff563a23e76c1082fa11e9d7b45c4905112d20c0",
+  "digest": "sha256:761b76cb63d9309fd1a2e26086107bd316a2647a867ac54ed6e2f310e5f0284f",
   "semantics": {
-    "kind": "container",
-    "recipe": "rocmfpx",
-    "containers": {
-      "rocm": {
-        "repository": "docker.io/kyuz0/amd-strix-halo-toolboxes",
-        "pin": {
-          "source": "backend_versions",
-          "recipe": "rocmfpx",
-          "backend": "rocm"
-        },
-        "devices": [
-          "/dev/dri",
-          "/dev/kfd"
-        ],
-        "cap_add": [],
-        "policy": "lemonade-isolated-v1",
-        "network": "private_internal",
-        "teardown": "stop_remove_reap",
-        "stop_grace_seconds": 10
-      }
-    },
-    "install": {
-      "strategy": "oci",
-      "cases": []
+    "address": {
+      "source": "process_start"
     },
     "artifacts": {
+      "draft": {
+        "check": "nonempty",
+        "missing_error": "Optional model file is missing",
+        "required_when": false,
+        "role": "draft",
+        "strategy": "resolved_path"
+      },
       "main": {
-        "role": "main",
-        "strategy": "resolved_path",
+        "check": "nonempty",
         "missing_error": {
           "concat": [
             "GGUF file not found for checkpoint: ",
@@ -39,148 +23,92 @@
             }
           ]
         },
-        "check": "nonempty",
-        "required_when": true
+        "required_when": true,
+        "role": "main",
+        "strategy": "resolved_path"
       },
       "mmproj": {
+        "check": "nonempty",
+        "missing_error": "Optional model file is missing",
+        "required_when": false,
         "role": "mmproj",
-        "strategy": "resolved_path",
-        "required_when": false,
-        "missing_error": "Optional model file is missing",
-        "check": "nonempty"
-      },
-      "draft": {
-        "role": "draft",
-        "strategy": "resolved_path",
-        "required_when": false,
-        "missing_error": "Optional model file is missing",
-        "check": "nonempty"
+        "strategy": "resolved_path"
       }
     },
     "backend": {
       "fixed": "rocm"
     },
-    "execution": {
-      "cases": [
-        {
-          "id": "rocm-container",
-          "backends": [
-            "rocm"
-          ],
-          "kind": "container",
-          "container": "rocm",
-          "program": {
-            "source": "image_command",
-            "name": "llama-server"
-          }
-        }
-      ]
-    },
-    "mounts": [
-      {
-        "id": "main",
-        "artifact": "main",
-        "expand": "gguf_shards",
-        "destination": "/mnt/models",
-        "layout": "basename_numbered"
-      },
-      {
-        "id": "mmproj",
-        "artifact": "mmproj",
-        "expand": "gguf_shards",
-        "destination": "/mnt/models",
-        "layout": "basename_numbered",
-        "when": {
-          "not": {
-            "eq": [
-              {
-                "ref": "/artifacts/mmproj"
-              },
-              ""
-            ]
-          }
-        }
-      },
-      {
-        "id": "draft",
-        "artifact": "draft",
-        "expand": "gguf_shards",
-        "destination": "/mnt/models",
-        "layout": "basename_numbered",
-        "when": {
-          "not": {
-            "eq": [
-              {
-                "ref": "/artifacts/draft"
-              },
-              ""
-            ]
-          }
-        }
-      }
-    ],
-    "address": {
-      "source": "process_start"
-    },
-    "environment": {
-      "preset": "inherit",
-      "set": [],
-      "order": "preset_first"
-    },
-    "working_directory": "inherit",
-    "protected_environment": [
-      "HOME",
-      "LD_PRELOAD",
-      "LD_LIBRARY_PATH",
-      "PATH",
-      "HIP_VISIBLE_DEVICES",
-      "ROCR_VISIBLE_DEVICES",
-      "CUDA_VISIBLE_DEVICES"
-    ],
     "confinement": "lemonade-isolated-v1",
-    "diagnostics": {
-      "records": [
-        {
-          "id": "loading",
-          "phase": "loading",
-          "level": "info",
-          "category": "RocmFpx",
-          "format": "Loading model: {model:string}",
-          "when": "always"
+    "containers": {
+      "rocm": {
+        "cap_add": [],
+        "devices": [
+          "/dev/dri",
+          "/dev/kfd"
+        ],
+        "network": "private_internal",
+        "pin": {
+          "backend": "rocm",
+          "recipe": "rocmfpx",
+          "source": "backend_versions"
         },
-        {
-          "id": "loaded",
-          "phase": "success",
-          "level": "debug",
-          "category": "RocmFpx",
-          "format": "Model loaded on port {loaded_port:integer}",
-          "when": "always"
-        }
-      ],
-      "prepare_order": [
-        "backend",
-        "install",
-        "artifacts",
-        "program",
-        "ports"
-      ],
+        "policy": "lemonade-isolated-v1",
+        "repository": "docker.io/kyuz0/amd-strix-halo-toolboxes",
+        "stop_grace_seconds": 10,
+        "teardown": "stop_remove_reap"
+      }
+    },
+    "diagnostics": {
       "category": "RocmFpx",
-      "load_log_policy": "none",
-      "options": [
-        {
-          "id": "args",
-          "name": "rocmfpx_args",
-          "cli_flag": "--rocmfpx-args",
-          "default_value": "",
-          "type_name": "ARGS",
-          "value_type": "string",
-          "help": "Custom arguments to pass to the ROCm FPX llama-server",
-          "group": "ROCm FPX Options"
-        }
-      ],
       "custom_args": {
+        "defaults": [
+          {
+            "aliases": [],
+            "args": "--spec-type draft-mtp",
+            "flag": "--spec-type",
+            "id": "mtp",
+            "respect_merge_args": false,
+            "stage": "runtime_options",
+            "when": {
+              "ref": "/model/labels/mtp"
+            }
+          },
+          {
+            "aliases": [
+              "-np"
+            ],
+            "args": "--parallel 1",
+            "flag": "--parallel",
+            "id": "parallel",
+            "respect_merge_args": false,
+            "stage": "runtime_options",
+            "when": true
+          },
+          {
+            "aliases": [
+              "--batch-size"
+            ],
+            "args": "-b 2048",
+            "flag": "-b",
+            "id": "batch",
+            "respect_merge_args": false,
+            "stage": "runtime_options",
+            "when": true
+          },
+          {
+            "aliases": [
+              "--ubatch-size"
+            ],
+            "args": "-ub 2048",
+            "flag": "-ub",
+            "id": "ubatch",
+            "respect_merge_args": false,
+            "stage": "runtime_options",
+            "when": true
+          }
+        ],
+        "error_prefix": "Invalid custom ROCm FPX llama-server arguments:\n",
         "option": "args",
-        "runtime_input": "string_or_empty",
         "reserved": [
           "-c",
           "--ctx-size",
@@ -209,85 +137,66 @@
           "--no-jinja",
           "--metrics"
         ],
-        "error_prefix": "Invalid custom ROCm FPX llama-server arguments:\n",
-        "defaults": [
-          {
-            "id": "mtp",
-            "args": "--spec-type draft-mtp",
-            "flag": "--spec-type",
-            "aliases": [],
-            "stage": "runtime_options",
-            "respect_merge_args": false,
-            "when": {
-              "ref": "/model/labels/mtp"
-            }
-          },
-          {
-            "id": "parallel",
-            "args": "--parallel 1",
-            "flag": "--parallel",
-            "aliases": [
-              "-np"
-            ],
-            "stage": "runtime_options",
-            "respect_merge_args": false,
-            "when": true
-          },
-          {
-            "id": "batch",
-            "args": "-b 2048",
-            "flag": "-b",
-            "aliases": [
-              "--batch-size"
-            ],
-            "stage": "runtime_options",
-            "respect_merge_args": false,
-            "when": true
-          },
-          {
-            "id": "ubatch",
-            "args": "-ub 2048",
-            "flag": "-ub",
-            "aliases": [
-              "--ubatch-size"
-            ],
-            "stage": "runtime_options",
-            "respect_merge_args": false,
-            "when": true
-          }
-        ]
+        "runtime_input": "string_or_empty"
       },
-      "ports": [
+      "load_log_policy": "none",
+      "options": [
         {
-          "name": "http",
-          "reject_zero": true,
-          "error": "No HTTP port available"
+          "cli_flag": "--rocmfpx-args",
+          "default_value": "",
+          "id": "args",
+          "name": "rocmfpx_args",
+          "type_name": "ARGS",
+          "value_type": "string"
         }
       ],
+      "ports": [
+        {
+          "error": "No HTTP port available",
+          "name": "http",
+          "reject_zero": true
+        }
+      ],
+      "prepare_order": [
+        "backend",
+        "install",
+        "artifacts",
+        "program",
+        "ports"
+      ],
       "readiness": {
-        "port": "http",
         "path": "/health",
+        "port": "http",
         "timeout": "global"
-      }
+      },
+      "records": [
+        {
+          "category": "RocmFpx",
+          "format": "Loading model: {model:string}",
+          "id": "loading",
+          "level": "info",
+          "phase": "loading",
+          "when": "always"
+        },
+        {
+          "category": "RocmFpx",
+          "format": "Model loaded on port {loaded_port:integer}",
+          "id": "loaded",
+          "level": "debug",
+          "phase": "success",
+          "when": "always"
+        }
+      ]
     },
     "direct_stream": {
-      "policy": "builtin_container_legacy",
       "operations": [
         {
+          "delivery": "buffered",
           "id": "chat.buffered",
-          "operation": "chat_completion",
-          "delivery": "buffered",
           "model_modes": [
             "*"
           ],
-          "transport": {
-            "kind": "http_json",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
+          "operation": "chat_completion",
           "request": {
             "base": "identity",
             "hooks": [
@@ -300,9 +209,9 @@
                 "params": {}
               }
             ],
+            "omit_missing": false,
             "remove": [],
-            "set": {},
-            "omit_missing": false
+            "set": {}
           },
           "response": {
             "hooks": [
@@ -311,23 +220,23 @@
                 "params": {}
               }
             ]
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
+          "delivery": "buffered",
           "id": "completion.buffered",
-          "operation": "completion",
-          "delivery": "buffered",
           "model_modes": [
             "*"
           ],
-          "transport": {
-            "kind": "http_json",
-            "method": "POST",
-            "path": "/v1/completions",
-            "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
+          "operation": "completion",
           "request": {
             "base": "identity",
             "hooks": [
@@ -336,9 +245,9 @@
                 "params": {}
               }
             ],
+            "omit_missing": false,
             "remove": [],
-            "set": {},
-            "omit_missing": false
+            "set": {}
           },
           "response": {
             "hooks": [
@@ -347,23 +256,23 @@
                 "params": {}
               }
             ]
-          }
-        },
-        {
-          "id": "responses.buffered",
-          "operation": "responses",
-          "delivery": "buffered",
-          "model_modes": [
-            "*"
-          ],
+          },
           "transport": {
             "kind": "http_json",
             "method": "POST",
-            "path": "/v1/responses",
+            "path": "/v1/completions",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "buffered",
+          "id": "responses.buffered",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "responses",
           "request": {
             "base": "identity",
             "hooks": [
@@ -372,9 +281,9 @@
                 "params": {}
               }
             ],
+            "omit_missing": false,
             "remove": [],
-            "set": {},
-            "omit_missing": false
+            "set": {}
           },
           "response": {
             "hooks": [
@@ -383,23 +292,23 @@
                 "params": {}
               }
             ]
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "chat.streaming",
-          "operation": "chat_completion",
           "delivery": "streaming",
+          "id": "chat.streaming",
           "model_modes": [
             "*"
           ],
-          "transport": {
-            "kind": "http_sse",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
+          "operation": "chat_completion",
           "request": {
             "base": "identity",
             "hooks": [
@@ -412,48 +321,48 @@
                 "params": {}
               }
             ],
+            "omit_missing": false,
             "remove": [],
-            "set": {},
-            "omit_missing": false
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "completion.streaming",
-          "operation": "completion",
           "delivery": "streaming",
+          "id": "completion.streaming",
           "model_modes": [
             "*"
           ],
+          "operation": "completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_sse",
             "method": "POST",
             "path": "/v1/completions",
             "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "responses.streaming",
-          "operation": "responses",
           "delivery": "streaming",
+          "id": "responses.streaming",
           "model_modes": [
             "*"
           ],
-          "transport": {
-            "kind": "http_sse",
-            "method": "POST",
-            "path": "/v1/responses",
-            "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
+          "operation": "responses",
           "request": {
             "base": "identity",
             "hooks": [
@@ -462,122 +371,211 @@
                 "params": {}
               }
             ],
+            "omit_missing": false,
             "remove": [],
-            "set": {},
-            "omit_missing": false
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "embedding.buffered",
-          "operation": "embeddings",
           "delivery": "buffered",
+          "id": "embedding.buffered",
           "model_modes": [
             "*"
           ],
+          "operation": "embeddings",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_json",
             "method": "POST",
             "path": "/v1/embeddings",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "reranking.buffered",
-          "operation": "reranking",
           "delivery": "buffered",
+          "id": "reranking.buffered",
           "model_modes": [
             "*"
           ],
+          "operation": "reranking",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_json",
             "method": "POST",
             "path": "/v1/rerank",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "slots.buffered",
-          "operation": "slots",
           "delivery": "buffered",
+          "id": "slots.buffered",
           "model_modes": [
             "*"
           ],
+          "operation": "slots",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_json",
             "method": "GET",
             "path": "/slots",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "slot-action.buffered",
-          "operation": "slot_action",
           "delivery": "buffered",
+          "id": "slot-action.buffered",
           "model_modes": [
             "*"
           ],
+          "operation": "slot_action",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_json",
             "method": "POST",
             "path": "/slots/{slot_id}?action={action}",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "response_codec": "json.v1",
+            "timeout": "global"
           }
         },
         {
-          "id": "tokenize.buffered",
-          "operation": "tokenize",
           "delivery": "buffered",
+          "id": "tokenize.buffered",
           "model_modes": [
             "*"
           ],
+          "operation": "tokenize",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
           "transport": {
             "kind": "http_json",
             "method": "POST",
             "path": "/tokenize",
             "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        }
+      ],
+      "policy": "builtin_container_legacy"
+    },
+    "environment": {
+      "order": "preset_first",
+      "preset": "inherit",
+      "set": []
+    },
+    "execution": {
+      "cases": [
+        {
+          "backends": [
+            "rocm"
+          ],
+          "container": "rocm",
+          "id": "rocm-container",
+          "kind": "container",
+          "program": {
+            "name": "llama-server",
+            "source": "image_command"
           }
         }
       ]
-    }
+    },
+    "install": {
+      "cases": [],
+      "strategy": "oci"
+    },
+    "kind": "container",
+    "mounts": [
+      {
+        "artifact": "main",
+        "destination": "/mnt/models",
+        "expand": "gguf_shards",
+        "id": "main",
+        "layout": "basename_numbered"
+      },
+      {
+        "artifact": "mmproj",
+        "destination": "/mnt/models",
+        "expand": "gguf_shards",
+        "id": "mmproj",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/mmproj"
+              },
+              ""
+            ]
+          }
+        }
+      },
+      {
+        "artifact": "draft",
+        "destination": "/mnt/models",
+        "expand": "gguf_shards",
+        "id": "draft",
+        "layout": "basename_numbered",
+        "when": {
+          "not": {
+            "eq": [
+              {
+                "ref": "/artifacts/draft"
+              },
+              ""
+            ]
+          }
+        }
+      }
+    ],
+    "protected_environment": [
+      "HOME",
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "PATH",
+      "HIP_VISIBLE_DEVICES",
+      "ROCR_VISIBLE_DEVICES",
+      "CUDA_VISIBLE_DEVICES"
+    ],
+    "recipe": "rocmfpx",
+    "working_directory": "inherit"
   }
 }

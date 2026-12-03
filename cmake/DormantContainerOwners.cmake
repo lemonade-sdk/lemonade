@@ -4,6 +4,7 @@ file(GLOB _dormant_owner_files CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/configured/dormant_container_owners/*.json")
 set(_dormant_owner_code "")
 foreach(_file IN LISTS _dormant_owner_files)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_file}")
     file(READ "${_file}" _document)
     string(JSON _id GET "${_document}" id)
     string(JSON _digest GET "${_document}" digest)

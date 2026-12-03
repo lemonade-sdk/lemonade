@@ -7,9 +7,9 @@ namespace lemon::backends {
 const BuiltinExecutionPolicies& fixed_builtin_v2_policies() {
     static const BuiltinExecutionPolicies policies = [] {
         BuiltinExportContract policy{{"llamacpp", 1},
-            "sha256:dfe23380d18781e91527f4400143dbbe8c69d7d2de021132d82ee33887624fff",
-            "sha256:ef1e88e010a5811bcf585a03f94f722a08754a6eb32138a5f90e48a7ac60ac0c",
-            "sha256:c19bb2ec3a21520ab48011db89a8dd96ed512504f0e4c2034c63aaa330e5db8d",
+            "sha256:3b090285ff478659eb18334683b6417ef04d6bd3c1bbe54b4bc3df48125cc188",
+            "sha256:6bfa9e54776c31d698cf2777b34b8d3ba95e8744547a55ab1749cb8e89397426",
+            "sha256:81977e0e8b99f0c700992c4c11484138a27aaf8ad216109aad6c1b91600bdbfa",
             2, "sha256:6b3d670647d768c0b1e4d0094da28dc147779501a6120820415f0ed923f3d7a1", {}};
         {
             ExportSlotPolicy slot{{SlotOwnerKind::Root, "backend", "backend", "llamacpp.backend.v1"},
@@ -204,9 +204,9 @@ const BuiltinExecutionPolicies& fixed_builtin_v2_policies() {
         };
         policy.owner_graph_digest = "sha256:1688b4ba9a9d9b2d2124d1dd9ef5d03a0053385e2ee04e3d7b879bd61d820d70";
         BuiltinExportContract hrx{{"hrx", 1},
-            "sha256:84d187e7c61de48f002a17a2e1078d160c7ade9674d7ae44ab8afe79d6e4c291",
-            "sha256:047270c2ef4f33bfe9ffb1ec1445da68e6b44cbfe2f9ffc110768177b3881f59",
-            "sha256:45d53d33aea0996e95f6a759c46c7f8ed70aec76865b901d9218bddc70c6fc1e",
+            "sha256:91e959dc4146d4acbb8d7d32814e75e45d20654dd557200388ccf0a0ecd306c4",
+            "sha256:e15a2ca01049a09b4010348e1091e2add3f1fa548d06e2a1e3824892adc80530",
+            "sha256:f677a2ce943d59d1970f69c1e69c6bd18613c180d7ab2234a606008c00fb39d7",
             2, "sha256:2cfd48572b63530a1bec56712ba75b1ebb7cd69457ce2c101c1efd3689fcbbab", {}};
         for (const auto& slot : policy.slots) {
             if (slot.slot.owner_kind == SlotOwnerKind::Root) continue;

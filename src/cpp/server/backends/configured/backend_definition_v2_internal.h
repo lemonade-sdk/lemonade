@@ -112,6 +112,8 @@ void apply_layer(LayerState& state, const Json& envelope, const DefinitionKey& k
 NodePtr effective_node(NodePtr node, std::string_view pointer, const DefinitionLimits& limits);
 CompositionDiagnostics relationships(const Json& declaration, const LayerState& state, Budget& budget);
 std::string digest(std::string_view domain, const Json& value, Budget& budget);
+Json policy_declaration(const Json& declaration);
+Json policy_envelope(const Json& envelope);
 CompositionDiagnostics check_structure(const Json& value, DefinitionV2SchemaRoot root,
     const DefinitionLimits& limits, std::size_t& visits, Budget* budget = nullptr);
 CompositionDiagnostics check_fragment(const Json& value, std::string_view fragment, Budget& budget);

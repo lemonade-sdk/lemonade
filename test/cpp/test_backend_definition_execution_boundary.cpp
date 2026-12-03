@@ -42,9 +42,9 @@ int main() {
     policy.slots.erase(std::remove_if(policy.slots.begin(), policy.slots.end(), [](const auto& slot) { return slot.slot.owner_kind != SlotOwnerKind::Root; }), policy.slots.end());
     policy.owners[0].request_hooks.clear();
     policy.owners[0].response_hooks.clear();
-    policy.expected_source_digest = resolved->source_digest;
-    policy.expected_definition_hash = resolved->definition_hash;
-    policy.expected_dependency_digest = resolved->dependency_digest;
+    policy.expected_source_digest = resolved->policy_source_digest;
+    policy.expected_definition_hash = resolved->policy_definition_hash;
+    policy.expected_dependency_digest = resolved->policy_dependency_digest;
     repin(policy);
     const auto registry = BuiltinCatalogLoader::test_exports({policy}, sources.snapshot, installed_hook_abis(), v2::export_registry_digest({policy}, installed_hook_abis()));
     const auto frozen = BuiltinCatalogLoader::test_freeze({{{DefinitionNamespace::Builtin, "test-export", 1}, base, ""}, {{DefinitionNamespace::External, "child", 0}, bytes, ""}}, registry);

@@ -4,8 +4,8 @@
   "registry_validated": false,
   "repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime",
   "pin": "0.37.0@sha256:9548e9946c18cab9d135dd5dc2fad47e7bae0285d6240c100bb36a855bb1d4dc",
-  "owner_digest": "sha256:8e935a94a8c06916418ded8462c048d11f88d3a29a8f56a86122037b969f4be1",
-  "authored_lines": 97,
+  "owner_digest": "sha256:c055a152e576238f4aa8c7cbf1385c5f70579562f232bb5fe8fde373cdf7ecf6",
+  "authored_lines": 116,
   "argv": [
     "serve",
     "llm",

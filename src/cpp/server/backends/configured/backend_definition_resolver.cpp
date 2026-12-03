@@ -176,18 +176,24 @@ struct DefinitionResolver::Impl {
                 resolved->declaration = std::move(declaration);
                 resolved->source_digest = v2::digest("lemonade.backend-source.v2\n", envelope, budget);
                 resolved->definition_hash = v2::digest("lemonade.backend-definition.v2\n", resolved->declaration, budget);
+                resolved->policy_source_digest = v2::digest("lemonade.backend-policy-source.v2\n", v2::policy_envelope(envelope), budget);
+                resolved->policy_definition_hash = v2::digest("lemonade.backend-policy-definition.v2\n", v2::policy_declaration(resolved->declaration), budget);
                 auto parents = v2::Json::array();
+                auto policy_parents = v2::Json::array();
                 if (parent) {
-                    for (const auto& dependency : parent->definition->dependencies) budget.keep(v2::checked_sum(sizeof(DependencyIdentity) + 142, dependency.document.id.size()));
-                    budget.keep(v2::checked_sum(sizeof(DependencyIdentity) + 142, parent->definition->key.id.size()));
+                    for (const auto& dependency : parent->definition->dependencies) budget.keep(v2::checked_sum(sizeof(DependencyIdentity) + 284, dependency.document.id.size()));
+                    budget.keep(v2::checked_sum(sizeof(DependencyIdentity) + 284, parent->definition->key.id.size()));
                     resolved->dependencies = parent->definition->dependencies;
-                    resolved->dependencies.push_back({parent->definition->key, parent->definition->source_digest, parent->definition->definition_hash});
+                    resolved->dependencies.push_back({parent->definition->key, parent->definition->source_digest, parent->definition->definition_hash,
+                        parent->definition->policy_source_digest, parent->definition->policy_definition_hash});
                 }
                 for (const auto& dependency : resolved->dependencies) {
                     budget.keep(v2::checked_sum(512, dependency.document.id.size()));
                     parents.push_back({{"document", key_json(dependency.document)}, {"source_digest", dependency.source_digest}, {"definition_hash", dependency.definition_hash}});
+                    policy_parents.push_back({{"document", key_json(dependency.document)}, {"source_digest", dependency.policy_source_digest}, {"definition_hash", dependency.policy_definition_hash}});
                 }
                 resolved->dependency_digest = v2::digest("lemonade.backend-dependencies.v2\n", {{"resolver_revision", 1}, {"leaf_source_digest", resolved->source_digest}, {"parents", parents}}, budget);
+                resolved->policy_dependency_digest = v2::digest("lemonade.backend-policy-dependencies.v2\n", {{"resolver_revision", 1}, {"leaf_source_digest", resolved->policy_source_digest}, {"parents", policy_parents}}, budget);
                 auto provenance = std::make_shared<ResolutionProvenance>();
                 auto data = std::make_shared<ResolutionProvenance::Impl>();
                 data->root = state.root;

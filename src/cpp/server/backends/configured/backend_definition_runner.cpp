@@ -3,6 +3,7 @@
 #include "ds4_contract_internal.h"
 #include "halogen_model_contract_internal.h"
 #include "lemon/backends/backend_option_contract.h"
+#include "lemon/backends/backend_utils.h"
 #include "lemon/backends/llamacpp/llamacpp_decision.h"
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/custom_args.h"
@@ -283,10 +284,11 @@ InstallParams DefinitionRunner::install_params(const InstallContext& context, ru
         !valid_spec_aliases(*executable_, context.spec) || context.definition || context.spec.definition || context.public_recipe != declaration()["recipe"] ||
         context.pin_recipe != context.public_recipe || context.spec.effective_public_recipe() != context.public_recipe || context.spec.effective_pin_recipe() != context.pin_recipe)
         throw std::logic_error("Install definition/spec ownership mismatch");
-    if (!program_.launch.execution_cases.empty() && selected_execution_case(program_, context.backend).kind == "container")
+    if (!program_.launch.execution_cases.empty() && selected_execution_case(program_, context.backend, context.platform.os).kind == "container")
         throw std::logic_error("OCI installation is owned by the container leaf");
     if (program_.install.strategy != "github_release") throw std::logic_error("Backend has no managed release installation");
     const auto& policy = program_.install.records;
+    const bool container_pin_v_tag = policy.value("version_mapping", "identity") == "container_pin_v_tag";
     std::string backend = context.backend;
     if (backend == "rocm" && !slots(SlotOwnerKind::Root, "install_context", "install_context").empty()) backend += "-" + sources.rocm_channel();
     const auto unmanaged = policy.value("unmanaged_backends", std::vector<std::string>{});
@@ -305,13 +307,18 @@ InstallParams DefinitionRunner::install_params(const InstallContext& context, ru
     frame.data.values = {{"platform", {{"os", context.platform.os}, {"machine_arch", context.platform.machine_arch}, {"arch", context.platform.rocm_arch}}},
         {"install", {{"backend", backend}, {"requested_version", context.requested_version}, {"pinned_version", context.pinned_version}}}};
     if (context.phase == InstallPhase::Asset || full) {
-        frame.data.values["install"]["version"] = context.phase == InstallPhase::Repository ? context.pinned_version : context.resolved_version;
+        auto version = context.phase == InstallPhase::Repository ? context.pinned_version : context.resolved_version;
+        if (container_pin_v_tag) {
+            if (const auto pin = parse_container_pin(version)) version = "v" + pin->tag;
+        }
+        frame.data.values["install"]["version"] = version;
         frame.data.values["install"]["resolved_version"] = context.resolved_version;
     }
+    const auto error_prefix = program_.normalized.at("install").at("strategy") == "by_execution" ? "/install/native/errors/" : "/install/errors/";
     const auto fail = [&](const std::string& axis) -> void {
         const auto& errors = policy.value("errors", json::object());
         const auto key = errors.contains(axis) ? axis : "no_case";
-        if (errors.contains(key)) throw std::runtime_error(evaluate("/install/errors/" + key, frame).value().get<std::string>());
+        if (errors.contains(key)) throw std::runtime_error(evaluate(error_prefix + key, frame).value().get<std::string>());
         throw std::invalid_argument("No matching install case: " + axis);
     };
     std::vector<const execution::InstallCase*> eligible;
@@ -390,7 +397,8 @@ InstallParams DefinitionRunner::install_params(const InstallContext& context, ru
     if (!early) read_facts(selected);
     if (context.phase == InstallPhase::Repository && !full) return {selected.repo, "", "", ""};
     const auto filename = evaluate(selected.filename, frame);
-    const auto version = selected.version_override ? evaluate(*selected.version_override, frame) : std::optional<json>("");
+    auto version = selected.version_override ? evaluate(*selected.version_override, frame) : std::optional<json>("");
+    if (!selected.version_override && container_pin_v_tag) version = frame.data.values["install"].at("version");
     if (!filename || !version) throw std::invalid_argument("Missing selected install fact");
     return {selected.repo, filename->get<std::string>(), version->get<std::string>(), selected.sha256.value_or("")};
 }
@@ -408,6 +416,16 @@ runtime::Frame DefinitionRunner::management_frame(const std::string& backend) co
 std::string DefinitionRunner::resolve_version(const std::string& backend, const std::string& file_version, runtime::ProbeSources sources, PlatformInfo platform) const {
     auto frame = management_frame(backend);
     auto version = file_version;
+    if (!version.empty() && program_.install.records.value("version_mapping", "identity") == "container_pin_v_tag" &&
+        !program_.launch.execution_cases.empty() && selected_execution_case(program_, backend, platform.os).kind == "native") {
+        const auto recipe = declaration().at("recipe").get<std::string>();
+        const auto pin = sources.backend_pin ? sources.backend_pin(recipe, backend) : BackendUtils::get_backend_version(recipe, backend);
+        const auto user_pin = sources.user_pin ? sources.user_pin(recipe, backend) : BackendUtils::get_bin_config_value(recipe, backend);
+        const bool follows_pin = user_pin.empty() || user_pin == "builtin" || user_pin == "latest";
+        const auto parsed = parse_container_pin(pin);
+        const auto release_tag = parsed ? "v" + parsed->tag : pin;
+        if (follows_pin && version == release_tag) version = pin;
+    }
     for (const auto index : slots(SlotOwnerKind::Root, "system", "system"))
         version = invoke<typed::SystemOps>(frame, index, SlotOwnerKind::Root, "system", "system", {}, [&](const auto& target, auto& guard) {
             runtime::SystemServices services(guard, {runtime::typed_platform(platform.os), backend, true}, sources);
@@ -607,7 +625,7 @@ PreparedExecution DefinitionRunner::prepare_load(const LoadContext& context, con
                 values["diagnostic_facts"]["gpu"] = use_gpu;
             }
             if (!launch.execution_cases.empty()) {
-                execution_case = &selected_execution_case(program_, backend);
+                execution_case = &selected_execution_case(program_, backend, host.os);
                 program_source = execution_case->program.at("source");
                 install_policy = execution_case->program.value("install_policy", "");
                 if (execution_case->kind == "container") {

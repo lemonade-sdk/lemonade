@@ -98,9 +98,9 @@ std::string final_chain_error() {
 void pin_source(BuiltinExportContract& policy, const std::string& base) {
     const auto input = make_v2_source_snapshot({{{DefinitionNamespace::Builtin, "test-siblings", 1}, base, ""}});
     const auto resolved = DefinitionResolver(input.snapshot).resolve({DefinitionNamespace::Builtin, "test-siblings", 1}).definition;
-    policy.expected_source_digest = resolved->source_digest;
-    policy.expected_definition_hash = resolved->definition_hash;
-    policy.expected_dependency_digest = resolved->dependency_digest;
+    policy.expected_source_digest = resolved->policy_source_digest;
+    policy.expected_definition_hash = resolved->policy_definition_hash;
+    policy.expected_dependency_digest = resolved->policy_dependency_digest;
     repin(policy);
 }
 void check_endpoints() {
@@ -150,8 +150,8 @@ int main(int argc, char** argv) {
     const auto pins = Json::parse(read_bytes("export.siblings.synthetic.pins.json"));
     const auto input = snapshot("export.siblings.synthetic", "test-siblings");
     const auto resolved = DefinitionResolver(input.snapshot).resolve({DefinitionNamespace::Builtin, "test-siblings", 1}).definition;
-    check(resolved && resolved->source_digest == policy.expected_source_digest && resolved->definition_hash == policy.expected_definition_hash &&
-        resolved->dependency_digest == policy.expected_dependency_digest, "SiblingSourcePins");
+    check(resolved && resolved->policy_source_digest == policy.expected_source_digest && resolved->policy_definition_hash == policy.expected_definition_hash &&
+        resolved->policy_dependency_digest == policy.expected_dependency_digest, "SiblingSourcePins");
     check(v2::owner_graph_digest(policy.owners) == policy.owner_graph_digest && v2::export_policy_digest(policy) == policy.policy_digest &&
         v2::export_registry_digest({policy}, installed_hook_abis()) == pins.at("registry"), "SiblingPolicyPins");
     const auto admitted = authorize({child()});

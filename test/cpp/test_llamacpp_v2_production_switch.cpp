@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
         check(policy.leaves[0].slots.size() == 17 && policy.leaves[0].owners.size() == 12 && policy.leaves[1].owners.size() == 11 &&
             policy.digest == v2::export_registry_digest(policy.leaves, installed_hook_abis()), "FixedPolicySeventeenOccurrencesElevenOwners");
         check(installed_builtin_exports().exports().size() == 1 && installed_builtin_exports().digest() ==
-            "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be", "BuiltinPolicyDoesNotAuthorizeExport");
+            "sha256:1834e2cca3c7c246dee46f5c3c464dd7d2af3aceed38db9a8b532051b2dcdd3e", "BuiltinPolicyDoesNotAuthorizeExport");
         std::ifstream file(std::string(LEMON_PRODUCTION_DEFINITIONS) + "/llamacpp.json", std::ios::binary);
         const std::string production_bytes{std::istreambuf_iterator<char>(file), {}};
         auto production = Json::parse(production_bytes);

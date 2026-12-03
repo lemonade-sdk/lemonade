@@ -45,7 +45,7 @@ inline std::shared_ptr<const FrozenBuiltinCatalog> builtins(bool hrx = false, co
     const auto resolved = DefinitionResolver(snapshot.snapshot).resolve(key);
     if (!resolved.definition) { diagnostics(snapshot.diagnostics); diagnostics(resolved.diagnostics); throw std::logic_error("Fixture resolution failed"); }
     const auto& source = *resolved.definition;
-    BuiltinExportContract policy{{name, 1}, source.source_digest, source.definition_hash, source.dependency_digest, 1, "", {}};
+    BuiltinExportContract policy{{name, 1}, source.policy_source_digest, source.policy_definition_hash, source.policy_dependency_digest, 1, "", {}};
     DefinitionLimits limits;
     std::size_t retained = 0;
     v2::Budget budget{limits, {}, retained};

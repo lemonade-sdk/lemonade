@@ -263,7 +263,8 @@ CompositionDiagnostics relationships(const Json& doc, const LayerState& state, B
     }
     if (execution) {
         if (policies.empty() || policies.size() > 32) error("invalid_container_policy", "/containers");
-        std::map<std::string, std::string> selected;
+        std::map<std::pair<std::string, std::string>, std::string> selected;
+        static const std::vector<std::string> all_os = {"windows", "linux", "macos"};
         std::set<std::string> used;
         bool native = false;
         for (const auto& [name, policy] : policies.items()) {
@@ -275,11 +276,14 @@ CompositionDiagnostics relationships(const Json& doc, const LayerState& state, B
             const auto& item = cases[i];
             const auto path = "/launch/execution/cases/" + std::to_string(i);
             native |= item["kind"] == "native";
+            const auto os_list = item.contains("os") ? item["os"].get<std::vector<std::string>>() : all_os;
             for (const auto& backend : item["backends"]) {
                 budget.work(backend.get_ref<const std::string&>().size(), 1);
                 budget.keep(backend.get_ref<const std::string&>().size() + path.size() + 128);
-                if (!selected.emplace(backend.get<std::string>(), item["kind"].get<std::string>()).second)
-                    error("execution_selector_overlap", path + "/backends");
+                for (const auto& os : os_list) {
+                    if (!selected.emplace(std::make_pair(backend.get<std::string>(), os), item["kind"].get<std::string>()).second)
+                        error("execution_selector_overlap", path + "/backends");
+                }
             }
             if (item["kind"] == "container") {
                 const auto name = item["container"].get<std::string>();
@@ -295,9 +299,17 @@ CompositionDiagnostics relationships(const Json& doc, const LayerState& state, B
         for (std::size_t i = 0; i < doc["metadata"].value("support", Json::array()).size(); ++i) {
             const auto& row = doc["metadata"]["support"][i];
             const auto backend = row["backend"].get<std::string>();
+            const auto supported_os = row["supported_os"].get<std::vector<std::string>>();
             budget.work(backend.size(), 1);
-            if (!selected.count(backend) || ((row["format"] == "container") != (selected[backend] == "container")))
-                error("invalid_execution_support", "/metadata/support/" + std::to_string(i));
+            bool valid = !supported_os.empty();
+            for (const auto& os : supported_os) {
+                const auto found = selected.find({backend, os});
+                if (found == selected.end() || ((row["format"] == "container") != (found->second == "container"))) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) error("invalid_execution_support", "/metadata/support/" + std::to_string(i));
         }
         const auto strategy = doc["install"]["strategy"];
         if (!container && strategy != (native ? "by_execution" : "oci"))

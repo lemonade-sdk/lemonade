@@ -22,7 +22,8 @@ struct PreparedExecution {
     std::shared_ptr<const ExecutionSession> session;
 };
 
-const execution::ExecutionCase& selected_execution_case(const execution::Program& program, const std::string& backend);
+const execution::ExecutionCase& selected_execution_case(const execution::Program& program, const std::string& backend,
+    const std::string& os = native_platform().os);
 ContainerPolicy container_policy(const execution::Program& program, const execution::ExecutionCase& selected);
 utils::ContainerRunSpec container_run_spec(const execution::Program& program, const execution::ExecutionCase& selected, const std::string& model);
 bool valid_container_image(const std::string& repository, const std::string& image);

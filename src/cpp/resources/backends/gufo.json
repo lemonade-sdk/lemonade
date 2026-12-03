@@ -3,12 +3,12 @@
   "id": "gufo",
   "recipe": "gufo",
   "merge": {
-    "kind": "container",
+    "kind": "local",
     "metadata": {
       "display_name": "Gufo",
       "server_name": "gufo",
       "log_category": "Gufo",
-      "binary": "gufo",
+      "binary": {"windows": "gufo.exe", "linux": "gufo", "macos": "gufo"},
       "default_device": "gpu",
       "slot_policy": "standard",
       "selectable_backend": false,
@@ -18,7 +18,8 @@
         {"id": "args", "name": "gufo_args", "cli_flag": "--gufo-args", "default_value": "", "type_name": "ARGS", "value_type": "string", "help": "Custom arguments to pass to gufo serve llm", "group": "Gufo Options"}
       ],
       "support": [
-        {"id": "rocm", "backend": "rocm", "tier": "guest", "format": "container", "supported_os": ["linux"], "devices": {"amd_gpu": ["gfx1151"]}, "device_summary": "AMD Strix Halo"}
+        {"id": "rocm", "backend": "rocm", "tier": "guest", "format": "container", "supported_os": ["linux"], "devices": {"amd_gpu": ["gfx1151"]}, "device_summary": "AMD Strix Halo"},
+        {"id": "rocm-windows", "backend": "rocm", "tier": "guest", "format": "native", "supported_os": ["windows"], "devices": {"amd_gpu": ["gfx1151"]}, "device_summary": "AMD Strix Halo"}
       ],
       "supported_modes": ["chat"],
       "required_checkpoints": ["main"],
@@ -36,10 +37,23 @@
       "streams_model_from_storage": false
     },
     "containers": {
-      "rocm": {"repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime", "user": {"uid": 1000, "gid": 1000}, "pin": {"source": "backend_versions", "recipe": "gufo", "backend": "rocm"}, "devices": ["/dev/dri", "/dev/kfd"], "cap_add": [], "policy": "lemonade-isolated-v1", "network": "private_internal", "teardown": "stop_remove_reap", "stop_grace_seconds": 10}
+      "rocm": {"repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime", "user": {"uid": 1000, "gid": 1000}, "pin": {"source": "backend_versions", "recipe": "gufo", "backend": "rocm"}, "devices": ["/dev/dri", "/dev/kfd"], "cap_add": [], "policy": "lemonade-isolated-v1", "network": "private_internal", "teardown": "stop_remove_reap", "stop_grace_seconds": 10, "former_images": ["docker.io/kyuz0/amd-strix-halo-toolboxes"]}
     },
     "install": {
-      "strategy": "oci"
+      "strategy": "by_execution",
+      "native": {
+        "strategy": "github_release",
+        "version_mapping": "container_pin_v_tag",
+        "repository_result": "full_params",
+        "cases": [
+          {"id": "rocm-windows", "backend": ["rocm"], "os": ["windows"], "repo": "gufo-org/gufo", "filename": {"concat": ["gufo-", {"ref": "/install/version"}, "-windows-x86_64.zip"]}}
+        ],
+        "errors": {
+          "backend": {"concat": ["gufo:", {"ref": "/install/backend"}, " has no release download for this platform"]},
+          "os": {"concat": ["gufo:", {"ref": "/install/backend"}, " has no release download for this platform"]},
+          "no_case": {"concat": ["gufo:", {"ref": "/install/backend"}, " has no release download for this platform"]}
+        }
+      }
     },
     "artifacts": {
       "main": {"role": "main", "strategy": "resolved_path", "missing_error": {"concat": ["GGUF file not found for checkpoint: ", {"ref": "/model/checkpoint"}]}, "hook": {"id": "llamacpp.artifacts.v1", "params": {}}},
@@ -47,9 +61,14 @@
       "draft": {"role": "draft", "strategy": "resolved_path", "required_when": false, "missing_error": "Optional model file is missing", "hook": {"id": "llamacpp.artifacts.v1", "params": {}}}
     },
     "launch": {
-      "prepare_order": ["backend", "artifacts", "program", "ports"],
+      "prepare_order": ["backend", "install", "artifacts", "program", "ports"],
       "backend": {"fixed": "rocm"},
-      "execution": {"cases": [{"id": "rocm-container", "backends": ["rocm"], "kind": "container", "container": "rocm", "program": {"source": "image_command", "name": "gufo"}}]},
+      "execution": {
+        "cases": [
+          {"id": "rocm-container", "backends": ["rocm"], "os": ["linux"], "kind": "container", "container": "rocm", "program": {"source": "image_command", "name": "gufo"}},
+          {"id": "rocm-native", "backends": ["rocm"], "os": ["windows"], "kind": "native", "program": {"source": "external_or_managed", "install_policy": "always"}}
+        ]
+      },
       "mounts": [
         {"id": "main", "artifact": "main", "expand": "gguf_shards", "destination": "/mnt/models", "layout": "basename_numbered"},
         {"id": "mmproj", "artifact": "mmproj", "expand": "gguf_shards", "destination": "/mnt/models", "layout": "basename_numbered", "when": {"not": {"eq": [{"ref": "/artifacts/mmproj"}, ""]}}},
@@ -64,7 +83,7 @@
         {"id": "model", "flag": "--model", "value": {"ref": "/artifacts/main"}},
         {"id": "name", "flag": "--served-model-name", "value": {"ref": "/model/name"}},
         {"id": "context", "flag": "--context", "value": {"string": {"ref": "/options/ctx_size"}}},
-        {"id": "host", "flag": "--host", "value": "0.0.0.0"},
+        {"id": "host", "flag": "--host", "value": {"coalesce": [{"when": [{"eq": [{"ref": "/platform/os"}, "linux"]}, "0.0.0.0"]}, "127.0.0.1"]}},
         {"id": "port", "flag": "--port", "value": {"string": {"ref": "/launch/ports/http"}}},
         {"id": "mmproj", "flag": "--mmproj", "value": {"ref": "/artifacts/mmproj"}, "when": {"not": {"eq": [{"ref": "/artifacts/mmproj"}, ""]}}},
         {"id": "speculative", "flag": "--speculative", "value": {"ref": "/model/speculative_mode"}, "when": {"not": {"eq": [{"ref": "/artifacts/draft"}, ""]}}},

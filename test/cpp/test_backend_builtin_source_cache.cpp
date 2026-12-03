@@ -53,8 +53,8 @@ const std::vector<DefinitionSourceView>& embedded_v2_sources() { return builtin_
 const BuiltinExecutionPolicies& embedded_v2_policies() {
     static const auto policies = [] {
         const auto& resolved = builtin_resolved_source(key);
-        BuiltinExportContract policy{{key.id, 1}, resolved.source_digest, resolved.definition_hash,
-            resolved.dependency_digest, 1, "", {}};
+        BuiltinExportContract policy{{key.id, 1}, resolved.policy_source_digest, resolved.policy_definition_hash,
+            resolved.policy_dependency_digest, 1, "", {}};
         const DefinitionLimits limits;
         std::size_t retained = 0;
         v2::Budget budget{limits, {}, retained};

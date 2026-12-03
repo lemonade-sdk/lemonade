@@ -8,7 +8,7 @@
   "registry_validated": false,
   "repository": "docker.io/kyuz0/strix-halo-ds4-toolbox",
   "pin": "rocm-10.0@sha256:31b4e7e3584684768ee060e3dfeb62c1d716219da468090f3483977fdf6dfb47",
-  "owner_digest": "sha256:4b694ed3713311ea01e98e57177ae6574fff81e8d88e0b5624bfb5a0a463640d",
+  "owner_digest": "sha256:e8d1d783c8490d4cd5779a3437f1937c32775ce226ea0f253bd6935a624fe552",
   "authored_lines": 221,
   "defaults": {
     "args": ""

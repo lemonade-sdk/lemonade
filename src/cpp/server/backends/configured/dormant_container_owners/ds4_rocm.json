@@ -1,38 +1,20 @@
 {
   "id": "ds4_rocm",
-  "digest": "sha256:4b694ed3713311ea01e98e57177ae6574fff81e8d88e0b5624bfb5a0a463640d",
+  "digest": "sha256:e8d1d783c8490d4cd5779a3437f1937c32775ce226ea0f253bd6935a624fe552",
   "semantics": {
-    "kind": "container",
-    "recipe": "ds4",
-    "containers": {
-      "rocm": {
-        "repository": "docker.io/kyuz0/strix-halo-ds4-toolbox",
-        "pin": {
-          "source": "backend_versions",
-          "recipe": "ds4_rocm",
-          "backend": "rocm"
-        },
-        "devices": [
-          "/dev/dri",
-          "/dev/kfd"
-        ],
-        "cap_add": [
-          "SYS_PTRACE"
-        ],
-        "policy": "lemonade-isolated-v1",
-        "network": "private_internal",
-        "teardown": "stop_remove_reap",
-        "stop_grace_seconds": 10
-      }
-    },
-    "install": {
-      "strategy": "oci",
-      "cases": []
+    "address": {
+      "source": "process_start"
     },
     "artifacts": {
+      "draft": {
+        "missing_error": "Missing draft",
+        "required_when": false,
+        "role": "draft",
+        "strategy": "resolved_path"
+      },
       "main": {
-        "role": "main",
-        "strategy": "resolved_path",
+        "absolute_checkpoint_fallback": true,
+        "checkpoint_consumer": "builtin_container_absolute_v1",
         "missing_error": {
           "concat": [
             "ds4: no local GGUF found for model '",
@@ -46,75 +28,266 @@
             ")"
           ]
         },
-        "absolute_checkpoint_fallback": true,
-        "checkpoint_consumer": "builtin_container_absolute_v1",
-        "required_when": true
-      },
-      "draft": {
-        "role": "draft",
-        "strategy": "resolved_path",
-        "required_when": false,
-        "missing_error": "Missing draft"
+        "required_when": true,
+        "role": "main",
+        "strategy": "resolved_path"
       }
     },
     "backend": {
       "fixed": "rocm"
     },
-    "execution": {
-      "cases": [
+    "confinement": "lemonade-isolated-v1",
+    "containers": {
+      "rocm": {
+        "cap_add": [
+          "SYS_PTRACE"
+        ],
+        "devices": [
+          "/dev/dri",
+          "/dev/kfd"
+        ],
+        "network": "private_internal",
+        "pin": {
+          "backend": "rocm",
+          "recipe": "ds4_rocm",
+          "source": "backend_versions"
+        },
+        "policy": "lemonade-isolated-v1",
+        "repository": "docker.io/kyuz0/strix-halo-ds4-toolbox",
+        "stop_grace_seconds": 10,
+        "teardown": "stop_remove_reap"
+      }
+    },
+    "content_transforms": [
+      {
+        "id": "chat.buffered",
+        "transform": "ds4_no_think_v1"
+      },
+      {
+        "id": "chat.buffered",
+        "rewrite_domain": "chat_completions_substring"
+      },
+      {
+        "id": "chat.streaming",
+        "transform": "ds4_no_think_v1"
+      },
+      {
+        "id": "chat.streaming",
+        "rewrite_domain": "chat_completions_substring"
+      }
+    ],
+    "diagnostics": {
+      "category": "DS4",
+      "custom_args": {
+        "defaults": [],
+        "error_prefix": "Invalid custom ds4-server arguments:\n",
+        "option": "args",
+        "reserved": [
+          "-m",
+          "--model",
+          "--host",
+          "--port",
+          "-c",
+          "--ctx",
+          "--backend",
+          "--cpu",
+          "--metal",
+          "--rocm",
+          "--cuda"
+        ]
+      },
+      "load_log_policy": "none",
+      "options": [
         {
-          "id": "rocm-container",
-          "backends": [
-            "rocm"
-          ],
-          "kind": "container",
-          "container": "rocm",
-          "program": {
-            "source": "image_command",
-            "name": "ds4-server"
-          },
-          "memory_plan": "ds4_rocm_v1",
-          "memory_phase": "after_ports"
+          "cli_flag": "--ds4-args",
+          "default_value": "",
+          "id": "args",
+          "name": "ds4_args",
+          "type_name": "ARGS",
+          "value_type": "string"
+        }
+      ],
+      "ports": [
+        {
+          "error": "No HTTP port available",
+          "name": "http",
+          "reject_zero": true
+        }
+      ],
+      "prepare_order": [
+        "backend",
+        "artifacts",
+        "install",
+        "program",
+        "ports"
+      ],
+      "readiness": {
+        "path": "/v1/models",
+        "port": "http",
+        "timeout": "global"
+      },
+      "records": [
+        {
+          "category": "DS4",
+          "format": "Adding custom arguments: {custom:string}",
+          "id": "custom",
+          "level": "debug",
+          "phase": "custom_args",
+          "when": "custom_present"
+        },
+        {
+          "category": "DS4",
+          "format": "Starting ds4-server ({image:string}) for {main:path} on port {port:integer}",
+          "id": "starting",
+          "level": "info",
+          "phase": "starting",
+          "when": "always"
         }
       ]
     },
-    "mounts": [
-      {
-        "id": "main",
-        "artifact": "main",
-        "expand": "file",
-        "destination": "/mnt/models",
-        "layout": "basename_numbered"
-      },
-      {
-        "id": "draft",
-        "artifact": "draft",
-        "expand": "file",
-        "destination": "/mnt/models",
-        "layout": "basename_numbered",
-        "when": {
-          "all": [
-            {
-              "ref": "/memory/resident"
-            },
-            {
-              "not": {
-                "eq": [
-                  {
-                    "ref": "/artifacts/draft"
-                  },
-                  ""
-                ]
-              }
-            }
-          ]
+    "direct_stream": {
+      "operations": [
+        {
+          "delivery": "buffered",
+          "id": "chat.buffered",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "chat_completion",
+          "request": {
+            "base": "identity",
+            "content_transform": "ds4_no_think_v1",
+            "omit_missing": false,
+            "remove": [],
+            "rewrite_domain": "chat_completions_substring",
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "chat.streaming",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "chat_completion",
+          "request": {
+            "base": "identity",
+            "content_transform": "ds4_no_think_v1",
+            "omit_missing": false,
+            "remove": [],
+            "rewrite_domain": "chat_completions_substring",
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "buffered",
+          "id": "completion.buffered",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "completion.streaming",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "completion",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "buffered",
+          "id": "responses.buffered",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "responses",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "response_codec": "json.v1",
+            "timeout": "global"
+          }
+        },
+        {
+          "delivery": "streaming",
+          "id": "responses.streaming",
+          "model_modes": [
+            "*"
+          ],
+          "operation": "responses",
+          "request": {
+            "base": "identity",
+            "omit_missing": false,
+            "remove": [],
+            "set": {}
+          },
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "stream_codec": "openai_sse.v1",
+            "timeout": "global"
+          }
         }
-      }
-    ],
-    "address": {
-      "source": "process_start"
+      ],
+      "policy": "builtin_container_legacy"
     },
     "environment": {
+      "order": "preset_first",
       "preset": "inherit",
       "set": [
         {
@@ -158,10 +331,65 @@
             ]
           }
         }
-      ],
-      "order": "preset_first"
+      ]
     },
-    "working_directory": "inherit",
+    "execution": {
+      "cases": [
+        {
+          "backends": [
+            "rocm"
+          ],
+          "container": "rocm",
+          "id": "rocm-container",
+          "kind": "container",
+          "memory_phase": "after_ports",
+          "memory_plan": "ds4_rocm_v1",
+          "program": {
+            "name": "ds4-server",
+            "source": "image_command"
+          }
+        }
+      ]
+    },
+    "install": {
+      "cases": [],
+      "strategy": "oci"
+    },
+    "kind": "container",
+    "model_contract": "ds4_rocm_v1",
+    "mounts": [
+      {
+        "artifact": "main",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "main",
+        "layout": "basename_numbered"
+      },
+      {
+        "artifact": "draft",
+        "destination": "/mnt/models",
+        "expand": "file",
+        "id": "draft",
+        "layout": "basename_numbered",
+        "when": {
+          "all": [
+            {
+              "ref": "/memory/resident"
+            },
+            {
+              "not": {
+                "eq": [
+                  {
+                    "ref": "/artifacts/draft"
+                  },
+                  ""
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
     "protected_environment": [
       "HOME",
       "LD_PRELOAD",
@@ -171,238 +399,8 @@
       "ROCR_VISIBLE_DEVICES",
       "CUDA_VISIBLE_DEVICES"
     ],
-    "confinement": "lemonade-isolated-v1",
-    "model_contract": "ds4_rocm_v1",
+    "recipe": "ds4",
     "slot_policy": "standard",
-    "content_transforms": [
-      {
-        "id": "chat.buffered",
-        "transform": "ds4_no_think_v1"
-      },
-      {
-        "id": "chat.buffered",
-        "rewrite_domain": "chat_completions_substring"
-      },
-      {
-        "id": "chat.streaming",
-        "transform": "ds4_no_think_v1"
-      },
-      {
-        "id": "chat.streaming",
-        "rewrite_domain": "chat_completions_substring"
-      }
-    ],
-    "diagnostics": {
-      "records": [
-        {
-          "id": "custom",
-          "phase": "custom_args",
-          "level": "debug",
-          "category": "DS4",
-          "format": "Adding custom arguments: {custom:string}",
-          "when": "custom_present"
-        },
-        {
-          "id": "starting",
-          "phase": "starting",
-          "level": "info",
-          "category": "DS4",
-          "format": "Starting ds4-server ({image:string}) for {main:path} on port {port:integer}",
-          "when": "always"
-        }
-      ],
-      "prepare_order": [
-        "backend",
-        "artifacts",
-        "install",
-        "program",
-        "ports"
-      ],
-      "category": "DS4",
-      "load_log_policy": "none",
-      "options": [
-        {
-          "id": "args",
-          "name": "ds4_args",
-          "cli_flag": "--ds4-args",
-          "default_value": "",
-          "type_name": "ARGS",
-          "value_type": "string",
-          "help": "Custom arguments to pass to ds4-server",
-          "group": "DS4 Options"
-        }
-      ],
-      "custom_args": {
-        "option": "args",
-        "reserved": [
-          "-m",
-          "--model",
-          "--host",
-          "--port",
-          "-c",
-          "--ctx",
-          "--backend",
-          "--cpu",
-          "--metal",
-          "--rocm",
-          "--cuda"
-        ],
-        "error_prefix": "Invalid custom ds4-server arguments:\n",
-        "defaults": []
-      },
-      "ports": [
-        {
-          "name": "http",
-          "reject_zero": true,
-          "error": "No HTTP port available"
-        }
-      ],
-      "readiness": {
-        "port": "http",
-        "path": "/v1/models",
-        "timeout": "global"
-      }
-    },
-    "direct_stream": {
-      "policy": "builtin_container_legacy",
-      "operations": [
-        {
-          "id": "chat.buffered",
-          "operation": "chat_completion",
-          "delivery": "buffered",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_json",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "content_transform": "ds4_no_think_v1",
-            "rewrite_domain": "chat_completions_substring",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        },
-        {
-          "id": "chat.streaming",
-          "operation": "chat_completion",
-          "delivery": "streaming",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_sse",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
-          "request": {
-            "base": "identity",
-            "content_transform": "ds4_no_think_v1",
-            "rewrite_domain": "chat_completions_substring",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        },
-        {
-          "id": "completion.buffered",
-          "operation": "completion",
-          "delivery": "buffered",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_json",
-            "method": "POST",
-            "path": "/v1/completions",
-            "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        },
-        {
-          "id": "completion.streaming",
-          "operation": "completion",
-          "delivery": "streaming",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_sse",
-            "method": "POST",
-            "path": "/v1/completions",
-            "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        },
-        {
-          "id": "responses.buffered",
-          "operation": "responses",
-          "delivery": "buffered",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_json",
-            "method": "POST",
-            "path": "/v1/responses",
-            "port": "http",
-            "timeout": "global",
-            "response_codec": "json.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        },
-        {
-          "id": "responses.streaming",
-          "operation": "responses",
-          "delivery": "streaming",
-          "model_modes": [
-            "*"
-          ],
-          "transport": {
-            "kind": "http_sse",
-            "method": "POST",
-            "path": "/v1/responses",
-            "port": "http",
-            "timeout": "global",
-            "stream_codec": "openai_sse.v1"
-          },
-          "request": {
-            "base": "identity",
-            "remove": [],
-            "set": {},
-            "omit_missing": false
-          }
-        }
-      ]
-    }
+    "working_directory": "inherit"
   }
 }

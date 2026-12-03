@@ -9,9 +9,9 @@ std::shared_ptr<const FrozenBuiltinCatalog> exported(Json base, BuiltinExportCon
     const auto input = make_v2_source_snapshot(sources);
     DefinitionResolver resolver(input.snapshot);
     const auto resolved = resolver.resolve({DefinitionNamespace::Builtin, "test-export", 1}).definition;
-    policy.expected_source_digest = resolved->source_digest;
-    policy.expected_definition_hash = resolved->definition_hash;
-    policy.expected_dependency_digest = resolved->dependency_digest;
+    policy.expected_source_digest = resolved->policy_source_digest;
+    policy.expected_definition_hash = resolved->policy_definition_hash;
+    policy.expected_dependency_digest = resolved->policy_dependency_digest;
     repin(policy);
     const auto registry = BuiltinCatalogLoader::test_exports({policy}, input.snapshot, installed_hook_abis(), v2::export_registry_digest({policy}, installed_hook_abis()));
     const auto frozen = BuiltinCatalogLoader::test_freeze(sources, registry);

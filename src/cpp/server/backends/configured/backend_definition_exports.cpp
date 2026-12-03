@@ -436,9 +436,9 @@ CompositionDiagnostics audit_export_contracts(const std::vector<BuiltinExportCon
             const auto& definition = *resolved.definition;
             for (const auto& dependency : definition.dependencies) if (dependency.document.space != DefinitionNamespace::Builtin)
                 error(id, "external_export_dependency", "/extends");
-            if (definition.source_digest != contract.expected_source_digest) error(id, "source_digest_mismatch", "");
-            if (definition.definition_hash != contract.expected_definition_hash) error(id, "definition_digest_mismatch", "");
-            if (definition.dependency_digest != contract.expected_dependency_digest) error(id, "dependency_digest_mismatch", "");
+            if (definition.policy_source_digest != contract.expected_source_digest) error(id, "source_digest_mismatch", "");
+            if (definition.policy_definition_hash != contract.expected_definition_hash) error(id, "definition_digest_mismatch", "");
+            if (definition.policy_dependency_digest != contract.expected_dependency_digest) error(id, "dependency_digest_mismatch", "");
             const auto selections = hook_selections(definition.declaration, budget);
             const auto document = std::make_shared<const DefinitionKey>(definition.key);
             const auto root = authored(definition.declaration, std::make_shared<Origin>(Origin{document, {}, {}}), budget);
@@ -555,7 +555,7 @@ const BuiltinExportRegistry& BuiltinCatalogLoader::installed_exports() {
         BuiltinExportRegistry value;
         auto impl = std::make_shared<BuiltinExportRegistry::Impl>();
         impl->contracts = {llamacpp_external_contract()};
-        impl->digest = "sha256:73ea536d66854a0aec81e80a9eae8553f9f87f265e6c079bd18d380c174105be";
+        impl->digest = "sha256:1834e2cca3c7c246dee46f5c3c464dd7d2af3aceed38db9a8b532051b2dcdd3e";
         const auto sources = make_v2_source_snapshot(embedded_v2_sources());
         const auto audit = v2::audit_export_contracts(impl->contracts, sources.snapshot, installed_hook_abis(), impl->digest);
         if (!audit.entries.empty() || audit.truncated) throw std::logic_error("Installed export registry audit failed");

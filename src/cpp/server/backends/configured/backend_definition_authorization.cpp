@@ -632,10 +632,18 @@ nlohmann::json container_execution_owner(const nlohmann::json& declaration) {
                 if (!record.contains("aliases")) record["aliases"] = nlohmann::json::array();
             }
         }
+        auto options = declaration.at("metadata").value("options", nlohmann::json::array());
+        for (auto& option : options) {
+            if (option.is_object()) {
+                option.erase("help");
+                option.erase("group");
+                option.erase("ui");
+            }
+        }
         result["diagnostics"] = {{"records", launch.at("diagnostics")}, {"prepare_order", launch.at("prepare_order")},
             {"category", declaration.at("metadata").value("log_category", declaration.at("metadata").at("server_name"))},
             {"load_log_policy", launch.value("load_log_policy", "none")},
-            {"options", declaration.at("metadata").value("options", nlohmann::json::array())},
+            {"options", std::move(options)},
             {"custom_args", custom},
             {"ports", launch.at("ports")}, {"readiness", launch.at("readiness")}};
     }

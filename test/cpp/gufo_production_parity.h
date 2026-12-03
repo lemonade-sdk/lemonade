@@ -98,10 +98,15 @@ void production_gufo_parity(const fs::path& scratch) {
     const auto& descriptor = entry->descriptor;
     check(descriptor.default_device == DEVICE_GPU && !descriptor.selectable_backend && descriptor.uses_ctx_size &&
         !descriptor.dynamic_models && descriptor.exposes_prometheus_metrics && descriptor.rocm_requires_cwsr_fix &&
-        descriptor.version_policy == VersionPolicy::Exact && descriptor.support.size() == 1 &&
+        descriptor.version_policy == VersionPolicy::Exact && descriptor.support.size() == 2 &&
         descriptor.support[0].tier == BackendTier::Guest && descriptor.support[0].format == BackendFormat::Container &&
         descriptor.support[0].supported_os == std::set<std::string>{"linux"} &&
-        descriptor.support[0].devices == DeviceConstraints{{"amd_gpu", {"gfx1151"}}},
+        descriptor.support[0].devices == DeviceConstraints{{"amd_gpu", {"gfx1151"}}} &&
+        descriptor.support[1].tier == BackendTier::Guest && descriptor.support[1].format == BackendFormat::Native &&
+        descriptor.support[1].supported_os == std::set<std::string>{"windows"} &&
+        descriptor.support[1].devices == DeviceConstraints{{"amd_gpu", {"gfx1151"}}} &&
+        descriptor.containers.count("rocm") == 1 &&
+        descriptor.containers.at("rocm").former_images == std::vector<std::string>{"docker.io/kyuz0/amd-strix-halo-toolboxes"},
         "ProductionGufoExactSupportAndMetadata");
     check(descriptor.default_capabilities.empty() && descriptor.supported_modes == std::vector<std::string>{"chat"} &&
         k_gufo_parity_capabilities[0].mask == expected.at("capability_mask").get<uint32_t>() &&
@@ -189,6 +194,68 @@ void production_gufo_parity(const fs::path& scratch) {
     RecipeOptions custom = options; custom.set_option("gufo_args", "--batch-size 7");
     const auto custom_plan = runner.prepare_load({"production-fixture", model, custom, "error"}, entry->spec, services);
     check(custom_plan.plan.command.args.back() == "7", "ProductionGufoCustomArgsAppended");
+
+    const auto win_descriptor = descriptor_from_declaration(
+        fixture.compiled->normalized_declaration(), DefinitionNamespace::Builtin, DescriptorPlatform{"windows"});
+    check(win_descriptor.binary == "gufo.exe" && descriptor.binary == "gufo" &&
+        win_descriptor.containers.empty() && descriptor.containers.size() == 1,
+        "ProductionGufoHybridWindowsDescriptor");
+    const std::string gufo_pin = expected.at("pin").get<std::string>();
+    const std::string gufo_tag = "v" + gufo_pin.substr(0, gufo_pin.find('@'));
+    const auto win_ctx = [&](const std::string& resolved_ver, InstallPhase phase = InstallPhase::Asset) {
+        return InstallContext{entry->spec, {}, "gufo", "gufo", "rocm", "builtin", gufo_pin, resolved_ver,
+            {"windows", "x86_64", "gfx1151"}, phase, bound.definition};
+    };
+    const auto win_repo = runner.install_params(win_ctx("", InstallPhase::Repository));
+    const auto win_asset = runner.install_params(win_ctx(gufo_pin, InstallPhase::Asset));
+    const auto win_explicit = runner.install_params(win_ctx("v0.35.0", InstallPhase::Asset));
+    check(win_repo.repo == "gufo-org/gufo" &&
+        win_asset.repo == "gufo-org/gufo" &&
+        win_asset.filename == "gufo-" + gufo_tag + "-windows-x86_64.zip" &&
+        win_asset.version_override == gufo_tag &&
+        win_explicit.filename == "gufo-v0.35.0-windows-x86_64.zip" &&
+        win_explicit.version_override == "v0.35.0",
+        "ProductionGufoWindowsReleaseInstallParams");
+    rejects([&] {
+        runner.install_params(InstallContext{entry->spec, {}, "gufo", "gufo", "rocm", "builtin", gufo_pin, gufo_pin,
+            {"linux", "x86_64", "gfx1151"}, InstallPhase::Asset, bound.definition});
+    }, "ProductionGufoLinuxRejectsNativeInstall");
+    runtime::ProbeSources win_probes;
+    win_probes.backend_pin = [&](const std::string&, const std::string&) { return gufo_pin; };
+    win_probes.user_pin = [](const std::string&, const std::string&) { return std::string("builtin"); };
+    check(runner.resolve_version("rocm", gufo_tag, win_probes, {"windows", "x86_64", ""}) == gufo_pin &&
+        runner.resolve_version("rocm", "v0.34.0", win_probes, {"windows", "x86_64", ""}) == "v0.34.0" &&
+        runner.resolve_version("rocm", gufo_tag, win_probes, {"linux", "x86_64", ""}) == gufo_tag,
+        "ProductionGufoWindowsResolveVersionFollowsPin");
+    win_probes.user_pin = [&](const std::string&, const std::string&) { return gufo_tag; };
+    check(runner.resolve_version("rocm", gufo_tag, win_probes, {"windows", "x86_64", ""}) == gufo_tag,
+        "ProductionGufoWindowsResolveVersionPreservesExplicitPin");
+
+    Services win_services(backend_manager);
+    win_services.system_os = "windows";
+    const auto fake_exe = scratch / "gufo.exe";
+    std::ofstream(fake_exe) << "fake-windows-gufo";
+    win_services.native_binary = fake_exe.string();
+    const auto win_prepared = runner.prepare_load({"production-fixture", model, options, "error"}, entry->spec, win_services);
+    const auto& win_plan = win_prepared.plan;
+    const auto host_flag = std::find(win_plan.command.args.begin(), win_plan.command.args.end(), "--host");
+    check(!win_plan.container.has_value() &&
+        win_plan.command.program == fake_exe.string() &&
+        win_services.native_installs == 1 &&
+        host_flag != win_plan.command.args.end() && std::next(host_flag) != win_plan.command.args.end() &&
+        *std::next(host_flag) == "127.0.0.1" &&
+        std::find(win_plan.command.args.begin(), win_plan.command.args.end(), model.resolved_paths["main"]) != win_plan.command.args.end(),
+        "ProductionGufoWindowsNativeLaunchPlan");
+
+    auto overlapping_doc = doc;
+    overlapping_doc["merge"]["launch"]["execution"]["cases"][1]["os"] = Json::array({"linux", "windows"});
+    const auto overlap_bytes = overlapping_doc.dump();
+    const auto overlap_snap = make_v2_source_snapshot({{{DefinitionNamespace::Builtin, "gufo", 1}, overlap_bytes, ""}});
+    const auto overlap_res = DefinitionResolver(overlap_snap.snapshot).resolve({DefinitionNamespace::Builtin, "gufo", 1});
+    check(!overlap_res.definition && std::any_of(overlap_res.diagnostics.entries.begin(), overlap_res.diagnostics.entries.end(),
+        [](const auto& d) { return d.code == "execution_selector_overlap"; }),
+        "HybridExecutionRejectsOverlappingOsSelector");
+
     allow_entries = true;
     check(entry->backend_ops()->validate_registration_checkpoint("org/repo:model.gguf") == "" &&
         !entry->backend_ops()->validate_registration_checkpoint("org/Model-GGUF").empty(), "ProductionGufoInheritsLlamaGgufValidation");

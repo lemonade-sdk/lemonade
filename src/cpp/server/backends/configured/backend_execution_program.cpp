@@ -120,7 +120,7 @@ void compile_programs(Program& program, Budget& budget) {
         budget.copy(item);
         budget.keep(sizeof(ExecutionCase) + 256);
         program.launch.execution_cases.push_back({item["id"], item["backends"].get<std::vector<std::string>>(),
-            item["kind"], item.value("container", ""), item["program"]});
+            item.value("os", std::vector<std::string>{}), item["kind"], item.value("container", ""), item["program"]});
         if (item.contains("memory_plan")) {
             require(item["memory_plan"] == "ds4_rocm_v1" && item["backends"] == Json::array({"rocm"}), "invalid_memory_plan", "/launch/execution/cases");
             const auto& order = launch.at("prepare_order");

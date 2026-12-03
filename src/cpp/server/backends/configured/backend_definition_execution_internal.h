@@ -123,6 +123,7 @@ enum class RewriteDomain { CanonicalPath, ChatCompletionsSubstring };
 struct ExecutionCase {
     std::string id;
     std::vector<std::string> backends;
+    std::vector<std::string> os;
     std::string kind;
     std::string container;
     Json program;
