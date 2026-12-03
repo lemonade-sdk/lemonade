@@ -22,6 +22,7 @@
 
 using lemon::CloudProviderRegistry;
 using lemon::backends::CloudServer;
+using lemon::has_label;
 using lemon::utils::HttpSecurityPolicy;
 
 struct TestResult {
