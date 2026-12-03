@@ -131,6 +131,11 @@ int main() {
     const std::string base = "http://127.0.0.1:" + std::to_string(port);
     const auto policy = HttpSecurityPolicy::TrustedLoopback;
 
+    // Exercise the existing explicit-timeout and uncapped-inference cases
+    // with a much larger legacy setting already active.
+    const long original_legacy = HttpClient::legacy_global_timeout_seconds();
+    HttpClient::set_legacy_global_timeout_seconds(7200);
+
     // An explicit timeout is honored.
     {
         r.check(returns_within_ceiling([&] {
@@ -269,6 +274,16 @@ int main() {
     }
     HttpClient::set_inference_inactivity_timeout_seconds(original_idle);
 
+    r.check(HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds) == 7200 &&
+            HttpClient::legacy_timeout_floor(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 7200,
+            "legacy compatibility extends automatic HTTP and download defaults");
+    HttpClient::set_legacy_global_timeout_seconds(1);
+    r.check(HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds) == 300 &&
+            HttpClient::legacy_timeout_floor(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 600,
+            "legacy compatibility never shortens automatic defaults");
+    // Keep a high legacy value active for the explicit download deadline below.
+    HttpClient::set_legacy_global_timeout_seconds(7200);
+
     // The sentinel is the only way to ask for an unbounded transfer, so it must
     // not be confused with 0.
     r.check(HttpClient::kNoTimeout != 0,
@@ -285,9 +300,10 @@ int main() {
             base + "/download-silent", path, nullptr, {}, options, policy);
         r.check(!result.success &&
                 result.error_message.find("no bytes received for 2 seconds") != std::string::npos,
-                "download: no-progress threshold also applies before the first body byte");
+                "download: explicit no-progress threshold wins even with a large legacy value");
         std::remove(path.c_str());
         std::remove((path + ".partial").c_str());
+        HttpClient::set_legacy_global_timeout_seconds(original_legacy);
     }
 
     shutting_down = true;

@@ -779,10 +779,9 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
     body.erase("out");
     json status;
     HttpResponse content;
-    // Preserve the synchronous image request's configurable HTTP deadline.
-    const auto timeout = HttpClient::get_default_timeout();
-    auto result = run_job(kind, body, current_request_cancel_context(), status, content,
-                          120, std::chrono::seconds(timeout > 0 ? timeout : 300));
+    // Like video jobs, image jobs have no total render deadline. The bounded
+    // control/content requests and explicit cancellation still apply.
+    auto result = run_job(kind, body, current_request_cancel_context(), status, content);
     if (!result.is_null()) return result;
     const auto type = content.headers.find("content-type");
     if (type == content.headers.end() ||

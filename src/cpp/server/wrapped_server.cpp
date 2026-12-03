@@ -596,21 +596,22 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     if (timeout_seconds <= 0) {
         timeout_seconds = kDefaultStartupTimeoutSeconds;
     }
-    // Zero config means use the backend-specific startup default.
+    // The automatic policy preserves larger legacy values; an explicit
+    // backend_startup_timeout_seconds takes precedence.
     if (auto* config = RuntimeConfig::global()) {
-        const long configured = config->backend_startup_timeout_seconds();
-        if (configured > 0) timeout_seconds = configured;
+        timeout_seconds = config->backend_startup_timeout_seconds(timeout_seconds);
     }
 
     std::cout << "Waiting for " + server_name_ + " to be ready (timeout: " << timeout_seconds << "s)..." << std::endl;
     LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready..." << std::endl;
 
-    // Probe calls can block; enforce a real wall-clock deadline.
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(timeout_seconds);
-    auto last_log = std::chrono::steady_clock::now();
+    // Compare elapsed seconds rather than adding a potentially large legacy
+    // timeout to a steady_clock time point (which can overflow).
+    const auto started = std::chrono::steady_clock::now();
+    auto last_log = started;
 
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now() - started).count() < timeout_seconds) {
         if (load_cancel_ && load_cancel_->load()) {
             LOG(WARNING, "WrappedServer") << server_name_ << " load cancelled" << std::endl;
             return false;
