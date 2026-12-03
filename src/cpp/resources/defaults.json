@@ -30,6 +30,7 @@
     "prefer_system": false,
     "runtime": "xrt"
   },
+  "global_timeout": 0,
   "gufo": {
     "args": ""
   },
@@ -38,7 +39,7 @@
     "args": "",
     "hrx_bin": "builtin"
   },
-  "inference_inactivity_timeout_seconds": 1800,
+  "inference_inactivity_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"

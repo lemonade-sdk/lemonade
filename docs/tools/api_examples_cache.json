@@ -225,13 +225,14 @@
           "args": "",
           "prefer_system": false
         },
+        "global_timeout": 0,
         "host": "localhost",
         "hrx": {
           "args": "",
           "hrx_bin": "builtin"
         },
         "inhibit_suspend": true,
-        "inference_inactivity_timeout_seconds": 1800,
+        "inference_inactivity_timeout_seconds": -1,
         "kokoro": {
           "cpu_bin": "builtin"
         },
@@ -398,13 +399,14 @@
           "args": "",
           "prefer_system": false
         },
+        "global_timeout": 0,
         "host": "localhost",
         "hrx": {
           "args": "",
           "hrx_bin": "builtin"
         },
         "inhibit_suspend": true,
-        "inference_inactivity_timeout_seconds": 1800,
+        "inference_inactivity_timeout_seconds": -1,
         "kokoro": {
           "cpu_bin": "builtin"
         },
