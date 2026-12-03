@@ -6,6 +6,8 @@
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/backends/loom/loom_catalog.h"
+#include "lemon/error_types.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_layout.h"
 #include "lemon/models/artifact_ref.h"
@@ -14,6 +16,7 @@
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
@@ -27,7 +30,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -42,6 +48,7 @@ namespace {
 
 constexpr const char* kBackend = "hrx";
 constexpr long kBundleTimeoutSeconds = 3600;
+constexpr long kCatalogRequestSeconds = 20;
 
 fs::path hf_cache_root() {
     return utils::path_from_utf8(utils::get_hf_cache_dir());
@@ -413,6 +420,61 @@ json get_loopback_json(int port, const std::string& path) {
     return json::parse(response.body, nullptr, false);
 }
 
+loom::BundleCatalog& bundle_catalog() {
+    static std::mutex mutex;
+    static std::map<std::string, std::unique_ptr<loom::BundleCatalog>> catalogs;
+    const fs::path file = utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "bundle-catalog.json";
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& slot = catalogs[utils::path_to_utf8(file)];
+    if (!slot) slot = std::make_unique<loom::BundleCatalog>(file);
+    return *slot;
+}
+
+loom::CatalogTransport catalog_transport(models::ArtifactFetchService& fetch) {
+    const std::shared_ptr<models::FetchableRepository> repository = fetch.repository_for(
+        bundle_ref(std::string(loom::kBundleOrganization) + "/catalog",
+                   models::huggingface_descriptor().id));
+    std::string endpoint = utils::get_environment_variable_utf8("HF_ENDPOINT");
+    if (endpoint.empty()) endpoint = models::huggingface_descriptor().endpoint_default;
+    while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
+    const auto headers = repository->auth_headers();
+
+    loom::CatalogTransport transport;
+    transport.list_url = loom::organization_list_url(endpoint, loom::kBundleOrganization);
+    transport.get = [headers](const std::string& url, std::atomic<bool>* stop) {
+        loom::TextResponse out;
+        try {
+            const auto response = utils::HttpClient::get(
+                url, headers, kCatalogRequestSeconds, utils::HttpSecurityPolicy::ExternalHttpsOnly,
+                static_cast<size_t>(loom::kMaxMetadataBytes), utils::RequestCancelToken{stop});
+            out.status = response.status_code;
+            out.body = response.body;
+            out.headers = response.headers;
+        } catch (const std::exception&) {
+        }
+        return out;
+    };
+    transport.file_url = [repository](const std::string& repo_id, const std::string& revision,
+                                      const std::string& path) {
+        return repository->file_url({repo_id, models::Revision{revision, true}, path});
+    };
+    transport.refs_url = [endpoint](const std::string& repo_id) {
+        return huggingface_repository_api_url(endpoint, repo_id, "") + "/refs";
+    };
+    return transport;
+}
+
+std::string catalog_model_name(const loom::ListedBundle& bundle, const std::set<std::string>& taken) {
+    if (taken.count(bundle.name) == 0) return bundle.name;
+    std::string name = bundle.repo_id.substr(bundle.repo_id.find('/') + 1);
+    static const std::string kSuffix = "-loom";
+    if (name.size() > kSuffix.size() &&
+        name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+        name.resize(name.size() - kSuffix.size());
+    }
+    return name + "-Loom";
+}
+
 }  // namespace
 
 LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
@@ -456,8 +518,9 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     // that still records none, or if the fetch fails (offline).
     if (!dir.empty()) {
         const json cached = read_info_file(dir);
+        const json cached_card = read_json_file(dir / loom::kCardFile);
         if (loom::bundle_supports_target(cached, target) &&
-            !loom::records_quick_start(cached, target)) {
+            !loom::can_launch_on(cached, cached_card, loom::bundle_mode(cached_card), target)) {
             LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
                               << "; fetching its current card" << std::endl;
             try {
@@ -486,7 +549,8 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 
     constexpr bool kPreload = true;
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
-    const loom::QuickStart quick_start = loom::quick_start(info, target);
+    const loom::QuickStart quick_start =
+        loom::resolve_quick_start(info, card, loom::bundle_mode(card), target);
     const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
     port_ = choose_port();
@@ -542,9 +606,32 @@ void LoomServer::wait_for_bundle(const std::string& model_name) {
 }
 
 json LoomServer::chat_completion(const json& request) {
+    if (get_model_type() == ModelType::IMAGE) {
+        return ErrorResponse::from_exception(
+            UnsupportedOperationException("Chat completion", "loom (image generation model)"));
+    }
     return loom::normalize_chat_response(
         forward_request("/v1/chat/completions", loom::prepare_chat_request(request, served_model_id_)),
         request, get_model_name());
+}
+
+json LoomServer::image_generations(const json& request) {
+    const int count = loom::image_count(request);
+    std::vector<json> responses;
+    for (int index = 0; index < count; ++index) {
+        responses.push_back(forward_request(
+            "/v1/images/generations", loom::prepare_image_request(request, served_model_id_, index), 0));
+        if (responses.back().contains("error")) break;
+    }
+    return loom::merge_image_responses(responses);
+}
+
+json LoomServer::image_edits(const json&) {
+    return ErrorResponse::from_exception(UnsupportedOperationException("Image editing", "loom"));
+}
+
+json LoomServer::image_variations(const json&) {
+    return ErrorResponse::from_exception(UnsupportedOperationException("Image variations", "loom"));
 }
 
 void LoomServer::forward_streaming_request(const std::string& endpoint,
@@ -626,13 +713,71 @@ public:
         return "";
     }
 
+    std::vector<ModelInfo> discover_models(const BackendOpsContext& ctx) const override {
+        const auto* config = RuntimeConfig::global();
+        const bool offline = config != nullptr && config->offline();
+        const bool unfiltered = config != nullptr && config->disable_model_filtering();
+        if (!unfiltered && !SystemInfo::check_recipe_supported(descriptor.recipe).empty()) return {};
+
+        std::vector<ListedBundle> bundles;
+        try {
+            bundles = offline || ctx.fetch == nullptr
+                          ? bundle_catalog().cached()
+                          : bundle_catalog().poll(catalog_transport(*ctx.fetch), ctx.request_rebuild);
+        } catch (const std::exception& error) {
+            LOG(WARNING, "Loom") << "Cannot list the " << kBundleOrganization
+                                 << " bundles: " << error.what() << std::endl;
+            bundles = bundle_catalog().cached();
+        }
+
+        const std::string target = detect_supported_gpu();
+        std::set<std::string> claimed_checkpoints;
+        std::set<std::string> taken;
+        if (ctx.claimed_models != nullptr) {
+            for (const auto& [name, claimed] : *ctx.claimed_models) {
+                taken.insert(name);
+                if (claimed.recipe == descriptor.recipe) claimed_checkpoints.insert(claimed.checkpoint());
+            }
+        }
+
+        std::vector<ModelInfo> models;
+        for (const auto& bundle : bundles) {
+            if (!listed_bundle_runs_on(bundle, target) ||
+                claimed_checkpoints.count(bundle.repo_id) > 0) {
+                continue;
+            }
+            ModelInfo info;
+            info.model_name = catalog_model_name(bundle, taken);
+            taken.insert(info.model_name);
+            info.checkpoints["main"] = bundle.repo_id;
+            info.recipe = descriptor.recipe;
+            info.suggested = true;
+            info.labels = bundle.labels;
+            info.size = bundle.size_gb;
+            info.type = get_model_type_from_labels(info.labels);
+            info.device = descriptor.default_device;
+            try {
+                const fs::path dir = bundle_dir(bundle.repo_id);
+                info.downloaded = !dir.empty();
+                if (info.downloaded) info.resolved_paths["main"] = utils::path_to_utf8(dir);
+            } catch (const std::invalid_argument&) {
+                continue;
+            }
+            models.push_back(std::move(info));
+        }
+        return models;
+    }
+
+    void quiesce_discovery() const override { bundle_catalog().quiesce(); }
+
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
         try {
             const fs::path dir = bundle_dir(info.checkpoint());
             std::error_code ec;
             if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
             const json card = read_json_file(dir / kCardFile);
-            const QuickStart start = quick_start(read_json_file(dir / kInfoFile), detect_supported_gpu());
+            const QuickStart start = resolve_quick_start(read_info_file(dir), card, bundle_mode(card),
+                                                         detect_supported_gpu());
             const PresetLimits limits = preset_limits(card, start.preset);
             if (limits.context_capacity > 0) {
                 info.max_context_window = limits.context_capacity;

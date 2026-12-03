@@ -2,6 +2,7 @@
 
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/server_capabilities.h"
 #include "lemon/wrapped_server.h"
 
 #include <cstdint>
@@ -12,7 +13,7 @@ namespace backends {
 
 // Serves a Loom bundle (a model card with its compiled programs and the GGUFs it
 // pins) through loom-serve from ROCm/hrx-system.
-class LoomServer : public WrappedServer {
+class LoomServer : public WrappedServer, public IImageServer {
 public:
     LoomServer(const std::string& log_level, ModelManager* model_manager,
                BackendManager* backend_manager);
@@ -23,6 +24,9 @@ public:
               const RecipeOptions& options, bool do_not_upgrade = false) override;
 
     json chat_completion(const json& request) override;
+    json image_generations(const json& request) override;
+    json image_edits(const json& request) override;
+    json image_variations(const json& request) override;
     void forward_streaming_request(const std::string& endpoint, const std::string& request_body,
                                    httplib::DataSink& sink, bool sse = true,
                                    long timeout_seconds = 0,

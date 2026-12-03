@@ -3,6 +3,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -157,6 +160,36 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
 std::vector<std::string> suggested_labels(const json& info, const std::string& name);
 std::string suggested_name(const std::string& repo_id, const json& card);
 std::uint64_t locked_bytes(const json& lock);
+
+enum class BundleMode { Chat, Image, Unsupported };
+
+BundleMode bundle_mode(const json& card);
+
+bool is_listable_repository(const std::vector<std::string>& tags);
+
+struct ListedBundle {
+    std::string repo_id;
+    std::string name;
+    std::vector<std::string> labels;
+    BundleMode mode = BundleMode::Unsupported;
+    double size_gb = 0.0;
+    std::set<std::string> targets;
+};
+
+std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json& card,
+                                          const json& lock, const json& info);
+
+bool listed_bundle_runs_on(const ListedBundle& bundle, const std::string& target);
+
+std::string preset_base(BundleMode mode);
+std::map<std::string, std::string> preset_targets(const json& card, const std::string& base);
+bool can_launch_on(const json& info, const json& card, BundleMode mode, const std::string& target);
+QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
+                               const std::string& target);
+
+json prepare_image_request(const json& request, const std::string& model_id, int index = 0);
+int image_count(const json& request);
+json merge_image_responses(const std::vector<json>& responses);
 
 }  // namespace loom
 }  // namespace backends

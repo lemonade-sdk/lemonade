@@ -27,6 +27,7 @@
 #include "models/registry_documents.h"
 #include "models/registry_id.h"
 #include "models/registry_types.h"
+#include "models/rebuild_relay.h"
 #include "models/recipe_options_store.h"
 #include "models/store.h"
 #include "models/sync_service.h"
@@ -416,6 +417,8 @@ private:
     std::unique_ptr<DirectoryWatcher> directory_watcher_;
 
     models::ModelChangeNotifier change_notifier_;
+
+    std::shared_ptr<models::RebuildRelay> rebuild_relay_ = std::make_shared<models::RebuildRelay>();
 
     // Serializes an options write end to end: store mutation plus the matching
     // cache patch. The store orders its own state; this keeps the two in step so

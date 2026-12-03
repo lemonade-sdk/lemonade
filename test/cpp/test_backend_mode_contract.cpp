@@ -60,6 +60,8 @@ constexpr uint32_t kChatCompatible = lemon::CAP_EMBEDDINGS | lemon::CAP_RERANKIN
                                      lemon::CAP_CLASSIFICATION;
 constexpr uint32_t kExclusiveModalities = lemon::CAP_ALL & ~kChatCompatible;
 
+const std::set<std::string> kMixedModeRecipes = {"loom"};
+
 std::string join(const std::vector<std::string>& items) {
     std::string out;
     for (const auto& item : items) {
@@ -180,7 +182,7 @@ int main() {
         // `chat` is the one mode with no interface of its own. What is still
         // checkable: a backend locked to a fixed non-chat modality must not
         // claim it.
-        if (declared.count("chat") != 0) {
+        if (declared.count("chat") != 0 && kMixedModeRecipes.count(recipe) == 0) {
             check(recipe + ": declares 'chat' and implements no exclusive modality",
                   (entry.capabilities & kExclusiveModalities) == 0);
         }

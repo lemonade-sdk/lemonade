@@ -1,4 +1,7 @@
 #include <lemon/models/catalog_set.h>
+#include <lemon/backends/backend_descriptor_registry.h>
+#include <lemon/backends/backend_ops.h>
+#include <lemon/backends/backend_registry.h>
 #include <lemon/models/listed_catalog.h>
 #include <lemon/utils/aixlog.hpp>
 
@@ -93,12 +96,18 @@ std::vector<std::shared_ptr<ModelCatalog>> product_catalogs(const CatalogSetDeps
                          "Models an installed backend reports holding.",
                          {"Nothing is downloaded here: the backend already has them."}, ""},
                 "", true),
-            [discover = deps.discover_backend, recipe](const CatalogAccumulator&) {
-                return discover(recipe);
+            [discover = deps.discover_backend, recipe](const CatalogAccumulator& claimed) {
+                return discover(recipe, claimed.models());
             }));
     }
 
     return catalogs;
+}
+
+void quiesce_backend_discovery() {
+    for (const auto* desc : backends::all_descriptors()) {
+        if (desc->dynamic_models) backends::ops_for(desc->recipe)->quiesce_discovery();
+    }
 }
 
 void CatalogSet::add(std::shared_ptr<ModelCatalog> catalog) {

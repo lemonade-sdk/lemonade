@@ -274,6 +274,8 @@ void ModelManager::catalog_set_changed() {
 }
 
 ModelManager::~ModelManager() {
+    rebuild_relay_->release();
+    models::quiesce_backend_discovery();
     directory_watcher_.reset();
 }
 
@@ -696,8 +698,15 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
         }
         return recipes;
     };
-    deps.discover_backend = [this](const std::string& recipe) {
+    deps.discover_backend = [this](const std::string& recipe,
+                                   const std::map<std::string, ModelInfo>& claimed) {
         backends::BackendOpsContext octx;
+        octx.claimed_models = &claimed;
+        rebuild_relay_->bind_once([this] {
+            store_.invalidate();
+            notify_models_changed();
+        });
+        octx.request_rebuild = [relay = rebuild_relay_] { relay->request(); };
         octx.fetch = ingest_.get();
         octx.artifacts = artifacts_.get();
         octx.cloud_registry = cloud_registry_;

@@ -33,7 +33,7 @@ inline const BackendDescriptor descriptor = {
     /*slot_policy*/     SlotPolicy::Standard,
     /*selectable_backend*/ false,
     /*uses_ctx_size*/   false,  // the bundle's preset fixes the context capacity
-    /*dynamic_models*/  false,
+    /*dynamic_models*/  true,
     /*options*/ {
         {"loom_args", "--loom-args", "", "ARGS",
          "Custom arguments to pass to loom-serve", "Loom Options"},
@@ -51,7 +51,7 @@ inline const BackendDescriptor descriptor = {
         {"hrx", {"AMD's experimental HRX Loom runtime, serving compiled Loom model bundles.",
                 "AMD Loom", "AMD Loom", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
     },
-    /*supported_modes*/ {"chat"},
+    /*supported_modes*/ {"chat", "image"},
     /*required_checkpoints*/ {"main"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",

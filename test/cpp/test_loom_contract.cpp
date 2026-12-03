@@ -6,6 +6,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/backends/loom/loom_catalog.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/utils/http_client.h"
@@ -15,13 +16,20 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -788,6 +796,620 @@ void check_cache_layout() {
 
 }  // namespace
 
+json card_with(const json& services) {
+    json card = kCard;
+    card["services"] = services;
+    return card;
+}
+
+json info_for(const std::vector<std::string>& targets) {
+    json devices = json::object();
+    for (const auto& target : targets) {
+        devices[target] = {{"quick_start",
+                            {{"preset", "chat"},
+                             {"device", "amdgpu://"},
+                             {"args", json::array({"--parameter_mode=preload"})}}}};
+    }
+    return {{"devices", devices}};
+}
+
+const json kChatServices = json::parse(R"({"chat": {"kind": "text", "version": 1}})");
+const json kImageServices = json::parse(R"({"image": {"kind": "image", "version": 1}})");
+const json kVideoServices = json::parse(R"({"render": {"kind": "video", "version": 1}})");
+
+void check_bundle_modes() {
+    using loom::BundleMode;
+    const auto mode = [](const json& services) { return loom::bundle_mode(card_with(services)); };
+    check("A text service is a chat bundle", mode(kChatServices) == BundleMode::Chat);
+    check("A vision-chat text service is a chat bundle",
+          mode(json::parse(R"({"vision-chat": {"kind": "text"}})")) == BundleMode::Chat);
+    check("An image service is an image bundle", mode(kImageServices) == BundleMode::Image);
+    const json sensenova = json::parse(R"({"render": {"kind": "image", "version": 1},
+        "chat": {"kind": "text", "version": 1},
+        "vqa": {"kind": "text", "version": 1, "components": {"image": {"version": 1}}}})");
+    check("An image service beside chat and vqa services makes an image bundle",
+          mode(sensenova) == BundleMode::Image);
+    check("An image service beside a video service is unsupported",
+          mode(json::parse(R"({"render": {"kind": "image"}, "clip": {"kind": "video"}})")) ==
+              BundleMode::Unsupported);
+    check("A video service is unsupported", mode(kVideoServices) == BundleMode::Unsupported);
+    check("Text beside a video service is unsupported",
+          mode(json::parse(R"({"chat": {"kind": "text"}, "render": {"kind": "video"}})")) ==
+              BundleMode::Unsupported);
+    check("A recognition service is unsupported",
+          mode(json::parse(R"({"asr": {"kind": "recognition"}})")) == BundleMode::Unsupported);
+    check("Text beside a speech service is unsupported",
+          mode(json::parse(R"({"chat": {"kind": "text"}, "tts": {"kind": "speech"}})")) ==
+              BundleMode::Unsupported);
+    check("A service without a kind is unsupported",
+          mode(json::parse(R"({"chat": {"version": 1}})")) == BundleMode::Unsupported);
+    check("No services is unsupported", mode(json::object()) == BundleMode::Unsupported);
+    check("A card without services is unsupported",
+          loom::bundle_mode(json::parse(R"({"schema_version": 1})")) == BundleMode::Unsupported);
+    check("A card that is not an object is unsupported",
+          loom::bundle_mode(json::array()) == BundleMode::Unsupported);
+
+    check("A loom-serve repository is listable",
+          loom::is_listable_repository({"loom", "loom-serve", "gguf"}));
+    check("A repository without loom-serve is not listable",
+          !loom::is_listable_repository({"loom", "gguf"}));
+    check("An upscaler is not listable",
+          !loom::is_listable_repository({"loom-serve", "super-resolution", "image-to-image"}));
+}
+
+void check_listed_bundles() {
+    const std::string repo = "loom-fun/ggml-org-Qwen3.6-27B-loom";
+    const auto chat = loom::listed_bundle(repo, kCard, kLock,
+                                          info_for({"strix-halo", "radeon-r9700"}));
+    check("A chat bundle with Quick starts is listed", chat.has_value());
+    check("The listing names it like a registered bundle",
+          chat && chat->name == "Qwen3.6-27B-Loom" && chat->repo_id == repo);
+    check("A chat bundle is labelled chat", chat && !chat->labels.empty() && chat->labels[0] == "chat" &&
+                                                chat->mode == loom::BundleMode::Chat);
+    check("Its size is the locked bytes in GB",
+          chat && chat->size_gb > 20.1 && chat->size_gb < 20.2);
+    check("Its targets are the GPUs that record a Quick start",
+          chat && chat->targets == std::set<std::string>({"strix-halo", "radeon-r9700"}));
+
+    json measured = info_for({"strix-halo"});
+    measured["devices"]["gfx1201-16gb"] = {{"state", "not_measured"}};
+    measured["devices"]["gfx1150"] = {{"state", "unsupported"}};
+    const auto partial = loom::listed_bundle(repo, kCard, kLock, measured);
+    check("A GPU without a recorded Quick start is not a target",
+          partial && partial->targets == std::set<std::string>({"strix-halo"}));
+
+    const auto image = loom::listed_bundle("loom-fun/Tongyi-MAI-Z-Image-Turbo-loom",
+                                           card_with(kImageServices), kLock,
+                                           info_for({"strix-halo"}));
+    check("An image bundle is listed as an image model",
+          image && image->mode == loom::BundleMode::Image &&
+              image->labels == std::vector<std::string>({"image"}));
+
+    const auto unified = loom::listed_bundle(
+        "loom-fun/SenseNova-U1.6-MoT-R9700-loom",
+        card_with(json::parse(R"({"render": {"kind": "image"}, "chat": {"kind": "text"},
+                                  "vqa": {"kind": "text"}})")),
+        kLock, info_for({"radeon-r9700"}));
+    check("A bundle that generates images and also chats is listed as an image model",
+          unified && unified->mode == loom::BundleMode::Image &&
+              unified->labels == std::vector<std::string>({"image"}) &&
+              unified->targets == std::set<std::string>({"radeon-r9700"}));
+    check("A video bundle is not listed",
+          !loom::listed_bundle(repo, card_with(kVideoServices), kLock, info_for({"strix-halo"})));
+    const auto from_presets = loom::listed_bundle(repo, kCard, kLock, json());
+    check("A bundle with no info.json runs on the GPUs its presets name",
+          from_presets && from_presets->targets == std::set<std::string>({"strix-halo"}));
+    json no_presets = kCard;
+    no_presets.erase("presets");
+    check("A bundle with neither info.json nor presets is not listed",
+          !loom::listed_bundle(repo, no_presets, kLock, json()));
+    check("A bundle that runs on no GPU is not listed",
+          !loom::listed_bundle(repo, kCard, kLock, json::parse(R"({"devices": {}})")));
+    json newer = kCard;
+    newer["schema_version"] = loom::kCardSchemaVersion + 1;
+    check("A card newer than this Lemonade reads is not listed",
+          !loom::listed_bundle(repo, newer, kLock, info_for({"strix-halo"})));
+    check("A lock that misses a digest is not listed",
+          !loom::listed_bundle(repo, kCard, json::parse(R"({"files": []})"), info_for({"strix-halo"})));
+    check("A name that is not a repository id is not listed",
+          !loom::listed_bundle("../escape", kCard, kLock, info_for({"strix-halo"})));
+
+    check("Every target accepts a bundle with no target filter",
+          chat && loom::listed_bundle_runs_on(*chat, ""));
+    check("A bundle runs on a GPU it records",
+          chat && loom::listed_bundle_runs_on(*chat, "radeon-r9700"));
+    check("A bundle does not run on a GPU it does not record",
+          chat && !loom::listed_bundle_runs_on(*chat, "gfx1201-16gb"));
+}
+
+void check_image_requests() {
+    const json request = json::parse(R"({"model": "Z-Image-Turbo-Loom", "prompt": "a red fox",
+        "size": "384x384", "seed": 7, "steps": 20, "cfg_scale": 3.5, "n": 2})");
+    const json body = loom::prepare_image_request(request, "Tongyi-MAI/Z-Image-Turbo");
+    check("The served model id replaces the requested name",
+          body["model"] == "Tongyi-MAI/Z-Image-Turbo");
+    check("The prompt, size and seed reach loom-serve",
+          body["prompt"] == "a red fox" && body["size"] == "384x384" && body["seed"] == 7);
+    check("Fields loom-serve does not document are dropped",
+          !body.contains("steps") && !body.contains("cfg_scale") && !body.contains("n"));
+    check("Images come back as base64 unless asked otherwise",
+          body["response_format"] == "b64_json");
+    check("A requested response format is kept",
+          loom::prepare_image_request(json{{"prompt", "x"}, {"response_format", "url"}}, "m")
+                  ["response_format"] == "url");
+    check("A width and a height make a size",
+          loom::prepare_image_request(json{{"prompt", "x"}, {"width", 512}, {"height", 768}}, "m")
+                  ["size"] == "512x768");
+    check("An explicit size wins over width and height",
+          loom::prepare_image_request(
+              json{{"prompt", "x"}, {"size", "64x64"}, {"width", 512}, {"height", 768}}, "m")["size"] ==
+              "64x64");
+    check("Later images of one request take later seeds",
+          loom::prepare_image_request(request, "m", 1)["seed"] == 8);
+    const json unseeded = loom::prepare_image_request(json{{"prompt", "x"}}, "m");
+    check("Without a seed a random one is chosen", unseeded.contains("seed") && unseeded["seed"] >= 0 &&
+                                                       unseeded["seed"] <= 2147483647);
+    check("A negative seed asks for a random one", loom::prepare_image_request(json{{"seed", -1}}, "m")["seed"] >= 0);
+    check("Random seeds differ between requests",
+          loom::prepare_image_request(json{{"prompt", "x"}}, "m")["seed"] !=
+              loom::prepare_image_request(json{{"prompt", "x"}}, "m")["seed"]);
+
+    check("One image is the default", loom::image_count(json::object()) == 1);
+    check("n sets the image count", loom::image_count(json{{"n", 3}}) == 3);
+    check("n below one is one", loom::image_count(json{{"n", 0}}) == 1);
+    check("A non-integer n is one", loom::image_count(json{{"n", "2"}}) == 1);
+
+    const json first = json::parse(R"({"created": 1, "data": [{"b64_json": "AA"}]})");
+    const json second = json::parse(R"({"created": 2, "data": [{"b64_json": "BB"}]})");
+    const json merged = loom::merge_image_responses({first, second});
+    check("Responses merge into one data list",
+          merged["data"].size() == 2 && merged["data"][1]["b64_json"] == "BB" &&
+              merged.contains("created"));
+    const json failure = json::parse(R"({"error": {"message": "bad size"}})");
+    check("An error response is returned as it is",
+          loom::merge_image_responses({first, failure}) == failure);
+    check("A response without data is an error",
+          loom::merge_image_responses({json::object()}).contains("error"));
+}
+
+struct FakeHub {
+    std::mutex mutex;
+    std::map<std::string, loom::TextResponse> routes;
+    std::vector<std::string> requests;
+
+    loom::CatalogTransport transport() {
+        loom::CatalogTransport transport;
+        transport.list_url = "https://hub.test/api/models?author=loom-fun";
+        transport.get = [this](const std::string& url, std::atomic<bool>*) {
+            std::lock_guard<std::mutex> lock(mutex);
+            requests.push_back(url);
+            const auto it = routes.find(url);
+            if (it != routes.end()) return it->second;
+            loom::TextResponse missing;
+            missing.status = 404;
+            return missing;
+        };
+        transport.file_url = [](const std::string& repo, const std::string& revision,
+                                const std::string& path) {
+            return "https://hub.test/" + repo + "/resolve/" + revision + "/" + path;
+        };
+        transport.refs_url = [](const std::string& repo) {
+            return "https://hub.test/api/models/" + repo + "/refs";
+        };
+        return transport;
+    }
+
+    void put(const std::string& url, const json& body, int status = 200) {
+        std::lock_guard<std::mutex> lock(mutex);
+        loom::TextResponse response;
+        response.status = status;
+        response.body = body.dump();
+        routes[url] = response;
+    }
+
+    void put_status(const std::string& url, int status) {
+        std::lock_guard<std::mutex> lock(mutex);
+        loom::TextResponse response;
+        response.status = status;
+        routes[url] = response;
+    }
+
+    void drop(const std::string& url) {
+        std::lock_guard<std::mutex> lock(mutex);
+        routes.erase(url);
+    }
+
+    void add_bundle(const std::string& repo, const std::string& sha, const json& card,
+                    const json& info) {
+        const std::string base = "https://hub.test/" + repo + "/resolve/" + sha + "/";
+        put(base + "model.json", card);
+        put(base + "model.json.lock", kLock);
+        put(base + "info.json", info);
+    }
+
+    void list(const json& entries) { put("https://hub.test/api/models?author=loom-fun", entries); }
+
+    size_t request_count() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return requests.size();
+    }
+
+    void reset_requests() {
+        std::lock_guard<std::mutex> lock(mutex);
+        requests.clear();
+    }
+};
+
+json listing_entry(const std::string& repo, const std::string& sha,
+                   const std::vector<std::string>& tags = {"loom", "loom-serve"}) {
+    return {{"id", repo}, {"sha", sha}, {"tags", tags}};
+}
+
+std::set<std::string> repo_ids(const std::vector<loom::ListedBundle>& bundles) {
+    std::set<std::string> ids;
+    for (const auto& bundle : bundles) ids.insert(bundle.repo_id);
+    return ids;
+}
+
+loom::CatalogOptions test_options() {
+    loom::CatalogOptions options;
+    options.ttl = std::chrono::seconds(0);
+    options.retry_after = std::chrono::seconds(0);
+    options.workers = 4;
+    return options;
+}
+
+void check_bundle_catalog() {
+    const fs::path dir = lemon::test::make_scratch_dir("loom-catalog");
+    const fs::path cache = dir / "bundle-catalog.json";
+    const json both = info_for({"strix-halo", "radeon-r9700"});
+
+    FakeHub hub;
+    hub.list(json::array({
+        listing_entry("loom-fun/chat-loom", "s1"),
+        listing_entry("loom-fun/image-loom", "s2"),
+        listing_entry("loom-fun/video-loom", "s3"),
+        listing_entry("loom-fun/gguf-only", "s4"),
+        listing_entry("loom-fun/no-device-loom", "s5"),
+        listing_entry("loom-fun/untagged-loom", "s6", {"loom"}),
+        listing_entry("loom-fun/upscaler-loom", "s7", {"loom-serve", "super-resolution"}),
+    }));
+    hub.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
+    hub.add_bundle("loom-fun/image-loom", "s2", card_with(kImageServices), both);
+    hub.add_bundle("loom-fun/video-loom", "s3", card_with(kVideoServices), both);
+    json no_presets = card_with(kChatServices);
+    no_presets.erase("presets");
+    hub.add_bundle("loom-fun/no-device-loom", "s5", no_presets, json::object());
+    hub.add_bundle("loom-fun/untagged-loom", "s6", card_with(kChatServices), both);
+    hub.add_bundle("loom-fun/upscaler-loom", "s7", card_with(kImageServices), both);
+
+    {
+        loom::BundleCatalog catalog(cache, test_options());
+        const auto bundles = catalog.refresh(hub.transport());
+        check("The catalog lists the chat and image bundles only",
+              repo_ids(bundles) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+
+        hub.reset_requests();
+        const auto again = catalog.refresh(hub.transport());
+        check("A second refresh with unchanged revisions asks only for the listing",
+              hub.request_count() == 1 && repo_ids(again) == repo_ids(bundles));
+
+        hub.add_bundle("loom-fun/chat-loom", "s1b", card_with(kChatServices),
+                       info_for({"strix-halo", "radeon-r9700", "gfx1201-16gb"}));
+        hub.list(json::array({
+            listing_entry("loom-fun/chat-loom", "s1b"),
+            listing_entry("loom-fun/image-loom", "s2"),
+            listing_entry("loom-fun/video-loom", "s3"),
+            listing_entry("loom-fun/gguf-only", "s4"),
+            listing_entry("loom-fun/no-device-loom", "s5"),
+        }));
+        hub.reset_requests();
+        const auto moved = catalog.refresh(hub.transport());
+        check("Only a repository whose revision moved is read again", hub.request_count() == 4);
+        const auto chat = std::find_if(moved.begin(), moved.end(), [](const loom::ListedBundle& b) {
+            return b.repo_id == "loom-fun/chat-loom";
+        });
+        check("The moved bundle shows its new targets",
+              chat != moved.end() && chat->targets.count("gfx1201-16gb") == 1);
+        check("A repository that left the listing leaves the catalog",
+              repo_ids(moved) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+    }
+
+    {
+        FakeHub down;
+        down.put_status("https://hub.test/api/models?author=loom-fun", 503);
+        loom::BundleCatalog restarted(cache, test_options());
+        check("A restart serves the catalog cached on disk when the hub is down",
+              repo_ids(restarted.refresh(down.transport())) ==
+                  std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+        loom::BundleCatalog offline(cache, test_options());
+        check("An offline catalog reads the disk cache without a request",
+              repo_ids(offline.cached()) ==
+                      std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}) &&
+                  down.request_count() == 1);
+    }
+
+    {
+        FakeHub flaky;
+        flaky.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+        const std::string base = "https://hub.test/loom-fun/chat-loom/resolve/s1/";
+        flaky.put(base + "model.json", card_with(kChatServices));
+        flaky.put_status(base + "model.json.lock", 503);
+        loom::BundleCatalog catalog(dir / "flaky.json", test_options());
+        check("A transient failure leaves the repository out", catalog.refresh(flaky.transport()).empty());
+        flaky.put(base + "model.json.lock", kLock);
+        flaky.put(base + "info.json", both);
+        check("A repository that failed transiently is read again",
+              catalog.refresh(flaky.transport()).size() == 1);
+    }
+
+    {
+        FakeHub paged;
+        paged.put("https://hub.test/api/models?author=loom-fun", json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+        {
+            std::lock_guard<std::mutex> lock(paged.mutex);
+            paged.routes["https://hub.test/api/models?author=loom-fun"].headers["link"] =
+                "<https://hub.test/api/models?author=loom-fun&cursor=2>; rel=\"next\"";
+        }
+        paged.put("https://hub.test/api/models?author=loom-fun&cursor=2",
+                  json::array({listing_entry("loom-fun/image-loom", "s2")}));
+        paged.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
+        paged.add_bundle("loom-fun/image-loom", "s2", card_with(kImageServices), both);
+        loom::BundleCatalog catalog(dir / "paged.json", test_options());
+        check("The catalog follows the listing's next page",
+              repo_ids(catalog.refresh(paged.transport())) ==
+                  std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+
+        FakeHub hostile;
+        hostile.put("https://hub.test/api/models?author=loom-fun", json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+        {
+            std::lock_guard<std::mutex> lock(hostile.mutex);
+            hostile.routes["https://hub.test/api/models?author=loom-fun"].headers["link"] =
+                "<https://elsewhere.test/api/models?cursor=2>; rel=\"next\"";
+        }
+        hostile.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
+        loom::BundleCatalog guarded(dir / "hostile.json", test_options());
+        check("A next page on another host is refused",
+              guarded.refresh(hostile.transport()).empty());
+    }
+
+    {
+        json newer = card_with(kChatServices);
+        newer["schema_version"] = loom::kCardSchemaVersion + 1;
+        FakeHub tagged;
+        tagged.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+        tagged.add_bundle("loom-fun/chat-loom", "s1", newer, both);
+        tagged.put("https://hub.test/api/models/loom-fun/chat-loom/refs",
+                   json::parse(R"({"tags": [{"name": "v0.2.0"}, {"name": "v0.1.0"}, {"name": "latest"}]})"));
+        const std::string old_base = "https://hub.test/loom-fun/chat-loom/resolve/v0.1.0/";
+        tagged.put("https://hub.test/loom-fun/chat-loom/resolve/v0.2.0/model.json", newer);
+        tagged.put(old_base + "model.json", card_with(kChatServices));
+        tagged.put(old_base + "model.json.lock", kLock);
+        tagged.put(old_base + "info.json", both);
+        loom::BundleCatalog catalog(dir / "tagged.json", test_options());
+        check("A card newer than this Lemonade reads falls back to the newest readable SDK tag",
+              catalog.refresh(tagged.transport()).size() == 1);
+
+        tagged.drop(old_base + "model.json");
+        loom::BundleCatalog none(dir / "tagged-none.json", test_options());
+        check("A repository with no readable card or tag is not listed",
+              none.refresh(tagged.transport()).empty());
+    }
+}
+
+void check_background_catalog() {
+    const fs::path dir = lemon::test::make_scratch_dir("loom-catalog-poll");
+    const json both = info_for({"strix-halo", "radeon-r9700"});
+
+    FakeHub hub;
+    hub.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+    hub.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
+
+    std::atomic<int> announced{0};
+    {
+        loom::BundleCatalog catalog(dir / "poll.json", test_options());
+        const auto cold = catalog.poll(hub.transport(), [&] { ++announced; });
+        check("A cold poll returns at once with nothing listed yet", cold.empty());
+        catalog.wait_idle();
+        check("The refresh announces the bundles it found", announced == 1);
+        check("The next poll lists them", catalog.poll(hub.transport(), nullptr).size() == 1);
+        catalog.wait_idle();
+        check("A refresh that changes nothing announces nothing", announced == 1);
+    }
+
+    {
+        std::mutex gate_mutex;
+        std::condition_variable gate;
+        bool open = false;
+        FakeHub slow;
+        slow.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
+        slow.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
+        loom::CatalogTransport transport = slow.transport();
+        const auto inner = transport.get;
+        transport.get = [&](const std::string& url, std::atomic<bool>* stop) {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            gate.wait(lock, [&] { return open || (stop != nullptr && stop->load()); });
+            lock.unlock();
+            return inner(url, stop);
+        };
+
+        std::atomic<int> first{0};
+        std::atomic<int> second{0};
+        loom::BundleCatalog catalog(dir / "slow.json", test_options());
+        const auto started = std::chrono::steady_clock::now();
+        catalog.poll(transport, [&] { ++first; });
+        catalog.poll(transport, [&] { ++second; });
+        check("A poll never waits for the network",
+              std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            open = true;
+        }
+        gate.notify_all();
+        catalog.wait_idle();
+        check("Every poll that arrived during a refresh hears about it", first == 1 && second == 1);
+    }
+
+    {
+        FakeHub stuck;
+        loom::CatalogTransport transport = stuck.transport();
+        transport.get = [](const std::string&, std::atomic<bool>* stop) {
+            while (stop != nullptr && !stop->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return loom::TextResponse{};
+        };
+        const auto started = std::chrono::steady_clock::now();
+        {
+            loom::BundleCatalog catalog(dir / "stuck.json", test_options());
+            catalog.poll(transport, nullptr);
+        }
+        check("Destroying a catalog cancels a request in flight",
+              std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+    }
+}
+
+json card_with_presets(const std::vector<std::string>& names, const json& services = kChatServices) {
+    json presets = json::object();
+    for (const auto& name : names) presets[name] = {{"execution", {{"context_capacity", 4096}}}};
+    json card = card_with(services);
+    card["presets"] = presets;
+    return card;
+}
+
+void check_preset_targets() {
+    using Map = std::map<std::string, std::string>;
+    const json chat = card_with_presets({"chat", "chat-r9700", "chat-16gb", "chat-gfx1150",
+                                         "chat-gfx1152", "vqa", "lifecycle", "image-1mp"});
+    check("Presets name a GPU by their suffix",
+          loom::preset_targets(chat, "chat") ==
+              Map({{"strix-halo", "chat"},
+                   {"radeon-r9700", "chat-r9700"},
+                   {"gfx1201-16gb", "chat-16gb"},
+                   {"gfx1150", "chat-gfx1150"},
+                   {"gfx1152", "chat-gfx1152"}}));
+    check("A preset with no suffix is Strix Halo", loom::preset_targets(card_with_presets({"image"}), "image") ==
+                                                       Map({{"strix-halo", "image"}}));
+    check("gfx1151 and gfx1201 are Strix Halo and the R9700",
+          loom::preset_targets(card_with_presets({"chat-gfx1151", "chat-gfx1201"}), "chat") ==
+              Map({{"strix-halo", "chat-gfx1151"}, {"radeon-r9700", "chat-gfx1201"}}));
+    check("Presets named by architecture and memory name their GPU",
+          loom::preset_targets(card_with_presets({"chat-gfx1151", "chat-gfx1201-16gb", "chat-gfx1201-32gb",
+                                                  "chat-gfx1150", "chat-gfx1152-24gb"}),
+                               "chat") ==
+              Map({{"strix-halo", "chat-gfx1151"},
+                   {"gfx1201-16gb", "chat-gfx1201-16gb"},
+                   {"radeon-r9700", "chat-gfx1201-32gb"},
+                   {"gfx1150", "chat-gfx1150"},
+                   {"gfx1152-24gb", "chat-gfx1152-24gb"}}));
+    check("A memory part that is not a size names no device",
+          loom::preset_targets(card_with_presets({"chat-gfx1201-big", "chat-gfx1201-16gb-x", "chat-gfx1201-gb"}),
+                               "chat")
+              .empty());
+    check("Both conventions can share one card",
+          loom::preset_targets(card_with_presets({"chat", "chat-r9700", "chat-gfx1201-16gb"}), "chat") ==
+              Map({{"strix-halo", "chat"}, {"radeon-r9700", "chat-r9700"}, {"gfx1201-16gb", "chat-gfx1201-16gb"}}));
+    check("A plain preset beats the gfx1151 spelling",
+          loom::preset_targets(card_with_presets({"chat-gfx1151", "chat"}), "chat") ==
+              Map({{"strix-halo", "chat"}}));
+    check("Suffixes that are not GPUs name no device",
+          loom::preset_targets(card_with_presets({"image-bounded-workspace", "image-1mp", "image-256",
+                                                  "edit-1mp", "lifecycle"}),
+                               "image")
+              .empty());
+    check("Other modalities' presets are not read",
+          loom::preset_targets(card_with_presets({"chat", "chat-r9700"}), "image").empty());
+    check("A preset name with unsafe characters is ignored",
+          loom::preset_targets(card_with_presets({"chat r9700", "chat-r9700;x", "chat/../x"}), "chat")
+              .empty());
+    check("A card with no presets names no device", loom::preset_targets(json::object(), "chat").empty());
+    check("No base names no device", loom::preset_targets(chat, "").empty());
+    check("A chat bundle reads chat presets and an image bundle image presets",
+          loom::preset_base(loom::BundleMode::Chat) == "chat" &&
+              loom::preset_base(loom::BundleMode::Image) == "image" &&
+              loom::preset_base(loom::BundleMode::Unsupported).empty());
+
+    using loom::BundleMode;
+    const json recorded = info_for({"radeon-r9700"});
+    check("A recorded Quick start launches a GPU whatever the presets say",
+          loom::can_launch_on(recorded, card_with_presets({"vision-mtp"}), BundleMode::Chat, "radeon-r9700"));
+    check("A preset launches a GPU the info.json does not record",
+          loom::can_launch_on(json(), card_with_presets({"chat-r9700"}), BundleMode::Chat, "radeon-r9700"));
+    check("Without a recorded Quick start or a preset nothing launches",
+          !loom::can_launch_on(json(), card_with_presets({"chat-r9700"}), BundleMode::Chat, "strix-halo"));
+    json gated = json::parse(R"({"devices": {"strix-halo": {"state": "not_a_target"}}})");
+    check("A GPU the info.json rules out stays out although the card has its preset",
+          !loom::can_launch_on(gated, card_with_presets({"chat"}), BundleMode::Chat, "strix-halo"));
+    check("A GPU the info.json's device list leaves out stays out",
+          !loom::can_launch_on(recorded, card_with_presets({"chat"}), BundleMode::Chat, "strix-halo"));
+    json unmeasured = json::parse(R"({"devices": {"gfx1201-16gb": {"state": "not_measured"}}})");
+    check("A GPU not yet measured launches from its card preset",
+          loom::can_launch_on(unmeasured, card_with_presets({"chat", "chat-16gb"}), BundleMode::Chat,
+                              "gfx1201-16gb"));
+    check("A GPU not yet measured without a preset does not launch",
+          !loom::can_launch_on(unmeasured, card_with_presets({"chat"}), BundleMode::Chat, "gfx1201-16gb"));
+
+    const loom::QuickStart from_info = loom::resolve_quick_start(
+        recorded, card_with_presets({"chat-r9700"}), BundleMode::Chat, "radeon-r9700");
+    check("A recorded Quick start wins over a preset", from_info.preset == "chat" &&
+                                                           from_info.args ==
+                                                               std::vector<std::string>({"--parameter_mode=preload"}));
+    const loom::QuickStart from_preset = loom::resolve_quick_start(
+        json(), card_with_presets({"chat", "chat-r9700"}), BundleMode::Chat, "radeon-r9700");
+    check("A preset becomes the Quick start of its GPU",
+          from_preset.preset == "chat-r9700" && from_preset.device_query.empty() &&
+              from_preset.args == std::vector<std::string>({loom::kPreloadFlag}));
+    check("An image bundle starts on its image preset",
+          loom::resolve_quick_start(json(), card_with_presets({"image", "lifecycle"}, kImageServices),
+                                    BundleMode::Image, "strix-halo")
+                  .preset == "image");
+    check("A GPU with no Quick start and no preset has nothing to start",
+          throws_exception([&] {
+              (void)loom::resolve_quick_start(json(), card_with_presets({"chat"}), BundleMode::Chat,
+                                              "radeon-r9700");
+          }));
+    check("A bundle of an unsupported mode starts only from a recorded Quick start",
+          throws_exception([&] {
+              (void)loom::resolve_quick_start(json(), card_with_presets({"chat"}), BundleMode::Unsupported,
+                                              "strix-halo");
+          }));
+
+    const std::string repo = "loom-fun/ggml-org-Qwen3.6-27B-loom";
+    const auto several = loom::listed_bundle(
+        repo, card_with_presets({"chat", "chat-r9700", "chat-16gb", "chat-gfx1150"}), kLock, json());
+    check("A card with presets for several GPUs lists them all",
+          several && several->targets == std::set<std::string>({"strix-halo", "radeon-r9700",
+                                                                 "gfx1201-16gb", "gfx1150"}));
+    const auto by_memory = loom::listed_bundle(
+        repo, card_with_presets({"chat-gfx1151", "chat-gfx1201-16gb", "chat-gfx1201-32gb"}), kLock, json());
+    check("A card with architecture-and-memory presets lists those GPUs",
+          by_memory && by_memory->targets == std::set<std::string>({"strix-halo", "gfx1201-16gb", "radeon-r9700"}));
+    const auto by_memory_start = loom::resolve_quick_start(
+        json(), card_with_presets({"chat-gfx1151", "chat-gfx1201-32gb"}), loom::BundleMode::Chat, "radeon-r9700");
+    check("A GPU starts on its architecture-and-memory preset", by_memory_start.preset == "chat-gfx1201-32gb");
+    json measured = info_for({"strix-halo"});
+    measured["devices"]["gfx1201-16gb"] = {{"state", "not_measured"}};
+    measured["devices"]["radeon-r9700"] = {{"state", "not_a_target"}};
+    const auto mixed = loom::listed_bundle(
+        repo, card_with_presets({"chat", "chat-r9700", "chat-16gb"}), kLock, measured);
+    check("The info.json's device list decides which GPUs a card's presets may serve",
+          mixed && mixed->targets == std::set<std::string>({"strix-halo", "gfx1201-16gb"}));
+    const auto diffusion = loom::listed_bundle(
+        "loom-fun/Tongyi-MAI-Z-Image-Turbo-loom",
+        card_with_presets({"image", "image-bounded-workspace", "lifecycle"}, kImageServices), kLock,
+        json());
+    check("An image bundle without info.json runs on the GPU its image preset names",
+          diffusion && diffusion->mode == loom::BundleMode::Image &&
+              diffusion->targets == std::set<std::string>({"strix-halo"}));
+    const auto sensenova = loom::listed_bundle(
+        "loom-fun/SenseNova-U1.6-MoT-R9700-loom",
+        card_with_presets({"image-1mp", "edit-1mp", "image-256", "edit-256", "chat", "vqa"},
+                          json::parse(R"({"render": {"kind": "image"}, "chat": {"kind": "text"}})")),
+        kLock,
+        json::parse(R"({"devices": {"radeon-r9700": {"quick_start": {"preset": "image-1mp",
+            "device": "amdgpu", "args": ["--pool_backing=fixed"]}}}})"));
+    check("A bundle whose info.json records only the R9700 runs only there",
+          sensenova && sensenova->targets == std::set<std::string>({"radeon-r9700"}));
+}
+
 int main() {
     try {
         check_bundle_plan();
@@ -806,6 +1428,12 @@ int main() {
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();
+        check_bundle_modes();
+        check_listed_bundles();
+        check_preset_targets();
+        check_image_requests();
+        check_bundle_catalog();
+        check_background_catalog();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);
     }

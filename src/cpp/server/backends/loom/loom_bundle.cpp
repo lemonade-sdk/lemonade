@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
+#include <random>
 #include <set>
 #include <stdexcept>
 
@@ -551,6 +553,211 @@ std::uint64_t locked_bytes(const json& lock) {
         }
     }
     return total;
+}
+
+BundleMode bundle_mode(const json& card) {
+    const auto services = card.is_object() ? card.find("services") : card.end();
+    if (!card.is_object() || services == card.end() || !services->is_object() || services->empty()) {
+        return BundleMode::Unsupported;
+    }
+    bool text = false;
+    bool image = false;
+    for (const auto& [name, service] : services->items()) {
+        (void)name;
+        const std::string kind = string_field(service, "kind");
+        if (kind == "text") {
+            text = true;
+        } else if (kind == "image") {
+            image = true;
+        } else {
+            return BundleMode::Unsupported;
+        }
+    }
+    if (image) return BundleMode::Image;
+    return text ? BundleMode::Chat : BundleMode::Unsupported;
+}
+
+bool is_listable_repository(const std::vector<std::string>& tags) {
+    const auto has = [&tags](const char* tag) {
+        return std::find(tags.begin(), tags.end(), tag) != tags.end();
+    };
+    return has("loom-serve") && !has("super-resolution");
+}
+
+namespace {
+
+bool is_architecture_token(const std::string& token) {
+    return token.size() >= 6 && token.size() <= 8 && starts_with(token, "gfx") &&
+           std::isdigit(static_cast<unsigned char>(token[3])) &&
+           std::all_of(token.begin() + 3, token.end() - 1,
+                       [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) &&
+           (std::isdigit(static_cast<unsigned char>(token.back())) ||
+            std::islower(static_cast<unsigned char>(token.back())));
+}
+
+bool is_memory_token(const std::string& token) {
+    return token.size() >= 3 && token.size() <= 5 && token.compare(token.size() - 2, 2, "gb") == 0 &&
+           std::all_of(token.begin(), token.end() - 2,
+                       [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+}
+
+std::optional<std::string> target_for_preset_suffix(const std::string& suffix) {
+    if (suffix == "r9700") return std::string(kRadeonR9700Target);
+    if (suffix == "16gb") return std::string(kGfx120116gbTarget);
+    const std::size_t dash = suffix.find('-');
+    const std::string architecture = suffix.substr(0, dash);
+    const std::string memory = dash == std::string::npos ? "" : suffix.substr(dash + 1);
+    if (!is_architecture_token(architecture) || (dash != std::string::npos && !is_memory_token(memory))) {
+        return std::nullopt;
+    }
+    if (architecture == "gfx1151") return std::string(kStrixHaloTarget);
+    if (architecture == "gfx1201") {
+        if (memory.empty() || memory == "32gb") return std::string(kRadeonR9700Target);
+        return architecture + "-" + memory;
+    }
+    return memory.empty() ? architecture : architecture + "-" + memory;
+}
+
+bool is_preset_name(const std::string& name) {
+    return !name.empty() && std::all_of(name.begin(), name.end(), is_repo_id_char);
+}
+
+}  // namespace
+
+std::string preset_base(BundleMode mode) {
+    switch (mode) {
+        case BundleMode::Chat: return "chat";
+        case BundleMode::Image: return "image";
+        default: return "";
+    }
+}
+
+std::map<std::string, std::string> preset_targets(const json& card, const std::string& base) {
+    std::map<std::string, std::string> targets;
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (base.empty() || !card.is_object() || presets == card.end() || !presets->is_object()) {
+        return targets;
+    }
+    for (const auto& [name, preset] : presets->items()) {
+        (void)preset;
+        if (!is_preset_name(name)) continue;
+        std::optional<std::string> target;
+        if (name == base) {
+            target = std::string(kStrixHaloTarget);
+        } else if (starts_with(name, base + "-")) {
+            target = target_for_preset_suffix(name.substr(base.size() + 1));
+        }
+        if (!target) continue;
+        const auto [entry, inserted] = targets.emplace(*target, name);
+        if (!inserted && name == base) entry->second = name;
+    }
+    return targets;
+}
+
+bool can_launch_on(const json& info, const json& card, BundleMode mode, const std::string& target) {
+    if (!bundle_supports_target(info, target)) return false;
+    if (records_quick_start(info, target)) return true;
+    return preset_targets(card, preset_base(mode)).count(target) > 0;
+}
+
+QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
+                               const std::string& target) {
+    if (records_quick_start(info, target)) return quick_start(info, target);
+    const auto presets = preset_targets(card, preset_base(mode));
+    const auto preset = presets.find(target);
+    if (preset == presets.end()) {
+        throw std::runtime_error("Loom bundle records no Quick start for " + target);
+    }
+    QuickStart start;
+    start.preset = preset->second;
+    start.args = {kPreloadFlag};
+    return start;
+}
+
+std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json& card,
+                                          const json& lock, const json& info) {
+    try {
+        validate_repo_id(repo_id);
+        if (!supports_card(card)) return std::nullopt;
+        ListedBundle bundle;
+        bundle.mode = bundle_mode(card);
+        if (bundle.mode == BundleMode::Unsupported) return std::nullopt;
+        (void)plan_bundle(card, lock);
+
+        std::set<std::string> candidates;
+        const auto devices = info.is_object() ? info.find("devices") : info.end();
+        if (devices != info.end() && devices->is_object()) {
+            for (const auto& [target, entry] : devices->items()) {
+                (void)entry;
+                candidates.insert(target);
+            }
+        } else {
+            for (const auto& [target, preset] : preset_targets(card, preset_base(bundle.mode))) {
+                (void)preset;
+                candidates.insert(target);
+            }
+        }
+        for (const auto& target : candidates) {
+            if (can_launch_on(info, card, bundle.mode, target)) bundle.targets.insert(target);
+        }
+        if (bundle.targets.empty()) return std::nullopt;
+
+        bundle.repo_id = repo_id;
+        bundle.name = suggested_name(repo_id, card);
+        bundle.labels = bundle.mode == BundleMode::Chat ? suggested_labels(info, bundle.name)
+                                                        : std::vector<std::string>{"image"};
+        bundle.size_gb = static_cast<double>(locked_bytes(lock)) / 1e9;
+        return bundle;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+bool listed_bundle_runs_on(const ListedBundle& bundle, const std::string& target) {
+    return target.empty() || bundle.targets.count(target) > 0;
+}
+
+json prepare_image_request(const json& request, const std::string& model_id, int index) {
+    json body = {{"model", model_id}, {"response_format", "b64_json"}};
+    for (const char* key : {"prompt", "size", "response_format"}) {
+        const auto it = request.find(key);
+        if (it != request.end() && it->is_string()) body[key] = *it;
+    }
+    if (!body.contains("size") && request.contains("width") && request.contains("height") &&
+        request["width"].is_number_integer() && request["height"].is_number_integer()) {
+        body["size"] = std::to_string(request["width"].get<int>()) + "x" +
+                       std::to_string(request["height"].get<int>());
+    }
+    const auto seed = request.find("seed");
+    std::int64_t value = seed != request.end() && seed->is_number_integer() ? seed->get<std::int64_t>() : -1;
+    if (value < 0) {
+        static thread_local std::mt19937_64 engine{std::random_device{}()};
+        value = static_cast<std::int64_t>(engine() & 0x7fffffff);
+    } else {
+        value += index;
+    }
+    body["seed"] = value;
+    return body;
+}
+
+int image_count(const json& request) {
+    const auto n = request.find("n");
+    if (n == request.end() || !n->is_number_integer()) return 1;
+    return std::max(1, n->get<int>());
+}
+
+json merge_image_responses(const std::vector<json>& responses) {
+    json data = json::array();
+    for (const auto& response : responses) {
+        if (!response.is_object() || response.contains("error")) return response;
+        const auto entries = response.find("data");
+        if (entries == response.end() || !entries->is_array()) {
+            return {{"error", {{"message", "loom-serve returned no image data"},
+                               {"type", "server_error"}}}};
+        }
+        for (const auto& entry : *entries) data.push_back(entry);
+    }
+    return {{"created", static_cast<long long>(std::time(nullptr))}, {"data", data}};
 }
 
 }  // namespace loom
