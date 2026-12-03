@@ -1,5 +1,6 @@
 #include "backend_builtin_seeds_internal.h"
 #include "backend_factories_generated.h"
+#include "lemon/wrapped_server.h"
 
 namespace lemon::backends {
 

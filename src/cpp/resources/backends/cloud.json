@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "id": "cloud",
+  "recipe": "cloud",
+  "kind": "remote",
+  "metadata": {
+    "display_name": "Cloud",
+    "server_name": "cloud",
+    "log_category": "Cloud",
+    "log_level_policy": "passthrough",
+    "binary": "",
+    "config_section": "",
+    "default_device": "none",
+    "slot_policy": "unmetered",
+    "selectable_backend": false,
+    "uses_ctx_size": false,
+    "dynamic_models": true,
+    "options": [],
+    "support": [],
+    "supported_modes": ["chat"],
+    "required_checkpoints": [],
+    "default_capabilities": [],
+    "web_display_name": "",
+    "rocm_channels": [],
+    "exposes_prometheus_metrics": false,
+    "rocm_requires_cwsr_fix": false,
+    "version_policy": "exact",
+    "self_manages_downloads": false,
+    "takes_args": false,
+    "arg_variants": [],
+    "bin_variants": [],
+    "config_extra": {},
+    "streams_model_from_storage": false
+  },
+  "model_management": {
+    "kind": "none"
+  },
+  "install": {
+    "strategy": "none"
+  },
+  "artifacts": {},
+  "remote": {
+    "provider": "cloud_provider_registry",
+    "base_url_source": "cloud_provider_registry",
+    "credential_source": "env_or_runtime_memory",
+    "policy": "external_https_only_with_opt_in",
+    "wire_protocol": "openai"
+  },
+  "operations": [
+    {
+      "operation": "chat_completion",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "remote_openai_json",
+        "method": "POST",
+        "path": "/chat/completions",
+        "port": "remote",
+        "timeout": "global",
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "chat_completion",
+      "delivery": "streaming",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "remote_openai_sse",
+        "method": "POST",
+        "path": "/chat/completions",
+        "port": "remote",
+        "timeout": "global",
+        "stream_codec": "openai_sse.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "completion",
+      "delivery": "buffered",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "remote_openai_json",
+        "method": "POST",
+        "path": "/completions",
+        "port": "remote",
+        "timeout": "global",
+        "response_codec": "json.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    },
+    {
+      "operation": "completion",
+      "delivery": "streaming",
+      "model_modes": ["*"],
+      "transport": {
+        "kind": "remote_openai_sse",
+        "method": "POST",
+        "path": "/completions",
+        "port": "remote",
+        "timeout": "global",
+        "stream_codec": "openai_sse.v1"
+      },
+      "request": {
+        "base": "identity"
+      }
+    }
+  ],
+  "hooks": {},
+  "rationale": [
+    {
+      "subject": "/remote",
+      "text": "Cloud offloads chat and completion requests to remote OpenAI-compatible providers registered in CloudProviderRegistry without spawning a local subprocess.",
+      "source": "e31745196:src/cpp/server/backends/cloud/cloud_server.cpp:356",
+      "tests": ["cloud_discovery_policy", "wave3_configured_backends"]
+    }
+  ]
+}

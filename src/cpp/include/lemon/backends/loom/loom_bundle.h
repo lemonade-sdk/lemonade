@@ -3,12 +3,24 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace lemon {
 namespace backends {
 namespace loom {
+
+inline const std::set<std::string>& reserved_custom_arg_flags() {
+    static const std::set<std::string> flags = {
+        "--flagfile",
+        "--model",
+        "--listen",
+        "--devices",
+        "--preset",
+    };
+    return flags;
+}
 
 using json = nlohmann::json;
 

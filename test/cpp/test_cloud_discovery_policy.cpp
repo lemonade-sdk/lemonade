@@ -17,7 +17,7 @@
 #include <lemon/utils/http_client.h>
 
 using lemon::CloudProviderRegistry;
-using lemon::backends::CloudServer;
+namespace CloudServer = lemon::backends::cloud;
 using lemon::utils::HttpSecurityPolicy;
 
 struct TestResult {

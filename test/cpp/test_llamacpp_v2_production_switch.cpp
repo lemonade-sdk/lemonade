@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
         const auto frozen = freeze_builtin_catalog();
         const auto snapshot = make_catalog_source_snapshot(frozen, {});
         const auto admitted = admit_catalog(snapshot.snapshot);
-        check(admitted.catalog && admitted.catalog->metrics().definitions == 16 + LEMON_C8_SOURCE_COUNT + LEMON_C9_SOURCE_COUNT, "ProductionSourcesThirteenV1ThreeV2ChargedOnce");
+        check(admitted.catalog && admitted.catalog->metrics().definitions == 19 + LEMON_C8_SOURCE_COUNT + LEMON_C9_SOURCE_COUNT, "ProductionSourcesSixteenV1ThreeV2ChargedOnce");
         const auto complete = build_backend_catalog(frozen, {});
         check(complete.catalog && complete.stages.executable, "ProductionGraphFinalizesPrivately");
         if (!complete.catalog || !admitted.catalog) { diagnostics(complete.diagnostics); return finish(); }

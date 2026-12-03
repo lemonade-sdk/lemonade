@@ -77,7 +77,9 @@ json descriptor_row(const BackendDescriptor& descriptor, const BackendDefinition
         {"supported_modes", descriptor.supported_modes}, {"required_checkpoints", descriptor.required_checkpoints}, {"options", options}, {"operations_complete", records != nullptr},
         {"operations", json::array()}, {"support", support}};
     if (external) {
-        const auto& backend = records->at("launch").at("backend");
+        const json empty_obj = json::object();
+        const auto& backend = records->contains("launch") && records->at("launch").contains("backend")
+            ? records->at("launch").at("backend") : empty_obj;
         row["backend_option"] = backend.contains("option") ? backend["option"] : json();
     }
     row["definition_hash"] = definition ? definition->digest : executable ? executable->compiled().authorized().definition().definition_hash : schema_digest(row.dump());
@@ -260,7 +262,8 @@ json BackendCatalog::export_definition(const std::string& id) const {
         const auto* entry = registration.configured_entry;
         if (!entry || entry->records().at("id") != id) continue;
         const auto& records = entry->records();
-        const auto& launch = records.at("launch");
+        const json empty_obj = json::object();
+        const auto& launch = records.contains("launch") && records["launch"].is_object() ? records["launch"] : empty_obj;
         const auto& metadata = records.at("metadata");
         const auto& executable = entry->executable_definition;
         const auto& digest = executable ? executable->compiled().authorized().definition().definition_hash
@@ -268,8 +271,8 @@ json BackendCatalog::export_definition(const std::string& id) const {
         json result = {{"definition_id", id}, {"definition_hash", digest},
             {"execution_id", executable ? executable->execution_id() : digest},
             {"recipe", registration.descriptor->recipe}, {"backend_selector", registration.backend_selector},
-            {"fixed_backend", launch.at("backend").value("fixed", json())},
-            {"readiness_timeout", launch.at("readiness").at("timeout")},
+            {"fixed_backend", launch.contains("backend") ? launch["backend"].value("fixed", json()) : json()},
+            {"readiness_timeout", launch.contains("readiness") && launch["readiness"].contains("timeout") ? launch["readiness"]["timeout"] : json(0)},
             {"exposes_prometheus_metrics", registration.descriptor->exposes_prometheus_metrics},
             {"operations", json::array()}};
         for (const auto& binding : entry->bindings) {
@@ -281,7 +284,8 @@ json BackendCatalog::export_definition(const std::string& id) const {
         });
         if (base != registrations_.end() && base->configured_entry) {
             const auto& base_records = base->configured_entry->records();
-            const auto option_name = base_records.at("launch").at("backend").value("option", std::string());
+            const auto& base_launch = base_records.contains("launch") && base_records["launch"].is_object() ? base_records["launch"] : empty_obj;
+            const auto option_name = base_launch.contains("backend") ? base_launch["backend"].value("option", std::string()) : std::string();
             for (const auto& option : base_records.at("metadata").at("options")) {
                 if (!option_name.empty() &&
                     (option.at("name") == option_name || option.value("id", std::string()) == option_name)) {

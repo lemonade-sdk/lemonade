@@ -187,7 +187,7 @@ ModelManager::ModelManager(ModelManagerConfig config)
       composition_(make_composition()),
       sync_(make_sync_deps()),
       cloud_rows_(store_, [this](const std::string& provider) {
-          return backends::CloudServer::discover_provider_models(*cloud_registry_, provider);
+          return backends::cloud::discover_provider_models(*cloud_registry_, provider);
       }) {
     cloud_registry_ = config_.cloud_providers;
     default_model_source_provider_ = std::move(config_.default_model_source);
@@ -713,7 +713,7 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
         return providers;
     };
     deps.list_cloud_models = [this](const std::string& provider) {
-        return backends::CloudServer::discover_provider_models(*cloud_registry_, provider);
+        return backends::cloud::discover_provider_models(*cloud_registry_, provider);
     };
     return deps;
 }

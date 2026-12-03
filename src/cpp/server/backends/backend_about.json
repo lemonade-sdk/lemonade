@@ -321,5 +321,23 @@
       "license": "Apache-2.0",
       "project_url": "https://github.com/lemonade-sdk/thenoise"
     }
+  },
+  "flm": {
+    "npu": {
+      "description": "NPU-native runtime for LLMs, speech and embeddings, with kernels built for Ryzen AI NPUs.",
+      "author": "FastFlowLM (now AMD ROCm)",
+      "publisher": "AMD ROCm",
+      "license": "MIT (CLI) and FastFlowLM NPU Binary License (kernels; free, including commercial use)",
+      "project_url": "https://github.com/ROCm/FastFlowLM"
+    }
+  },
+  "loom": {
+    "hrx": {
+      "description": "AMD's experimental HRX Loom runtime, serving compiled Loom model bundles.",
+      "author": "AMD Loom",
+      "publisher": "AMD Loom",
+      "license": "Apache-2.0",
+      "project_url": "https://github.com/ROCm/hrx-system"
+    }
   }
 }

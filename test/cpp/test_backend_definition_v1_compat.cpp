@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
             std::cout << Json::diff(expected, actual).dump(2) << '\n';
             return 1;
         }
-        if (actual["definitions"].size() != 8 || actual["features"]["schema"] != "sha256:d6834fdafe749483888370d377ca5601e80371116f1243ca92199d3689ab1edc") return 1;
+        if (actual["definitions"].size() != 8 || actual["features"]["schema"] != "sha256:f341c1d4ab89fd88b654492a81a952373cdcb924d920d45de7fdae136db00164") return 1;
         std::puts("8/8 v1 compiled definitions, programs, expression trees, features and diagnostics unchanged");
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

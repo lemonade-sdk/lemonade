@@ -104,6 +104,22 @@
         "minLength": 1
       }
     },
+    "model_management": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "flm_cli",
+            "loom_bundle"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
     "runtime_devices": {
       "type": "object",
       "properties": {
@@ -786,6 +802,16 @@
         },
         "common_gpu_visibility": {
           "type": "boolean"
+        },
+        "mode_capability_requirements": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "required": [],
@@ -827,13 +853,15 @@
           }
         },
         "repo": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "url": {
           "$ref": "#/$defs/expression"
         },
         "filename": {
+          "$ref": "#/$defs/expression"
+        },
+        "archive_subdir": {
           "$ref": "#/$defs/expression"
         },
         "version_override": {
@@ -898,7 +926,8 @@
         "version_transform": {
           "enum": [
             "identity",
-            "strip_middle_digits"
+            "strip_middle_digits",
+            "strip_leading_v"
           ]
         },
         "default_versions": {
@@ -1189,7 +1218,9 @@
           "enum": [
             "vllm_rocm",
             "sdcpp",
-            "thenoise"
+            "thenoise",
+            "flm",
+            "loom"
           ]
         },
         "startup_hints": {
@@ -1754,6 +1785,13 @@
             "sdcpp_image_multipart",
             "thenoise_job",
             "cli_upscale",
+            "remote_openai_json",
+            "remote_openai_sse",
+            "flm_json",
+            "flm_sse",
+            "flm_transcription",
+            "loom_chat_json",
+            "loom_chat_sse",
             "multipart",
             "realtime"
           ]

@@ -563,6 +563,7 @@
       "github_release",
       "direct_url",
       "external_only",
+      "none",
       "machine_arch"
     ],
     "launch": [
@@ -602,7 +603,7 @@
       "probe",
       "offset"
     ],
-    "schema": "sha256:d6834fdafe749483888370d377ca5601e80371116f1243ca92199d3689ab1edc",
+    "schema": "sha256:f341c1d4ab89fd88b654492a81a952373cdcb924d920d45de7fdae136db00164",
     "transports": [
       "http_json:json.v1",
       "http_json:json.v1:get",
@@ -614,6 +615,13 @@
       "thenoise_job:json.v1",
       "thenoise_job:raw_bytes.v1",
       "cli_upscale:base64.v1",
+      "remote_openai_json:json.v1",
+      "remote_openai_sse:openai_sse.v1",
+      "flm_json:json.v1",
+      "flm_sse:openai_sse.v1",
+      "flm_transcription:transcription_body.v1",
+      "loom_chat_json:json.v1",
+      "loom_chat_sse:openai_sse.v1",
       "multipart:transcription_body.v1",
       "realtime:jsonl.v1:tcp"
     ],

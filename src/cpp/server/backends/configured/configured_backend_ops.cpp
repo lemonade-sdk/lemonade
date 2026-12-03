@@ -1,8 +1,10 @@
 #include "configured_wave2_runtime_internal.h"
+#include "configured_wave3_runtime_internal.h"
 #include "lemon/backends/configured/backend_definition_binding.h"
 #include "lemon/backends/configured/backend_hook_registry.h"
 #include "lemon/backends/configured/configured_artifact_bridge.h"
 #include "lemon/backends/configured/configured_backend_ops.h"
+#include "lemon/backends/fastflowlm/fastflowlm_models.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
@@ -49,16 +51,85 @@ ConfiguredBackendOps::ConfiguredBackendOps(std::shared_ptr<const BackendDefiniti
         if (artifact.contains("hook")) artifact_hook_ = installed_backend_hooks().target<ArtifactHook>(artifact["hook"]["id"].get<std::string>(), HookStage::Artifacts)();
     }
 }
+std::string ConfiguredBackendOps::model_management_kind() const {
+    if (!definition_->records.contains("model_management")) return "";
+    return definition_->records["model_management"].value("kind", "");
+}
 void ConfiguredBackendOps::populate_metadata(ModelInfo& info, const BackendOpsContext& context) const {
+    const std::string mm = model_management_kind();
+    if (mm == "flm_cli") { info.max_context_window = fastflowlm::read_flm_max_context_window(info); return; }
+    if (mm == "loom_bundle") { loom::bundle_ops::populate_metadata(info, context); return; }
     if (artifact_hook_) artifact_hook_->populate_metadata(info, context);
 }
 std::string ConfiguredBackendOps::validate_registration_checkpoint(const std::string& checkpoint) const {
+    if (model_management_kind() == "loom_bundle") return loom::bundle_ops::validate_registration_checkpoint(checkpoint);
     return artifact_hook_ ? artifact_hook_->validate_registration_checkpoint(checkpoint) : "";
 }
 std::string ConfiguredBackendOps::validate_checkpoint_file(const std::string& resolved_path) const {
     return artifact_hook_ ? artifact_hook_->validate_checkpoint_file(resolved_path) : "";
 }
+DownloadPolicy ConfiguredBackendOps::plan_download(const ModelInfo& info, const BackendOpsContext& context) const {
+    if (model_management_kind() == "none") return DownloadPolicy::None;
+    return BackendOps::plan_download(info, context);
+}
+bool ConfiguredBackendOps::is_downloaded(const ModelInfo& info, const BackendOpsContext& context) const {
+    const std::string mm = model_management_kind();
+    if (mm == "none") return true;
+    if (mm == "flm_cli") {
+        const auto installed = fastflowlm::flm_installed_checkpoints();
+        return std::find(installed.begin(), installed.end(), info.checkpoint()) != installed.end();
+    }
+    if (mm == "loom_bundle") return loom::bundle_ops::is_downloaded(info, context);
+    return BackendOps::is_downloaded(info, context);
+}
+void ConfiguredBackendOps::download_model(const ModelInfo& info, bool do_not_upgrade, DownloadProgressCallback progress,
+                                          const BackendOpsContext& context) const {
+    const std::string mm = model_management_kind();
+    if (mm == "none") return;
+    if (mm == "flm_cli") {
+        if (context.fetch == nullptr) {
+            throw std::runtime_error("No fetch service while resolving the download source for: " + info.checkpoint());
+        }
+        fastflowlm::flm_download(info.checkpoint(), do_not_upgrade, progress,
+                                 context.fetch->download_source_for(info));
+        return;
+    }
+    if (mm == "loom_bundle") {
+        loom::bundle_ops::download_model(info, do_not_upgrade, std::move(progress), context);
+        return;
+    }
+    BackendOps::download_model(info, do_not_upgrade, std::move(progress), context);
+}
+void ConfiguredBackendOps::remove_self_managed_model(const ModelInfo& info) const {
+    const std::string mm = model_management_kind();
+    if (mm == "flm_cli") { fastflowlm::flm_remove(info.checkpoint()); return; }
+    if (mm == "loom_bundle") { loom::bundle_ops::remove_self_managed_model(info); return; }
+    BackendOps::remove_self_managed_model(info);
+}
+bool ConfiguredBackendOps::invalidates_cache_after_download() const {
+    const std::string mm = model_management_kind();
+    return mm == "flm_cli" || mm == "loom_bundle";
+}
+std::vector<ModelInfo> ConfiguredBackendOps::discover_models(const BackendOpsContext& context) const {
+    if (model_management_kind() == "flm_cli") return fastflowlm::flm_discover_models();
+    return BackendOps::discover_models(context);
+}
+std::string ConfiguredBackendOps::resolve_version(const std::string& backend, const std::string& file_version) const {
+    if (model_management_kind() == "flm_cli") {
+        if (file_version.empty() || file_version == "unknown") return fastflowlm::flm_version();
+        return file_version;
+    }
+    return BackendOps::resolve_version(backend, file_version);
+}
+BackendOps::InstallCheck ConfiguredBackendOps::check_install(const std::string& backend, bool binary_found) const {
+    if (model_management_kind() == "flm_cli") return {!fastflowlm::find_flm_executable().empty(), ""};
+    return BackendOps::check_install(backend, binary_found);
+}
 std::string ConfiguredBackendOps::resolve_checkpoint_path(const ModelInfo& info, const CheckpointResolveContext& context) const {
+    const std::string mm = model_management_kind();
+    if (mm == "none") return "";
+    if (mm == "flm_cli") return context.checkpoint;
+    if (mm == "loom_bundle") return loom::bundle_ops::resolve_checkpoint_path(info, context);
     if (artifact_hook_) return artifact_hook_->resolve_checkpoint_path(info, context);
     const auto artifacts = definition_->records.value("artifacts", json::object());
     const json* selected = nullptr;
@@ -163,8 +234,13 @@ InstallParams ConfiguredBackendOps::install_params(const InstallContext& context
     std::string asset_backend = effective_backend;
     if (install.value("asset_backend", "identity") == "collapse_rocm_prefix" && asset_backend.rfind("rocm", 0) == 0) asset_backend = "rocm";
     const std::string raw_version = context.phase == InstallPhase::Repository ? context.pinned_version : context.resolved_version;
-    const std::string version = install.value("version_transform", "identity") == "strip_middle_digits"
-        ? strip_middle_digits(raw_version) : raw_version;
+    const std::string transform = install.value("version_transform", "identity");
+    std::string version = raw_version;
+    if (transform == "strip_middle_digits") {
+        version = strip_middle_digits(raw_version);
+    } else if (transform == "strip_leading_v" && !raw_version.empty() && raw_version[0] == 'v') {
+        version = raw_version.substr(1);
+    }
     const std::string rocm_arch = context.platform.rocm_arch;
     const std::string rocm_asset_family = rocm_arch.empty() ? "" : SystemInfo::rocm_asset_family(rocm_arch);
     std::string cuda_arch;
@@ -229,6 +305,7 @@ InstallParams ConfiguredBackendOps::install_params(const InstallContext& context
     }
     InstallParams result{record.value("repo", std::string()), definition_->required_value(pointer + "/filename", values).get<std::string>(), ""};
     if (record.contains("url")) result.url = definition_->required_value(pointer + "/url", values).get<std::string>();
+    if (record.contains("archive_subdir")) result.archive_subdir = definition_->required_value(pointer + "/archive_subdir", values).get<std::string>();
     if (record.contains("version_override")) result.version_override = definition_->required_value(pointer + "/version_override", values).get<std::string>();
     result.sha256 = record.value("sha256", "");
     return result;

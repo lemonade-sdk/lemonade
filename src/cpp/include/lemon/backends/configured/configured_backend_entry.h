@@ -8,7 +8,7 @@ namespace lemon::backends {
 
 class DefinitionRunner;
 class ExecutableDefinition;
-enum class TrustedCompatibility { None, LegacyNonChatSse };
+enum class TrustedCompatibility { None, LegacyNonChatSse, LegacyResponsesSse, LegacyFlmResponsesSse, LegacyCompletionAndResponsesSse };
 
 struct BuiltinLoadLog {
     std::function<void(const std::string& category, const std::string& model_name, const RecipeOptions& options)> loading;

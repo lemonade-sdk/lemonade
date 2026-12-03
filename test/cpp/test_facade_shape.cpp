@@ -339,7 +339,6 @@ int main() {
         "src/cpp/include/lemon/model_manager.h",      // the aggregator S8 is shrinking
         "src/cpp/include/lemon/backend_manager.h",    // DownloadProgressCallback
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_models.h",  // flm discovery rows
-        "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_server.h",  // RegistryId it passes
         "src/cpp/server/model_registry.h",            // the adapter's own side
         "src/cpp/include/lemon/server/download_manager.h",  // DownloadProgressCallback
     };

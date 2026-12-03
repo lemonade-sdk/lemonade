@@ -280,13 +280,13 @@ AnthropicUpstreamMatch resolve_anthropic_upstream(ModelManager* model_manager,
 
     const auto auth_header = registry->auth_header_for(info.cloud_provider);
     AnthropicUpstream upstream;
-    upstream.url = backends::CloudServer::upstream_url(base_url, "/messages");
+    upstream.url = backends::cloud::upstream_url(base_url, "/messages");
     // The Anthropic API reads `beta` from the query string, so it has to be
     // reattached to the upstream URL rather than folded into a header.
     if (req.value(kBeta, std::string()) == "true") {
         upstream.url += "?beta=true";
     }
-    upstream.headers = backends::CloudServer::upstream_headers(auth_header, api_key,
+    upstream.headers = backends::cloud::upstream_headers(auth_header, api_key,
                                                                "anthropic");
     upstream.headers["Content-Type"] = "application/json";
     // The first client value replaces whatever default upstream_headers() set;
@@ -304,7 +304,7 @@ AnthropicUpstreamMatch resolve_anthropic_upstream(ModelManager* model_manager,
         }
     }
     session::apply_forwardable_session(upstream.headers);
-    upstream.policy = backends::CloudServer::discovery_policy(base_url, allow_insecure_http);
+    upstream.policy = backends::cloud::discovery_policy(base_url, allow_insecure_http);
     upstream.body = forwarded.dump();
     match.upstream = std::move(upstream);
     return match;

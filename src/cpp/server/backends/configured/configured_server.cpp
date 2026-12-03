@@ -1,5 +1,6 @@
 #include "backend_definition_runner_internal.h"
 #include "configured_wave2_runtime_internal.h"
+#include "configured_wave3_runtime_internal.h"
 #include "lemon/audio_types.h"
 #include "lemon/backends/configured/backend_hook_registry.h"
 #include "lemon/backends/configured/configured_artifact_bridge.h"
@@ -37,7 +38,8 @@ bool executable(const OperationProgram& program) {
     if (operation == BackendOperation::AudioGeneration || operation == BackendOperation::TextToSpeech)
         return program.kind == "http_bytes" && program.codec == "raw_bytes.v1";
     if (operation == BackendOperation::Transcription)
-        return program.kind == "multipart" && program.codec == "transcription_body.v1" && program.method == "POST";
+        return (program.kind == "multipart" || program.kind == "flm_transcription") &&
+               program.codec == "transcription_body.v1" && program.method == "POST";
     if (operation == BackendOperation::ImageGeneration && program.kind == "sdcpp_image_json")
         return program.codec == "json.v1" && program.method == "POST";
     if ((operation == BackendOperation::ImageEdits || operation == BackendOperation::ImageVariations) && program.kind == "sdcpp_image_multipart")
@@ -48,6 +50,19 @@ bool executable(const OperationProgram& program) {
         return program.codec == "raw_bytes.v1" && program.method == "POST" && !program.job_kind.empty();
     if (operation == BackendOperation::Upscale && program.kind == "cli_upscale")
         return program.codec == "base64.v1" && program.method == "CLI" && program.cli_upscale.has_value();
+    if ((operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.kind == "remote_openai_json")
+        return program.codec == "json.v1" && program.method == "POST";
+    if ((operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.kind == "remote_openai_sse")
+        return program.codec == "openai_sse.v1" && program.method == "POST";
+    if ((operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion ||
+         operation == BackendOperation::Embeddings || operation == BackendOperation::Classification) && program.kind == "flm_json")
+        return program.codec == "json.v1" && program.method == "POST";
+    if ((operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.kind == "flm_sse")
+        return program.codec == "openai_sse.v1" && program.method == "POST";
+    if (operation == BackendOperation::ChatCompletion && program.kind == "loom_chat_json")
+        return program.codec == "json.v1" && program.method == "POST";
+    if (operation == BackendOperation::ChatCompletion && program.kind == "loom_chat_sse")
+        return program.codec == "openai_sse.v1" && program.method == "POST";
     if (operation == BackendOperation::StreamingTranscription) return program.kind == "realtime" && program.codec == "jsonl.v1" && program.method == "TCP";
     if (program.description.delivery != OperationDelivery::Buffered) return program.kind == "http_sse" && program.codec == "openai_sse.v1";
     return program.kind == "http_json" && program.codec == "json.v1" && program.method == (operation == BackendOperation::Slots ? "GET" : "POST");
@@ -130,11 +145,20 @@ std::vector<OperationBinding> configured_operation_bindings(const BackendDefinit
         const auto handler = identity(description.operation, description.delivery);
         bindings.push_back({description, handler.handler, handler.codec});
     }
-    const bool compatibility = trusted == TrustedCompatibility::LegacyNonChatSse;
-    if (compatibility) {
+    const bool compatibility = trusted != TrustedCompatibility::None;
+    if (trusted == TrustedCompatibility::LegacyNonChatSse) {
         std::vector<OperationBinding> legacy;
         for (const auto& [operation, endpoint] : endpoints) legacy.push_back({{operation, OperationDelivery::Streaming, k_all_operation_model_types, OperationProvenance::LegacyForwarding}, identity(operation, OperationDelivery::Streaming).handler, "sse"});
         bindings.insert(bindings.begin(), legacy.begin(), legacy.end());
+    } else if (trusted == TrustedCompatibility::LegacyResponsesSse) {
+        bindings.push_back({{BackendOperation::Responses, OperationDelivery::Streaming, k_all_operation_model_types, OperationProvenance::LegacyForwarding}, identity(BackendOperation::Responses, OperationDelivery::Streaming).handler, "sse"});
+    } else if (trusted == TrustedCompatibility::LegacyFlmResponsesSse) {
+        const auto excluded = static_cast<ModelTypeMask>(operation_model_type_mask(ModelType::TRANSCRIPTION) | operation_model_type_mask(ModelType::EMBEDDING));
+        bindings.push_back({{BackendOperation::Responses, OperationDelivery::Streaming, static_cast<ModelTypeMask>(k_all_operation_model_types & ~excluded), OperationProvenance::LegacyForwarding}, identity(BackendOperation::Responses, OperationDelivery::Streaming).handler, "sse"});
+    } else if (trusted == TrustedCompatibility::LegacyCompletionAndResponsesSse) {
+        for (const auto op : {BackendOperation::Completion, BackendOperation::Responses}) {
+            bindings.push_back({{op, OperationDelivery::Streaming, k_all_operation_model_types, OperationProvenance::LegacyForwarding}, identity(op, OperationDelivery::Streaming).handler, "sse"});
+        }
     }
     validate_operation_binding_signatures(bindings, compatibility);
     return bindings;
@@ -143,6 +167,8 @@ std::vector<OperationBinding> configured_operation_bindings(const BackendDefinit
 ConfiguredServer::ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry> entry, const BackendContext& context, ConfiguredServerServices services)
     : WrappedServer(entry->records()["metadata"]["server_name"], effective_level(*entry, context.log_level), context.model_manager, context.backend_manager),
       entry_(std::move(entry)), services_(std::move(services)),
+      cloud_registry_(context.cloud_registry),
+      cloud_provider_(context.model_info ? context.model_info->cloud_provider : ""),
       transport_(TransportAccess{
           [this](const auto& endpoint, const auto& body, long timeout) { return WrappedServer::forward_request(endpoint, body, timeout); },
           [this](const auto& endpoint, long timeout) { return WrappedServer::forward_get_request(endpoint, timeout); },
@@ -181,12 +207,21 @@ ConfiguredServer::ConfiguredServer(std::shared_ptr<const ConfiguredBackendEntry>
         if (binding.description.operation <= BackendOperation::Responses)
             adapters.completion_implementations[static_cast<size_t>(binding.description.operation)] = true;
     }
-    const bool compatibility = entry_->compatibility == TrustedCompatibility::LegacyNonChatSse;
+    const bool compatibility = entry_->compatibility != TrustedCompatibility::None;
     std::vector<OperationDescription> rejections;
     if (entry_->definition) {
         const auto msgs = entry_->definition->records.value("unsupported_messages", json::object());
         if (msgs.contains("image_variations")) {
             rejections.push_back({BackendOperation::ImageVariations, OperationDelivery::Buffered, k_all_operation_model_types, OperationProvenance::Implemented});
+        }
+        if (entry_->compatibility == TrustedCompatibility::LegacyFlmResponsesSse) {
+            const auto transcription = operation_model_type_mask(ModelType::TRANSCRIPTION);
+            const auto embedding = operation_model_type_mask(ModelType::EMBEDDING);
+            rejections.push_back({BackendOperation::Embeddings, OperationDelivery::Buffered, transcription, OperationProvenance::Implemented});
+            rejections.push_back({BackendOperation::Transcription, OperationDelivery::Buffered, static_cast<ModelTypeMask>(k_all_operation_model_types & ~transcription), OperationProvenance::Implemented});
+            for (const auto op : {BackendOperation::ChatCompletion, BackendOperation::Completion, BackendOperation::Responses}) {
+                rejections.push_back({op, OperationDelivery::Streaming, static_cast<ModelTypeMask>(transcription | embedding), OperationProvenance::LegacyForwarding});
+            }
         }
     }
     bind_operations(OperationBindings(adapters, entry_->bindings, compatibility, std::move(rejections)));
@@ -198,6 +233,12 @@ ConfiguredServer::~ConfiguredServer() {
 }
 
 void ConfiguredServer::unload() {
+    if (entry_->definition && entry_->definition->records.value("kind", "local") == "remote") {
+        runtime::CloudState state{cloud_provider_, cloud_upstream_model_, cloud_registry_, cloud_loaded_};
+        runtime::cloud_unload(state, get_model_name());
+        cloud_loaded_ = state.loaded;
+        return;
+    }
     std::unique_lock<std::shared_mutex> lock(request_mutex_);
     stop_server();
     if (!profile_temp_dir_.empty()) {
@@ -207,8 +248,18 @@ void ConfiguredServer::unload() {
 }
 
 bool ConfiguredServer::is_backend_alive() const {
+    if (entry_->definition && entry_->definition->records.value("kind", "local") == "remote") {
+        return cloud_loaded_;
+    }
     return process_swap_in_progress_.load(std::memory_order_acquire)
         || WrappedServer::is_backend_alive();
+}
+
+std::string ConfiguredServer::get_backend_health_state() const {
+    if (entry_->definition && entry_->definition->records.value("kind", "local") == "remote") {
+        return cloud_loaded_ ? "ready" : "stopped";
+    }
+    return WrappedServer::get_backend_health_state();
 }
 
 void ConfiguredServer::load(const std::string& name, const ModelInfo& model, const RecipeOptions& options, bool do_not_upgrade) {
@@ -261,15 +312,28 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
         return;
     }
     const std::string category = entry_->definition->records["metadata"]["log_category"];
+    if (entry_->definition->records.value("kind", "local") == "remote") {
+        runtime::CloudState state{cloud_provider_, cloud_upstream_model_, cloud_registry_, cloud_loaded_};
+        runtime::cloud_load(state, name, model);
+        cloud_provider_ = std::move(state.provider);
+        cloud_upstream_model_ = std::move(state.upstream_model);
+        cloud_loaded_ = state.loaded;
+        return;
+    }
     const auto& log = entry_->launch_compatibility.load_log;
     if (entry_->definition->records.at("launch").contains("profile")) {
+        const std::string profile = entry_->definition->records.at("launch").at("profile").get<std::string>();
         runtime::ProfileLaunchRequest req{
             *entry_->definition, entry_->spec, *entry_->ops, name, model, options, log_level_,
             model_manager_, backend_manager_, load_cancel_flag(),
             [this] { return choose_port(); },
             [this](DeviceType device) { device_type_ = device; }
         };
-        auto prepared = runtime::prepare_profile_launch(req);
+        auto prepared = profile == "flm"
+            ? runtime::prepare_flm_launch(req, get_model_type(), do_not_upgrade)
+            : profile == "loom"
+                ? runtime::prepare_loom_launch(req, loom_served_model_id_)
+                : runtime::prepare_profile_launch(req);
         std::unique_lock<std::shared_mutex> lock(request_mutex_);
         runtime::cleanup_profile_temp_dir(profile_temp_dir_, category);
         profile_temp_dir_ = std::move(prepared.temp_dir);
@@ -286,8 +350,24 @@ void ConfiguredServer::load(const std::string& name, const ModelInfo& model, con
             runtime::cleanup_profile_temp_dir(profile_temp_dir_, category);
             max_model_len_ = 0;
             if (load_cancelled()) throw;
+            if (profile == "flm") {
+                runtime::log_flm_start_failure();
+                throw;
+            }
+            if (profile == "loom") {
+                const std::string detail = runtime::diagnose_loom_startup_failure(prepared.plan.command);
+                if (!detail.empty()) throw std::runtime_error("loom-serve failed to start: " + detail);
+                throw;
+            }
             if (!hints.empty()) throw std::runtime_error(runtime::append_startup_hints(error.what(), hints));
             throw;
+        }
+        if (profile == "loom") {
+            runtime::wait_for_loom_bundle(
+                name, loom_served_model_id_, get_backend_port(),
+                [this] { return load_cancelled(); },
+                [this] { return is_backend_alive(); },
+                [this] { stop_server(); });
         }
         return;
     }
@@ -388,7 +468,34 @@ json ConfiguredServer::send_json(const MappedRequest& mapped, const json& reques
 }
 json ConfiguredServer::send_completion(BackendOperation operation, const json& request) {
     if (entry_->runner_) return send_v2(operation, request);
+    if (entry_->definition && entry_->definition->records.value("kind", "local") == "remote") {
+        runtime::CloudState state{cloud_provider_, cloud_upstream_model_, cloud_registry_, cloud_loaded_};
+        if (operation == BackendOperation::ChatCompletion) {
+            return runtime::cloud_completion(state, server_name_, "/chat/completions", request, current_request_cancel_context());
+        }
+        if (operation == BackendOperation::Completion) {
+            return runtime::cloud_completion(state, server_name_, "/completions", request, current_request_cancel_context());
+        }
+        return runtime::cloud_responses(state);
+    }
+    if (entry_->definition && entry_->definition->records.contains("launch") &&
+        entry_->definition->records["launch"].value("profile", "") == "flm") {
+        runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+            [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse, long t, TelemetryCallback cb) {
+                WrappedServer::forward_streaming_request(p, b, s, sse, t, std::move(cb));
+            }};
+        if (operation == BackendOperation::ChatCompletion) return runtime::flm_chat_completion(bridge, request);
+        if (operation == BackendOperation::Completion) return runtime::flm_completion(bridge, request);
+        return runtime::flm_responses();
+    }
     if (const auto* selected = program(operation, OperationDelivery::Buffered)) {
+        if (selected->kind == "loom_chat_json") {
+            return runtime::loom_chat_completion(loom_served_model_id_, get_model_name(), request,
+                [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); });
+        }
         json prepared = request;
         if (selected->request_context_fit) {
             runtime::ServerBridge bridge{*this, *entry_->definition, entry_->spec, backend_manager_, server_name_,
@@ -418,7 +525,21 @@ json ConfiguredServer::send_completion(BackendOperation operation, const json& r
 json ConfiguredServer::chat_completion(const json& request) { return send_completion(BackendOperation::ChatCompletion, request); }
 json ConfiguredServer::completion(const json& request) { return send_completion(BackendOperation::Completion, request); }
 json ConfiguredServer::responses(const json& request) { return send_completion(BackendOperation::Responses, request); }
-json ConfiguredServer::embeddings(const json& request) { return entry_->runner_ ? send_v2(BackendOperation::Embeddings, request) : send_json(RequestMapper().map(bound(BackendOperation::Embeddings), mapping_, request), request); }
+json ConfiguredServer::embeddings(const json& request) {
+    if (entry_->runner_) return send_v2(BackendOperation::Embeddings, request);
+    const auto& selected = bound(BackendOperation::Embeddings);
+    if (selected.kind == "flm_json") {
+        runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+            [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse, long t, TelemetryCallback cb) {
+                WrappedServer::forward_streaming_request(p, b, s, sse, t, std::move(cb));
+            }};
+        return runtime::flm_embeddings(bridge, request);
+    }
+    return send_json(RequestMapper().map(selected, mapping_, request), request);
+}
 json ConfiguredServer::reranking(const json& request) { return entry_->runner_ ? send_v2(BackendOperation::Reranking, request) : send_json(RequestMapper().map(bound(BackendOperation::Reranking), mapping_, request), request); }
 json ConfiguredServer::get_slots() { return entry_->runner_ ? send_v2(BackendOperation::Slots, json::object()) : send_json(RequestMapper().map(bound(BackendOperation::Slots), mapping_, json::object()), json::object()); }
 json ConfiguredServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
@@ -461,6 +582,17 @@ llamacpp::DecisionTransport ConfiguredServer::decision_transport() {
         [this](const std::string& endpoint, const nlohmann::ordered_json& body) { return WrappedServer::forward_ordered_request(endpoint, body); }};
 }
 nlohmann::ordered_json ConfiguredServer::systemone(const nlohmann::ordered_json& request) {
+    if (entry_->definition && entry_->definition->records.contains("launch") &&
+        entry_->definition->records["launch"].value("profile", "") == "flm") {
+        runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+            [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse, long t, TelemetryCallback cb) {
+                WrappedServer::forward_streaming_request(p, b, s, sse, t, std::move(cb));
+            }};
+        return runtime::flm_systemone(bridge, request);
+    }
     const auto decision = std::atomic_load(&decision_);
     if (!decision) return nlohmann::ordered_json(ErrorResponse::from_exception(UnsupportedOperationException("SystemOne", get_model_name())));
     return decision->systemone(decision_transport(), request);
@@ -471,6 +603,17 @@ json ConfiguredServer::classify(const json& request) {
         if (!decision) return ErrorResponse::from_exception(UnsupportedOperationException("Classification", get_model_name()));
         return decision->classify(decision_transport(), request);
     }
+    if (entry_->definition && entry_->definition->records.contains("launch") &&
+        entry_->definition->records["launch"].value("profile", "") == "flm") {
+        runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+            [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse, long t, TelemetryCallback cb) {
+                WrappedServer::forward_streaming_request(p, b, s, sse, t, std::move(cb));
+            }};
+        return runtime::flm_classify(bridge, request);
+    }
     const auto& selected = bound(BackendOperation::Classification);
     return installed_backend_hooks().target<OperationHook>(selected.handler, HookStage::Operation)(hook_context(), request);
 }
@@ -478,6 +621,16 @@ json ConfiguredServer::audio_transcriptions(const json& request) {
     const auto& selected = bound(BackendOperation::Transcription);
     if (!selected.handler.empty()) {
         return installed_backend_hooks().target<OperationHook>(selected.handler, HookStage::Operation)(hook_context(), request);
+    }
+    if (selected.kind == "flm_transcription") {
+        runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+            [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+            [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+            [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+            [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse, long t, TelemetryCallback cb) {
+                WrappedServer::forward_streaming_request(p, b, s, sse, t, std::move(cb));
+            }};
+        return runtime::flm_audio_transcriptions(bridge, request);
     }
     const std::string category = entry_->definition->records["metadata"]["log_category"];
     try {
@@ -995,6 +1148,32 @@ void ConfiguredServer::forward_streaming_request(const std::string& endpoint, co
         const auto mapped = entry_->runner_->map_stream(endpoint, get_model_type(), *session, body, sse, timeout, current_request_cancel_context());
         transport_.send_stream(mapped, sink, std::move(callback));
         return;
+    }
+    if (entry_->definition && entry_->definition->records.value("kind", "local") == "remote") {
+        runtime::CloudState state{cloud_provider_, cloud_upstream_model_, cloud_registry_, cloud_loaded_};
+        runtime::cloud_stream(state, endpoint, body, sink, sse, timeout, std::move(callback));
+        return;
+    }
+    if (entry_->definition && entry_->definition->records.contains("launch")) {
+        const std::string profile = entry_->definition->records["launch"].value("profile", "");
+        if (profile == "flm") {
+            runtime::FlmBridge bridge{*this, get_model_type(), model_name_, checkpoint_,
+                [this](const std::string& p, const json& b, long t) { return WrappedServer::forward_request(p, b, t); },
+                [this](const std::string& p, const nlohmann::ordered_json& b, long t) { return WrappedServer::forward_ordered_request(p, b, t); },
+                [this](const std::string& p, const std::vector<utils::MultipartField>& f, long t) { return WrappedServer::forward_multipart_request(p, f, t); },
+                [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse_flag, long t, TelemetryCallback cb) {
+                    WrappedServer::forward_streaming_request(p, b, s, sse_flag, t, std::move(cb));
+                }};
+            runtime::flm_stream(bridge, endpoint, body, sink, sse, timeout, std::move(callback));
+            return;
+        }
+        if (profile == "loom") {
+            runtime::loom_stream(loom_served_model_id_, endpoint, body, sink, sse, timeout, std::move(callback),
+                [this](const std::string& p, const std::string& b, httplib::DataSink& s, bool sse_flag, long t, TelemetryCallback cb) {
+                    WrappedServer::forward_streaming_request(p, b, s, sse_flag, t, std::move(cb));
+                });
+            return;
+        }
     }
     for (const auto& [operation, path] : endpoints) {
         if (path != endpoint) continue;

@@ -143,18 +143,6 @@ public:
     bool running() const override { return true; }
 };
 
-template<class Server>
-class LocalServer : public Server {
-public:
-    LocalServer(int port, ModelType mode = ModelType::LLM)
-        : Server("error", nullptr, nullptr) {
-        this->port_ = port;
-        this->set_model_metadata("client-fixture", "upstream-fixture", mode, DEVICE_CPU, RecipeOptions{});
-        this->set_state(ModelState::READY);
-    }
-    bool is_backend_alive() const override { return true; }
-};
-
 class TransportAttachHelper : public WrappedServer {
 public:
     using WrappedServer::WrappedServer;
@@ -278,7 +266,8 @@ void check_rejections() {
 }
 
 void check_flm_dispatch(FakeHttpBackend& upstream) {
-    LocalServer<backends::FastFlowLMServer> server(upstream.port());
+    auto server_owner = configured(backends::fastflowlm::create(backends::BackendContext{"error"}), upstream.port());
+    auto& server = *server_owner;
     check(!server.supports_operation(Op::Transcription, Delivery::Buffered, ModelType::LLM), "FLM rejects transcription in chat mode");
     auto* transcription_rejection = operation_rejection_adapter<ITranscriptionServer>(server, Op::Transcription, Delivery::Buffered, ModelType::LLM);
     const auto before_transcription = upstream.request_count();
@@ -296,7 +285,8 @@ void check_flm_dispatch(FakeHttpBackend& upstream) {
           legacy.bytes.find("fixture") != std::string::npos && legacy.bytes.find("[DONE]") != std::string::npos,
           "FLM legacy streaming responses reach fake upstream with checkpoint rewrite");
     for (const auto mode : {ModelType::EMBEDDING, ModelType::TRANSCRIPTION}) {
-        LocalServer<backends::FastFlowLMServer> other(upstream.port(), mode);
+        auto other_owner = configured(backends::fastflowlm::create(backends::BackendContext{"error"}), upstream.port(), mode);
+        auto& other = *other_owner;
         for (const auto operation : {Op::ChatCompletion, Op::Completion, Op::Responses}) {
             const auto before = upstream.request_count();
             Capture rejection;
@@ -311,7 +301,8 @@ void check_flm_dispatch(FakeHttpBackend& upstream) {
         check(other.dispatch_completion_operation(Op::Completion, {}) == unsupported("Text completion not supported by FLM " + model_type_to_string(mode) + " model"), "FLM buffered completion preserves mode rejection");
         check(upstream.request_count() == before, "FLM rejected buffered completion operations never reach transport");
     }
-    LocalServer<backends::FastFlowLMServer> asr(upstream.port(), ModelType::TRANSCRIPTION);
+    auto asr_owner = configured(backends::fastflowlm::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
+    auto& asr = *asr_owner;
     auto* embeddings_rejection = operation_rejection_adapter<IEmbeddingsServer>(asr, Op::Embeddings, Delivery::Buffered, ModelType::TRANSCRIPTION);
     const auto before_embeddings = upstream.request_count();
     check(embeddings_rejection && embeddings_rejection->embeddings({}) == unsupported("Embeddings not supported by FLM transcription model"), "FLM embeddings preserve ASR rejection body");
@@ -353,7 +344,7 @@ void check_whisper_wire(FakeHttpBackend& upstream) {
 }
 
 void check_flm_and_moonshine_wire(FakeHttpBackend& upstream) {
-    LocalServer<backends::FastFlowLMServer> flm(upstream.port(), ModelType::TRANSCRIPTION);
+    auto flm = configured(backends::fastflowlm::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
     auto moonshine = configured(backends::moonshine::create(backends::BackendContext{"error"}), upstream.port(), ModelType::TRANSCRIPTION);
     const std::string binary_audio("RIFF\0\xff\r\nWAVE", 12);
     const std::vector<std::pair<std::string, std::string>> formats = {
@@ -362,11 +353,11 @@ void check_flm_and_moonshine_wire(FakeHttpBackend& upstream) {
         {"fixture.unknown", "audio/wav"}, {"fixture.MP3", "audio/wav"}, {"fixture.FlAc", "audio/wav"},
         {"fixture", "audio/wav"}
     };
-    for (auto* server : std::vector<WrappedServer*>{&flm, moonshine.get()}) {
+    for (auto* server : std::vector<WrappedServer*>{flm.get(), moonshine.get()}) {
         auto* adapter = operation_adapter<ITranscriptionServer>(*server, Op::Transcription, Delivery::Buffered, ModelType::TRANSCRIPTION);
         check(adapter != nullptr, "FLM/Moonshine transcription adapter available on CPU fixture");
         if (!adapter) continue;
-        const bool is_flm = server == &flm;
+        const bool is_flm = server == flm.get();
         for (const auto& [filename, mime] : formats) {
             const auto before = upstream.request_count();
             const auto response = adapter->audio_transcriptions({{"file_data", binary_audio}, {"filename", "uploads/" + filename}});
@@ -389,11 +380,13 @@ void check_cloud_wire(FakeHttpBackend& upstream) {
     registry.install("operation-contract-fixture", "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1");
     registry.set_allow_insecure_http("operation-contract-fixture", true);
     registry.set_runtime_key("operation-contract-fixture", "fixture-key");
-    backends::CloudServer cloud("operation-contract-fixture", "error", nullptr, nullptr, &registry);
-    check(cloud.supports_operation(Op::Responses, Delivery::Streaming, ModelType::LLM), "Cloud support query before credential-backed setup");
     ModelInfo model;
     model.cloud_provider = "operation-contract-fixture";
     model.checkpoints["main"] = "fixture-upstream";
+    backends::BackendContext cloud_ctx{"error", nullptr, nullptr, &registry, &model};
+    auto cloud_owner = backends::cloud::create(cloud_ctx);
+    auto& cloud = *cloud_owner;
+    check(cloud.supports_operation(Op::Responses, Delivery::Streaming, ModelType::LLM), "Cloud support query before credential-backed setup");
     cloud.load("fixture", model, RecipeOptions{}, false);
     const auto before_responses = upstream.request_count();
     check(cloud.dispatch_completion_operation(Op::Responses, {}) == unsupported("Responses API not supported by cloud (operation-contract-fixture)"), "Cloud buffered responses still reject");

@@ -12,7 +12,9 @@
 #include <mutex>
 #include <shared_mutex>
 
-namespace lemon::backends {
+namespace lemon {
+class CloudProviderRegistry;
+namespace backends {
 
 struct ExecutionSession;
 namespace llamacpp { class DecisionRuntime; struct DecisionTransport; }
@@ -34,6 +36,7 @@ public:
     void load(const std::string& model_name, const ModelInfo& model_info, const RecipeOptions& options, bool do_not_upgrade = false) override;
     void unload() override;
     bool is_backend_alive() const override;
+    std::string get_backend_health_state() const override;
     json chat_completion(const json& request) override;
     json completion(const json& request) override;
     json responses(const json& request) override;
@@ -84,10 +87,10 @@ private:
     LaunchPlan build_v1_plan_with_fresh_ports(ResolvedLaunchInputs inputs) const;
     void start_v1_process(const LaunchPlan& plan, const ResolvedLaunchInputs& inputs, long timeout_override = -1);
     json run_thenoise_job(const std::string& kind, const json& body,
-                                   const utils::RequestCancelToken& cancel, json& status,
-                                   utils::HttpResponse& content, long content_timeout,
-                                   std::chrono::milliseconds render_timeout,
-                                   std::chrono::milliseconds poll_interval);
+                          const utils::RequestCancelToken& cancel, json& status,
+                          utils::HttpResponse& content, long content_timeout,
+                          std::chrono::milliseconds render_timeout,
+                          std::chrono::milliseconds poll_interval);
     const std::shared_ptr<const ConfiguredBackendEntry> entry_;
     ConfiguredServerServices services_;
     MappingContext mapping_;
@@ -95,6 +98,11 @@ private:
     LaunchPlan last_plan_;
     std::filesystem::path profile_temp_dir_;
     int64_t max_model_len_ = 0;
+    CloudProviderRegistry* cloud_registry_ = nullptr;
+    std::string cloud_provider_;
+    std::string cloud_upstream_model_;
+    bool cloud_loaded_ = false;
+    std::string loom_served_model_id_;
     std::map<std::string, std::string> companion_cache_;
     mutable std::shared_mutex request_mutex_;
     std::mutex inference_mutex_;
@@ -105,4 +113,5 @@ private:
     const BackendTransport transport_;
 };
 
+}
 }

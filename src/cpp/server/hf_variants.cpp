@@ -11,7 +11,6 @@
 #include <unordered_map>
 
 #include "lemon/backends/backend_descriptor_registry.h"
-#include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/llamacpp_architectures_generated.h"
 #include "lemon/model_types.h"
@@ -459,7 +458,7 @@ nlohmann::json fetch_pull_variants(const models::ArtifactSourceResolver& resolve
         nlohmann::json out;
         out["checkpoint"] = checkpoint;
         out["source"] = remote_registry_source_name(source);
-        out["recipe"] = backends::loom::descriptor.recipe;
+        out["recipe"] = "loom";
         out["repo_kind"] = "loom";
         out["suggested_name"] = name;
         out["suggested_labels"] = backends::loom::suggested_labels(info, name);

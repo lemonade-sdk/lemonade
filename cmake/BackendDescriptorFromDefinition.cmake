@@ -12,7 +12,8 @@ set(_LEMON_DESCRIPTOR_METADATA_KEYS
     uses_ctx_size dynamic_models options support supported_modes required_checkpoints
     default_capabilities web_display_name rocm_channels exposes_prometheus_metrics
     rocm_requires_cwsr_fix version_policy self_manages_downloads takes_args arg_variants
-    bin_variants config_extra streams_model_from_storage common_gpu_visibility)
+    bin_variants config_extra streams_model_from_storage common_gpu_visibility
+    mode_capability_requirements)
 set(_LEMON_SERVER_METADATA_KEYS server_name log_category log_level_policy)
 set(_LEMON_DESCRIPTOR_OPTION_KEYS name cli_flag default_value type_name help group user_configurable)
 set(_LEMON_CONTRACT_OPTION_KEYS value_type enum minimum maximum unset_values ui)
@@ -366,6 +367,29 @@ function(_lemon_descriptor_config_extra out metadata)
     endif()
 endfunction()
 
+function(_lemon_descriptor_mode_capability_requirements out metadata)
+    _lemon_definition_member(_type _reqs "${metadata}" mode_capability_requirements)
+    if("${_type}" STREQUAL "")
+        set(${out} "" PARENT_SCOPE)
+        return()
+    elseif(NOT "${_type}" STREQUAL "OBJECT")
+        _lemon_definition_fail("/metadata/mode_capability_requirements" "expected an object, found ${_type}")
+    endif()
+    string(JSON _count LENGTH "${_reqs}")
+    set(_lines "")
+    if(_count GREATER 0)
+        math(EXPR _last "${_count} - 1")
+        foreach(_index RANGE ${_last})
+            string(JSON _mode MEMBER "${_reqs}" ${_index})
+            string(JSON _caps GET "${_reqs}" "${_mode}")
+            _lemon_cxx_string(_mode_lit "${_mode}" "/metadata/mode_capability_requirements/${_mode}")
+            _lemon_string_list(_caps_lit "${_caps}" "/metadata/mode_capability_requirements/${_mode}")
+            string(APPEND _lines "    d.mode_capability_requirements.push_back({${_mode_lit}, ${_caps_lit}});\n")
+        endforeach()
+    endif()
+    set(${out} "${_lines}" PARENT_SCOPE)
+endfunction()
+
 # Sets <out> to the C++ definition of lemon::backends::<stem>::descriptor built
 # from <definition_path>'s metadata. Fails the configure step on anything the
 # descriptor cannot represent rather than defaulting it.
@@ -421,6 +445,7 @@ function(lemon_backend_descriptor_from_definition out stem recipe definition_pat
     _lemon_descriptor_config_extra(_config_extra "${metadata}")
     _lemon_definition_bool(_streams_model_from_storage "${metadata}" streams_model_from_storage ${_m} OFF)
     _lemon_definition_bool(_common_gpu_visibility "${metadata}" common_gpu_visibility ${_m} OFF)
+    _lemon_descriptor_mode_capability_requirements(_mode_capability_requirements "${metadata}")
 
     set(${out} "namespace lemon::backends::${stem} {
 
@@ -449,7 +474,7 @@ ${_options}${_support}    d.supported_modes = ${_supported_modes};
     d.config_extra = ${_config_extra};
     d.streams_model_from_storage = ${_streams_model_from_storage};
     d.common_gpu_visibility = ${_common_gpu_visibility};
-    return d;
+${_mode_capability_requirements}    return d;
 }();
 
 }

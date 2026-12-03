@@ -19,7 +19,7 @@ int main() {
     values.resize(1004);
     const auto rows_over = admit(values);
     check(!rows_over.catalog && has_code(rows_over.diagnostics, "limit_exceeded"), "public row bound includes compiled-only recipes");
-    const int remaining = 1008 - LEMON_C8_SOURCE_COUNT - LEMON_C9_SOURCE_COUNT;
+    const int remaining = 1005 - LEMON_C8_SOURCE_COUNT - LEMON_C9_SOURCE_COUNT;
     if (static_cast<int>(values.size()) > remaining) values.resize(remaining);
     for (int i = static_cast<int>(values.size()); i < remaining; ++i) values.push_back({{"schema_version", 2}, {"id", "node-" + std::to_string(i)}, {"recipe", "node-" + std::to_string(i)}});
     check(snapshot(values).snapshot != nullptr, "builtin sources charged once in 1024 count");

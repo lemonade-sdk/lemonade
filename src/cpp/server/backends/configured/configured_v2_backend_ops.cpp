@@ -14,8 +14,12 @@ namespace lemon::backends {
 
 bool configured_external_only(const BackendSpec& spec) {
     if (spec.definition && spec.executable_definition) throw std::logic_error("Ambiguous configured spec ownership");
-    return spec.definition ? spec.definition->records["install"]["strategy"] == "external_only" :
-        spec.executable_definition && spec.executable_definition->compiled().normalized_declaration()["install"]["strategy"] == "external_only";
+    const std::string strategy = spec.definition
+        ? spec.definition->records["install"]["strategy"].get<std::string>()
+        : (spec.executable_definition
+            ? spec.executable_definition->compiled().normalized_declaration()["install"]["strategy"].get<std::string>()
+            : std::string());
+    return strategy == "external_only" || strategy == "none";
 }
 std::string configured_external_default_version(const BackendSpec& spec, const std::string& backend, const json& shipped_pins) {
     if (spec.definition && spec.executable_definition) throw std::logic_error("Ambiguous configured spec ownership");

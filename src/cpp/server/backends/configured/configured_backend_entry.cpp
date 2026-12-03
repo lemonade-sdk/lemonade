@@ -41,6 +41,10 @@ BackendDescriptor descriptor_from(const BackendDefinition& definition) {
         descriptor.support.push_back(std::move(support));
     }
     descriptor.supported_modes = metadata.value("supported_modes", std::vector<std::string>{"chat"});
+    const auto requirements = metadata.value("mode_capability_requirements", json::object());
+    for (const auto& [mode, capabilities] : requirements.items()) {
+        descriptor.mode_capability_requirements.emplace_back(mode, capabilities.get<std::vector<std::string>>());
+    }
     descriptor.required_checkpoints = metadata.value("required_checkpoints", std::vector<std::string>{"main"});
     descriptor.default_capabilities = metadata.value("default_capabilities", std::vector<std::string>{});
     descriptor.web_display_name = metadata.value("web_display_name", "");
@@ -80,7 +84,10 @@ ConfiguredBackendEntry::ConfiguredBackendEntry(std::shared_ptr<const BackendDefi
       spec(definition->records["install"].value("install_recipe", definition->recipe), descriptor.binary,
            definition->records["install"].value("supports_split_archive", false), definition->recipe,
            definition->records["install"].value("pin_recipe", definition->recipe), definition,
-           [owned_ops = ops](const InstallContext& context) { return owned_ops->install_params(context); }),
+           definition->records["install"].value("strategy", std::string()) == "none"
+               ? std::function<InstallParams(const InstallContext&)>{}
+               : std::function<InstallParams(const InstallContext&)>(
+                     [owned_ops = ops](const InstallContext& context) { return owned_ops->install_params(context); })),
       compatibility(trusted), launch_compatibility(launch),
       factory([state = factory_state_](const BackendContext& context) -> std::unique_ptr<WrappedServer> {
           auto owner = state->owner.lock();

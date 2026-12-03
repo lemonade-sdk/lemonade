@@ -1,6 +1,4 @@
 #include "lemon/backends/loom/loom_bundle.h"
-
-#include "lemon/backends/loom/loom.h"
 #include "lemon/utils/custom_args.h"
 
 #include <algorithm>

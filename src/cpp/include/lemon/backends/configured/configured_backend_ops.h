@@ -18,8 +18,18 @@ public:
     std::optional<std::vector<std::pair<std::string, std::string>>> runtime_devices(const std::string& backend) const override;
     std::string validate_registration_checkpoint(const std::string& checkpoint) const override;
     std::string validate_checkpoint_file(const std::string& resolved_path) const override;
+    DownloadPolicy plan_download(const ModelInfo& info, const BackendOpsContext& context) const override;
+    bool is_downloaded(const ModelInfo& info, const BackendOpsContext& context) const override;
+    void download_model(const ModelInfo& info, bool do_not_upgrade, DownloadProgressCallback progress,
+                        const BackendOpsContext& context) const override;
+    void remove_self_managed_model(const ModelInfo& info) const override;
+    bool invalidates_cache_after_download() const override;
+    std::vector<ModelInfo> discover_models(const BackendOpsContext& context) const override;
+    std::string resolve_version(const std::string& backend, const std::string& file_version) const override;
+    InstallCheck check_install(const std::string& backend, bool binary_found) const override;
     InstallParams install_params(const InstallContext& context) const;
 private:
+    std::string model_management_kind() const;
     const std::shared_ptr<const BackendDefinition> definition_;
     const BackendOps* artifact_hook_ = nullptr;
 };

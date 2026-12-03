@@ -4,7 +4,7 @@
 
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
-#include "lemon/backends/loom/loom.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/models/json_catalog.h"
@@ -28,7 +28,8 @@ namespace {
 namespace fs = std::filesystem;
 namespace loom = lemon::backends::loom;
 using json = nlohmann::json;
-using lemon::backends::LoomServer;
+using lemon::backends::configured_install_context;
+using lemon::backends::native_platform;
 
 int failures = 0;
 
@@ -413,12 +414,16 @@ void check_card_metadata() {
 }
 
 void check_installer_contract() {
+    const auto* spec = lemon::backends::loom::spec();
+    const auto resolve = [&](const std::string& backend, const std::string& version) {
+        return spec->install_params_fn(configured_install_context(*spec, backend, "", version, native_platform()));
+    };
 #if defined(_WIN32)
-    const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
+    const auto params = resolve("hrx", "v0.2.0");
     check("Windows installs the win_amd64 wheel",
           params.filename == "hrx_loom-0.2.0-py3-none-win_amd64.whl");
 #elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
-    const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
+    const auto params = resolve("hrx", "v0.2.0");
     check("Linux installs the manylinux wheel",
           params.filename == "hrx_loom-0.2.0-py3-none-manylinux_2_39_x86_64.whl");
 #endif
@@ -428,7 +433,7 @@ void check_installer_contract() {
           params.archive_subdir == "hrx_loom-0.2.0.data/scripts");
 #endif
     check("Another backend is rejected",
-          throws_exception([] { (void)LoomServer::get_install_params("vulkan", "v0.2.0"); }));
+          throws_exception([&] { (void)resolve("vulkan", "v0.2.0"); }));
 
     const fs::path staging = fs::temp_directory_path() / "lemonade-loom-contract.staging";
     std::error_code ec;
@@ -452,7 +457,10 @@ void check_installer_contract() {
 }
 
 void check_descriptor_contract() {
-    const auto& support = loom::descriptor.support;
+    const auto* descriptor = lemon::backends::descriptor_for("loom");
+    check("Loom descriptor is registered", descriptor != nullptr);
+    if (!descriptor) return;
+    const auto& support = descriptor->support;
     check("Loom has one experimental native variant",
           support.size() == 1 && support[0].backend == "hrx" &&
               support[0].tier == lemon::BackendTier::Experimental);
@@ -462,7 +470,7 @@ void check_descriptor_contract() {
               gpus != support[0].devices.end() && gpus->second.size() == 2 &&
                   gpus->second.count("gfx1151") == 1 && gpus->second.count("gfx120X") == 1);
     }
-    check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
+    check("Loom pulls its own bundles", descriptor->self_manages_downloads);
 
     std::ifstream versions_stream(LOOM_TEST_BACKEND_VERSIONS_PATH);
     const auto versions = json::parse(versions_stream);

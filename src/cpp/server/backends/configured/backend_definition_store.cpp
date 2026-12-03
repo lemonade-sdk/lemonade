@@ -141,8 +141,12 @@ public:
     }
     void relationships(BackendDefinition& definition) {
         auto& doc = definition.records;
-        if (doc["kind"] != "local") error("unsupported_feature", "/kind", "Remote execution is not installed");
-        if (!doc.contains("launch") || doc.contains("remote")) { error("invalid_relationship", "/launch", "Local definition requires only launch"); return; }
+        const bool is_remote = doc["kind"] == "remote";
+        if (is_remote) {
+            if (doc.contains("launch") || !doc.contains("remote")) { error("invalid_relationship", "/remote", "Remote definition requires only remote"); return; }
+        } else {
+            if (!doc.contains("launch") || doc.contains("remote")) { error("invalid_relationship", "/launch", "Local definition requires only launch"); return; }
+        }
         auto& metadata = doc["metadata"];
         for (const auto* key : {"display_name", "server_name", "binary"}) if (!metadata.contains(key)) error("required", std::string("/metadata/") + key, "Local metadata required");
         metadata["log_category"] = metadata.value("log_category", metadata.value("server_name", ""));
@@ -193,46 +197,48 @@ public:
                 if (choices && doc["launch"]["backend"].value("option", "") != name) error("invalid_relationship", p + "/ui/choices", "Only backend option uses supported_backends");
             }
         }
-        const auto& launch = doc["launch"];
-        const auto& order = launch["prepare_order"];
-        auto position = [&](const char* name) { return std::find(order.begin(), order.end(), name); };
-        const bool install_phase = position("install") != order.end();
-        const bool complete = position("artifacts") != order.end() && position("program") != order.end() && position("ports") != order.end();
-        const bool installs_first = install_phase ? position("backend") < position("install") && position("install") < position("program") && position("install") < position("ports") : position("program") < position("ports");
-        if (!complete || !(position("backend") < position("program") && installs_first)) error("invalid_relationship", "/launch/prepare_order", "Preparation dependency order violated");
-        if (install_phase && (launch["program"]["source"] != "managed" || (doc["install"]["strategy"] != "github_release" && doc["install"]["strategy"] != "direct_url"))) error("invalid_relationship", "/launch/prepare_order", "Separate installation requires a managed release program");
-        if (position("custom_args") != order.end() && !launch.contains("custom_args")) error("invalid_relationship", "/launch/prepare_order", "A custom_args phase requires custom_args");
-        const auto top_hooks = doc.value("hooks", json::object());
-        if ((position("hook") != order.end()) != top_hooks.contains("launch")) error("invalid_relationship", "/launch/prepare_order", "A hook phase requires exactly one launch hook");
-        if (top_hooks.contains("launch")) hook(top_hooks["launch"], "/hooks/launch", "launch");
-        if (top_hooks.contains("start_failure")) hook(top_hooks["start_failure"], "/hooks/start_failure", "start_failure");
-        if (launch["backend"].contains("option") && !option_names.count(launch["backend"]["option"])) error("invalid_reference", "/launch/backend/option", "Undeclared option");
-        if (launch["backend"].contains("option") && launch["backend"].value("fallback", "first_supported") == "first_supported" && !launch["backend"].contains("on_empty")) error("required", "/launch/backend/on_empty", "Fallback requires on_empty");
         std::set<std::string> ports;
         std::map<std::string, int> spans;
-        for (size_t i = 0; i < launch["ports"].size(); ++i) {
-            const auto& port = launch["ports"][i];
-            const std::string p = "/launch/ports/" + std::to_string(i);
-            if (!ports.insert(port["name"]).second) error("duplicate_value", p + "/name", "Duplicate port");
-            const auto strategy = port.value("strategy", "standard");
-            if ((strategy != "probe" && (port.contains("span") || port.contains("attempts"))) || (strategy != "offset" && (port.contains("base") || port.contains("offset")))) error("invalid_relationship", p, "Port fields do not match its strategy");
-            if (strategy == "probe") spans[port["name"]] = port.value("span", 1);
-            if (strategy == "offset" && (!port.contains("base") || !port.contains("offset") || !spans.count(port["base"]) || port["offset"].get<int>() >= spans[port["base"]])) error("invalid_reference", p + "/base", "Offset ports lie inside an earlier probed span");
+        if (!is_remote) {
+            const auto& launch = doc["launch"];
+            const auto& order = launch["prepare_order"];
+            auto position = [&](const char* name) { return std::find(order.begin(), order.end(), name); };
+            const bool install_phase = position("install") != order.end();
+            const bool complete = position("artifacts") != order.end() && position("program") != order.end() && position("ports") != order.end();
+            const bool installs_first = install_phase ? position("backend") < position("install") && position("install") < position("program") && position("install") < position("ports") : position("program") < position("ports");
+            if (!complete || !(position("backend") < position("program") && installs_first)) error("invalid_relationship", "/launch/prepare_order", "Preparation dependency order violated");
+            if (install_phase && (launch["program"]["source"] != "managed" || (doc["install"]["strategy"] != "github_release" && doc["install"]["strategy"] != "direct_url"))) error("invalid_relationship", "/launch/prepare_order", "Separate installation requires a managed release program");
+            if (position("custom_args") != order.end() && !launch.contains("custom_args")) error("invalid_relationship", "/launch/prepare_order", "A custom_args phase requires custom_args");
+            const auto top_hooks = doc.value("hooks", json::object());
+            if ((position("hook") != order.end()) != top_hooks.contains("launch")) error("invalid_relationship", "/launch/prepare_order", "A hook phase requires exactly one launch hook");
+            if (top_hooks.contains("launch")) hook(top_hooks["launch"], "/hooks/launch", "launch");
+            if (top_hooks.contains("start_failure")) hook(top_hooks["start_failure"], "/hooks/start_failure", "start_failure");
+            if (launch["backend"].contains("option") && !option_names.count(launch["backend"]["option"])) error("invalid_reference", "/launch/backend/option", "Undeclared option");
+            if (launch["backend"].contains("option") && launch["backend"].value("fallback", "first_supported") == "first_supported" && !launch["backend"].contains("on_empty")) error("required", "/launch/backend/on_empty", "Fallback requires on_empty");
+            for (size_t i = 0; i < launch["ports"].size(); ++i) {
+                const auto& port = launch["ports"][i];
+                const std::string p = "/launch/ports/" + std::to_string(i);
+                if (!ports.insert(port["name"]).second) error("duplicate_value", p + "/name", "Duplicate port");
+                const auto strategy = port.value("strategy", "standard");
+                if ((strategy != "probe" && (port.contains("span") || port.contains("attempts"))) || (strategy != "offset" && (port.contains("base") || port.contains("offset")))) error("invalid_relationship", p, "Port fields do not match its strategy");
+                if (strategy == "probe") spans[port["name"]] = port.value("span", 1);
+                if (strategy == "offset" && (!port.contains("base") || !port.contains("offset") || !spans.count(port["base"]) || port["offset"].get<int>() >= spans[port["base"]])) error("invalid_reference", p + "/base", "Offset ports lie inside an earlier probed span");
+            }
+            if (!ports.count(launch["readiness"]["port"]) || launch["watchdog"]["port"] != launch["readiness"]["port"] || launch["watchdog"]["path"] != launch["readiness"]["path"]) error("invalid_relationship", "/launch/watchdog", "Readiness/watchdog must share a declared endpoint");
+            for (size_t i = 0; i < launch["argv"].size(); ++i) {
+                const std::string p = "/launch/argv/" + std::to_string(i);
+                if (launch["argv"][i].contains("when")) expression(definition, p + "/when");
+                for (size_t j = 0; j < launch["argv"][i]["args"].size(); ++j) expression(definition, p + "/args/" + std::to_string(j));
+            }
+            std::set<std::string> environment;
+            const auto entries = launch["environment"].value("set", json::array());
+            for (size_t i = 0; i < entries.size(); ++i) {
+                const std::string p = "/launch/environment/set/" + std::to_string(i);
+                if (!environment.insert(entries[i]["name"]).second) error("duplicate_value", p + "/name", "Duplicate environment variable");
+                expression(definition, p + "/value");
+            }
+            if (launch["program"].contains("missing_error")) expression(definition, "/launch/program/missing_error");
         }
-        if (!ports.count(launch["readiness"]["port"]) || launch["watchdog"]["port"] != launch["readiness"]["port"] || launch["watchdog"]["path"] != launch["readiness"]["path"]) error("invalid_relationship", "/launch/watchdog", "Readiness/watchdog must share a declared endpoint");
-        for (size_t i = 0; i < launch["argv"].size(); ++i) {
-            const std::string p = "/launch/argv/" + std::to_string(i);
-            if (launch["argv"][i].contains("when")) expression(definition, p + "/when");
-            for (size_t j = 0; j < launch["argv"][i]["args"].size(); ++j) expression(definition, p + "/args/" + std::to_string(j));
-        }
-        std::set<std::string> environment;
-        const auto entries = launch["environment"].value("set", json::array());
-        for (size_t i = 0; i < entries.size(); ++i) {
-            const std::string p = "/launch/environment/set/" + std::to_string(i);
-            if (!environment.insert(entries[i]["name"]).second) error("duplicate_value", p + "/name", "Duplicate environment variable");
-            expression(definition, p + "/value");
-        }
-        if (launch["program"].contains("missing_error")) expression(definition, "/launch/program/missing_error");
         const auto artifacts = doc.value("artifacts", json::object());
         for (const auto& [name, artifact] : artifacts.items()) {
             const std::string p = "/artifacts/" + escape(name);
@@ -282,6 +288,7 @@ public:
             if (install.value("supports_split_archive", false) && install["cases"][i].contains("sha256")) error("unsupported_feature", p + "/sha256", "Combined split archive digest is not installed");
             expression(definition, p + "/filename");
             if (install["cases"][i].contains("url")) expression(definition, p + "/url");
+            if (install["cases"][i].contains("archive_subdir")) expression(definition, p + "/archive_subdir");
             if (install["cases"][i].contains("version_override")) expression(definition, p + "/version_override");
             if (install["cases"][i].contains("version_prefix_error")) expression(definition, p + "/version_prefix_error");
             for (size_t j = 0; j < i; ++j) {
@@ -336,14 +343,24 @@ public:
             if (record.contains("transport")) {
                 const auto& transport = record["transport"];
                 program.kind = transport["kind"]; program.method = transport["method"]; program.path = transport["path"]; program.port = transport["port"];
-                if (program.kind != "realtime" && program.port != launch["readiness"]["port"].get<std::string>()) error("unsupported_feature", p + "/transport/port", "Multiple HTTP service ports are not installed");
-                if (!ports.count(program.port)) error("invalid_reference", p + "/transport/port", "Undeclared transport port");
+                if (!is_remote) {
+                    const auto& launch = doc["launch"];
+                    if (program.kind != "realtime" && program.port != launch["readiness"]["port"].get<std::string>()) error("unsupported_feature", p + "/transport/port", "Multiple HTTP service ports are not installed");
+                    if (!ports.count(program.port)) error("invalid_reference", p + "/transport/port", "Undeclared transport port");
+                }
                 if (program.path.empty() || program.path[0] != '/' || program.path.find("://") != std::string::npos) error("invalid_value", p + "/transport/path", "Relative endpoint path required");
                 program.timeout_seconds = transport["timeout"] == "global" ? 0 : transport["timeout"].get<long>();
                 program.codec = transport.value("response_codec", transport.value("stream_codec", ""));
                 const bool json_operation = operation <= BackendOperation::Reranking || operation == BackendOperation::Slots || operation == BackendOperation::SlotAction || operation == BackendOperation::Tokenize;
                 const bool json_transport = program.kind == "http_json" && mode == OperationDelivery::Buffered && json_operation && program.codec == "json.v1" && !transport.contains("stream_codec");
                 const bool sse_transport = program.kind == "http_sse" && mode == OperationDelivery::Streaming && operation <= BackendOperation::Responses && program.codec == "openai_sse.v1" && !transport.contains("response_codec");
+                const bool remote_json_transport = is_remote && program.kind == "remote_openai_json" && mode == OperationDelivery::Buffered && (operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.codec == "json.v1";
+                const bool remote_sse_transport = is_remote && program.kind == "remote_openai_sse" && mode == OperationDelivery::Streaming && (operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.codec == "openai_sse.v1";
+                const bool flm_json_transport = program.kind == "flm_json" && mode == OperationDelivery::Buffered && (operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion || operation == BackendOperation::Embeddings) && program.codec == "json.v1";
+                const bool flm_sse_transport = program.kind == "flm_sse" && mode == OperationDelivery::Streaming && (operation == BackendOperation::ChatCompletion || operation == BackendOperation::Completion) && program.codec == "openai_sse.v1";
+                const bool flm_transcription_transport = program.kind == "flm_transcription" && mode == OperationDelivery::Buffered && operation == BackendOperation::Transcription && program.codec == "transcription_body.v1";
+                const bool loom_json_transport = program.kind == "loom_chat_json" && mode == OperationDelivery::Buffered && operation == BackendOperation::ChatCompletion && program.codec == "json.v1";
+                const bool loom_sse_transport = program.kind == "loom_chat_sse" && mode == OperationDelivery::Streaming && operation == BackendOperation::ChatCompletion && program.codec == "openai_sse.v1";
                 const bool media_operation = (operation == BackendOperation::AudioGeneration && mode == OperationDelivery::Buffered) || operation == BackendOperation::TextToSpeech;
                 const bool bytes_transport = program.kind == "http_bytes" && media_operation && program.codec == "raw_bytes.v1" && !transport.contains("response_codec");
                 const bool async_job_transport = program.kind == "http_async_job" && operation == BackendOperation::AudioGeneration && mode == OperationDelivery::Buffered && program.codec == "raw_bytes.v1" && !transport.contains("response_codec") && transport.contains("async_job");
@@ -355,7 +372,7 @@ public:
                 const bool realtime_transport = program.kind == "realtime" && operation == BackendOperation::StreamingTranscription && program.codec == "jsonl.v1" && program.path == "/" && !transport.contains("response_codec");
                 const auto method = realtime_transport ? "TCP" : cli_upscale_transport ? "CLI" : operation == BackendOperation::Slots ? "GET" : "POST";
                 if (transport.contains("async_job") && program.kind != "http_async_job") error("invalid_relationship", p + "/transport/async_job", "Async job configuration requires http_async_job transport");
-                if (program.method != method || !(json_transport || sse_transport || bytes_transport || async_job_transport || multipart_transport || sdcpp_json_transport || sdcpp_multipart_transport || thenoise_job_transport || cli_upscale_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
+                if (program.method != method || !(json_transport || sse_transport || remote_json_transport || remote_sse_transport || flm_json_transport || flm_sse_transport || flm_transcription_transport || loom_json_transport || loom_sse_transport || bytes_transport || async_job_transport || multipart_transport || sdcpp_json_transport || sdcpp_multipart_transport || thenoise_job_transport || cli_upscale_transport || realtime_transport)) error("unsupported_feature", p + "/transport", "Executable transport/codec/adapter combination not installed");
                 program.job_kind = transport.value("job_kind", "");
                 program.synthetic_prompt = transport.value("synthetic_prompt", "");
                 program.include_flow_shift = transport.value("include_flow_shift", true);
@@ -531,10 +548,10 @@ json installed_definition_features() {
     json hooks = json::array();
     for (const auto& hook : installed_hook_manifest()) hooks.push_back(hook.stage + ":" + hook.id + (hook.operation.empty() ? "" : ":" + hook.operation));
     return {{"definition_schema_version", 1}, {"schema", schema_digest(k_backend_definition_schema)},
-        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "http_async_job:raw_bytes.v1", "sdcpp_image_json:json.v1", "sdcpp_image_multipart:json.v1", "thenoise_job:json.v1", "thenoise_job:raw_bytes.v1", "cli_upscale:base64.v1", "multipart:transcription_body.v1", "realtime:jsonl.v1:tcp"}},
+        {"transports", {"http_json:json.v1", "http_json:json.v1:get", "http_sse:openai_sse.v1", "http_bytes:raw_bytes.v1", "http_async_job:raw_bytes.v1", "sdcpp_image_json:json.v1", "sdcpp_image_multipart:json.v1", "thenoise_job:json.v1", "thenoise_job:raw_bytes.v1", "cli_upscale:base64.v1", "remote_openai_json:json.v1", "remote_openai_sse:openai_sse.v1", "flm_json:json.v1", "flm_sse:openai_sse.v1", "flm_transcription:transcription_body.v1", "loom_chat_json:json.v1", "loom_chat_sse:openai_sse.v1", "multipart:transcription_body.v1", "realtime:jsonl.v1:tcp"}},
         {"operations", {"chat_completion", "completion", "responses", "embeddings", "reranking", "classification", "transcription", "streaming_transcription", "text_to_speech", "audio_generation", "image_generation", "image_edits", "image_variations", "upscale", "model_3d_generation", "slots", "slot_action", "tokenize"}},
         {"ports", {"standard", "probe", "offset"}},
-        {"install", {"github_release", "direct_url", "external_only", "machine_arch"}},
+        {"install", {"github_release", "direct_url", "external_only", "none", "machine_arch"}},
         {"launch", {"install_phase", "hook_phase", "custom_args_phase", "platform_requirement", "custom_arg_defaults", "fixed_backend_by_os", "device_by_backend", "posix_executable_loader_path", "posix_rocm_loader_path", "environment_order"}},
         {"expressions", {"literal", "ref", "concat", "string", "coalesce", "present", "eq", "gt", "all", "any", "not", "when", "parent_path", "path_join"}},
         {"artifact", {"default", "active_snapshot", "sentinel_directory:first_existing", "sentinel_file:first_existing", "extension_file:sorted_first", "layout:sibling", "acquires_lazily", "optional", "check:nonempty", "files_from:variant_directory"}},

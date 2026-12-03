@@ -71,7 +71,7 @@ BackendDescriptor descriptor_from_declaration(const nlohmann::json& declaration,
         descriptor.support.push_back(std::move(support));
     }
     const auto containers = declaration.value("containers", nlohmann::json::object());
-    const auto& launch = declaration.at("launch");
+    const auto launch = declaration.value("launch", nlohmann::json::object());
     for (const auto& [backend, record] : containers.items()) {
         if (launch.contains("execution")) {
             bool active_container = false;
