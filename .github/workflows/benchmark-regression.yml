@@ -305,12 +305,12 @@ jobs:
             fi
 
             if ! curl -sf "http://127.0.0.1:$PORT/api/v1/system-info" 2>/dev/null \
-                | BACKEND="$BENCH_BACKEND_KEY" RECIPE="$BENCH_RECIPE" python3 -c '
+                | BACKEND="$BENCH_BACKEND_KEY" RECIPE="$BENCH_RECIPE" NATIVE="$LEMOND_NATIVE" python3 -c '
           import json, os, sys
           recipe, key = os.environ["RECIPE"], os.environ["BACKEND"]
           state = json.load(sys.stdin).get("recipes", {}).get(recipe, {}).get("backends", {}).get(key, {}).get("state", "missing")
           print(f"  {recipe}.{key} state = {state}")
-          ok = state in ("installed", "update_required", "update_available") or (os.environ.get("LEMOND_NATIVE") and state == "installable")
+          ok = state in ("installed", "update_required", "update_available") or (os.environ.get("NATIVE") and state == "installable")
           sys.exit(0 if ok else 1)
           '; then
               echo "ERROR: system-info never reported '$BENCH_BACKEND_KEY' installed for $FORK_ID"
