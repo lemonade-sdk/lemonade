@@ -233,15 +233,14 @@ InstallParams LlamaCppServer::get_install_params(const std::string& backend, con
 #endif
     } else if (resolved_backend == "cuda") {
         params.repo = "lemonade-sdk/llama.cpp";
-        std::string target_arch = SystemInfo::get_cuda_arch();
+        std::string target_arch = SystemInfo::get_llamacpp_cuda_arch(version);
         if (target_arch.empty()) {
             throw std::runtime_error(
                 SystemInfo::get_unsupported_backend_error("llamacpp", "cuda")
             );
         }
-        // lemonade-sdk/llama.cpp releases publish per-Compute-Capability binaries
-        // and embed the build tag in the asset filename, e.g.
-        // llama-b1011-ubuntu-cuda-sm_120-x64.tar.xz.
+        // Single-SM hosts keep the smaller architecture-specific archive.
+        // Mixed supported SMs use the universal sm_all build when available.
 #ifdef _WIN32
         params.filename = "llama-" + version + "-windows-cuda-" + target_arch + "-x64.7z";
 #elif defined(__linux__)
@@ -690,7 +689,11 @@ void LlamaCppServer::load(const std::string& model_name,
                 << std::endl;
             skip_visible_devices = true;
         }
-        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices);
+        // Use the archive that was actually installed, not the desired target:
+        // an offline/failed upgrade may have kept a working older single-SM binary.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices,
+                                          installed_arch);
     }
 
 #ifdef __APPLE__
