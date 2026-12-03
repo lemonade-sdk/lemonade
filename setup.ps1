@@ -265,8 +265,17 @@ if ($opensslRoot) {
     Write-Success "OpenSSL installed at $opensslRoot"
 }
 
-if ($opensslRoot -and -not $env:OPENSSL_ROOT_DIR) {
+if ($opensslRoot) {
     $env:OPENSSL_ROOT_DIR = $opensslRoot
+    # CMake 3.28's FindOpenSSL does not search lib\VC\x64\MT, so hint it explicitly
+    $opensslMtLib = Join-Path $opensslRoot "lib\VC\x64\MT"
+    if (Test-Path (Join-Path $opensslMtLib "libcrypto_static.lib")) {
+        if ($env:CMAKE_LIBRARY_PATH) {
+            $env:CMAKE_LIBRARY_PATH = "$opensslMtLib;$env:CMAKE_LIBRARY_PATH"
+        } else {
+            $env:CMAKE_LIBRARY_PATH = $opensslMtLib
+        }
+    }
 }
 
 Write-Host ""
