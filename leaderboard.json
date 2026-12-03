@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-03T19:57:24.342379+00:00",
-  "run_id": "47190451222",
-  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47190451222",
+  "generated_at": "2026-12-03T20:06:33.970770+00:00",
+  "run_id": "47192136249",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47192136249",
   "repo": "lemonade-sdk/lemonade",
   "repo_url": "https://github.com/lemonade-sdk/lemonade",
   "actions_url": "https://github.com/lemonade-sdk/lemonade/actions/workflows/benchmark-regression.yml",
-  "commit": "c6f0e09b6705f3cbec3c9f17b18871a391fcf81b",
+  "commit": "c500e7e69254ce88dbf7f5b90616b5214f513e22",
   "lemonade_version": "v2026.44.1",
   "lemonade_versions_seen": [
     "v11.5.2",
