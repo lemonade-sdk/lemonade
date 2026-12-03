@@ -3896,7 +3896,8 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            model_ids = set(listed)
 
             self.assertIn(
                 ENDPOINT_TEST_MODEL,
@@ -3914,7 +3915,10 @@ class EndpointTests(ServerTestBase):
                 "Winning user model should NOT also appear under user.<name>",
             )
 
-            # All four input forms must resolve.
+            self.assertIs(listed[ENDPOINT_TEST_MODEL]["user_registered"], True)
+            self.assertIs(listed[shadowed_id]["user_registered"], False)
+
+            # All three input forms must resolve.
             for input_id in [ENDPOINT_TEST_MODEL, user_canonical, shadowed_id]:
                 r = requests.get(
                     f"{self.base_url}/models/{input_id}",
@@ -3941,6 +3945,9 @@ class EndpointTests(ServerTestBase):
             ).json()
             self.assertEqual(builtin_info["id"], shadowed_id)
             self.assertNotEqual(builtin_info["checkpoint"], bare_info["checkpoint"])
+            self.assertIs(bare_info["user_registered"], True)
+            self.assertIs(user_info["user_registered"], True)
+            self.assertIs(builtin_info["user_registered"], False)
 
             print(f"[OK] user.{ENDPOINT_TEST_MODEL} shadows built-in cleanly")
         finally:
@@ -6883,10 +6890,18 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
-            self.assertIn(bare, model_ids)
-            self.assertNotIn(canonical, model_ids)
-            self.assertNotIn(f"builtin.{bare}", model_ids)
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            self.assertIn(bare, listed)
+            self.assertNotIn(canonical, listed)
+            self.assertNotIn(f"builtin.{bare}", listed)
+            self.assertIs(listed[bare]["user_registered"], True)
+
+            downloaded = requests.get(
+                f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(downloaded.status_code, 200)
+            downloaded_models = {m["id"]: m for m in downloaded.json()["data"]}
+            self.assertIs(downloaded_models[bare]["user_registered"], True)
 
             # Bare and user.* both resolve; builtin.* must 404.
             for ok_id in [bare, canonical]:
@@ -6896,6 +6911,7 @@ class EndpointTests(ServerTestBase):
                 )
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["id"], bare)
+                self.assertIs(r.json()["user_registered"], True)
 
             builtin_response = requests.get(
                 f"{self.base_url}/models/builtin.{bare}",
