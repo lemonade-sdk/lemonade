@@ -14,6 +14,7 @@ namespace lemon::backend_source {
 
 inline constexpr const char* kGitHub = "github";
 inline constexpr const char* kModelScope = "modelscope";
+inline constexpr const char* kAuto = "auto";
 inline constexpr const char* kModelScopeDataset = "lemonade-sdk/backends";
 inline constexpr const char* kModelScopeDefaultEndpoint = "https://modelscope.cn";
 inline constexpr const char* kTheRockBaseUrl = "https://stable.repo.amd.com/rocm/core/tarball/";
@@ -23,7 +24,7 @@ inline bool is_modelscope(const std::string& source) {
 }
 
 inline bool is_valid(const std::string& source) {
-    return source == kGitHub || source == kModelScope;
+    return source == kGitHub || source == kModelScope || source == kAuto;
 }
 
 // Thread-local, so a request's source applies only to the installs it starts.
