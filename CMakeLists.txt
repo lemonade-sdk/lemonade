@@ -2827,8 +2827,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_cont
     add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
     target_compile_definitions(test_loom_contract PRIVATE
-        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json"
-        LOOM_TEST_BACKEND_VERSIONS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json")
+        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
     add_cpp_ci_test(LoomContractTest CI ON COMMAND test_loom_contract)
 endif()
 
@@ -3454,6 +3453,7 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_CONTRACTS_TEST_SRC}")
         test/cpp/test_backend_contracts.cpp
     )
     target_link_libraries(test_backend_contracts PRIVATE lemonade-server-core)
+    add_dependencies(test_backend_contracts copy_resources)
     include(CTest)
     add_cpp_ci_test(BackendContractsTest CI ON COMMAND test_backend_contracts)
 endif()
