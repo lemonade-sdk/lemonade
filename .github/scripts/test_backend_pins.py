@@ -132,6 +132,13 @@ class DescriptorTests(unittest.TestCase):
         self.assertNotIn("gfx950", linux)
         self.assertIn("gfx950", bp.rocm_targets(rocm, families, "linux", "stable"))
 
+    def test_nightly_targets_follow_each_isa_mapping(self):
+        rocm = self.support["llamacpp"]["rocm"]
+        families = {**VERSIONS["rocm_asset_families"], "gfx1100": "gfx1100"}
+        linux = bp.rocm_targets(rocm, families, "linux", "nightly")
+        self.assertIn("gfx1100", linux)
+        self.assertIn("gfx110X", linux)
+
     def test_rocm_archives_use_each_servers_version_format(self):
         _, llama = bp.downloads(
             "llamacpp", "rocm-stable", "b200", VERSIONS, self.support
@@ -288,6 +295,14 @@ class ChangedPinTests(unittest.TestCase):
                 VERSIONS, copy.deepcopy(VERSIONS), self.support, self.support
             ),
             [],
+        )
+
+    def test_a_changed_isa_mapping_rechecks_rocm_nightly(self):
+        head = copy.deepcopy(VERSIONS)
+        head["rocm_asset_families"]["gfx1100"] = "gfx1100"
+        self.assertEqual(
+            bp.changed_pins(head, VERSIONS, self.support, self.support),
+            [("llamacpp", "rocm-nightly", "b1300")],
         )
 
     def test_a_new_tag_is_checked(self):

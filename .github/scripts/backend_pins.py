@@ -159,7 +159,10 @@ def rocm_targets(row: SupportRow, families: dict, os_name: str, channel: str) ->
     if not archs:
         raise PinCheckError("the ROCm descriptor row lists no AMD GPU targets")
     targets = set()
-    for arch in archs:
+    # The runtime maps the detected ISA (e.g. gfx1100) through the families, so
+    # each listed ISA under a supported family token decides its own archive.
+    concrete = {k for k in families if any(_matches_family(k, t) for t in archs)}
+    for arch in set(archs) | concrete:
         gate = row.gates.get(arch)
         if gate is None:
             gate = next(
