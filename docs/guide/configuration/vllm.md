@@ -66,7 +66,7 @@ Standard OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/completions`)
 
 ### Backend startup deadline
 
-Lemonade allows up to 30 minutes for a cold vLLM model load, including ROCm JIT compilation (the generic backend default is 10 minutes). Use `lemonade config set backend_startup_timeout_seconds=3600` to override the readiness deadline for all backends (1–86400 seconds). Set it back to `0` to restore each backend's default. Updates affect subsequent model starts only. This setting affects backend readiness only, not the duration of inference requests.
+Lemonade allows up to 30 minutes for a cold vLLM model load, including ROCm JIT compilation (the generic backend default is 10 minutes). Use `lemonade config set backend_startup_timeout_seconds=3600` to override the readiness deadline for all backends (1–86400 seconds). Set it back to `0` to restore each backend's automatic default, extended by any larger deprecated `global_timeout`. Updates affect subsequent model starts only. This setting affects backend readiness only, not the duration of inference requests.
 
 ## Model-Family Argument Config
 

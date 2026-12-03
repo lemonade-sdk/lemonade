@@ -91,9 +91,9 @@ struct DownloadOptions {
     int max_retry_delay_ms = 60000;   // Maximum delay between retries (1 minute)
     bool resume_partial = true;       // Resume partial downloads if possible
     int low_speed_limit = 0;       // Minimum bytes/sec before timeout (disabled — 0 = no limit)
-    int low_speed_time = 0;        // Seconds below low_speed_limit before timeout (disabled)
+    long low_speed_time = 0;       // Seconds below low_speed_limit before timeout (disabled)
     int connect_timeout = 30;         // Connection timeout in seconds
-    int no_progress_timeout = 0;       // 0 uses the download-specific 600s stall threshold; -1 disables it
+    int no_progress_timeout = 0;       // 0 uses the automatic 600s minimum; -1 disables it
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
     bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
@@ -109,11 +109,24 @@ struct DownloadOptions {
 
 class HttpClient {
 public:
-    // A request argument of 0 keeps the bounded control-plane default. A
-    // caller doing inference opts out of an overall duration limit explicitly.
+    // A request argument of 0 selects the automatic control-plane default.
+    // A caller doing inference opts out of an overall duration limit explicitly.
     static constexpr long kNoTimeout = -1;
     static constexpr long kDefaultRequestTimeoutSeconds = 300;
     static constexpr long kDefaultInferenceInactivityTimeoutSeconds = 1800;
+
+    // Temporary compatibility for automatic operational timeouts only. Never
+    // apply the legacy setting to an explicit call-site deadline or kNoTimeout.
+    static void set_legacy_global_timeout_seconds(long seconds) {
+        legacy_global_timeout_seconds_.store(seconds, std::memory_order_relaxed);
+    }
+    static long legacy_global_timeout_seconds() {
+        return legacy_global_timeout_seconds_.load(std::memory_order_relaxed);
+    }
+    static long legacy_timeout_floor(long fallback) {
+        const long legacy = legacy_global_timeout_seconds();
+        return legacy > fallback ? legacy : fallback;
+    }
 
     // A no-total-timeout inference request retains an independent idle guard.
     // The value is captured per request, so runtime changes affect new calls.
@@ -146,7 +159,7 @@ public:
                            bool follow_redirects = true);
 
     // Simple POST request. Redirects are never followed.
-    // 0 uses kDefaultRequestTimeoutSeconds; kNoTimeout disables the total limit.
+    // 0 uses the automatic request timeout; kNoTimeout disables the total limit.
     static HttpResponse post(
         const std::string& url,
         const std::string& body,
@@ -173,7 +186,7 @@ public:
     // send downstream can see them without waiting for the transfer to finish.
     //
     // This is an upstream inactivity limit, never a total duration limit.
-    // 0 selects the 300s default; kNoTimeout uses a separate 1800s idle guard.
+    // 0 selects the automatic request timeout; kNoTimeout uses the inference idle guard.
     // An explicit total deadline is opt-in through options.total_timeout_ms.
     static HttpResponse post_stream(
         const std::string& url,
@@ -219,6 +232,7 @@ public:
 private:
     static std::atomic<int64_t> download_rate_limit_bytes_per_second_;
     static std::atomic<long> inference_inactivity_timeout_seconds_;
+    static std::atomic<long> legacy_global_timeout_seconds_;
 
     // Single download attempt, may resume from offset
     static DownloadResult download_attempt(const std::string& url,

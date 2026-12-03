@@ -30,6 +30,7 @@ std::atomic<bool> g_download_cancelled{false};
 std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
 std::atomic<long> HttpClient::inference_inactivity_timeout_seconds_{
     HttpClient::kDefaultInferenceInactivityTimeoutSeconds};
+std::atomic<long> HttpClient::legacy_global_timeout_seconds_{0};
 
 // Serializes transfers so concurrent downloads cannot exceed the cap in aggregate.
 static std::mutex g_download_gate;
@@ -40,14 +41,14 @@ namespace {
 // full request timeout.
 constexpr long kConnectTimeoutSeconds = 30;
 
-// Control-plane requests retain a fixed bounded default. Long-running
-// inference explicitly opts out instead of inheriting a global deadline.
+// Only the previously global-dependent default inherits the legacy floor.
+// Explicit deadlines and unlimited inference retain their own semantics.
 long effective_timeout(long timeout_seconds) {
     if (timeout_seconds == HttpClient::kNoTimeout) {
         return 0;
     }
     return timeout_seconds > 0 ? timeout_seconds
-                               : HttpClient::kDefaultRequestTimeoutSeconds;
+                               : HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds);
 }
 
 static std::string trim_copy(const std::string& value) {
@@ -385,7 +386,8 @@ static int response_progress_callback(void* clientp, curl_off_t, curl_off_t dlno
         data->last_received = now;
     }
     if (data->inactivity_seconds > 0 &&
-        now - data->last_received >= std::chrono::seconds(data->inactivity_seconds)) {
+        std::chrono::duration_cast<std::chrono::seconds>(now - data->last_received).count() >=
+            data->inactivity_seconds) {
         data->timed_out = true;
         return 1;
     }
@@ -453,7 +455,9 @@ struct ProgressData {
     bool range_offset_matches = false;
     bool range_mismatch = false;
     long current_response_code = 0;
-    int no_progress_timeout = 0;
+    long no_progress_timeout = 0;
+    long legacy_first_byte_timeout = 0;
+    bool waiting_for_first_byte = false;
     curl_off_t last_downloaded = 0;
     std::chrono::steady_clock::time_point last_progress_time = std::chrono::steady_clock::now();
 };
@@ -497,6 +501,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
     std::string line(buffer, total);
 
     if (line.rfind("HTTP/", 0) == 0) {
+        data->waiting_for_first_byte = false;
         data->current_response_code = 0;
         data->last_progress_time = std::chrono::steady_clock::now();
 
@@ -537,6 +542,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
             data->current_response_code != 304;
 
         if (response_can_have_body) {
+            data->waiting_for_first_byte = data->legacy_first_byte_timeout > 0;
             data->last_progress_time = std::chrono::steady_clock::now();
         }
     }
@@ -573,13 +579,15 @@ static int progress_callback(void* clientp, curl_off_t dltotal, curl_off_t dlnow
 
     const auto now = std::chrono::steady_clock::now();
     if (dlnow > data->last_downloaded) {
+        data->waiting_for_first_byte = false;
         data->last_downloaded = dlnow;
         data->last_progress_time = now;
     } else if (data->no_progress_timeout > 0) {
         const auto idle_seconds = std::chrono::duration_cast<std::chrono::seconds>(
             now - data->last_progress_time).count();
 
-        const long stall_timeout = static_cast<long>(data->no_progress_timeout);
+        const long stall_timeout = data->waiting_for_first_byte
+            ? data->legacy_first_byte_timeout : data->no_progress_timeout;
 
         if (idle_seconds >= stall_timeout) {
             data->stalled = true;
@@ -1150,17 +1158,23 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         curl_easy_setopt(curl, CURLOPT_RANGE, "0-");
     }
 
-    // Downloads use an independent progress deadline, never an inference cap.
-    // -1 opts out; 0 selects the download-specific threshold.
-    const int no_progress_timeout = options.no_progress_timeout < 0
-                                        ? 0
-                                        : (options.no_progress_timeout > 0
-                                               ? options.no_progress_timeout
-                                               : DownloadOptions::kDefaultNoProgressTimeoutSeconds);
+    // Only the automatic download policy used to inherit global_timeout.
+    // Explicit per-download limits (including -1 = disabled) are unchanged.
+    const long legacy = legacy_global_timeout_seconds();
+    const long no_progress_timeout = options.no_progress_timeout < 0
+        ? 0L : (options.no_progress_timeout > 0 ? options.no_progress_timeout
+            : (std::max)(static_cast<long>(DownloadOptions::kDefaultNoProgressTimeoutSeconds), legacy));
     auto prog_data = std::make_unique<ProgressData>();
     prog_data->callback = callback;
     prog_data->cancel = &cancel;
     prog_data->no_progress_timeout = no_progress_timeout;
+    if (options.no_progress_timeout == 0 && legacy > 0) {
+        // The old default also allowed 5x global_timeout after response headers
+        // until the first body byte. Do not silently shorten that grace period.
+        const long limit = (std::numeric_limits<long>::max)();
+        const long grace = legacy > limit / 5 ? limit : legacy * 5;
+        prog_data->legacy_first_byte_timeout = (std::max)(no_progress_timeout, grace);
+    }
     prog_data->last_progress_time = std::chrono::steady_clock::now();
     DownloadSink sink;
     sink.file = fp;
