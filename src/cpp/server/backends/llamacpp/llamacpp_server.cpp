@@ -24,6 +24,7 @@
 #include <utility>
 #include "lemon/auto_tune.h"
 #include "lemon/backend_manager.h"
+#include "lemon/cuda_device_selection.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
@@ -433,7 +434,27 @@ void LlamaCppServer::load(const std::string& model_name,
     }
     push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
 
-    if (!llamacpp_device.empty()) {
+    std::optional<CudaUuidSelection> cuda_uuid_selection;
+    if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
+        const auto gpus = create_system_info()->get_nvidia_gpu_devices();
+        cuda_uuid_selection = resolve_cuda_uuid_selection(llamacpp_device, gpus);
+
+        // A failed/offline upgrade can leave an older single-SM archive installed.
+        // Never start that binary on an explicitly selected incompatible GPU.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        if (!installed_arch.empty()) {
+            const auto compatible = SystemInfo::get_cuda_device_indices_for_arch(installed_arch);
+            for (const auto pos : cuda_uuid_selection->positions) {
+                const auto& gpu = gpus[pos];
+                const int index = gpu.index >= 0 ? gpu.index : static_cast<int>(pos);
+                if (std::find(compatible.begin(), compatible.end(), index) == compatible.end()) {
+                    throw std::invalid_argument("Selected GPU " + gpu.uuid +
+                        " is incompatible with the installed llama.cpp CUDA asset " + installed_arch);
+                }
+            }
+        }
+        push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
+    } else if (!llamacpp_device.empty()) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -574,6 +595,12 @@ void LlamaCppServer::load(const std::string& model_name,
 
     // For ROCm on Linux, set LD_LIBRARY_PATH to include the ROCm library directory
     std::vector<std::pair<std::string, std::string>> env_vars;
+    if (cuda_uuid_selection) {
+        env_vars.emplace_back("CUDA_VISIBLE_DEVICES", cuda_uuid_selection->visible_devices);
+        LOG(INFO, "LlamaCpp") << "Selecting " << llamacpp_device
+            << " via CUDA_VISIBLE_DEVICES=" << cuda_uuid_selection->visible_devices
+            << " --device " << cuda_uuid_selection->llama_devices << std::endl;
+    }
 #ifndef _WIN32
     if (is_llamacpp_rocm_backend(llamacpp_backend)) {
         // Get the directory containing the executable (where ROCm .so files are)
