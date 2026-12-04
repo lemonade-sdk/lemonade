@@ -301,10 +301,21 @@ CapDecision tools_decision(const json& m) {
 }
 
 CapDecision reasoning_decision(const json& m) {
-    if (m.contains("reasoning") || m.contains("supports_reasoning")) {
-        return (cap_flag(m, "reasoning") || cap_flag(m, "supports_reasoning"))
-                   ? CapDecision::Positive
-                   : CapDecision::Negative;
+    // An explicit boolean flag is authoritative. A `reasoning` object that
+    // carries nested metadata (e.g. {"supported_efforts": [...]}) is not a
+    // boolean flag and must not be read as a false.
+    bool saw_flag = false;
+    bool flag_value = false;
+    if (m.contains("supports_reasoning") && m["supports_reasoning"].is_boolean()) {
+        saw_flag = true;
+        flag_value = m["supports_reasoning"].get<bool>();
+    }
+    if (m.contains("reasoning") && m["reasoning"].is_boolean()) {
+        saw_flag = true;
+        flag_value = m["reasoning"].get<bool>() || flag_value;
+    }
+    if (saw_flag) {
+        return flag_value ? CapDecision::Positive : CapDecision::Negative;
     }
     return CapDecision::Unknown;
 }
@@ -1430,13 +1441,6 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
             const CapDecision vision_dec = vision_decision(mi);
             const CapDecision tools_dec = tools_decision(mi);
             const CapDecision reasoning_dec = reasoning_decision(mi);
-            // Negative vision clears the image input modality the label gates on.
-            if (vision_dec == CapDecision::Negative && !info.input_modalities.empty()) {
-                info.input_modalities.erase(
-                    std::remove(info.input_modalities.begin(), info.input_modalities.end(),
-                                "image"),
-                    info.input_modalities.end());
-            }
             // Negative reasoning clears the effort tiers the label implies.
             if (reasoning_dec == CapDecision::Negative) {
                 info.reasoning_efforts.clear();
@@ -1482,6 +1486,14 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
             }
             if (info.output_modalities.empty()) {
                 info.output_modalities = mi_modalities.second;
+            }
+            // Negative vision clears the image input modality the label gates on,
+            // after the model-info fill so a refilled image vector is removed too.
+            if (vision_dec == CapDecision::Negative && !info.input_modalities.empty()) {
+                info.input_modalities.erase(
+                    std::remove(info.input_modalities.begin(), info.input_modalities.end(),
+                                "image"),
+                    info.input_modalities.end());
             }
         }
         // Effort tiers imply the reasoning label, which the Ollama show route
