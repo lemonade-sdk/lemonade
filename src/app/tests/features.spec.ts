@@ -815,11 +815,16 @@ test.describe('Lemonade UI — Feature Parity', () => {
     ];
     const models = names.map(name => ({
       ...catalog[name], id: name, name, source: 'huggingface', registry_source: 'huggingface', downloaded: true,
+      user_registered: false,
     }));
     // Two matching built-ins are not a parent for either custom registration.
-    const customSd = { ...models[0], id: 'user.Z-Image-Turbo-SD', name: 'user.Z-Image-Turbo-SD' };
-    const customNoise = { ...models[1], id: 'user.Z-Image-Turbo-TheNoise', name: 'user.Z-Image-Turbo-TheNoise' };
-    models.push(customSd, customNoise);
+    const customSd = { ...models[0], id: 'Z-Image-Turbo-SD', name: 'Z-Image-Turbo-SD', user_registered: true, labels: ['custom', 'image'] };
+    const customNoise = { ...models[1], id: 'Z-Image-Turbo-CustomNoise', name: 'Z-Image-Turbo-CustomNoise', user_registered: true, labels: ['custom', 'image'] };
+    const krea = { ...catalog['Krea-2-Turbo'], id: 'Krea-2-Turbo', name: 'Krea-2-Turbo',
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: false };
+    const kreaVariant = { ...krea, id: 'Krea-2-Turbo-variant', name: 'Krea-2-Turbo-variant',
+      recipe: 'sd-cpp', user_registered: true, labels: ['custom', 'edit', 'image'] };
+    models.push(customSd, customNoise, krea, kreaVariant);
     const loads: Record<string, unknown>[] = [];
     await page.route('**/api/v1/health**', route => route.fulfill({
       json: { status: 'ok', version: 'test', all_models_loaded: [] },
@@ -858,10 +863,17 @@ test.describe('Lemonade UI — Feature Parity', () => {
       await expect(row(id)).toHaveCount(1);
       await expect(row(id)).toHaveAttribute('data-engine-variant', 'false');
     }
-    for (const id of [customSd.id, customNoise.id]) {
+    for (const id of [customSd.id, customNoise.id, krea.id, kreaVariant.id]) {
       await expect(row(id)).toHaveAttribute('data-engine-variant', 'true');
     }
-    await expect(page.locator('.model-list-panel__engine-group-heading')).toHaveCount(1);
+    await expect(page.locator('.model-list-panel__engine-group-heading')).toHaveCount(2);
+
+    await row(krea.id).click();
+    const kreaEngines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(kreaEngines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await kreaEngines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(kreaVariant.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: `Load ${kreaVariant.id}`, exact: true })).toBeVisible();
 
     for (const id of names) {
       const model = models.find(m => m.id === id)!;
