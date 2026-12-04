@@ -608,10 +608,6 @@ class McpGatewayTests(ServerTestBase):
     def test_021g_transcribe_confines_audio_path_to_the_sandbox(self):
         """audio_path escapes and non-files get one refusal, which never echoes the path."""
         token = uuid.uuid4().hex
-        outside_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, outside_dir, ignore_errors=True)
-        outside_wav = os.path.join(outside_dir, f"outside-{token}.wav")
-        shutil.copyfile(SPEECH_WAV, outside_wav)
 
         def refusal(audio_path):
             result = _call_tool(
@@ -623,16 +619,43 @@ class McpGatewayTests(ServerTestBase):
             self.assertNotIn(audio_path, text)
             return text
 
-        rejected = refusal(outside_wav)
+        rejected = refusal(f"missing-{token}.wav")
         match = re.search(r"sandbox \((.+)\)\. Set LEMONADE_MCP_IMAGE_DIR", rejected)
         self.assertIsNotNone(match, msg=rejected)
         sandbox = match.group(1)
+        real_sandbox = os.path.normcase(os.path.realpath(sandbox))
+
+        def inside_sandbox(path):
+            try:
+                common = os.path.commonpath(
+                    [os.path.normcase(os.path.realpath(path)), real_sandbox]
+                )
+            except ValueError:
+                # Another Windows drive is outside the sandbox.
+                return False
+            return common == real_sandbox
+
+        parents = [tempfile.gettempdir(), os.path.dirname(os.path.abspath(__file__))]
+        parent = next((p for p in parents if not inside_sandbox(p)), None)
+        if parent is None:
+            self.skipTest(
+                f"No directory outside the sandbox {sandbox} to place files in"
+            )
+        outside_dir = tempfile.mkdtemp(dir=parent)
+        self.addCleanup(shutil.rmtree, outside_dir, ignore_errors=True)
+        outside_wav = os.path.join(outside_dir, f"outside-{token}.wav")
+        shutil.copyfile(SPEECH_WAV, outside_wav)
 
         refused = [
+            outside_wav,
             os.path.join(outside_dir, f"missing-{token}.wav"),
-            os.path.relpath(outside_wav, sandbox),
             os.path.join(sandbox, f"missing-{token}.wav"),
         ]
+        try:
+            refused.append(os.path.relpath(outside_wav, sandbox))
+        except ValueError:
+            # No relative path reaches another Windows drive; the absolute case covers it.
+            pass
         if os.name == "posix":
             refused.append("/dev/zero")
         for audio_path in refused:
