@@ -71,6 +71,13 @@ std::string restore_references(nlohmann::json& request);
 // `image_file` or a reference's `media_file`, which name stored inputs of other jobs.
 std::string reject_server_fields(const nlohmann::json& request);
 
+// Returns an error when `model` cannot take the request's start image or one of its
+// references: first_frame and last_frame need the image-to-video label, control the
+// video-edit label, and plain references a TheNoise model, or one unpinned reference
+// for a stable-diffusion.cpp video-edit model.
+std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
+                               const std::vector<std::string>& labels, const std::string& recipe);
+
 // The stored input file names a job's generate_video params hold, so clean_up() keeps them.
 void collect_input_files(const nlohmann::json& params, std::set<std::string>& names);
 

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -315,6 +316,34 @@ static void test_references() {
               store::reject_server_fields(all).empty());
 }
 
+static void test_model_inputs() {
+    using nlohmann::json;
+    const std::vector<std::string> t2v = {"video"};
+    const std::vector<std::string> i2v = {"video", "image-to-video"};
+    const std::vector<std::string> edit = {"video", "video-edit"};
+    const auto refs = [](const char* role) {
+        return json{{"references", {{{"media", "AAAA"}, {"role", role}}}}};
+    };
+    const auto takes = [](const json& r, const std::vector<std::string>& labels, const char* recipe) {
+        return store::check_model_inputs(r, "m", labels, recipe).empty();
+    };
+    check("gate: text only fits any video model", takes({{"prompt", "x"}}, t2v, "sd-cpp"));
+    check("gate: first_frame and last_frame need image-to-video",
+          !takes(refs("first_frame"), t2v, "sd-cpp") && takes(refs("first_frame"), i2v, "sd-cpp") &&
+              !takes(refs("last_frame"), t2v, "thenoise") && takes(refs("last_frame"), i2v, "thenoise"));
+    check("gate: image needs image-to-video", !takes({{"image", "AAAA"}}, t2v, "sd-cpp"));
+    check("gate: control needs video-edit",
+          !takes(refs("control"), i2v, "sd-cpp") && takes(refs("control"), edit, "sd-cpp"));
+    check("gate: a plain reference needs TheNoise or an sd-cpp video-edit model",
+          !takes(refs("reference"), i2v, "sd-cpp") && takes(refs("reference"), t2v, "thenoise") &&
+              takes(refs("reference"), edit, "sd-cpp"));
+    const json two = {{"references", {{{"media", "AAAA"}}, {{"media", "AAAA"}}}}};
+    const json pinned = {{"references", {{{"media", "AAAA"}, {"frame", 0}}}}};
+    check("gate: sd-cpp takes one reference, without a frame",
+          !takes(two, edit, "sd-cpp") && !takes(pinned, edit, "sd-cpp") && takes(two, t2v, "thenoise") &&
+              takes(pinned, t2v, "thenoise"));
+}
+
 static void test_staged_references() {
     using nlohmann::json;
     const std::string video(store::kMaxImageBase64Bytes + 4, 'A');
@@ -407,6 +436,7 @@ int main() {
     test_staged_images();
     test_normalize_request();
     test_references();
+    test_model_inputs();
     test_staged_references();
     test_is_video_job();
     test_video_status();
