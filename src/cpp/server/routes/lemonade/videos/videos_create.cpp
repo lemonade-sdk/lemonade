@@ -29,6 +29,28 @@ const RouteArg kNegativePrompt{"negative_prompt", ArgIn::JsonBody, {{"type", "st
 const RouteArg kImage{"image", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
                       "Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); "
                       "requires a video model with the `image-to-video` label."};
+const RouteArg kReferences{"references", ArgIn::JsonBody,
+                           {{"type", "array"},
+                            {"maxItems", video_store::kMaxReferences},
+                            {"items", {{"type", "object"},
+                                       {"required", json::array({"media"})},
+                                       {"properties", {{"media", {{"type", "string"}}},
+                                                       {"role", {{"enum", json::array({"reference", "first_frame",
+                                                                                       "last_frame", "control"})}}},
+                                                       {"frame", {{"type", "integer"}}}}}}}},
+                           false, Support::Available,
+                           "Media the clip is conditioned on. Each item has `media`, a file as raw base64, and "
+                           "an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends "
+                           "on; needs the `image-to-video` label), `control` (a source video the clip follows "
+                           "frame by frame; needs the `video-edit` label) or `reference` (the default: what the "
+                           "clip should look like; on TheNoise, `frame` pins it to a frame, negative from the "
+                           "end, and a stable-diffusion.cpp `video-edit` model takes one, without a frame). "
+                           "Images are at most 8 MiB encoded, a control video at most 256 MiB "
+                           "once decoded. A model that cannot take an item answers 400."};
+const RouteArg kConditioningStrength{"conditioning_strength", ArgIn::JsonBody, {{"type", "number"}, {"minimum", 0}},
+                                     false, Support::Available,
+                                     "How closely the clip follows the control video. stable-diffusion.cpp "
+                                     "defaults to 1."};
 const RouteArg kVideoFrames{"video_frames", ArgIn::JsonBody,
                             {{"type", "integer"}, {"minimum", 1}, {"maximum", video_store::kMaxVideoFrames}}, false,
                             Support::Available,
@@ -76,10 +98,11 @@ public:
         s.id = "lemonade.videos_create";
         s.methods = {"POST"};
         s.paths = {"videos"};
-        s.summary = "Generate a video from text or an image";
+        s.summary = "Generate a video from text, images or a source video";
         s.experimental = true;
         s.description =
-            "Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation "
+            "Starts generating a video from a text prompt, optionally conditioned on images or a source video, and "
+            "returns a handle at once. Generation "
             "runs for minutes, so it is a job rather than a held connection: poll "
             "[`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from "
             "[`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves "
@@ -98,7 +121,8 @@ public:
             "takes about 140 s and peaks at about 14 GB of VRAM.",
         };
         s.args = {
-            kPrompt, model_loading::kModel, kNegativePrompt, kImage, kDuration, kVideoFrames, kFps,
+            kPrompt, model_loading::kModel, kNegativePrompt, kImage, kReferences, kConditioningStrength,
+            kDuration, kVideoFrames, kFps,
             kWidth, kHeight, kVideoSteps, kCfgScale, kSamplingMethod, kFlowShift, inference::kSeed, kOutputFormat
         };
 
@@ -136,8 +160,8 @@ public:
             const std::string model =
                 canonical_model_name(ctx_, req.arg(model_loading::kModel).get<std::string>());
             req.body[model_loading::kModel.name] = model;
-            if (req.body.contains("image_file")) {
-                write_openai_error(res, kArgInvalid, "'image_file' is reserved for the server");
+            if (const std::string error = video_store::reject_server_fields(req.body); !error.empty()) {
+                write_openai_error(res, kArgInvalid, error);
                 return;
             }
             if (const std::string error = video_store::normalize_request(req.body); !error.empty()) {
@@ -150,16 +174,22 @@ public:
                 return;
             }
             const bool has_image = req.body.contains(kImage.name) && !req.body[kImage.name].is_null();
-            if (has_image) {
+            const bool has_references = req.body.contains(kReferences.name) && !req.body[kReferences.name].is_null();
+            if (has_image || has_references) {
                 std::optional<ModelInfo> info;
                 try {
                     info = ctx_.model_manager->get_model_info(model);
                 } catch (const std::exception&) {
                 }
-                if (!info || get_model_type_from_labels(info->labels) != ModelType::VIDEO ||
-                    !has_label(info->labels, "image-to-video")) {
-                    write_openai_error(res, kArgInvalid,
-                        "model '" + model + "' must be an available video model with the image-to-video label");
+                if (!info || get_model_type_from_labels(info->labels) != ModelType::VIDEO) {
+                    write_openai_error(res, kArgInvalid, "model '" + model + "' must be an available video model" +
+                                                             (has_image ? " with the image-to-video label" : ""));
+                    return;
+                }
+                if (const std::string error =
+                        video_store::check_model_inputs(req.body, model, info->labels, info->recipe);
+                    !error.empty()) {
+                    write_openai_error(res, kArgInvalid, error);
                     return;
                 }
             }
@@ -171,6 +201,7 @@ public:
                 req.body.erase(kImage.name);
                 req.body["image_file"] = file;
             }
+            if (has_references) staged.stage_references(req.body[kReferences.name]);
             // Set here, never taken from the client. The job records the preferred
             // output name before the worker reserves and writes the clip.
             req.body["clip_file"] = video_store::new_file_name();
