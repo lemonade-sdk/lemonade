@@ -107,6 +107,27 @@ function serverErrorMessage(responseText: string): string {
   return fallback;
 }
 
+function serverErrorCode(responseText: string): string {
+  try {
+    const parsed = JSON.parse(responseText);
+    const code = isObject(parsed?.error) ? parsed.error.code : parsed?.code;
+    return typeof code === 'string' ? code : '';
+  } catch {
+    return '';
+  }
+}
+
+// lemond reads such a checkpoint from its own disk, so it asks for the admin key.
+function namesLocalCheckpoint(definition: Record<string, unknown>): boolean {
+  if ([definition.source, definition.registry_source].some(source =>
+    typeof source === 'string' && ['local_path', 'local_upload', 'extra_models_dir'].includes(source))) {
+    return true;
+  }
+  const checkpoints = isObject(definition.checkpoints) ? Object.values(definition.checkpoints) : [];
+  return [definition.checkpoint, ...checkpoints].some(checkpoint =>
+    typeof checkpoint === 'string' && /^(file:\/\/|[\\/]|[A-Za-z]:[\\/])/.test(checkpoint));
+}
+
 function currentGuiOrigin(): string | null {
   if (typeof window === 'undefined' || !window.location) return null;
   const origin = String(window.location.origin || '').trim();
@@ -1317,7 +1338,9 @@ class LemonadeAPI {
           : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.'
         : resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed'
           ? originNotAllowedMessage(this.baseUrl)
-          : `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+          : resp.status === 403 && serverErrorCode(text) === 'admin_required'
+            ? 'This change needs the admin API key. Enter it in the MCP panel.'
+            : `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
       throw err;
     }
     return resp;
@@ -2673,12 +2696,11 @@ class LemonadeAPI {
    * Persist a user model or collection definition without downloading weights.
    */
   async registerModelDefinition(modelName: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const body = { ...(opts || {}), model_name: modelName };
     const result = await this._json<Record<string, unknown>>('/api/v1/models/register', {
       method: 'POST',
-      body: {
-        ...(opts || {}),
-        model_name: modelName,
-      },
+      body,
+      auth: namesLocalCheckpoint(body) ? 'admin' : 'api',
       cache: 'no-store',
     });
     this._notifyModelsChanged();

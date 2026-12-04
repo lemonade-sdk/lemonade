@@ -2305,7 +2305,7 @@ A running model keeps its current options until it is next loaded.
 | `400` |  | The body sets `pinned`, which belongs to `/v1/load` and `/internal/pin` |
 | `400` |  | A field not listed above has the wrong JSON type |
 | `400` |  | `ctx_size` is not a positive whole number or `-1`, or a whole-number option has a fractional value |
-| `403` | `admin_required` | The request changes backend arguments or a collection manifest source without admin authorization |
+| `403` | `admin_required` | The request changes backend arguments or a collection manifest source, or names a checkpoint on this machine, without admin authorization |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `500` | `internal_error` | Reading or saving the model's options fails, for example on an unwritable options file |
@@ -2391,7 +2391,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 | Status | Code | When |
 |--------|------|------|
-| `403` | `admin_required` | The request changes backend arguments or a collection manifest source without admin authorization |
+| `403` | `admin_required` | The request changes backend arguments or a collection manifest source, or names a checkpoint on this machine, without admin authorization |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
 | `404` | `model_not_found` | The requested model is not in the registry |
 | `500` | `internal_error` | Reading or saving the model's options fails, for example on an unwritable options file |

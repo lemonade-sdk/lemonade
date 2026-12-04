@@ -866,7 +866,7 @@ For each entry of `ModelInfo::checkpoints`, the resolver picks the first matchin
 3. The entry's origin is `local_path`, `local_upload` or `extra_models_dir`: `LocalPathArtifactSource` with that `Origin`.
 4. The checkpoint names a registered host scheme (`hf://`, `ms://`): that host's repository, with the scheme stripped and the variant split off.
 5. The checkpoint names `file://`: `LocalPathArtifactSource`, `LocalPath` origin, at the named path.
-6. The checkpoint names a path that exists on disk: `LocalPathArtifactSource`, `LocalPath` origin. This runs before the repository heuristic, which cannot tell a path from an `org/repo`.
+6. The checkpoint is a rooted path (`names_local_path()`) that exists on disk: `LocalPathArtifactSource`, `LocalPath` origin. This runs before the repository heuristic, which cannot tell a path from an `org/repo`. A relative name is never a path: lemond's working directory is not the client's, and the shape alone is what lets the API refuse a local checkpoint to a regular key before reading it.
 7. `checkpoint_looks_like_repo_id()` matches: the host from `ModelInfo::registry_source`, else `ModelInfo::source`, else the `default_model_source` config key — and a `RegistrationError` when none of the three names a host.
 8. Otherwise: a registration error.
 

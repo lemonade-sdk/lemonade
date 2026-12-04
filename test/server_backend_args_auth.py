@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP authorization regressions for backend argument configuration; no inference."""
+"""HTTP authorization regressions for backend arguments and local checkpoints; no inference."""
 
 import argparse
 import contextlib
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,8 @@ SERVER_BINARY = get_default_lemond_binary()
 REGULAR_KEY = "backend-args-test-regular"
 ADMIN_KEY = "backend-args-test-admin"
 PREFIXES = ("/api/v0", "/api/v1", "/v0", "/v1")
+# A GGUF v3 header with no tensors and no metadata.
+EMPTY_GGUF = b"GGUF" + struct.pack("<IQQ", 3, 0, 0)
 
 
 class IsolatedServer:
@@ -537,6 +540,193 @@ class BackendArgsAuthorizationTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 202, text[:1000])
 
+    def test_regular_key_cannot_name_local_checkpoints(self):
+        with isolated_server() as server, tempfile.TemporaryDirectory() as files:
+            gguf = Path(files) / "model.gguf"
+            gguf.write_bytes(EMPTY_GGUF)
+            fake = Path(files) / "fake.gguf"
+            fake.write_bytes(b"not a gguf")
+            paths = [str(gguf), str(fake), str(Path(files) / "missing.gguf"), files]
+            if os.name == "posix":
+                paths.append("/etc/shadow")
+
+            definitions = [
+                (path, definition)
+                for path in paths
+                for definition in (
+                    {"checkpoint": "file://" + path},
+                    {"checkpoint": path},
+                    {"checkpoint": path, "source": "local_path"},
+                    {
+                        "checkpoints": {
+                            "main": "org/repo:Q4_0",
+                            "mmproj": "file://" + path,
+                        }
+                    },
+                )
+            ]
+            for route_index, route in enumerate(("models/register", "pull")):
+                refusals = set()
+                for index, (path, definition) in enumerate(definitions):
+                    with self.subTest(route=route, definition=definition):
+                        before = server.saved_state()
+                        status, text = server.request(
+                            "POST",
+                            f"/v1/{route}",
+                            {
+                                "model_name": f"user.Local{route_index}x{index}",
+                                "recipe": "llamacpp",
+                                **definition,
+                            },
+                            REGULAR_KEY,
+                        )
+                        self.assertEqual(status, 403, text[:1000])
+                        self.assertNotIn(path, text)
+                        self.assertEqual(server.saved_state(), before)
+                        refusals.add(text)
+                with self.subTest(route=route, refusals="identical"):
+                    self.assertEqual(len(refusals), 1, refusals)
+
+            refusals = set()
+            for index, path in enumerate(paths):
+                with self.subTest(tool="lemonade_pull_model", path=path):
+                    before = server.saved_state()
+                    status, text = server.request(
+                        "POST",
+                        "/mcp",
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "lemonade_pull_model",
+                                "arguments": {
+                                    "model_name": f"user.LocalMcp{index}",
+                                    "recipe": "llamacpp",
+                                    "checkpoint": "file://" + path,
+                                },
+                            },
+                        },
+                        REGULAR_KEY,
+                    )
+                    self.assertEqual(status, 200, text[:1000])
+                    result = json.loads(text)["result"]
+                    self.assertTrue(result["isError"], text[:1000])
+                    self.assertNotIn(path, text)
+                    self.assertEqual(server.saved_state(), before)
+                    refusals.add(json.dumps(result))
+            with self.subTest(tool="lemonade_pull_model", refusals="identical"):
+                self.assertEqual(len(refusals), 1, refusals)
+
+    def test_regular_key_cannot_wrap_local_checkpoints_in_registry_names(self):
+        with isolated_server() as server, tempfile.TemporaryDirectory() as files:
+            gguf = str(Path(files) / "model.gguf")
+            Path(gguf).write_bytes(EMPTY_GGUF)
+            for index, definition in enumerate(
+                (
+                    {"checkpoint": "hf://" + gguf},
+                    {"checkpoint": "ms://" + gguf},
+                    {"checkpoint": "hf://file://" + gguf},
+                    {"checkpoint": "hf://" + gguf, "source": "huggingface"},
+                    {"checkpoint": "https://huggingface.co/" + files},
+                    {
+                        "checkpoints": {
+                            "main": "org/repo:Q4_0",
+                            "mmproj": "hf://" + gguf,
+                        }
+                    },
+                )
+            ):
+                with self.subTest(definition=definition):
+                    self.assert_forbidden_without_writes(
+                        server,
+                        "/v1/pull",
+                        {
+                            "model_name": f"user.Wrapped{index}",
+                            "recipe": "llamacpp",
+                            **definition,
+                        },
+                    )
+
+            with self.subTest(tool="lemonade_pull_model"):
+                before = server.saved_state()
+                status, text = server.request(
+                    "POST",
+                    "/mcp",
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "lemonade_pull_model",
+                            "arguments": {
+                                "model_name": "user.WrappedMcp",
+                                "recipe": "llamacpp",
+                                "checkpoint": "hf://" + gguf,
+                            },
+                        },
+                    },
+                    REGULAR_KEY,
+                )
+                self.assertEqual(status, 200, text[:1000])
+                self.assertTrue(json.loads(text)["result"]["isError"], text[:1000])
+                self.assertEqual(server.saved_state(), before)
+
+            with self.subTest(registry_name="still allowed"):
+                status, text = server.request(
+                    "POST",
+                    "/v1/pull",
+                    {
+                        "model_name": "user.WrappedRepository",
+                        "recipe": "llamacpp",
+                        "checkpoint": "hf://lemonade-sdk/no-such-repository:Q4_0",
+                    },
+                    REGULAR_KEY,
+                )
+                self.assertNotEqual(status, 403, text[:1000])
+
+            with self.subTest(key="admin"):
+                status, text = server.request(
+                    "POST",
+                    "/v1/pull",
+                    {
+                        "model_name": "user.WrappedAdmin",
+                        "recipe": "llamacpp",
+                        "checkpoint": "hf://" + gguf,
+                    },
+                    ADMIN_KEY,
+                )
+                self.assertEqual(status, 200, text[:1000])
+
+    def test_admin_key_can_name_local_checkpoints(self):
+        with isolated_server() as server, tempfile.TemporaryDirectory() as files:
+            gguf = str(Path(files) / "model.gguf")
+            Path(gguf).write_bytes(EMPTY_GGUF)
+            for name, definition in (
+                ("user.LocalUri", {"checkpoint": "file://" + gguf}),
+                ("user.LocalBare", {"checkpoint": gguf}),
+                ("user.LocalPath", {"checkpoint": gguf, "source": "local_path"}),
+            ):
+                with self.subTest(definition=definition):
+                    status, text = server.request(
+                        "POST",
+                        "/v1/pull",
+                        {"model_name": name, "recipe": "llamacpp", **definition},
+                        ADMIN_KEY,
+                    )
+                    self.assertEqual(status, 200, text[:1000])
+                    registered = json.loads(server.saved_state()["user_models.json"])
+                    self.assertIn(name.removeprefix("user."), registered)
+            status, text = server.request(
+                "GET", "/v1/models/user.LocalPath", key=REGULAR_KEY
+            )
+            self.assertEqual(status, 200, text[:1000])
+            self.assertTrue(json.loads(text)["downloaded"], text[:1000])
+            status, text = server.request(
+                "POST", "/v1/pull", {"model_name": "user.LocalPath"}, REGULAR_KEY
+            )
+            self.assertEqual(status, 200, text[:1000])
+
     def test_single_key_and_no_key_compatibility(self):
         for regular_key, admin_key, token in (
             (REGULAR_KEY, None, REGULAR_KEY),
@@ -576,6 +766,21 @@ class BackendArgsAuthorizationTests(unittest.TestCase):
                         token,
                     )
                     self.assertEqual(status, 202, text[:1000])
+                    with tempfile.TemporaryDirectory() as files:
+                        gguf = Path(files) / "model.gguf"
+                        gguf.write_bytes(EMPTY_GGUF)
+                        status, text = server.request(
+                            "POST",
+                            "/v1/models/register",
+                            {
+                                "model_name": "user.AuthLocal",
+                                "recipe": "llamacpp",
+                                "checkpoint": str(gguf),
+                                "source": "local_path",
+                            },
+                            token,
+                        )
+                        self.assertEqual(status, 200, text[:1000])
 
     def test_admin_only_configuration_requires_key_for_arguments(self):
         with isolated_server(None, ADMIN_KEY) as server:
@@ -593,6 +798,17 @@ class BackendArgsAuthorizationTests(unittest.TestCase):
                     "model_name": "user.PublicRegistration",
                     "recipe": "llamacpp",
                     "recipe_options": {"llamacpp_args": "--threads 1"},
+                },
+            )
+            self.assertEqual(status, 403, text[:1000])
+            self.assertEqual(server.saved_state(), before)
+            status, text = server.request(
+                "POST",
+                "/v1/models/register",
+                {
+                    "model_name": "user.PublicRegistration",
+                    "recipe": "llamacpp",
+                    "checkpoint": "file:///models/model.gguf",
                 },
             )
             self.assertEqual(status, 403, text[:1000])
