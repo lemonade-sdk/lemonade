@@ -73,6 +73,7 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         {"downloaded", info.downloaded},
         {"update_available", info.update_available},
         {"suggested", info.suggested},
+        {"user_registered", info.user_registered},
         {"source", public_source(info)},
         {"registry_source", remote_registry_source_name(
             parse_remote_registry_source(info.registry_source))},
@@ -195,7 +196,7 @@ nlohmann::ordered_json ModelJson::schema() {
         "type": "object",
         "required": ["id", "object", "created", "owned_by", "checkpoint", "checkpoints", "recipe",
                      "downloaded", "update_available", "suggested", "source", "registry_source",
-                     "labels", "components", "recipe_options"],
+                     "labels", "components", "recipe_options", "user_registered"],
         "properties": {
             "id": {"type": "string", "description": "Model identifier for loading and inference requests."},
             "created": {"type": "integer", "description": "Always `1234567890`, for OpenAI compatibility."},
@@ -212,6 +213,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},
             "update_available": {"type": "boolean", "description": "Whether the model's registry has a newer commit; `false` except for downloaded registry models."},
             "suggested": {"type": "boolean", "description": "Whether the model is recommended for general use."},
+            "user_registered": {"type": "boolean", "description": "Whether the model is a user registration, even when its public ID has no `user.` prefix."},
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels)."},
             "components": {"type": "array", "items": {"type": "string"}, "description": "The names of a collection's component models, in order; empty for other models."},
             "models": {"type": "array", "items": {"type": "object"},

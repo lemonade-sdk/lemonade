@@ -2023,10 +2023,12 @@ jobs:
 
   # Same gate pattern as packaging-gate. Also includes jobs that run on every
   # PR, so that we can keep those as required PR checks without adjusting repo
-  # settings.
+  # settings. The Devlab Dispatch jobs (test-container-backends,
+  # test-exe-devlab-backends) still run in the merge queue but are not gated:
+  # that shared runner pool is provisioned outside this repo.
   backends-gate:
     name: Inference backend tests
-    needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-server-installer, build-lemonade-deb, cpp-unit-tests, test-exe-inference, test-deb-inference, test-container-backends, test-exe-devlab-backends, test-container-smoke, test-watchdog-lifecycle-linux]
+    needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-server-installer, build-lemonade-deb, cpp-unit-tests, test-exe-inference, test-deb-inference, test-container-smoke, test-watchdog-lifecycle-linux]
     if: always()
     runs-on: ubuntu-latest
     steps:
