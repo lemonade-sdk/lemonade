@@ -661,6 +661,48 @@ void test_gufo_argv() {
               join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf",
                                                             "dspark", 0, "127.0.0.1", 1, ""))
                       .find("--speculative dspark --dspark-model d.gguf") != std::string::npos);
+    const std::string own_head = join(lemon::backends::gufo::build_server_argv(
+        "m", "t.gguf", "", "", "mtp", 0, "127.0.0.1", 1, ""));
+    check("gufo drafts with the target's own MTP head when it has no MTP draft",
+          own_head.find("--speculative mtp") != std::string::npos &&
+              own_head.find("--mtp-model") == std::string::npos);
+    const auto gguf = std::filesystem::temp_directory_path() / "lemonade_gufo_mtp_test.gguf";
+    {
+        std::string bytes("GGUF", 4);
+        const auto put = [&bytes](auto value) {
+            bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
+        const auto put_string = [&](const std::string& value) {
+            put(static_cast<uint64_t>(value.size()));
+            bytes.append(value);
+        };
+        put(uint32_t{3});
+        put(uint64_t{0});
+        put(uint64_t{2});
+        put_string("general.architecture");
+        put(uint32_t{8});
+        put_string("qwen4exp");
+        put_string("qwen4exp.nextn_predict_layers");
+        put(uint32_t{4});
+        put(uint32_t{1});
+        std::ofstream(gguf, std::ios::binary | std::ios::trunc) << bytes;
+    }
+    lemon::ModelInfo found;
+    found.recipe = "gufo";
+    found.resolved_paths["main"] = lemon::utils::path_to_utf8(gguf);
+    lemon::ModelInfo declared = found;
+    declared.labels = {"mtp"};
+    lemon::backends::gufo::ops()->populate_metadata(found, {});
+    lemon::backends::gufo::ops()->populate_metadata(declared, {});
+    std::filesystem::remove(gguf);
+    check("gufo reads a GGUF's metadata but takes its mtp label only from the registry",
+          found.gguf.caps.mtp &&
+              std::find(found.labels.begin(), found.labels.end(), "mtp") == found.labels.end() &&
+              declared.labels == std::vector<std::string>{"mtp"});
+    check("gufo runs without speculative decoding when it has no mode",
+          join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "", "", 0,
+                                                        "127.0.0.1", 1, ""))
+                  .find("--speculative") == std::string::npos);
     using lemon::backends::gufo::speculative_mode;
     check("gufo reads a draft's mode from its GGUF architecture",
           speculative_mode("dflash", "qwen35") == "dflash2" &&
