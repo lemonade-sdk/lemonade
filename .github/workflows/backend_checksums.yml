@@ -33,3 +33,8 @@ jobs:
             exit 0
           fi
           python3 tools/modelscope_mirror/modelscope_mirror.py --check-checksums
+
+      - name: Tell the author how to fix it
+        if: failure()
+        run: |
+          echo "::error title=ModelScope checksums are out of date::This PR changes backend pins without matching hashes in checksums.modelscope. Run 'python tools/modelscope_mirror/modelscope_mirror.py --write-checksums' (set GITHUB_TOKEN to avoid rate limits) and commit src/cpp/resources/backend_versions.json. If it reports a differing hash, upstream replaced a pinned file: find out why before pinning the new hash."
