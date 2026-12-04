@@ -618,6 +618,7 @@ int main() {
                     {"id": "reason-model", "owned_by": "test", "supports_chat": true,
                      "supports_reasoning": true},
                     {"id": "reason-object", "owned_by": "test", "supports_chat": true},
+                    {"id": "uppercase-vision", "owned_by": "test", "supports_chat": true},
                     {"id": "gpt-4o-compatible", "owned_by": "test", "supports_chat": true,
                      "capabilities": ["chat", "tools"]}
                 ]})json", "application/json");
@@ -637,6 +638,9 @@ int main() {
                     }},
                     {"model_name": "reason-object", "model_info": {
                         "reasoning": {"supported_efforts": ["low", "high"]}
+                    }},
+                    {"model_name": "uppercase-vision", "model_info": {
+                        "input_modalities": ["TEXT", "IMAGE"]
                     }}
                 ]})json", "application/json");
             });
@@ -705,6 +709,19 @@ int main() {
                                        negRefill->input_modalities.end();
                 r.check(!has_image,
                         "cap precedence: negative vision strips refilled image input modality");
+            }
+
+            // 6. Uppercase input modalities still imply vision (case-insensitive).
+            const lemon::ModelInfo* upper = find("uppercase-vision");
+            r.check(upper != nullptr, "cap precedence: uppercase-vision discovered");
+            if (upper) {
+                r.check(has_label(upper->labels, "vision"),
+                        "cap precedence: uppercase IMAGE modality implies the vision label");
+                const bool has_image = std::find(upper->input_modalities.begin(),
+                                                 upper->input_modalities.end(), "image") !=
+                                       upper->input_modalities.end();
+                r.check(has_image,
+                        "cap precedence: uppercase IMAGE is normalized to lowercase image");
             }
         }
     }
