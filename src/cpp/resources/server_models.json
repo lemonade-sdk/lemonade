@@ -3764,6 +3764,20 @@
         ],
         "size": 116.4
     },
+    "Qwen4-35B-A3B-Loom": {
+        "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp",
+            "hot"
+        ],
+        "size": 38.2
+    },
     "Sage-A1.5-Loom": {
         "checkpoint": "loom-fun/InternScience-Sage-A1.5-loom",
         "recipe": "loom",
