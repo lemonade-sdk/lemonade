@@ -2,6 +2,7 @@
 #include "lemon/backends/llamacpp/llamacpp.h"
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -589,6 +590,9 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -776,6 +780,9 @@ void LlamaCppServer::load(const std::string& model_name,
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+    }
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
