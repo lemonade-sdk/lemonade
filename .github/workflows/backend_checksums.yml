@@ -32,6 +32,7 @@ jobs:
             echo "Neither the backend pins nor the mirror tool changed."
             exit 0
           fi
+          python3 -m unittest discover -s tools/modelscope_mirror -p 'test_*.py'
           python3 tools/modelscope_mirror/modelscope_mirror.py --check-checksums
 
       - name: Tell the author how to fix it
