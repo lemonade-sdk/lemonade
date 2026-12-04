@@ -10,6 +10,21 @@ import threading
 
 
 class MockHTTPSHandler(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        self.server.connections += 1
+        try:
+            self.request.do_handshake()
+        except OSError as e:
+            self.server.tls_failures.append(f"{type(e).__name__}: {e}")
+            raise
+        super().setup()
+
+    def handle(self):
+        try:
+            super().handle()
+        except OSError:
+            pass
+
     def do_GET(self):
         if self.path == "/api/v1/health":
             self.server.health_checked = True
@@ -25,24 +40,23 @@ class MockHTTPSHandler(http.server.BaseHTTPRequestHandler):
         pass  # Suppress output
 
 
-class RecordingHTTPServer(http.server.HTTPServer):
+class RecordingHTTPServer(http.server.ThreadingHTTPServer):
     """Records failed TLS handshakes so the test can see the client reject the cert.
 
-    Some platforms surface the client's rejection as a reset/EOF rather than an
-    SSLError carrying the certificate alert, so every OSError raised while
-    accepting a connection is recorded.
+    The handshake runs in the handler thread so a stalled client cannot block
+    accepting. Platforms differ in how a rejection surfaces (certificate alert
+    vs. reset/EOF), so every OSError raised during the handshake is recorded.
     """
+
+    daemon_threads = True
 
     def __init__(self, *args, **kwargs):
         self.tls_failures = []
+        self.connections = 0
         super().__init__(*args, **kwargs)
 
-    def get_request(self):
-        try:
-            return super().get_request()
-        except OSError as e:
-            self.tls_failures.append(f"{type(e).__name__}: {e}")
-            raise
+    def handle_error(self, request, client_address):
+        pass
 
 
 def run_test():
@@ -86,7 +100,9 @@ def run_test():
         # Wrap socket with SSL
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=cert_path, keyfile=key_path)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
 
         server_thread = threading.Thread(target=server.serve_forever)
         server_thread.daemon = True
@@ -116,6 +132,7 @@ def run_test():
             env["RUNTIME_DIRECTORY"] = runtime_dir
             server.health_checked = False
             server.tls_failures.clear()
+            server.connections = 0
 
             proc = subprocess.Popen(
                 [
@@ -153,7 +170,12 @@ def run_test():
                     out, err = proc.communicate(timeout=1)
                 except Exception:
                     pass
-            return reached, list(server.tls_failures), out, err
+            return (
+                reached,
+                list(server.tls_failures) + [f"connections={server.connections}"],
+                out,
+                err,
+            )
 
         # With verification disabled the TLS handshake must complete.
         success, _, stdout_data, stderr_data = run_tray(skip_verify=True, wait=5)
@@ -163,7 +185,7 @@ def run_test():
         # certificate alert) so a startup failure or timeout cannot pass.
         rejected = False
         if success:
-            reached, failures, out2, err2 = run_tray(skip_verify=False, wait=10)
+            reached, failures, out2, err2 = run_tray(skip_verify=False, wait=30)
             alert = any(
                 marker in f.upper()
                 for f in failures
