@@ -254,6 +254,12 @@ public:
 
 namespace strata {
 
+LaunchPaths launch_paths(const fs::path& install, const fs::path& executable,
+                         const fs::path& cache) {
+    const fs::path control = fs::absolute(install) / "control";
+    return {control, control / python_binary(), fs::absolute(executable), fs::absolute(cache)};
+}
+
 double streaming_memory_pool_gb(const json& devices, const std::vector<std::string>& backends,
                                 double system_ram_gb, bool assume_dgpu_gtt) {
     const auto allowed = [&](const std::string& backend) {
@@ -436,16 +442,18 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
     }
     RuntimeConfig::validate_backend_choice("strata", backend);
     backend_manager_->install_backend("strata", backend);
-    const std::string executable = BackendUtils::get_backend_binary_path(*strata::spec(), backend);
-    const fs::path install = utils::path_from_utf8(BackendUtils::get_install_directory("strata", backend));
-    const fs::path control = install / "control";
-    const std::string python = utils::path_to_utf8(control / python_binary());
+    const auto paths = strata::launch_paths(
+        utils::path_from_utf8(BackendUtils::get_install_directory("strata", backend)),
+        utils::path_from_utf8(BackendUtils::get_backend_binary_path(*strata::spec(), backend)),
+        utils::path_from_utf8(utils::get_cache_dir()));
+    const fs::path& control = paths.control;
+    const std::string python = utils::path_to_utf8(paths.python);
     if (!fs::is_regular_file(utils::path_from_utf8(python))) {
         throw std::runtime_error("Strata's bundled Python is missing");
     }
 
     unload();
-    const fs::path runtime = utils::path_from_utf8(utils::get_runtime_dir()) /
+    const fs::path runtime = fs::absolute(utils::path_from_utf8(utils::get_runtime_dir())) /
         ("strata-" + std::to_string(get_instance_id()) + "-" +
          std::to_string(std::random_device{}()));
     if (!fs::create_directory(runtime)) {
@@ -463,7 +471,7 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
     if (!std::getline(version_file, version) || !utils::is_safe_path_component(version)) {
         throw std::runtime_error("Cannot read the installed Strata version");
     }
-    const fs::path cache = utils::path_from_utf8(utils::get_cache_dir()) / "strata" / backend / version /
+    const fs::path cache = paths.cache / "strata" / backend / version /
         std::to_string(std::hash<std::string>{}(gguf + (fs::is_regular_file(utils::path_from_utf8(gguf))
             ? std::to_string(fs::file_size(utils::path_from_utf8(gguf))) +
               std::to_string(static_cast<long long>(
@@ -473,11 +481,10 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
     utils::JsonUtils::save_to_file({
         {"selection", selection}, {"paths", model_info.resolved_paths},
         {"output", runtime_dir_}, {"cache", utils::path_to_utf8(cache)},
-        {"mtp_cache", utils::path_to_utf8(
-            utils::path_from_utf8(utils::get_cache_dir()) / "strata" / "mtp" / version)},
+        {"mtp_cache", utils::path_to_utf8(paths.cache / "strata" / "mtp" / version)},
         {"offline", RuntimeConfig::global() && RuntimeConfig::global()->offline()},
         {"backend", backend}, {"context", ctx_size}, {"parallel", parallel},
-        {"executable", executable}, {"name", model_name},
+        {"executable", utils::path_to_utf8(paths.executable)}, {"name", model_name},
         {"args", utils::parse_custom_args(custom_args)}, {"config", utils::path_to_utf8(config_path)},
     }, utils::path_to_utf8(request_path));
     {
@@ -490,18 +497,18 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
             python, {"-E", "-s", utils::path_to_utf8(prepare_script),
                      "--control", utils::path_to_utf8(control), "--request", utils::path_to_utf8(request_path)},
             [](const std::string& line) { LOG(INFO, "Strata") << line << std::endl; return true; },
-            control.string(), 3600);
+            utils::path_to_utf8(control), 3600);
         if (result != 0) throw std::runtime_error("Strata model preparation failed: " + std::to_string(result));
     }
     ServerCommand command;
     command.program = python;
     command.port = choose_port();
     command.args = {"-E", "-s", utils::path_to_utf8(control / "serve" / "server.py"),
-                    "--engine", "strata", "--config", config_path.string(),
+                    "--engine", "strata", "--config", utils::path_to_utf8(config_path),
                     "--host", "127.0.0.1", "--port", std::to_string(command.port),
                     "--no-api-key", "--offline"};
     start_server(std::make_unique<NativeProcess>(
-        ProcessOutput{log_level_ == "info" || is_debug(), true}, control.string()), command);
+        ProcessOutput{log_level_ == "info" || is_debug(), true}, utils::path_to_utf8(control)), command);
 }
 
 void StrataServer::unload() {

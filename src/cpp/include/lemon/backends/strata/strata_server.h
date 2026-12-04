@@ -4,6 +4,8 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/wrapped_server.h"
 
+#include <filesystem>
+
 namespace lemon {
 namespace backends {
 
@@ -26,6 +28,15 @@ private:
 };
 
 namespace strata {
+struct LaunchPaths {
+    std::filesystem::path control;
+    std::filesystem::path python;
+    std::filesystem::path executable;
+    std::filesystem::path cache;
+};
+LaunchPaths launch_paths(const std::filesystem::path& install,
+                         const std::filesystem::path& executable,
+                         const std::filesystem::path& cache);
 std::string engine_asset(const std::string& platform, const std::string& backend,
                          const std::string& arch, const json& assets);
 std::vector<BackendAsset> additional_assets(const std::string& backend, const std::string& version);

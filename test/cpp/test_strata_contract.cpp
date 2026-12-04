@@ -1,8 +1,11 @@
 #include "lemon/backends/strata/strata_server.h"
 #include "lemon/models/store_builder.h"
 #include "lemon/system_info.h"
+#include "lemon/utils/path_utils.h"
+#include "lemon/utils/process_manager.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
@@ -16,8 +19,29 @@ void check(const char* message, bool ok) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    namespace fs = std::filesystem;
+    if (argc == 5 && std::string(argv[1]) == "--strata-path-probe") {
+        return fs::path(argv[2]).is_absolute() && fs::path(argv[3]).is_absolute() &&
+                       fs::path(argv[4]).is_absolute()
+                   ? 0
+                   : 1;
+    }
     namespace strata = lemon::backends::strata;
+    const fs::path cwd = fs::current_path();
+    const auto paths = strata::launch_paths(
+        fs::path(".") / "bin" / "strata" / "rocm",
+        fs::relative(fs::absolute(fs::path(argv[0])), cwd), ".");
+    const int probe = lemon::utils::ProcessManager::run_process_with_output(
+        lemon::utils::path_to_utf8(paths.executable),
+        {"--strata-path-probe", lemon::utils::path_to_utf8(paths.control),
+         lemon::utils::path_to_utf8(paths.python), lemon::utils::path_to_utf8(paths.cache)},
+        [](const std::string&) { return true; },
+        lemon::utils::path_to_utf8(fs::temp_directory_path()), 10);
+    check("Relative Strata paths remain valid when the child changes directory",
+          probe == 0 &&
+          paths.control.lexically_normal() == (cwd / "bin" / "strata" / "rocm" / "control") &&
+          fs::equivalent(paths.cache, cwd));
 #if defined(_WIN32) || (defined(__linux__) && defined(__aarch64__))
     const std::string unsupported_backend = "sycl";
 #elif defined(__APPLE__)
