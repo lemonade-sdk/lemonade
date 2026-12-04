@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lemon/cuda_device_selection.h>
 #include <lemon/system_info.h>
 
 #include <algorithm>
@@ -176,6 +177,23 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         return {};
     };
     auto select_nvidia = [&](bool apply_visibility) -> GpuMemoryPool {
+        // Stable UUID selections pin the physical GPU, not its position in the
+        // inherited CUDA visibility mask. Use the same selection as the launcher.
+        if (has_cuda_uuid_selection(device)) {
+            try {
+                const auto selected = resolve_cuda_uuid_selection(device, nvidia_gpus);
+                std::vector<GpuMemoryPool> pools;
+                for (std::size_t i = 0; i < selected.positions.size(); ++i) {
+                    const auto& gpu = nvidia_gpus[selected.positions[i]];
+                    if (gpu.vram_gb <= 0.0) return {};
+                    pools.push_back(pool_for(gpu, "NVIDIA CUDA" + std::to_string(i),
+                                             GpuMemoryVendor::Nvidia));
+                }
+                return most_constrained(pools);
+            } catch (const std::invalid_argument&) {
+                return {};  // Do not silently size against a different GPU.
+            }
+        }
         auto target = gpu_indices_for_target(device, "CUDA");
         if (target.targets_vendor && !target.valid) return {};
         std::vector<const GPUInfo*> visible_gpus;
@@ -247,6 +265,16 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
     if (vendor == GpuMemoryVendor::Nvidia) return select_nvidia(true);
     if (vendor == GpuMemoryVendor::Metal) return select_metal();
 
+    if (has_cuda_uuid_selection(device)) {
+        // A full NVIDIA UUID is unambiguous even if the backend is still auto.
+        // ROCr UUIDs also start with GPU-, so only opt in for a known NVIDIA ID.
+        const auto first = cuda_uuid_ascii_lower(device.substr(0, device.find(',')));
+        for (const auto& gpu : nvidia_gpus) {
+            if (!gpu.uuid.empty() && cuda_uuid_ascii_lower(gpu.uuid) == first) {
+                return select_nvidia(true);
+            }
+        }
+    }
     auto pool = select_amd();
     if (pool.total_gb > 0) return pool;
     pool = select_nvidia(false);
