@@ -4146,7 +4146,7 @@ the generator instead. Prose outside the markers is preserved. -->
 <td>experimental</td>
 <td>python</td>
 <td>linux</td>
-<td>amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X)</td>
+<td>amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X, gfx942, gfx950)</td>
 </tr>
 <tr>
 <td><code>whispercpp</code></td>
@@ -4675,6 +4675,20 @@ per-architecture restriction is enforced by the backend's install gate.</p>
 <td>ARGS</td>
 <td>""</td>
 <td>Denoising solver (e.g. euler, er_sde, unipc)</td>
+</tr>
+<tr>
+<td><code>octree_resolution</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>0</td>
+<td>Mesh extraction grid resolution (8-768; 0 = model default)</td>
+</tr>
+<tr>
+<td><code>triangles</code></td>
+<td>—</td>
+<td>SIZE</td>
+<td>0.05</td>
+<td>Fraction of mesh triangles to retain (0.001-1.0)</td>
 </tr>
 <tr>
 <td><code>video_frames</code></td>

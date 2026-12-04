@@ -5618,6 +5618,8 @@ lemonade<span class="w"> </span><span class="nb">export</span><span class="w"> <
 <p>The <code>update-models</code> command checks and updates downloaded models against upstream repositories. By default, model synchronization runs in the background.</p>
 <blockquote>
 <p>[!NOTE]
+<strong>Loom models:</strong> each Loom model runs on the Loom SDK release its card names. If an update moves a card to another SDK release, Lemonade downloads that release the next time it loads the model. If a card moves to a card format newer than your Lemonade reads, Lemonade keeps the newest revision it can read (from the card's SDK tags) until you update Lemonade.</p>
+<p>[!NOTE]
 Because model synchronization operates as an administrative control routing, executing <code>lemonade update-models</code> requires appropriate credentials when server-side API authentication is enabled. The client will automatically propagate the <code>LEMONADE_ADMIN_API_KEY</code> (or the standard <code>LEMONADE_API_KEY</code> if no distinct administrative key is configured) as a bearer token.</p>
 </blockquote>
 <div class="highlight"><pre><span></span><code>lemonade<span class="w"> </span>update-models<span class="w"> </span><span class="o">[</span>MODEL_NAME<span class="w"> </span>...<span class="o">]</span><span class="w"> </span><span class="o">[</span>-w<span class="p">|</span>--wait<span class="o">]</span><span class="w"> </span><span class="o">[</span>--check<span class="o">]</span><span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>

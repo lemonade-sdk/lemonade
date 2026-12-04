@@ -890,10 +890,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#trellis" class="md-nav__link">
+  <a href="#3d-generation" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        TRELLIS
+        3D generation
       </span>
     </span>
   </a>
@@ -3077,10 +3077,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#trellis" class="md-nav__link">
+  <a href="#3d-generation" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        TRELLIS
+        3D generation
       </span>
     </span>
   </a>
@@ -3138,7 +3138,7 @@
 </tr>
 <tr>
 <td>3D</td>
-<td><code>trellis</code></td>
+<td><code>trellis</code>, <code>thenoise</code></td>
 <td>image -&gt; GLB, or text -&gt; reference image -&gt; GLB</td>
 <td><code>/api/v1/3d/generations</code></td>
 </tr>
@@ -3157,14 +3157,16 @@
 <p><strong>Generation parameters</strong> expands the speech sampling fields: audio and text temperature, top-p, top-k, repetition penalty, and speed. A blank field is not sent, so the backend applies the defaults for that model's architecture. <code>OpenMOSS-TTS</code> and <code>MOSS-TTS-Local</code> use different defaults.</p>
 <p><code>MOSS-SoundEffect</code> is an audio-generation model. On top of duration, steps, CFG, and seed, it has sigma-shift and negative-prompt controls. The registry declares no defaults for it, so the composer starts from the engine's own values (100 steps, CFG 4.0, sigma shift 5.0) instead of the generic sound-effect numbers. Recipe options still take precedence when a model declares them. The seed is unsigned and <code>0</code> is a real seed, so a blank or <code>-1</code> seed draws a random 32-bit value; otherwise every generation would render the same clip.</p>
 <p>Audio-generation and OpenMOSS voice settings reset to the model's defaults when you select a different model. The model's options can arrive after you start editing. A setting you have already changed keeps your value, and the settings you have not touched pick up the model's values.</p>
-<h2 id="trellis">TRELLIS</h2>
+<h2 id="3d-generation">3D generation</h2>
 <p>The 3D composer supports:</p>
 <ul>
 <li><strong>Image -&gt; 3D:</strong> upload one reference image and reconstruct it directly.</li>
-<li><strong>Text -&gt; image -&gt; 3D:</strong> select a downloaded image model; Lemonade App renders a reconstruction-friendly reference image, reloads TRELLIS, then reconstructs the mesh.</li>
-<li>Cascade resolution <code>512</code>, <code>1024</code>, or <code>1536</code>, background removal, and seed controls.</li>
+<li><strong>Text -&gt; image -&gt; 3D:</strong> select a downloaded image model; Lemonade App renders a reconstruction-friendly reference image, reloads the selected 3D model, then reconstructs the mesh.</li>
+<li>TRELLIS: cascade resolution <code>512</code>, <code>1024</code>, or <code>1536</code>, background removal, and seed controls; generates textured meshes.</li>
+<li>TheNoise (<code>Hunyuan3D-2.1</code>): octree resolution <code>96</code>, <code>192</code>, <code>384</code>, or <code>768</code>, triangle retention and seed controls; generates geometry-only meshes. Choose <strong>Default</strong> to use the model's recipe options (Hunyuan3D: octree <code>384</code>, <code>5%</code> triangle retention). Choose <code>100%</code> to disable simplification. TheNoise 0.17.0 or later is required.</li>
 <li>Interactive GLB preview and direct GLB download.</li>
 <li>Local binary STL export for printing-oriented geometry workflows. STL intentionally contains geometry only; materials and textures remain in GLB.</li>
+<li>API clients using TheNoise can also request native binary STL or OBJ via <code>response_format</code> (or <code>output_format</code>); the app continues to request GLB for previews.</li>
 </ul>
 <p>The STL converter supports embedded glTF 2.0 triangle, triangle-strip, and triangle-fan primitives, node transforms, indexed/non-indexed geometry, and sparse accessors. Compressed geometry is left as GLB and reports a clear export error rather than producing a damaged STL.</p>
 

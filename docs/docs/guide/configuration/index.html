@@ -3993,7 +3993,14 @@
 <span class="w">        </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
 <span class="w">      </span><span class="p">}</span>
 <span class="w">    </span><span class="p">},</span>
-<span class="w">    </span><span class="nt">"trust_incoming_trace_context"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">    </span><span class="nt">"trust_incoming_trace_context"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"usage_log"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"none"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"max_days"</span><span class="p">:</span><span class="w"> </span><span class="mi">90</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"max_size_mb"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span>
+<span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"thenoise"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"backend"</span><span class="p">:</span><span class="w"> </span><span class="s2">"auto"</span><span class="p">,</span>
@@ -4216,6 +4223,7 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 <li>Each file must match the SHA-256 pinned for it in <code>checksums.modelscope</code>; a file without one is refused. GitHub downloads do not use these hashes.</li>
 <li>Only pinned versions are mirrored. With a <code>*_bin</code> of <code>latest</code>, the installed version is reused; with none installed, the install fails.</li>
 <li><code>thinksound</code>, <code>acestep</code>, <code>trellis</code>, <code>openmoss</code> and datacenter GPU builds are not mirrored; install them with <code>--source github</code>. Container backends pull from their own registries.</li>
+<li><code>vllm</code> is published by AMD rather than on GitHub, so it always downloads from AMD's server, still checked against its pinned SHA-256.</li>
 <li><code>rocm_install_method=auto</code> installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.</li>
 <li><code>MODELSCOPE_ENDPOINT</code> moves the API, as for model pulls. No token is sent: the dataset is public.</li>
 </ul>
@@ -4448,6 +4456,49 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 </tr>
 </tbody>
 </table>
+<p><strong>telemetry.usage_log</strong> — Local token usage log (see <a href="../telemetry/#local-usage-log">Telemetry Guide</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enabled</code></td>
+<td>bool</td>
+<td>false</td>
+<td>Append one JSON line per LLM request to a local file. Independent of <code>telemetry.enabled</code>.</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>string</td>
+<td>""</td>
+<td>Directory for the files. Empty means <code>&lt;config dir&gt;/usage/</code>.</td>
+</tr>
+<tr>
+<td><code>content</code></td>
+<td>string</td>
+<td>"none"</td>
+<td><code>"none"</code> logs counts only. <code>"full"</code> also logs prompts and responses. Prompts longer than <code>telemetry.max_attribute_length</code> bytes are truncated.</td>
+</tr>
+<tr>
+<td><code>max_size_mb</code></td>
+<td>int</td>
+<td>100</td>
+<td>Total disk cap. Oldest days are deleted first. <code>-1</code> for unlimited.</td>
+</tr>
+<tr>
+<td><code>max_days</code></td>
+<td>int</td>
+<td>90</td>
+<td>Days older than this are deleted. <code>-1</code> for unlimited.</td>
+</tr>
+</tbody>
+</table>
 <h4 id="telemetry-and-tracing-details">Telemetry and Tracing Details</h4>
 <p>Lemonade uses a unified telemetry subsystem to trace requests and capture critical execution spans. The following technical behaviors apply:</p>
 <ul>
@@ -4463,7 +4514,7 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 <li>For <strong>OpenInference</strong>: Token count is prefixed with <code>llm.token_count</code> across all span kinds (<code>llm.token_count.prompt</code>, <code>llm.token_count.completion</code>, <code>llm.token_count.total</code>) alongside legacy keys like <code>llm.usage.prompt_tokens</code>.</li>
 <li>For <strong>OpenTelemetry GenAI</strong>: Token count uses standard fields like <code>gen_ai.usage.input_tokens</code> and <code>gen_ai.usage.output_tokens</code>.</li>
 <li><strong>Calculated Performance Metrics</strong>: In streaming mode, the server automatically computes and records throughput (<code>llm.performance.tokens_per_second</code> / <code>gen_ai.usage.tokens_per_second</code> depending on semantic conventions) and prefill latency (<code>llm.performance.time_to_first_token</code> / <code>gen_ai.performance.time_to_first_token</code>) if not natively returned by the backend (e.g., for vLLM and Cloud models).</li>
-<li><strong>vLLM Engine Telemetry</strong>: For the vLLM backend, the server queries the local <code>/metrics</code> endpoint on completion to attach scheduler queue metrics (<code>llm.vllm.num_requests_waiting</code>, <code>llm.vllm.num_requests_running</code>, <code>llm.vllm.num_requests_swapped</code>) and KV cache utilization (<code>llm.vllm.gpu_cache_usage_factor</code>, <code>llm.vllm.cpu_cache_usage_factor</code>) directly to the trace spans.</li>
+<li><strong>vLLM Engine Telemetry</strong>: For the vLLM backend, the server queries the local <code>/metrics</code> endpoint on completion to attach scheduler queue metrics (<code>llm.vllm.num_requests_waiting</code>, <code>llm.vllm.num_requests_running</code>) and KV cache utilization (<code>llm.vllm.gpu_cache_usage_factor</code>, from <code>vllm:kv_cache_usage_perc</code>) directly to the trace spans.</li>
 <li><strong>Reasoning Model Support</strong>: For reasoning models (e.g., DeepSeek models), the server extracts and records <code>reasoning_content</code> from the assistant's generation. Any variant thought-termination tags (e.g., <code>&lt;/think|&gt;</code>) are automatically standardized to the canonical <code>&lt;/think&gt;</code> tag.</li>
 <li><strong>Exporter Retry Backoff</strong>: When retries are enabled (i.e., <code>max_retries &gt; 0</code>), the exporter uses an exponential backoff strategy combined with randomized jitter for failed posts. The base retry interval starts at <code>retry_backoff_base_s</code> seconds (defaulting to 5), doubling on each subsequent failure (e.g., 5s, 10s, 20s, 40s), up to a maximum cap of 60 seconds. A randomized jitter factor between <code>0.5</code> and <code>1.5</code> is applied to each calculated delay to prevent a "thundering herd" when the collector recovers. Permanent client errors (<code>4xx</code> HTTP status codes, excluding <code>429 Too Many Requests</code>) are classified as non-retryable and cause the batch to be dropped immediately to save resources.</li>
 <li><strong>OTLP Trace Batching</strong>: Spans are aggregated in an in-memory queue buffer and exported in batches to minimize network overhead and maximize compression efficiency. Batching operates on a dual-trigger system: a batch is immediately serialized and dispatched if it reaches <code>send_batch_size</code> (default: <code>100</code>), or if <code>batch_timeout_s</code> (default: <code>1.0</code> second) has elapsed since the oldest span in the batch arrived. All remaining traces are flushed cleanly to the OTel collector upon server shutdown. Users can also trigger a manual flush at any time via the <a href="../../api/internal/#post-internaltelemetryflush"><code>POST /internal/telemetry/flush</code></a> endpoint.</li>

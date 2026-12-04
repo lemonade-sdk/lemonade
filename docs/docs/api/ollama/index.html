@@ -5037,8 +5037,8 @@
 <tr>
 <td><code>format</code></td>
 <td>No</td>
-<td><code>json</code> constrains the reply to a JSON object. A JSON schema is accepted but not applied.</td>
-<td><sub><img alt="Status" src="https://img.shields.io/badge/partial-yellow" /></sub></td>
+<td><code>json</code> constrains the reply to a JSON object; a JSON schema constrains it to that schema.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
 <td><code>think</code></td>
@@ -5327,18 +5327,19 @@
 <tr>
 <td><code>system</code></td>
 <td>No</td>
-<td>System prompt. Ignored.</td>
-<td><sub><img alt="Status" src="https://img.shields.io/badge/not_available-red" /></sub></td>
+<td>System prompt. Not used by image models.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
 <td><code>format</code></td>
 <td>No</td>
-<td>Output format constraint. Ignored.</td>
-<td><sub><img alt="Status" src="https://img.shields.io/badge/not_available-red" /></sub></td>
+<td><code>json</code> constrains the reply to a JSON object; a JSON schema constrains it to that schema.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 </tbody>
 </table>
 <p>Image generation never streams.</p>
+<p>A request with <code>system</code> or <code>format</code> runs as a chat, as in Ollama, so the model's chat template applies.</p>
 <h3 id="examples_1">Examples</h3>
 <h4 id="non-streaming_1">Non-streaming</h4>
 <div class="tabbed-set tabbed-alternate" data-tabs="3:2"><input checked="checked" id="__tabbed_3_1" name="__tabbed_3" type="radio" /><input id="__tabbed_3_2" name="__tabbed_3" type="radio" /><div class="tabbed-labels"><label for="__tabbed_3_1">PowerShell</label><label for="__tabbed_3_2">Bash</label></div>

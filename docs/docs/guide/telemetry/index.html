@@ -1460,6 +1460,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#local-usage-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Local Usage Log
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#dynamic-control-via-cli-api" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3549,6 +3560,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#local-usage-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Local Usage Log
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#dynamic-control-via-cli-api" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3941,6 +3963,107 @@ Manually modifying <code>config.json</code> requires a restart of the Lemonade s
 </tr>
 </tbody>
 </table>
+<hr />
+<h2 id="local-usage-log">Local Usage Log</h2>
+<p>For machines without a collector, Lemonade can append one JSON line per LLM request (chat, completions, responses, embeddings, reranking, and the Anthropic, Ollama, and MCP gateways) to a local file. It is independent of <code>telemetry.enabled</code>.</p>
+<div class="highlight"><pre><span></span><code>lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">set</span><span class="w"> </span>telemetry.usage_log.enabled<span class="o">=</span><span class="nb">true</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>telemetry.usage_log.enabled</code></td>
+<td>boolean</td>
+<td><code>false</code></td>
+<td>Turns the usage log on.</td>
+</tr>
+<tr>
+<td><code>telemetry.usage_log.path</code></td>
+<td>string</td>
+<td><code>""</code></td>
+<td>Directory for the files. Empty means <code>&lt;config dir&gt;/usage/</code>.</td>
+</tr>
+<tr>
+<td><code>telemetry.usage_log.content</code></td>
+<td>string</td>
+<td><code>"none"</code></td>
+<td><code>"none"</code> logs counts only. <code>"full"</code> also logs prompts (<code>input</code>) and responses (<code>output</code>). <code>input</code> is cut to <code>telemetry.max_attribute_length</code> bytes; <code>output</code> is kept whole.</td>
+</tr>
+<tr>
+<td><code>telemetry.usage_log.max_size_mb</code></td>
+<td>int</td>
+<td><code>100</code></td>
+<td>Total disk cap. Oldest days are deleted first. <code>-1</code> for unlimited.</td>
+</tr>
+<tr>
+<td><code>telemetry.usage_log.max_days</code></td>
+<td>int</td>
+<td><code>90</code></td>
+<td>Days older than this are deleted. <code>-1</code> for unlimited.</td>
+</tr>
+</tbody>
+</table>
+<p>There is one file per day, named <code>usage-YYYY-MM-DD.jsonl</code> (UTC). Records are only ever appended. The one exception is recovery after a failed write or crash (below), which can trim a broken last line, so use a log shipper that tolerates a file shrinking at its end. A record is about 400 bytes, so the default 100 MB cap holds roughly 260,000 requests. The cap deletes whole days, oldest first, and never the newest day, so a single very busy day can exceed it. <code>max_days</code> applies to every file, including the newest, and is checked when the server starts and at least hourly after that, even when no requests arrive. While <code>enabled</code> is <code>false</code>, nothing is deleted.</p>
+<p>On Linux and macOS, when Lemonade creates the log directory, only your user can read it, since records can hold prompts. A directory that already exists keeps its permissions. Log files are always made readable by your user only, including ones that already exist. Lemonade only writes to a log file that is a regular file owned by the user running the server. It does not write through a symbolic link or to a file with more than one hard link; when it finds one, the log pauses as it does after a failed write. On Windows, each log file gets its own access list that grants only the user running the server, so it does not inherit access from a shared folder, and Lemonade does not write through symbolic links or junctions.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"ts"</span><span class="p">:</span><span class="s2">"2026-09-29T18:35:45.241Z"</span><span class="p">,</span><span class="nt">"host"</span><span class="p">:</span><span class="s2">"WS-ENG-041"</span><span class="p">,</span><span class="nt">"lemonade_version"</span><span class="p">:</span><span class="s2">"11.8.1"</span><span class="p">,</span><span class="nt">"request"</span><span class="p">:</span><span class="s2">"chat.completions"</span><span class="p">,</span><span class="nt">"model"</span><span class="p">:</span><span class="s2">"Qwen3-0.6B-GGUF"</span><span class="p">,</span><span class="nt">"backend"</span><span class="p">:</span><span class="s2">"llamacpp"</span><span class="p">,</span><span class="nt">"device"</span><span class="p">:</span><span class="s2">"gpu"</span><span class="p">,</span><span class="nt">"stream"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"status"</span><span class="p">:</span><span class="s2">"ok"</span><span class="p">,</span><span class="nt">"duration_ms"</span><span class="p">:</span><span class="mi">132</span><span class="p">,</span><span class="nt">"ttft_ms"</span><span class="p">:</span><span class="mi">14</span><span class="p">,</span><span class="nt">"tokens_per_second"</span><span class="p">:</span><span class="mf">92.4</span><span class="p">,</span><span class="nt">"input_tokens"</span><span class="p">:</span><span class="mi">20</span><span class="p">,</span><span class="nt">"output_tokens"</span><span class="p">:</span><span class="mi">27</span><span class="p">,</span><span class="nt">"cached_tokens"</span><span class="p">:</span><span class="mi">3</span><span class="p">,</span><span class="nt">"tokens_reported"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"tokens_estimated"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"session_id"</span><span class="p">:</span><span class="s2">"team-a/laptop-7"</span><span class="p">,</span><span class="nt">"client_ip"</span><span class="p">:</span><span class="s2">"127.0.0.1"</span><span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>status</code></td>
+<td><code>ok</code>, <code>error</code>, or <code>aborted</code> (client disconnected).</td>
+</tr>
+<tr>
+<td><code>ttft_ms</code></td>
+<td>Time to first token. <code>null</code> when not measurable, e.g. non-streaming cloud requests.</td>
+</tr>
+<tr>
+<td><code>tokens_per_second</code></td>
+<td>Decode speed (prefill excluded). <code>null</code> when not reported.</td>
+</tr>
+<tr>
+<td><code>input_tokens</code></td>
+<td>All prompt tokens, including <code>cached_tokens</code>.</td>
+</tr>
+<tr>
+<td><code>tokens_reported</code></td>
+<td><code>false</code> when the backend returned no counts. Counts it did not report are <code>null</code>, not <code>0</code>; an aborted record still carries the estimated <code>output_tokens</code> (see <code>tokens_estimated</code>).</td>
+</tr>
+<tr>
+<td><code>tokens_estimated</code></td>
+<td><code>true</code> when the client disconnected mid-stream; <code>output_tokens</code> is the number of chunks relayed before the disconnect.</td>
+</tr>
+<tr>
+<td><code>host</code></td>
+<td>The machine running Lemonade, even for remote clients.</td>
+</tr>
+<tr>
+<td><code>input</code>, <code>output</code></td>
+<td>Only with <code>content: "full"</code>. <code>input</code> is the request's messages or prompt as JSON text. Past <code>telemetry.max_attribute_length</code> bytes (default 4096) it is cut and ends with <code>... [TRUNCATED]</code>; raise that setting to keep longer prompts. <code>output</code> is the full response text; tool calls are not included. <code>telemetry.hide_inputs</code>, <code>hide_outputs</code> and <code>hide_thinking</code> apply here too: hidden text is written as <code>[REDACTED]</code>, and hidden thinking is removed from <code>output</code>.</td>
+</tr>
+<tr>
+<td><code>session_id</code>, <code>client_ip</code></td>
+<td>Filled when available. Session IDs come from the headers described in <a href="#session-tracking--client-identification">Session Tracking</a>.</td>
+</tr>
+</tbody>
+</table>
+<p>Records are written by a background thread, so a slow disk never delays a request. If writing falls behind (more than 10,000 records or about 64 MB of queued prompts and responses), records are dropped and a <code>{"dropped": N}</code> line is written once it catches up. Text that is not valid UTF-8 is written with replacement characters. If a write fails (disk full, directory removed), the log logs a warning and drops records for 5 minutes, then tries again; <code>failed</code> in <code>/health</code> is <code>true</code> meanwhile. A fixed <code>path</code> or freed disk is picked up on that retry. If the current day's file is deleted while the server runs, the next record recreates it. If a failed write or a crash left half a record at the end of a file, it is removed when the log reopens that file. A complete last record that only lacks its newline is kept, as is a last line too large to check (over 64 MiB).</p>
+<p><code>GET /api/v1/health</code> reports the log's state under <code>telemetry.usage_log</code>. To total output tokens for a month:</p>
+<div class="highlight"><pre><span></span><code>cat<span class="w"> </span>usage-2026-09-*.jsonl<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-s<span class="w"> </span><span class="s1">'map(.output_tokens // 0) | add'</span>
+</code></pre></div>
 <hr />
 <h2 id="dynamic-control-via-cli-api">Dynamic Control via CLI &amp; API</h2>
 <p>You can toggle telemetry and modify settings dynamically while the server is running without restarting.</p>

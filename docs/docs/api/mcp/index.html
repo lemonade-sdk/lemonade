@@ -2996,6 +2996,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lemonade_generate_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_generate_video</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lemonade_get_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_get_video</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lemonade_cancel_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_cancel_video</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#lemonade_omni" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3749,6 +3782,39 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         <code>lemonade_generate_image</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lemonade_generate_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_generate_video</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lemonade_get_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_get_video</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lemonade_cancel_video" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>lemonade_cancel_video</code>
       </span>
     </span>
   </a>
@@ -4775,6 +4841,183 @@ of being copied into the docs.
 <td style="text-align: center;">no</td>
 <td><code>{"type":"integer"}</code></td>
 <td>Number of diffusion sampling steps.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="lemonade_generate_video"><code>lemonade_generate_video</code></h3>
+<p>Start a video generation job from text, an image, or both. Choose an exact video model from lemonade_list_models; image conditioning requires a video model with the image-to-video label. An explicitly selected model may be downloaded on first use. Returns immediately; poll lemonade_get_video with the returned id instead of resubmitting.</p>
+<p><strong>Returns</strong></p>
+<p>Success returns structuredContent with id, status, model and creation metadata; the video is generated asynchronously.</p>
+<p><strong>MCP annotations</strong></p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"destructiveHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"openWorldHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"readOnlyHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th style="text-align: center;">Required</th>
+<th>Schema</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cfg_scale</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"number"}</code></td>
+<td>Classifier-free guidance scale.</td>
+</tr>
+<tr>
+<td><code>duration</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":0,"type":"number"}</code></td>
+<td>Approximate clip duration in seconds. video_frames takes precedence.</td>
+</tr>
+<tr>
+<td><code>flow_shift</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"number"}</code></td>
+<td>Flow shift for compatible models.</td>
+</tr>
+<tr>
+<td><code>fps</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":1,"type":"integer"}</code></td>
+<td>Frames per second.</td>
+</tr>
+<tr>
+<td><code>height</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":1,"type":"integer"}</code></td>
+<td>Output height in pixels.</td>
+</tr>
+<tr>
+<td><code>image</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"string"}</code></td>
+<td>Optional start image as raw base64 (no data URL; maximum 8 MiB encoded).</td>
+</tr>
+<tr>
+<td><code>image_path</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"string"}</code></td>
+<td>Optional start image file inside the MCP image sandbox (relative or absolute). Mutually exclusive with image.</td>
+</tr>
+<tr>
+<td><code>model</code></td>
+<td style="text-align: center;">yes</td>
+<td><code>{"type":"string"}</code></td>
+<td>Exact video model ID.</td>
+</tr>
+<tr>
+<td><code>negative_prompt</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"string"}</code></td>
+<td>Text describing what to avoid.</td>
+</tr>
+<tr>
+<td><code>output_format</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"enum":["webm","webp","avi","mp4"],"type":"string"}</code></td>
+<td>Container: webm (default), webp or avi (SD.cpp), or mp4 (TheNoise).</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"string"}</code></td>
+<td>Text describing the video or motion. Required without an image; image-only requests default to Animate the image.</td>
+</tr>
+<tr>
+<td><code>sampling_method</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"string"}</code></td>
+<td>Sampler name, such as euler.</td>
+</tr>
+<tr>
+<td><code>seed</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"type":"integer"}</code></td>
+<td>Random seed for reproducibility.</td>
+</tr>
+<tr>
+<td><code>steps</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":1,"type":"integer"}</code></td>
+<td>Number of sampling steps.</td>
+</tr>
+<tr>
+<td><code>video_frames</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":1,"type":"integer"}</code></td>
+<td>Number of frames to generate.</td>
+</tr>
+<tr>
+<td><code>width</code></td>
+<td style="text-align: center;">no</td>
+<td><code>{"minimum":1,"type":"integer"}</code></td>
+<td>Output width in pixels.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="lemonade_get_video"><code>lemonade_get_video</code></h3>
+<p>Get a video job's current status. Poll the id from lemonade_generate_video until completed, failed or canceled. On completion, use content_path to download the clip from the same Lemonade server, or file_path when sharing the server filesystem.</p>
+<p><strong>Returns</strong></p>
+<p>Returns structuredContent with video status and metadata. Completed jobs include content_path and, if the stored clip exists, the server-local file_path. No video bytes are returned inline.</p>
+<p><strong>MCP annotations</strong></p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"destructiveHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"openWorldHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"readOnlyHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
+<span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th style="text-align: center;">Required</th>
+<th>Schema</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td style="text-align: center;">yes</td>
+<td><code>{"type":"string"}</code></td>
+<td>Video job ID returned by lemonade_generate_video.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="lemonade_cancel_video"><code>lemonade_cancel_video</code></h3>
+<p>Cancel a queued or running video job using the existing video job cancellation mechanism.</p>
+<p><strong>Returns</strong></p>
+<p>Returns structuredContent with status canceling on success. Poll lemonade_get_video for the final status.</p>
+<p><strong>MCP annotations</strong></p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"destructiveHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"openWorldHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"readOnlyHint"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th style="text-align: center;">Required</th>
+<th>Schema</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td style="text-align: center;">yes</td>
+<td><code>{"type":"string"}</code></td>
+<td>Video job ID returned by lemonade_generate_video.</td>
 </tr>
 </tbody>
 </table>

@@ -8768,12 +8768,12 @@
 <tr>
 <td><code>POST</code></td>
 <td><a href="#post-v13dgenerations"><code>/v1/3d/generations</code></a></td>
-<td>Generate a textured 3D mesh from an image</td>
+<td>Generate a 3D mesh from an image</td>
 </tr>
 <tr>
 <td><code>POST</code></td>
 <td><a href="#post-v1videos"><code>/v1/videos</code></a></td>
-<td>Generate a video from a text prompt</td>
+<td>Generate a video from text or an image</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -10972,7 +10972,7 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <!-- BEGIN GENERATED: lemonade.3d_generations -->
 <h2 id="post-v13dgenerations"><code>POST /v1/3d/generations</code></h2>
 <p><sub><img alt="Status" src="https://img.shields.io/badge/status-experimental-orange" /></sub></p>
-<p>Generates a textured 3D mesh, as a glTF-binary (<code>.glb</code>) file, from an image. It serves TRELLIS models such as <code>TRELLIS-3D</code> and is a Lemonade extension.</p>
+<p>Generates a mesh from an image. TRELLIS produces textured GLB meshes; TheNoise Hunyuan3D 2.1 produces geometry without textures. This is a Lemonade extension.</p>
 <p>Requires <code>LEMONADE_API_KEY</code> when it is set.</p>
 <h3 id="parameters_12">Parameters</h3>
 <table>
@@ -11000,19 +11000,37 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <tr>
 <td><code>resolution</code></td>
 <td>No</td>
-<td>Cascade resolution: <code>512</code>, <code>1024</code> or <code>1536</code>. Defaults to <code>512</code>.</td>
+<td>TRELLIS cascade resolution: <code>512</code>, <code>1024</code> or <code>1536</code>. Defaults to <code>512</code>.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
 <td><code>bg_removal</code></td>
 <td>No</td>
-<td>Background removal mode: <code>threshold</code> or <code>birefnet</code>. Use <code>birefnet</code> for photos with real backgrounds. Defaults to the backend's own.</td>
+<td>TRELLIS background removal mode: <code>threshold</code> or <code>birefnet</code>. Use <code>birefnet</code> for photos with real backgrounds. Defaults to the backend's own.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
 <td><code>uv</code></td>
 <td>No</td>
-<td>UV atlas method. <code>xatlas</code> unwraps every face into its own atlas space for the best texture quality, but slows down on large meshes. <code>box</code> is a faster six-plane projection that can leave small artifacts in concave regions. Defaults to <code>xatlas</code>.</td>
+<td>TRELLIS UV atlas method. <code>xatlas</code> unwraps every face into its own atlas space for the best texture quality, but slows down on large meshes. <code>box</code> is a faster six-plane projection that can leave small artifacts in concave regions. Defaults to <code>xatlas</code>.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
+<tr>
+<td><code>octree_resolution</code></td>
+<td>No</td>
+<td>TheNoise mesh extraction grid resolution (8-768). Defaults to the model's <code>octree_resolution</code> recipe option, else the backend default.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
+<tr>
+<td><code>triangles</code></td>
+<td>No</td>
+<td>TheNoise fraction of triangles to retain (0.001-1.0). Defaults to the model's <code>triangles</code> recipe option, else 0.05; use 1.0 for the raw detail level.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
+<tr>
+<td><code>steps</code></td>
+<td>No</td>
+<td>TheNoise mesh denoising steps. Defaults to the model setting.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
@@ -11022,14 +11040,16 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
-<td><code>response_format</code></td>
+<td><code>response_format</code> or <code>output_format</code></td>
 <td>No</td>
-<td>Output encoding. Only <code>glb</code>, the format the backend produces, is accepted. Defaults to <code>glb</code>.</td>
+<td>Output encoding: <code>glb</code> (default), or <code>stl</code> or <code>obj</code> (TheNoise only).</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 </tbody>
 </table>
-<p>Reconstruction runs on the GPU (Vulkan, ROCm or CUDA) and takes minutes; higher <code>resolution</code> values take longer.</p>
+<p>Reconstruction runs on the GPU (Vulkan, ROCm or CUDA) and takes minutes; higher <code>resolution</code> (TRELLIS) or <code>octree_resolution</code> (TheNoise) values take longer.</p>
+<p>Backend-specific parameters are only used by the corresponding backend.</p>
+<p>TheNoise forwards additional JSON fields to its native mesh API, such as <code>smooth</code> and <code>floaters</code> (0.0-1.0).</p>
 <p>Errors carry a JSON <code>error</code> object.</p>
 <h3 id="example_8">Example</h3>
 <div class="tabbed-set tabbed-alternate" data-tabs="20:2"><input checked="checked" id="__tabbed_20_1" name="__tabbed_20" type="radio" /><input id="__tabbed_20_2" name="__tabbed_20" type="radio" /><div class="tabbed-labels"><label for="__tabbed_20_1">PowerShell</label><label for="__tabbed_20_2">Bash</label></div>
@@ -11144,7 +11164,7 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <!-- BEGIN GENERATED: lemonade.videos_create -->
 <h2 id="post-v1videos"><code>POST /v1/videos</code></h2>
 <p><sub><img alt="Status" src="https://img.shields.io/badge/status-experimental-orange" /></sub></p>
-<p>Starts generating a video from a text prompt and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll <a href="#get-v1videosid"><code>GET /v1/videos/{id}</code></a>, then fetch the clip from <a href="#get-v1videosidcontent"><code>GET /v1/videos/{id}/content</code></a>. It serves <a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a> and <a href="https://github.com/lemonade-sdk/thenoise">TheNoise</a> video models and is a Lemonade extension.</p>
+<p>Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll <a href="#get-v1videosid"><code>GET /v1/videos/{id}</code></a>, then fetch the clip from <a href="#get-v1videosidcontent"><code>GET /v1/videos/{id}/content</code></a>. It serves <a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a> and <a href="https://github.com/lemonade-sdk/thenoise">TheNoise</a> video models and is a Lemonade extension.</p>
 <p>Requires <code>LEMONADE_API_KEY</code> when it is set.</p>
 <h3 id="parameters_13">Parameters</h3>
 <table>
@@ -11159,8 +11179,8 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <tbody>
 <tr>
 <td><code>prompt</code></td>
-<td>Yes</td>
-<td>The text description of the video to generate.</td>
+<td>No</td>
+<td>Text describing the video. Required without an image; image-only requests use the default prompt: Animate the image.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
@@ -11173,6 +11193,12 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <td><code>negative_prompt</code></td>
 <td>No</td>
 <td>Text describing what to avoid.</td>
+<td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
+</tr>
+<tr>
+<td><code>image</code></td>
+<td>No</td>
+<td>Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the <code>image-to-video</code> label.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
@@ -11244,7 +11270,7 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 </tbody>
 </table>
 <p>The model loads when the job starts, not during this request.</p>
-<p>The clip is kept on disk under the cache directory. Generating another video deletes the clips of deleted or evicted jobs.</p>
+<p>Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.</p>
 <p>stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.</p>
 <p>A video is an ordinary job, so it is also listed under <a href="#get-v1jobs"><code>GET /v1/jobs</code></a> and accepts the job control routes.</p>
 <p>GPU only, in practice. With <code>Wan2.1-T2V-1.3B</code> on a Radeon AI PRO R9700, a 33-frame 832x480 clip takes about 140 s and peaks at about 14 GB of VRAM.</p>
@@ -11714,33 +11740,35 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <p><strong>Response:</strong> <code>200 OK</code></p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ok"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026.47.0~1769.72f32ebd"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026.51.0~1892.baf2515c"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model_loaded"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Qwen3-0.6B-GGUF"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"update_check_done"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"models_generation"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"models_generation"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"model_sync"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"idle"</span><span class="p">,</span><span class="w"> </span><span class="nt">"sync_id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"completed_sync_id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"all_models_loaded"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"model_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nomic-embed-text-v1-GGUF"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"checkpoint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"last_use"</span><span class="p">:</span><span class="w"> </span><span class="mi">74815978</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"last_use"</span><span class="p">:</span><span class="w"> </span><span class="mi">1066013033</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"embedding"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"device"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gpu"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"pinned"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"is_busy"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"is_streaming"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"backend_url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:8005/v1"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">1283552</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"backend_url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:8002/v1"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">7928</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"launch_command"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">        </span><span class="s2">"~/.cache/lemonade/bin/llamacpp/vulkan/llama-server"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"-m"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--ctx-size"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"8192"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--port"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"8005"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"8002"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--jinja"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--metrics"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"-lv"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"4"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--embeddings"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--parallel"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"1"</span>
@@ -11768,8 +11796,8 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <span class="w">    </span><span class="nt">"tts"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"classification"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"websocket_port"</span><span class="p">:</span><span class="w"> </span><span class="mi">9001</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"telemetry"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"websocket_port"</span><span class="p">:</span><span class="w"> </span><span class="mi">9000</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"telemetry"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"usage_log"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">}},</span>
 <span class="w">  </span><span class="nt">"pinned_helper_models"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"classification"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="err">...</span><span class="w"> </span><span class="mi">6</span><span class="w"> </span><span class="err">more</span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
@@ -11823,6 +11851,13 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <li><code>telemetry</code> - Telemetry state.</li>
 <li><code>enabled</code> - Whether telemetry collection is active</li>
 <li><code>captures</code> - The parts of each request telemetry captures, present when <code>enabled</code> is <code>true</code>.</li>
+<li><code>usage_log</code> - State of the <a href="../../guide/telemetry/#local-usage-log">local usage log</a>. Only <code>enabled</code> is present when it is off.<ul>
+<li><code>enabled</code> - Whether <code>telemetry.usage_log.enabled</code> is set</li>
+<li><code>path</code> - Directory the files are written to</li>
+<li><code>disk_usage_bytes</code> - Total size of the usage files in <code>path</code></li>
+<li><code>failed</code> - <code>true</code> after a write failed: records are dropped until the log retries, 5 minutes later</li>
+</ul>
+</li>
 <li><code>pinned_helper_models</code> - Loaded pinned routing-helper models, counted per model type.</li>
 <li>How many pinned routing-helper models of this type are loaded.</li>
 </ul>
@@ -11911,7 +11946,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <h3 id="parameters_21">Parameters</h3>
 <p>This endpoint does not take any parameters.</p>
 <p><code>HEAD</code> returns <code>200 OK</code> with an empty body.</p>
-<p><code>gpu_percent</code> and <code>vram_gb</code> come from the primary GPU: the one with the largest known GPU-accessible memory capacity (ties broken by ID), whatever its current utilization, and not necessarily the GPU a model recipe targets. <code>vram_gb</code> keeps its historical name but reports GPU memory usage, which can be shared system memory on AMD APUs.</p>
+<p><code>gpus</code> retains the order in which GPUs are first detected, rather than sorting by memory size. Devices first detected in the same poll follow platform enumeration order. Missing GPUs retain their slots for up to five minutes; after expiry they are removed and appended if rediscovered, so the primary GPU may change. The first listed GPU is primary; <code>gpu_percent</code> and <code>vram_gb</code> describe it, which need not match an inference backend's device index. <code>vram_gb</code> may include shared GPU memory on AMD APUs.</p>
 <p>GPU, VRAM and NPU telemetry depends on the operating system and installed drivers. On Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS <code>gpus</code> is empty. NVML does not report whether memory is dedicated or shared, so NVIDIA GPUs report <code>memory_type</code> as <code>unknown</code>.</p>
 <h3 id="example_16">Example</h3>
 <div class="tabbed-set tabbed-alternate" data-tabs="28:2"><input checked="checked" id="__tabbed_28_1" name="__tabbed_28" type="radio" /><input id="__tabbed_28_2" name="__tabbed_28" type="radio" /><div class="tabbed-labels"><label for="__tabbed_28_1">PowerShell</label><label for="__tabbed_28_2">Bash</label></div>
@@ -11983,7 +12018,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 <h3 id="metric-families">Metric Families</h3>
 <p>The names, types, labels and help text are defined by the <code>metrics.describe(...)</code> calls in <a href="https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/server/prometheus_metrics.cpp"><code>src/cpp/server/prometheus_metrics.cpp</code></a>. Unsupported, unavailable, null, NaN and infinite values are omitted rather than emitted as samples.</p>
 <h3 id="llamacpp-backend-metrics">llama.cpp Backend Metrics</h3>
-<p>Lemonade starts llama.cpp backends with metrics enabled and, for each loaded <code>llamacpp</code> model, makes a best-effort scrape of the backend's private <code>/metrics</code> endpoint. Those metrics are renamed under the <code>lemonade_llamacpp_*</code> prefix and labeled with the same model metadata as <code>lemonade_model_info</code>. A failed backend scrape does not fail the response.</p>
+<p>Lemonade starts llama.cpp backends with metrics enabled and, for each loaded <code>llamacpp</code> model, makes a best-effort scrape of the backend's private <code>/metrics</code> endpoint. Those metrics are renamed under the <code>lemonade_llamacpp_*</code> prefix and labeled with the same model metadata as <code>lemonade_model_info</code>. A backend label with the same name as one of those, such as <code>device</code>, is renamed <code>exported_device</code>, as Prometheus does. A failed backend scrape does not fail the response.</p>
 <h3 id="example_17">Example</h3>
 <div class="tabbed-set tabbed-alternate" data-tabs="29:2"><input checked="checked" id="__tabbed_29_1" name="__tabbed_29" type="radio" /><input id="__tabbed_29_2" name="__tabbed_29" type="radio" /><div class="tabbed-labels"><label for="__tabbed_29_1">PowerShell</label><label for="__tabbed_29_2">Bash</label></div>
 <div class="tabbed-content">
@@ -12701,10 +12736,10 @@ data: {"file": "llama-b11393-bin-ubuntu-vulkan-x64.tar.gz", "file_index": 1, "to
 <li><code>recipe</code> - The requested recipe.</li>
 <li><code>backend</code> - The requested backend.</li>
 <li><code>arch</code> - The requested <code>arch</code>, or <code>""</code> when it was omitted.</li>
-<li><code>repo</code> - GitHub repository of the release.</li>
+<li><code>repo</code> - GitHub repository of the release, or <code>""</code> for a backend published outside GitHub.</li>
 <li><code>version</code> - Release version: the pin in <code>backend_versions.json</code> unless runtime version policy overrides it.</li>
 <li><code>filename</code> - Release asset name.</li>
-<li><code>url</code> - Download URL built from <code>repo</code>, <code>version</code> and <code>filename</code>, from the configured <code>backend_source</code> (GitHub, or the ModelScope mirror).</li>
+<li><code>url</code> - Download URL built from <code>repo</code>, <code>version</code> and <code>filename</code>, from the configured <code>backend_source</code> (GitHub, or the ModelScope mirror). A backend published outside GitHub, such as <code>vllm</code>, always uses its publisher's URL.</li>
 <li><code>supported</code> - Whether Lemonade's recipe/backend support matrix accepts the architecture. An unsupported <code>arch</code> still resolves, with <code>false</code>; without <code>arch</code>, a successful answer is always <code>true</code>.</li>
 <li><code>supports_split_archive</code> - Whether the recipe supports assets published as multiple archive parts. When <code>true</code>, the real download path can consult a <code>.partcount</code> manifest.</li>
 </ul>

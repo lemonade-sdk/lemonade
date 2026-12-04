@@ -835,6 +835,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#use-a-different-inference-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Use a different inference engine
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#register-custom-models-collections-and-routers" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3084,6 +3095,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#use-a-different-inference-engine" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Use a different inference engine
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#register-custom-models-collections-and-routers" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3148,6 +3170,9 @@
 <li><strong>Reset to defaults</strong> fills the form with the defaults reported by <code>lemond</code>. It does not write or reload anything. <strong>Load</strong> or <strong>Reload model</strong> uses those defaults once; <strong>Save</strong> clears the corresponding saved overrides.</li>
 </ul>
 <p>These are persistent, pre-load model settings. They are not the same as the request-time controls in Chat.</p>
+<h3 id="use-a-different-inference-engine">Use a different inference engine</h3>
+<p>The model catalog groups related custom registrations when their checkpoint, companion files, source, and capability match. Built-in models always retain their own entries. A group may include one built-in; if several built-ins match, the custom variants are grouped separately. Every registration remains individually selectable in the catalog, with its own status, actions, and load settings. The <strong>Inference Engine</strong> buttons in the model detail header switch between related registrations without loading or unloading a model or modifying its definition or saved options.</p>
+<p>In Configuration, <strong>Add engine variant</strong> next to Load settings opens the existing custom-model editor with the selected model's information filled in. Choose a unique name, engine and compatible artifacts before saving. Not every engine can use the same files, and engine-specific load options are not copied. Different checkpoints or quantizations remain separate entries. The original model and its files are not changed by registration. Load, unload, favorite, pin, and delete still act on the individual registered model; shared files follow the existing server cache rules.</p>
 <h3 id="register-custom-models-collections-and-routers">Register custom models, collections, and routers</h3>
 <p>Select <strong>Open custom models</strong> in the Models toolbar to register a checkpoint that is not in the catalog. Choose the capability and a compatible recipe, enter the checkpoint and any required companion artifacts, then save. The server registers it with a <code>user.&lt;name&gt;</code> identifier.</p>
 <p>The custom-model editor also creates an <strong>Omni Collection</strong>. Choose its planner and any compatible vision, image, transcription, or speech components. A collection remains editable after it is saved or downloaded, but is omitted from the Chat picker if a required component is no longer registered.</p>
