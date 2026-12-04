@@ -1125,6 +1125,7 @@ set(SOURCES_CORE
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
     src/cpp/server/telemetry.cpp
+    src/cpp/server/usage_log.cpp
     src/cpp/server/logging_config.cpp
     src/cpp/server/log_stream.cpp
     src/cpp/server/api_docs.cpp
@@ -2826,8 +2827,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_cont
     add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
     target_compile_definitions(test_loom_contract PRIVATE
-        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json"
-        LOOM_TEST_BACKEND_VERSIONS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json")
+        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
     add_cpp_ci_test(LoomContractTest CI ON COMMAND test_loom_contract)
 endif()
 
@@ -3453,6 +3453,7 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_CONTRACTS_TEST_SRC}")
         test/cpp/test_backend_contracts.cpp
     )
     target_link_libraries(test_backend_contracts PRIVATE lemonade-server-core)
+    add_dependencies(test_backend_contracts copy_resources)
     include(CTest)
     add_cpp_ci_test(BackendContractsTest CI ON COMMAND test_backend_contracts)
 endif()
@@ -3800,6 +3801,14 @@ if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     target_include_directories(test_telemetry_helpers PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
     target_link_libraries(test_telemetry_helpers PRIVATE lemonade-server-core)
     add_cpp_ci_test(TelemetryHelpersTest CI ON COMMAND test_telemetry_helpers)
+endif()
+
+set(_USAGE_LOG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_usage_log.cpp")
+if(BUILD_TESTING AND EXISTS "${_USAGE_LOG_TEST_SRC}")
+    add_executable(test_usage_log test/cpp/test_usage_log.cpp)
+    target_include_directories(test_usage_log PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
+    target_link_libraries(test_usage_log PRIVATE lemonade-server-core)
+    add_cpp_ci_test(UsageLogTest CI ON COMMAND test_usage_log)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_live_throughput.cpp")
@@ -4186,6 +4195,13 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_RELAY_HEADERS_TEST_SRC}")
     add_executable(test_anthropic_relay_headers test/cpp/test_anthropic_relay_headers.cpp)
     target_link_libraries(test_anthropic_relay_headers PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicRelayHeadersTest CI ON COMMAND test_anthropic_relay_headers)
+endif()
+
+set(_MESSAGE_CONTENT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_message_content.cpp")
+if(BUILD_TESTING AND EXISTS "${_MESSAGE_CONTENT_TEST_SRC}")
+    add_executable(test_message_content test/cpp/test_message_content.cpp)
+    target_link_libraries(test_message_content PRIVATE lemonade-server-core)
+    add_cpp_ci_test(MessageContentTest CI ON COMMAND test_message_content)
 endif()
 
 set(_ORIGIN_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_origin_utils.cpp")

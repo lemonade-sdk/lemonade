@@ -8,6 +8,7 @@
 #include "platform/nvidia_metrics.h"
 #include "system_info_utils.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -195,6 +196,68 @@ int main() {
         const std::string name = "unsupported CUDA arch " + arch;
         failures += !expect_membership(name.c_str(), arch, false);
     }
+
+    // Only the managed llama.cpp CUDA backend opts into universal assets.
+    using lemon::system_info_detail::select_cuda_asset_arch;
+    using lemon::system_info_detail::cuda_asset_covers_arch;
+    using lemon::system_info_detail::llamacpp_cuda_has_sm_all;
+    using lemon::system_info_detail::llamacpp_cuda_asset_arch;
+    using lemon::system_info_detail::llamacpp_cuda_asset_matches;
+    failures += !expect_string("RTX 4090 + RTX 5090 uses sm_all",
+                               select_cuda_asset_arch({"sm_89", "sm_120"}, true), "sm_all");
+    failures += !expect_string("mixed SM order does not matter",
+                               select_cuda_asset_arch({"sm_120", "sm_89"}, true), "sm_all");
+    failures += !expect_string("two identical SMs use single-SM archive",
+                               select_cuda_asset_arch({"sm_89", "sm_89"}, true), "sm_89");
+    failures += !expect_string("single GPU uses small archive",
+                               select_cuda_asset_arch({"sm_121"}, true), "sm_121");
+    failures += !expect_string("legacy / sd.cpp keeps highest numeric SM",
+                               select_cuda_asset_arch({"sm_89", "sm_120"}, false), "sm_120");
+    failures += !expect_string("unsupported GPU does not require universal archive",
+                               select_cuda_asset_arch({"sm_61", "sm_89", ""}, true), "sm_89");
+    failures += !expect_string("all unsupported GPUs stay unsupported",
+                               select_cuda_asset_arch({"sm_61", "sm_70", "sm_all"}, true), "");
+    failures += !expect_string("mixed supported and unsupported GPUs use sm_all",
+                               select_cuda_asset_arch({"sm_61", "sm_89", "sm_120"}, true), "sm_all");
+    for (const auto& arch : cuda_supported_archs()) {
+        failures += !expect_bool(("sm_all covers " + arch).c_str(),
+                                 cuda_asset_covers_arch("sm_all", arch), true);
+    }
+    failures += !expect_bool("sm_all is not a GPU family", cuda_supported_archs().count("sm_all"), false);
+    failures += !expect_bool("sm_all excludes Pascal", cuda_asset_covers_arch("sm_all", "sm_61"), false);
+    failures += !expect_bool("sm_all excludes unknown GPU", cuda_asset_covers_arch("sm_all", ""), false);
+    failures += !expect_bool("single-SM excludes other SM", cuda_asset_covers_arch("sm_120", "sm_89"), false);
+    failures += !expect_bool("legacy pin has no sm_all", llamacpp_cuda_has_sm_all("b12625"), false);
+    failures += !expect_bool("first universal release", llamacpp_cuda_has_sm_all("b12644"), true);
+    failures += !expect_bool("newer release has sm_all", llamacpp_cuda_has_sm_all("b12832"), true);
+    failures += !expect_bool("unknown release is not assumed universal", llamacpp_cuda_has_sm_all("custom"), false);
+    using lemon::system_info_detail::cuda_visibility_for_asset;
+    const std::vector<std::pair<std::string, std::string>> mixed_gpus = {
+        {"sm_89", "GPU-4090"}, {"sm_120", "GPU-5090"}
+    };
+    failures += !expect_bool("sm_all leaves both supported GPUs visible",
+                             cuda_visibility_for_asset("sm_all", mixed_gpus) == std::string{}, true);
+    failures += !expect_bool("legacy SM keeps only its compatible GPU",
+                             cuda_visibility_for_asset("sm_120", mixed_gpus) == std::string("GPU-5090"), true);
+    failures += !expect_bool("sm_all does not need UUIDs if all GPUs are supported",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", ""}, {"sm_120", ""}}) == std::string{}, true);
+    failures += !expect_bool("sm_all hides unsupported GPUs without hiding other SMs",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", "GPU-4090"}, {"sm_61", "GPU-1080"}, {"sm_120", "GPU-5090"}}) == std::string("GPU-4090,GPU-5090"), true);
+    failures += !expect_bool("unsafe mask is not mistaken for unrestricted enumeration",
+                             cuda_visibility_for_asset("sm_all", {{"sm_89", ""}, {"sm_61", "GPU-1080"}}).has_value(), false);
+    const std::string single_asset = "llama-b12644-ubuntu-cuda-sm_89-x64.tar.xz";
+    const std::string all_asset = "llama-b12644-ubuntu-cuda-sm_all-x64.tar.xz";
+    failures += !expect_string("universal archive marker", llamacpp_cuda_asset_arch(all_asset), "sm_all");
+    failures += !expect_bool("legacy install without marker must refresh",
+                             llamacpp_cuda_asset_matches("", all_asset), false);
+    failures += !expect_bool("same tag different SM must refresh",
+                             llamacpp_cuda_asset_matches(single_asset, all_asset), false);
+    failures += !expect_bool("same universal archive can be reused",
+                             llamacpp_cuda_asset_matches(all_asset, all_asset), true);
+    failures += !expect_bool("universal archive can serve a single SM",
+                             llamacpp_cuda_asset_matches(all_asset, single_asset), true);
+    failures += !expect_bool("universal marker from another platform cannot be reused",
+                             llamacpp_cuda_asset_matches(all_asset, "llama-b12644-windows-cuda-sm_89-x64.7z"), false);
 
     const std::vector<std::pair<std::string, std::string>> gpu_name_cases = {
         {"NVIDIA GeForce RTX 3080", "sm_86"},
@@ -445,8 +508,7 @@ int main() {
         "neither half available yields an empty name",
         gpu_display_name("", ""), "");
 
-    // The largest GPU-accessible memory pool is the stable primary, not the
-    // GPU with the highest instantaneous utilization or VRAM usage.
+    // Enumeration order, not memory capacity or activity, sets the primary GPU.
     {
         lemon::GpuMetricsTracker tracker;
         std::vector<lemon::GpuDeviceMetrics> devices = {
@@ -455,7 +517,7 @@ int main() {
             {"amd:0000:01:00.0", "amd", "small dGPU", "dedicated", 100.0, 2.0, 1.0}
         };
         auto stats = tracker.update(devices);
-        failures += !expect_string("Strix Halo ranks first by capacity",
+        failures += !expect_string("first discovered GPU remains primary",
                                    stats.primary_gpu_id, "amd:0000:c1:00.0");
         failures += !expect_double("primary utilization belongs to Strix Halo",
                                    stats.gpu_percent, 25.0);
@@ -489,16 +551,53 @@ int main() {
     }
     {
         lemon::GpuMetricsTracker tracker;
-        const auto stats = tracker.update({
-            {"nvidia:GPU-a", "nvidia", "GPU A", "dedicated", 90.0, 8.0, 1.0},
-            {"nvidia:GPU-b", "nvidia", "GPU B", "dedicated", 3.0, 24.0, 20.0}
-        });
-        failures += !expect_string("NVIDIA multi GPU selects capacity, not activity",
-                                   stats.primary_gpu_id, "nvidia:GPU-b");
+        const lemon::GpuDeviceMetrics a =
+            {"nvidia:GPU-a", "nvidia", "GPU A", "dedicated", 90.0, 8.0, 1.0};
+        auto b = lemon::GpuDeviceMetrics{
+            "nvidia:GPU-b", "nvidia", "GPU B", "dedicated", 3.0, 24.0, 20.0};
+        auto stats = tracker.update({a, b});
+        failures += !expect_string("NVIDIA first enumerated device is primary",
+                                   stats.primary_gpu_id, "nvidia:GPU-a");
         failures += !expect_double("paired utilization comes from selected GPU",
-                                   stats.gpu_percent, 3.0);
+                                   stats.gpu_percent, 90.0);
         failures += !expect_double("paired memory comes from selected GPU",
-                                   stats.vram_used_gb, 20.0);
+                                   stats.vram_used_gb, 1.0);
+        b.memory_total_gb = 48.0;
+        stats = tracker.update({b, a});
+        failures += !expect_string("reordered samples and changing capacity preserve GPU zero",
+                                   stats.gpus.at(0).id, a.id);
+        failures += !expect_string("primary follows stable discovery order",
+                                   stats.primary_gpu_id, a.id);
+        failures += !expect_double("primary live reading stays paired",
+                                   stats.gpu_percent, 90.0);
+        failures += !expect_double("primary memory stays paired",
+                                   stats.vram_used_gb, a.memory_used_gb);
+    }
+    {
+        lemon::GpuMetricsTracker tracker;
+        const auto start = std::chrono::steady_clock::now();
+        const lemon::GpuDeviceMetrics first =
+            {"nvidia:GPU-first", "nvidia", "First", "dedicated", 11.0, 8.0, 2.0};
+        const lemon::GpuDeviceMetrics second =
+            {"nvidia:GPU-second", "nvidia", "Second", "dedicated", 22.0, 16.0, 4.0};
+        tracker.update({first, second}, start);
+        auto stats = tracker.update({second, first}, start + std::chrono::minutes(6));
+        failures += !expect_string("reappearing sampled GPU keeps its original position",
+                                   stats.primary_gpu_id, first.id);
+        failures += !expect_double("reappearing GPU utilization remains paired",
+                                   stats.gpu_percent, first.gpu_percent);
+        failures += !expect_double("reappearing GPU memory remains paired",
+                                   stats.vram_used_gb, first.memory_used_gb);
+
+        stats = tracker.update({second}, start + std::chrono::minutes(12));
+        failures += !expect_string("expired absent GPU is removed from primary slot",
+                                   stats.primary_gpu_id, second.id);
+        failures += !expect_bool("expired absent GPU leaves the device list",
+                                 stats.gpus.size() == 1, true);
+        stats = tracker.update({first, second}, start + std::chrono::minutes(12)
+                                                + std::chrono::seconds(1));
+        failures += !expect_string("previously expired GPU is appended on return",
+                                   stats.gpus.at(1).id, first.id);
     }
     {
         lemon::GpuMetricsTracker tracker;
@@ -507,9 +606,11 @@ int main() {
             {"amd:card0", "amd", "dGPU", "dedicated", 0.0, 2.0, 0.0}
         });
         failures += !expect_string("unknown capacity is not assumed zero",
-                                   stats.gpus.back().id, "nvidia:GPU-unknown");
-        failures += !expect_double("valid zero GPU memory is preserved",
-                                   stats.vram_used_gb, 0.0);
+                                   stats.gpus.front().id, "nvidia:GPU-unknown");
+        failures += !expect_double("unknown primary memory stays unknown",
+                                   stats.vram_used_gb, -1.0);
+        failures += !expect_double("valid zero memory on another GPU is preserved",
+                                   stats.gpus.at(1).memory_used_gb, 0.0);
     }
     {
         lemon::NvidiaNvmlDevice gpu;
@@ -555,9 +656,17 @@ int main() {
                                nvidia_driver_version_from_windows("Unknown"), "Unknown");
 
     failures += !expect_string("llamacpp:cuda Windows minimum",
-                               cuda_min_driver_version("llamacpp", "cuda", "windows"), "528.33");
+                               cuda_min_driver_version("llamacpp", "cuda", "windows"), "580");
     failures += !expect_string("llamacpp:cuda Linux minimum",
-                               cuda_min_driver_version("llamacpp", "cuda", "linux"), "525.60.13");
+                               cuda_min_driver_version("llamacpp", "cuda", "linux"), "580");
+    failures += !expect_string("legacy CUDA Windows minimum",
+                               cuda_min_driver_version("llamacpp", "cuda", "windows", true), "528.33");
+    failures += !expect_string("legacy CUDA Linux minimum",
+                               cuda_min_driver_version("llamacpp", "cuda", "linux", true), "525.60.13");
+    failures += !expect_bool("R570 is too old for CUDA 13",
+                             nvidia_driver_older_than("570.86.16", "580"), true);
+    failures += !expect_bool("R580 accepted for CUDA 13",
+                             nvidia_driver_older_than("580.65.06", "580"), false);
     failures += !expect_string("Non-CUDA backend has no minimum",
                                cuda_min_driver_version("llamacpp", "vulkan", "windows"), "");
     failures += !expect_string("Other CUDA backends have no minimum yet",

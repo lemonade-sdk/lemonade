@@ -50,6 +50,7 @@ extern const RouteArg kModel;
 namespace ollama {
 extern const RouteArg kStream;
 extern const RouteArg kKeepAlive;
+extern const RouteArg kFormat;
 } // namespace ollama
 
 namespace ollama::embed {

@@ -31,19 +31,21 @@ void expect(bool condition, const std::string& label) {
 
 int main() {
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx942"),
-           "vllm:rocm supports gfx942 (MI300X) from the device-all bundle");
+           "vllm:rocm supports gfx942 (Instinct MI300X)");
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx950"),
-           "vllm:rocm supports gfx950 (MI350) from the device-all bundle");
+           "vllm:rocm supports gfx950 (Instinct MI350)");
 
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx1100"),
-           "vllm:rocm still supports gfx1100 via gfx110X wildcard");
+           "vllm:rocm supports gfx1100 (Radeon RX 7900 XTX) via the gfx110X wildcard");
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx1151"),
-           "vllm:rocm still supports gfx1151 (Strix Halo)");
+           "vllm:rocm supports gfx1151 (Strix Halo)");
+    expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx1201"),
+           "vllm:rocm supports gfx1201 (Radeon RX 9070 XT) via the gfx120X wildcard");
 
     expect(!SystemInfo::backend_supports_arch("vllm", "rocm", "gfx906"),
-           "vllm:rocm does not support gfx906 (not published)");
+           "vllm:rocm does not support gfx906 (Instinct MI50, not in the bundle)");
     expect(!SystemInfo::backend_supports_arch("vllm", "rocm", "gfx1036"),
-           "vllm:rocm does not support gfx1036 (iGPU, not published)");
+           "vllm:rocm does not support gfx1036 (Ryzen 7000 iGPU, not in the bundle)");
 
     expect(is_discrete_hbm_arch("gfx942"), "gfx942 is discrete-HBM class");
     expect(is_discrete_hbm_arch("gfx950"), "gfx950 is discrete-HBM class");
@@ -57,6 +59,8 @@ int main() {
            "rocm_asset_family passes gfx942 through unchanged (release tag arch)");
     expect(SystemInfo::rocm_asset_family("gfx1100") == "gfx110X",
            "rocm_asset_family collapses gfx1100 to gfx110X");
+    expect(SystemInfo::rocm_asset_family("gfx1201") == "gfx120X",
+           "rocm_asset_family collapses gfx1201 to gfx120X");
 
     // The discrete-HBM vs conservative-default wiring that VLLMServer::load() applies.
     auto apu = device_class_launch_policy("gfx1151", false);

@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
@@ -44,10 +45,13 @@ namespace lemon::backends {
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
 
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
+
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -126,7 +130,8 @@ namespace lemon::backends {
                                         const std::string& backend,
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
-                                        const std::string& url = "");
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the
@@ -239,6 +244,8 @@ namespace lemon::backends {
 
         /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
         static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
 
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,
@@ -293,6 +300,9 @@ namespace lemon::backends {
         /** Get the path where the version indicator is installed. Does not check existence. */
         static std::string get_installed_version_file(const BackendSpec& spec, const std::string& backend);
 
+        // Managed llama.cpp CUDA archive's SM target, or "" for legacy/external binaries.
+        static std::string get_installed_llamacpp_cuda_asset_arch();
+
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
 
@@ -323,9 +333,9 @@ namespace lemon::backends {
         /**
          * Append shared CUDA environment variables to env_vars.
          *
-         * Sets CUDA_VISIBLE_DEVICES to device indices matching the installed CUDA arch
-         * (unless skip_visible_devices is true or the variable is already set in the
-         * environment). On Linux, always sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
+         * Restricts CUDA_VISIBLE_DEVICES to GPUs compatible with installed_cuda_arch
+         * (default: highest supported single SM) only when needed, unless skipped or
+         * overridden by the user. On Linux, sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
          * dGPU is activated on Optimus/PRIME systems in On-Demand mode.
          *
          * Call this for every CUDA backend subprocess launch. Pass
@@ -335,7 +345,8 @@ namespace lemon::backends {
         static void apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices = false);
+            bool skip_visible_devices = false,
+            const std::string& installed_cuda_arch = "");
 
         // Parse a single physical GPU selection like CUDA1 or ROCm0. Reject lists and
         // invalid indices: these backends run on a single selected device.

@@ -64,7 +64,8 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
   "global_timeout": 600,
   "gufo": {
@@ -170,7 +171,14 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
         "id": []
       }
     },
-    "trust_incoming_trace_context": false
+    "trust_incoming_trace_context": false,
+    "usage_log": {
+      "content": "none",
+      "enabled": false,
+      "max_days": 90,
+      "max_size_mb": 100,
+      "path": ""
+    }
   },
   "thenoise": {
     "backend": "auto",
@@ -265,7 +273,7 @@ lemonade config set default_model_source=modelscope
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 
-When a pin changes on `main`, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to `checksums.modelscope`. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.
+A PR that changes a pin must add the new release's GitHub digests to `checksums.modelscope` (`python tools/modelscope_mirror/modelscope_mirror.py --write-checksums`); the `ModelScope checksums` check fails without them. Once it merges, a workflow uploads the new release to the mirror.
 
 Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 
@@ -308,6 +316,9 @@ Backend-specific settings are nested under their backend name:
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
 | `prefer_system` | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
+| `runtime` | "xrt" | Managed binary build: "xrt" or "hrx". A different installed build requires an update. |
+
+Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
 | Key | Default | Description |
@@ -370,6 +381,16 @@ Set the value with `POST /internal/set` — the model set rebuilds and every con
 | `retry_backoff_base_s` | double | 5.0 | Base delay in seconds for exponential backoff retries. Must be `>= 0`. |
 | `send_batch_size` | int | 100 | Target maximum number of spans to group in a single batched OTLP request. Must be `>= 1`. |
 | `batch_timeout_s` | double | 1.0 | Maximum time to wait in seconds before exporting a partially filled batch of spans. Must be `> 0`. |
+
+**telemetry.usage_log** — Local token usage log (see [Telemetry Guide](../telemetry.md#local-usage-log)):
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | false | Append one JSON line per LLM request to a local file. Independent of `telemetry.enabled`. |
+| `path` | string | "" | Directory for the files. Empty means `<config dir>/usage/`. |
+| `content` | string | "none" | `"none"` logs counts only. `"full"` also logs prompts and responses. Prompts longer than `telemetry.max_attribute_length` bytes are truncated. |
+| `max_size_mb` | int | 100 | Total disk cap. Oldest days are deleted first. `-1` for unlimited. |
+| `max_days` | int | 90 | Days older than this are deleted. `-1` for unlimited. |
 
 #### Telemetry and Tracing Details
 
