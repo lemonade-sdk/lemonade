@@ -669,7 +669,7 @@ class McpGatewayTests(ServerTestBase):
             with open(oversized, "wb") as f:
                 f.truncate(100 * 1024 * 1024 + 1)
             self.addCleanup(os.remove, oversized)
-            self.assertNotEqual(refusal(oversized), rejected)
+            self.assertIn("exceeds the 100 MiB audio limit", refusal(oversized))
             if os.name == "posix":
                 link = os.path.join(sandbox, f"link-{token}.wav")
                 os.symlink(outside_wav, link)
