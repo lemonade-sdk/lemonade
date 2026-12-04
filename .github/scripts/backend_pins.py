@@ -46,13 +46,20 @@ RULE_SOURCES = {
         "src/cpp/server/backends/llamacpp/llamacpp_server.cpp": (
             "LlamaCppServer::get_install_params",
             "get_therock_version",
+            "trim_to_major_minor",
+            "trim_version_prefix",
         ),
         "src/cpp/server/system_info.cpp": ("SystemInfo::rocm_asset_family",),
+        "src/cpp/server/system_info_utils.h": (
+            "llamacpp_cuda_has_sm_all",
+            "llamacpp_cuda_build_number",
+        ),
     },
     "sd-cpp": {
         "src/cpp/server/backends/sdcpp/sdcpp_server.cpp": (
             "SDServer::get_install_params",
             "get_therock_version",
+            "trim_version_prefix",
         ),
     },
 }
@@ -210,6 +217,12 @@ def cuda_targets(row: SupportRow) -> list:
     return sorted(sms, key=lambda sm: (len(sm), sm))
 
 
+def llamacpp_has_sm_all(tag: str) -> bool:
+    """As llamacpp_cuda_has_sm_all(): sm_all is an asset target, not a GPU
+    architecture, so it is not in the descriptor."""
+    return bool(re.fullmatch(r"b\d{1,9}", tag)) and int(tag[1:]) >= 12644
+
+
 def therock_version(versions: dict, major_minor: bool) -> str:
     version = versions.get("therock", {}).get("version")
     if not isinstance(version, str) or not version.strip():
@@ -261,6 +274,8 @@ def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
         )
     if backend == "cuda":
         sms = cuda_targets(_row(support, "llamacpp", row))
+        if llamacpp_has_sm_all(tag):
+            sms.append("sm_all")
         return (
             row,
             "lemonade-sdk/llama.cpp",

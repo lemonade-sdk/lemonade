@@ -315,6 +315,25 @@ class CheckTests(unittest.TestCase):
             result.problems, ["missing llama-b200-ubuntu-cuda-sm_75-arm64.tar.xz"]
         )
 
+    def test_llamacpp_sm_all_is_required_from_b12644(self):
+        def missing(tag):
+            names = [n for n in complete("llamacpp", "cuda", tag) if "sm_all" not in n]
+            return self.check(
+                "llamacpp", "cuda", tag, make_release(names), self.LEMONADE
+            ).problems
+
+        self.assertEqual(missing("b12643"), [])
+        self.assertEqual(
+            missing("b12644"),
+            [
+                "missing llama-b12644-windows-cuda-sm_all-x64.7z",
+                "missing llama-b12644-ubuntu-cuda-sm_all-x64.tar.xz",
+                "missing llama-b12644-ubuntu-cuda-sm_all-arm64.tar.xz",
+            ],
+        )
+        support = bp.read_support(bp.DESCRIPTORS["llamacpp"])
+        self.assertNotIn("sm_all", bp.cuda_targets(support["cuda"]))
+
     def test_missing_release_and_unknown_backend_fail(self):
         self.assertEqual(
             checker({}).check("llamacpp", "cpu", "b1").problems, ["no such release"]
@@ -422,6 +441,19 @@ class DownloadRuleTests(unittest.TestCase):
                 ('"rocm_asset_families", json::object()', '"families", json::object()')
             ]
         }
+        self.assertEqual(bp.changed_rules(self.base(edits)), {"llamacpp"})
+
+    def test_a_changed_version_helper_rechecks_its_recipe(self):
+        for recipe, path in (
+            ("llamacpp", "src/cpp/server/backends/llamacpp/llamacpp_server.cpp"),
+            ("sd-cpp", "src/cpp/server/backends/sdcpp/sdcpp_server.cpp"),
+        ):
+            edits = {path: [("version[0] == 'v'", "version[0] == 'V'")]}
+            self.assertEqual(bp.changed_rules(self.base(edits)), {recipe})
+
+    def test_a_changed_sm_all_cutoff_rechecks_llamacpp(self):
+        path = "src/cpp/server/system_info_utils.h"
+        edits = {path: [("(tag) >= 12644", "(tag) >= 12700")]}
         self.assertEqual(bp.changed_rules(self.base(edits)), {"llamacpp"})
 
     def test_code_outside_the_rules_rechecks_nothing(self):

@@ -14,6 +14,7 @@ on:
       - "src/cpp/server/backends/llamacpp/llamacpp_server.cpp"
       - "src/cpp/server/backends/sdcpp/sdcpp_server.cpp"
       - "src/cpp/server/system_info.cpp"
+      - "src/cpp/server/system_info_utils.h"
       - ".github/scripts/backend_pins.py"
       - ".github/scripts/test_backend_pins.py"
       - ".github/scripts/update_backend_versions.py"
