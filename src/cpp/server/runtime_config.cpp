@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <unordered_set>
@@ -289,6 +290,21 @@ RuntimeConfig::RuntimeConfig(const json& config)
     if (config_.contains("broadcast") && !config_["broadcast"].is_boolean()) {
         throw std::invalid_argument("'broadcast' must be a boolean");
     }
+    // Keep valid persisted legacy settings during the deprecation period.
+    // Invalid legacy values (including -1, rejected by the old setter) must
+    // not prevent an existing installation from starting.
+    if (config_.contains("global_timeout")) {
+        try {
+            validate("global_timeout", config_["global_timeout"]);
+        } catch (const std::invalid_argument&) {
+            LOG(WARNING, "RuntimeConfig") << "Ignoring invalid deprecated global_timeout; using automatic defaults" << std::endl;
+            config_["global_timeout"] = 0;
+        }
+        if (config_["global_timeout"].get<long>() > 0) {
+            LOG(WARNING, "RuntimeConfig") << "global_timeout is deprecated; it only extends automatic timeout defaults" << std::endl;
+        }
+    }
+
     // Migrate legacy no_broadcast if present
     if (config_.contains("no_broadcast")) {
         if (!config_["no_broadcast"].is_boolean()) {
@@ -298,6 +314,14 @@ RuntimeConfig::RuntimeConfig(const json& config)
             config_["broadcast"] = !config_["no_broadcast"].get<bool>();
         }
         config_.erase("no_broadcast");
+    }
+
+    // Validate this persisted override before the first model load.
+    if (config_.contains("backend_startup_timeout_seconds")) {
+        validate("backend_startup_timeout_seconds", config_["backend_startup_timeout_seconds"]);
+    }
+    if (config_.contains("inference_inactivity_timeout_seconds")) {
+        validate("inference_inactivity_timeout_seconds", config_["inference_inactivity_timeout_seconds"]);
     }
 
     // Validate logging settings on startup
@@ -443,9 +467,24 @@ void RuntimeConfig::set_broadcast_override(std::optional<bool> override_val) {
     broadcast_override_ = override_val;
 }
 
-long RuntimeConfig::global_timeout() const {
+long RuntimeConfig::legacy_global_timeout_seconds() const {
     std::shared_lock lock(mutex_);
-    return config_["global_timeout"].get<long>();
+    return config_.value("global_timeout", 0L);
+}
+
+long RuntimeConfig::backend_startup_timeout_seconds(long backend_default) const {
+    std::shared_lock lock(mutex_);
+    const long configured = config_.value("backend_startup_timeout_seconds", 0L);
+    return configured > 0 ? configured
+                          : (std::max)(backend_default, config_.value("global_timeout", 0L));
+}
+
+long RuntimeConfig::inference_inactivity_timeout_seconds() const {
+    std::shared_lock lock(mutex_);
+    const long configured = config_.value("inference_inactivity_timeout_seconds", -1L);
+    // -1 is automatic, distinct from an explicit 1800 or 0 (disabled).
+    return configured >= 0 ? configured
+                           : (std::max)(1800L, config_.value("global_timeout", 0L));
 }
 
 int RuntimeConfig::max_loaded_models() const {
@@ -963,11 +1002,25 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
             throw std::invalid_argument("'" + key + "' must be a boolean");
         }
     } else if (key == "global_timeout") {
-        if (!value.is_number_integer()) {
-            throw std::invalid_argument("'global_timeout' must be an integer");
+        // Preserve the old positive long range; 0 clears the legacy floor.
+        const auto limit = (std::numeric_limits<long>::max)();
+        if (!value.is_number_integer() ||
+            (value.is_number_unsigned()
+                 ? value.get<uint64_t>() > static_cast<uint64_t>(limit)
+                 : (value.get<int64_t>() < 0 || value.get<int64_t>() > limit))) {
+            throw std::invalid_argument("'global_timeout' must be a nonnegative integer representable as long");
         }
-        if (value.get<long>() <= 0) {
-            throw std::invalid_argument("'global_timeout' must be positive");
+    } else if (key == "backend_startup_timeout_seconds") {
+        if (!value.is_number_integer() || value < 0 || value > 86400) {
+            throw std::invalid_argument(
+                "'backend_startup_timeout_seconds' must be an integer from 0 to 86400 (0 = automatic)");
+        }
+    } else if (key == "inference_inactivity_timeout_seconds") {
+        if (!value.is_number_integer() ||
+            (value.is_number_unsigned() ? value.get<uint64_t>() > 86400
+                                        : (value.get<int64_t>() < -1 || value.get<int64_t>() > 86400))) {
+            throw std::invalid_argument(
+                "'inference_inactivity_timeout_seconds' must be an integer from -1 to 86400 (-1 = automatic, 0 = disabled)");
         }
     } else if (key == "max_loaded_models") {
         if (!value.is_number_integer()) {
@@ -1393,6 +1446,13 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
     // Validate all keys before acquiring write lock
     for (auto& [key, value] : normalized_changes.items()) {
         validate(key, value);
+    }
+
+    if (normalized_changes.contains("global_timeout")) {
+        const std::string warning = "global_timeout is deprecated; it only extends automatic timeout defaults";
+        LOG(WARNING, "RuntimeConfig") << warning << std::endl;
+        if (!message.empty()) message += "; ";
+        message += warning;
     }
 
     json applied_diff = json::object();
