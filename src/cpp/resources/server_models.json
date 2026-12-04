@@ -1514,7 +1514,8 @@
         "labels": [
             "chat",
             "vision",
-            "tool-calling"
+            "tool-calling",
+            "hot"
         ],
         "size": 37.1
     },
