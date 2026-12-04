@@ -1,5 +1,6 @@
 #include "lemon/server/video_store.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -308,6 +309,45 @@ static void test_references() {
     }
     check("refs: rejects malformed items, unknown roles and server fields", true);
 
+    check("refs: a client media_file is refused",
+          !store::reject_server_fields({{"references", {{{"media_file", "video-x.ref.b64"}}}}}).empty() &&
+              !store::reject_server_fields({{"image_file", "x"}}).empty() &&
+              store::reject_server_fields(all).empty());
+}
+
+static void test_staged_references() {
+    using nlohmann::json;
+    const std::string video(store::kMaxImageBase64Bytes + 4, 'A');
+    json params = {{"references", {{{"media", "AAAA"}, {"role", "first_frame"}},
+                                   {{"media", "BBBB"}, {"role", "last_frame"}},
+                                   {{"media", video}, {"role", "control"}},
+                                   {{"media", "CCCC"}, {"frame", 4}},
+                                   {{"media", "DDDD"}}}}};
+    std::set<std::string> files;
+    {
+        store::StagedImages staged;
+        staged.stage_references(params["references"]);
+        store::collect_input_files(params, files);
+        sweep({});
+        check("refs input: staging survives a sweep before the job exists",
+              files.size() == 5 && std::all_of(files.begin(), files.end(), [](const std::string& f) {
+                  return fs::exists(store::dir() / f);
+              }));
+        check("refs input: job parameters stay small", params.dump().size() < 1024);
+    }
+    sweep(files, {"job-refs"});
+    check("refs input: a published reference survives cleanup",
+          fs::exists(store::dir() / *files.begin()));
+
+    json bad = {{"references", {{{"media", "data:x"}}}}};
+    bool threw = false;
+    try {
+        store::StagedImages staged;
+        staged.stage_references(bad["references"]);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    check("refs input: invalid media is not staged", threw);
 }
 
 static void test_is_video_job() {
@@ -354,6 +394,7 @@ int main() {
     test_staged_images();
     test_normalize_request();
     test_references();
+    test_staged_references();
     test_is_video_job();
     test_video_status();
     if (g_failures) {

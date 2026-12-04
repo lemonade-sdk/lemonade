@@ -51,6 +51,10 @@ bool is_image_file_name(const std::string& name) {
     return has_input_suffix(name, kImageSuffix);
 }
 
+bool is_input_file_name(const std::string& name) {
+    return has_input_suffix(name, kImageSuffix) || has_input_suffix(name, kReferenceSuffix);
+}
+
 std::string mib(std::size_t bytes) {
     return std::to_string(bytes / (1024 * 1024)) + " MiB";
 }
@@ -246,14 +250,15 @@ StagedImages::~StagedImages() {
     for (const auto& name : names_) release(name);
 }
 
-std::string StagedImages::stage(const std::string& base64) {
-    if (const auto error = validate_image(base64); !error.empty())
+std::string StagedImages::stage_file(const std::string& base64, const std::string& field,
+                                     std::size_t limit, const std::string& suffix) {
+    if (const auto error = validate_base64(base64, field, limit); !error.empty())
         throw std::invalid_argument(error);
     std::string name;
     {
         std::lock_guard<std::mutex> lock(reservation_mutex());
         do {
-            name = new_file_name() + kImageSuffix;
+            name = new_file_name() + suffix;
         } while (reserved().count(name) || fs::exists(dir() / name));
         names_.push_back(name);
         reserved()[name] = "";
@@ -262,6 +267,26 @@ std::string StagedImages::stage(const std::string& base64) {
     // decode/re-encode them. The job record contains only the short file name.
     write_bytes(name, base64);
     return name;
+}
+
+std::string StagedImages::stage(const std::string& base64) {
+    return stage_file(base64, "image", kMaxImageBase64Bytes, kImageSuffix);
+}
+
+void StagedImages::stage_references(nlohmann::json& references) {
+    if (!references.is_array()) return;
+    for (std::size_t i = 0; i < references.size(); ++i) {
+        auto& item = references[i];
+        if (!item.is_object() || !item.contains("media") || !item["media"].is_string() ||
+            is_expression(item["media"]))
+            continue;
+        const std::string role = item.contains("role") && item["role"].is_string()
+            ? item["role"].get<std::string>() : std::string("reference");
+        item["media_file"] = stage_file(item["media"].get_ref<const std::string&>(),
+                                        "references[" + std::to_string(i) + "].media",
+                                        media_limit(role), kReferenceSuffix);
+        item.erase("media");
+    }
 }
 
 std::string restore_image(nlohmann::json& request) {
@@ -286,6 +311,30 @@ std::string restore_image(nlohmann::json& request) {
     return {};
 }
 
+std::string reject_server_fields(const nlohmann::json& request) {
+    if (!request.is_object()) return {};
+    if (request.contains("image_file")) return "'image_file' is reserved for the server";
+    const auto refs = request.find("references");
+    if (refs == request.end() || !refs->is_array()) return {};
+    for (const auto& item : *refs) {
+        if (item.is_object() && item.contains("media_file"))
+            return "'references[].media_file' is reserved for the server";
+    }
+    return {};
+}
+
+void collect_input_files(const nlohmann::json& params, std::set<std::string>& names) {
+    if (!params.is_object()) return;
+    if (params.contains("image_file") && params["image_file"].is_string())
+        names.insert(params["image_file"].get<std::string>());
+    const auto refs = params.find("references");
+    if (refs == params.end() || !refs->is_array()) return;
+    for (const auto& item : *refs) {
+        if (item.is_object() && item.contains("media_file") && item["media_file"].is_string())
+            names.insert(item["media_file"].get<std::string>());
+    }
+}
+
 void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
     std::lock_guard<std::mutex> lock(reservation_mutex());
     const CleanupSnapshot now = snapshot();
@@ -297,7 +346,7 @@ void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
     std::error_code ec;
     for (fs::directory_iterator it(dir(), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = utils::path_to_utf8(it->path().filename());
-        if ((!is_valid_file_name(name) && !is_image_file_name(name)) ||
+        if ((!is_valid_file_name(name) && !is_input_file_name(name)) ||
             now.referenced.count(name) || reserved().count(name)) continue;
         std::error_code rm;
         fs::remove(it->path(), rm);
