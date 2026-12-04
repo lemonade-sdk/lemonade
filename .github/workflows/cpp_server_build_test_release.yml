@@ -1649,7 +1649,7 @@ jobs:
       # The install action starts lemond, so select its persistent model cache
       # first. The LLM suite already pulls with do_not_upgrade=true.
       - name: Prepare persistent HF cache
-        run: python3 .github/scripts/prepare_devlab_hf_cache.py
+        run: python3 .github/scripts/prepare_devlab_hf_cache.py ${{ matrix.extra_args }}
 
       - name: Print the Docker version
         run: docker --version
