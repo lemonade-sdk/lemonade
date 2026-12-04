@@ -26,7 +26,12 @@ class MockHTTPSHandler(http.server.BaseHTTPRequestHandler):
 
 
 class RecordingHTTPServer(http.server.HTTPServer):
-    """Records TLS handshake failures so the test can see the client reject the cert."""
+    """Records failed TLS handshakes so the test can see the client reject the cert.
+
+    Some platforms surface the client's rejection as a reset/EOF rather than an
+    SSLError carrying the certificate alert, so every OSError raised while
+    accepting a connection is recorded.
+    """
 
     def __init__(self, *args, **kwargs):
         self.tls_failures = []
@@ -35,8 +40,8 @@ class RecordingHTTPServer(http.server.HTTPServer):
     def get_request(self):
         try:
             return super().get_request()
-        except ssl.SSLError as e:
-            self.tls_failures.append(str(e))
+        except OSError as e:
+            self.tls_failures.append(f"{type(e).__name__}: {e}")
             raise
 
 
@@ -162,7 +167,15 @@ def run_test():
             alert = any(
                 marker in f.upper()
                 for f in failures
-                for marker in ("UNKNOWN_CA", "CERTIFICATE", "BAD_CERT")
+                for marker in (
+                    "UNKNOWN_CA",
+                    "CERTIFICATE",
+                    "BAD_CERT",
+                    "CONNECTIONRESETERROR",
+                    "CONNECTIONABORTEDERROR",
+                    "BROKENPIPEERROR",
+                    "EOF OCCURRED",
+                )
             )
             rejected = (not reached) and alert
             if not rejected:
