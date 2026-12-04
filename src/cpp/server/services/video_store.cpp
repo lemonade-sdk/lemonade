@@ -379,6 +379,34 @@ std::string reject_server_fields(const nlohmann::json& request) {
     return {};
 }
 
+std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
+                               const std::vector<std::string>& labels, const std::string& recipe) {
+    const auto has = [&](const char* label) {
+        return std::find(labels.begin(), labels.end(), label) != labels.end();
+    };
+    const bool image = (request.contains("image") && !request["image"].is_null()) ||
+                       request.contains("image_file") || has_role(request, "first_frame");
+    if ((image || has_role(request, "last_frame")) && !has("image-to-video"))
+        return "model '" + model + "' must be an available video model with the image-to-video label";
+    if (has_role(request, "control") && !has("video-edit"))
+        return "model '" + model + "' takes no control video; it needs the video-edit label";
+    if (has_role(request, "reference") && recipe != "thenoise") {
+        // stable-diffusion.cpp's VACE takes one reference image, through init_image.
+        std::size_t count = 0;
+        bool pinned = false;
+        for (const auto& item : request["references"]) {
+            if (role_of(item) != "reference") continue;
+            ++count;
+            pinned = pinned || (item.contains("frame") && !item["frame"].is_null());
+        }
+        if (recipe != "sd-cpp" || !has("video-edit"))
+            return "model '" + model + "' takes no reference role; use first_frame, last_frame or control";
+        if (count > 1 || pinned)
+            return "model '" + model + "' takes one reference, without a frame";
+    }
+    return {};
+}
+
 void collect_input_files(const nlohmann::json& params, std::set<std::string>& names) {
     if (!params.is_object()) return;
     if (params.contains("image_file") && params["image_file"].is_string())
