@@ -251,6 +251,65 @@ static void test_normalize_request() {
     }
 }
 
+static void test_references() {
+    using nlohmann::json;
+    const auto ok = [](json request) { return store::normalize_request(request).empty(); };
+    const auto error = [](json request) { return store::normalize_request(request); };
+    const json all = {{"prompt", "a cat"},
+                      {"references", {{{"media", "AAAA"}, {"role", "first_frame"}},
+                                      {{"media", "AAAA"}, {"role", "last_frame"}},
+                                      {{"media", "AAAA"}, {"role", "control"}},
+                                      {{"media", "AAAA"}},
+                                      {{"media", "AAAA"}, {"frame", -1}}}},
+                      {"conditioning_strength", 0.5}};
+    check("refs: every role together is accepted", ok(all));
+
+    json first_only = {{"references", {{{"media", "AAAA"}, {"role", "first_frame"}}}}};
+    check("refs: a first_frame alone gets the image prompt",
+          store::normalize_request(first_only).empty() && first_only["prompt"] == "Animate the image.");
+
+    const json two_controls = {{"references", {{{"media", "AAAA"}, {"role", "control"}},
+                                               {{"media", "AAAA"}, {"role", "control"}}}}};
+    check("refs: one control item at most", error(two_controls).find("one control") != std::string::npos);
+    check("refs: image and first_frame are one input",
+          !ok({{"image", "AAAA"}, {"references", {{{"media", "AAAA"}, {"role", "first_frame"}}}}}));
+    check("refs: conditioning_strength needs a control item",
+          !ok({{"conditioning_strength", 1.0}}) &&
+              !ok({{"conditioning_strength", 1.0}, {"references", {{{"media", "AAAA"}}}}}));
+    check("refs: a control video may exceed the image limit",
+          ok({{"references", {{{"media", std::string(store::kMaxImageBase64Bytes + 4, 'A')},
+                               {"role", "control"}}}}}));
+    check("refs: an image reference may not",
+          !ok({{"references", {{{"media", std::string(store::kMaxImageBase64Bytes + 4, 'A')}}}}}));
+    check("refs: a job expression is left for the engine",
+          ok({{"references", {{{"media", "${steps.a.output}"}}}}}));
+
+    json too_many = {{"references", json::array()}};
+    for (std::size_t i = 0; i <= store::kMaxReferences; ++i) too_many["references"].push_back({{"media", "AAAA"}});
+    for (const json& bad : {json{{"references", "AAAA"}}, json{{"references", json::array()}}, too_many,
+                            json{{"references", {"AAAA"}}},
+                            json{{"references", {{{"role", "control"}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"role", "mask"}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"kind", "image"}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"role", "first_frame"}, {"frame", 0}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"frame", 1.5}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"frame", store::kMaxVideoFrames}}}}},
+                            json{{"references", {{{"media", "data:image/png;base64,AAAA"}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"media_file", "x"}}}}},
+                            json{{"references", {{{"media_file", "../secret"}}}}},
+                            json{{"end_image", "AAAA"}}, json{{"control_video", "AAAA"}},
+                            json{{"reference_media", json::array()}},
+                            json{{"conditioning_strength", -1},
+                                 {"references", {{{"media", "AAAA"}, {"role", "control"}}}}}}) {
+        if (ok(bad)) {
+            check(("refs: rejects " + bad.dump()).c_str(), false);
+            return;
+        }
+    }
+    check("refs: rejects malformed items, unknown roles and server fields", true);
+
+}
+
 static void test_is_video_job() {
     using nlohmann::json;
     const json video_step = {{"id", "video"}, {"op", "generate_video"}, {"params", json::object()}};
@@ -309,6 +368,7 @@ int main() {
     test_reservation_of_deleted_job_is_released();
     test_staged_images();
     test_normalize_request();
+    test_references();
     test_is_video_job();
     test_video_status();
     test_progress();

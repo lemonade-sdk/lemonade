@@ -50,29 +50,138 @@ std::map<std::string, nlohmann::json>& running_progress() {
 }
 
 const std::string kImageSuffix = ".image.b64";
+const std::string kReferenceSuffix = ".ref.b64";
 
-bool is_image_file_name(const std::string& name) {
-    return name.size() == kPrefix.size() + kHexLength + kImageSuffix.size() &&
-           name.compare(name.size() - kImageSuffix.size(), kImageSuffix.size(), kImageSuffix) == 0 &&
-           is_valid_file_name(name.substr(0, name.size() - kImageSuffix.size()));
+bool has_input_suffix(const std::string& name, const std::string& suffix) {
+    return name.size() == kPrefix.size() + kHexLength + suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+           is_valid_file_name(name.substr(0, name.size() - suffix.size()));
 }
 
-std::string validate_image(const std::string& image) {
-    if (image.compare(0, 5, "data:") == 0)
-        return "'image' must be raw base64; data URLs are not accepted";
-    if (image.size() > kMaxImageBase64Bytes)
-        return "'image' exceeds the 8 MiB encoded limit";
-    if (image.empty() || image.size() % 4 != 0)
-        return "'image' must be non-empty raw base64 (not a URL or path)";
-    const auto pad = image.find('=');
-    const auto data_size = pad == std::string::npos ? image.size() : pad;
-    if (data_size < 2 || image.size() - data_size > 2 ||
-        !std::all_of(image.begin(), image.begin() + data_size, [](unsigned char c) {
+bool is_image_file_name(const std::string& name) {
+    return has_input_suffix(name, kImageSuffix);
+}
+
+std::string mib(std::size_t bytes) {
+    return std::to_string(bytes / (1024 * 1024)) + " MiB";
+}
+
+std::string validate_base64(const std::string& value, const std::string& field, std::size_t limit) {
+    const std::string quoted = "'" + field + "'";
+    if (value.compare(0, 5, "data:") == 0)
+        return quoted + " must be raw base64; data URLs are not accepted";
+    if (value.size() > limit)
+        return quoted + " exceeds the " + mib(limit) + " encoded limit";
+    if (value.empty() || value.size() % 4 != 0)
+        return quoted + " must be non-empty raw base64 (not a URL or path)";
+    const auto pad = value.find('=');
+    const auto data_size = pad == std::string::npos ? value.size() : pad;
+    if (data_size < 2 || value.size() - data_size > 2 ||
+        !std::all_of(value.begin(), value.begin() + data_size, [](unsigned char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                    (c >= '0' && c <= '9') || c == '+' || c == '/';
         }) ||
-        !std::all_of(image.begin() + data_size, image.end(), [](char c) { return c == '='; }))
-        return "'image' must be raw base64 (not a URL or path)";
+        !std::all_of(value.begin() + data_size, value.end(), [](char c) { return c == '='; }))
+        return quoted + " must be raw base64 (not a URL or path)";
+    return {};
+}
+
+std::string validate_image(const std::string& image) {
+    return validate_base64(image, "image", kMaxImageBase64Bytes);
+}
+
+const char* const kRoles[] = {"reference", "first_frame", "last_frame", "control"};
+
+// Expects an item normalize_request() checked.
+std::string role_of(const nlohmann::json& item) {
+    const auto role = item.find("role");
+    return role == item.end() || role->is_null() ? "reference" : role->get<std::string>();
+}
+
+std::size_t media_limit(const std::string& role) {
+    return role == "control" ? kMaxVideoBase64Bytes : kMaxImageBase64Bytes;
+}
+
+bool is_expression(const nlohmann::json& value) {
+    return value.is_string() && value.get_ref<const std::string&>().find("${") != std::string::npos;
+}
+
+bool has_role(const nlohmann::json& request, const std::string& role) {
+    const auto refs = request.find("references");
+    if (refs == request.end() || !refs->is_array()) return false;
+    return std::any_of(refs->begin(), refs->end(),
+                       [&](const nlohmann::json& item) { return item.is_object() && role_of(item) == role; });
+}
+
+std::string normalize_references(nlohmann::json& request) {
+    for (const char* internal : {"end_image", "control_video", "reference_media"}) {
+        if (request.contains(internal))
+            return std::string("'") + internal + "' is reserved for the server; use 'references'";
+    }
+    const auto refs = request.find("references");
+    const bool has_strength = request.contains("conditioning_strength") && !request["conditioning_strength"].is_null();
+    if (refs == request.end() || refs->is_null()) {
+        if (has_strength) return "'conditioning_strength' needs a reference with the control role";
+        return {};
+    }
+    if (!refs->is_array()) return "'references' must be an array";
+    if (refs->empty()) return "'references' must not be empty";
+    if (refs->size() > kMaxReferences)
+        return "'references' takes at most " + std::to_string(kMaxReferences) + " items";
+    std::set<std::string> single_roles;
+    for (std::size_t i = 0; i < refs->size(); ++i) {
+        auto& item = (*refs)[i];
+        const std::string field = "references[" + std::to_string(i) + "]";
+        if (!item.is_object()) return "'" + field + "' must be an object";
+        for (const auto& entry : item.items()) {
+            const auto& key = entry.key();
+            if (key != "media" && key != "media_file" && key != "role" && key != "frame")
+                return "'" + field + "." + key + "' is not a reference field";
+        }
+        if (item.contains("role") && !item["role"].is_null()) {
+            if (!item["role"].is_string() ||
+                std::none_of(std::begin(kRoles), std::end(kRoles),
+                             [&](const char* role) { return item["role"] == role; }))
+                return "'" + field + ".role' must be reference, first_frame, last_frame or control";
+        }
+        const std::string role = role_of(item);
+        if (role != "reference" && !single_roles.insert(role).second)
+            return "'references' takes one " + role + " item";
+        if (item.contains("frame") && !item["frame"].is_null()) {
+            if (role != "reference") return "'" + field + ".frame' is only for the reference role";
+            const auto& frame = item["frame"];
+            if (!frame.is_number_integer() || frame.get<int64_t>() < -kMaxVideoFrames ||
+                frame.get<int64_t>() >= kMaxVideoFrames)
+                return "'" + field + ".frame' must be an integer from -" + std::to_string(kMaxVideoFrames) +
+                       " to " + std::to_string(kMaxVideoFrames - 1);
+        }
+        const bool has_media = item.contains("media") && !item["media"].is_null();
+        const bool has_file = item.contains("media_file") && !item["media_file"].is_null();
+        if (!has_media && !has_file) return "'" + field + ".media' is required";
+        if (has_media && has_file) return "'" + field + ".media_file' is reserved for the server";
+        if (has_file) {
+            if (!item["media_file"].is_string() ||
+                !has_input_suffix(item["media_file"].get<std::string>(), kReferenceSuffix))
+                return "invalid stored video reference";
+        } else {
+            if (!item["media"].is_string()) return "'" + field + ".media' must be a base64 string";
+            if (!is_expression(item["media"])) {
+                const auto error = validate_base64(item["media"].get_ref<const std::string&>(),
+                                                   field + ".media", media_limit(role));
+                if (!error.empty()) return error;
+            }
+        }
+    }
+    if (single_roles.count("first_frame") &&
+        ((request.contains("image") && !request["image"].is_null()) || request.contains("image_file")))
+        return "'image' and a first_frame reference are the same input; send one";
+    if (has_strength) {
+        if (!single_roles.count("control"))
+            return "'conditioning_strength' needs a reference with the control role";
+        const auto& strength = request["conditioning_strength"];
+        if (!strength.is_number() || !std::isfinite(strength.get<double>()) || strength.get<double>() < 0)
+            return "'conditioning_strength' must be a number of at least 0";
+    }
     return {};
 }
 } // namespace
@@ -208,10 +317,14 @@ void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
 }
 
 std::string normalize_request(nlohmann::json& request) {
+    if (const auto error = normalize_references(request); !error.empty()) return error;
+    if (request.contains("image") && !request["image"].is_null() && !request["image"].is_string())
+        return "'image' must be a base64 string";
     if (request.contains("image") && !request["image"].is_null()) {
-        if (!request["image"].is_string()) return "'image' must be a base64 string";
         if (const auto error = validate_image(request["image"].get_ref<const std::string&>()); !error.empty())
             return error;
+    }
+    if ((request.contains("image") && !request["image"].is_null()) || has_role(request, "first_frame")) {
         // TheNoise requires a non-blank prompt even for image-conditioned video.
         const auto prompt = request.find("prompt");
         if (prompt != request.end() && !prompt->is_null() && !prompt->is_string())
