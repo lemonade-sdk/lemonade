@@ -2216,9 +2216,9 @@ Grafana reads from Prometheus, not from this endpoint, so a dashboard's refresh 
 
 The names, types, labels and help text are defined by the `metrics.describe(...)` calls in [`src/cpp/server/prometheus_metrics.cpp`](https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/server/prometheus_metrics.cpp). Unsupported, unavailable, null, NaN and infinite values are omitted rather than emitted as samples.
 
-### llama.cpp Backend Metrics
+### Backend Metrics
 
-Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A backend label with the same name as one of those, such as `device`, is renamed `exported_device`, as Prometheus does. A failed backend scrape does not fail the response.
+Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` or `vllm` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. llama.cpp metrics are renamed under the `lemonade_llamacpp_*` prefix and vLLM metrics under `lemonade_vllm_*`, so `vllm:num_requests_running` becomes `lemonade_vllm_num_requests_running`. Each is labeled with the same model metadata as `lemonade_model_info`. A backend label with the same name as one of those, such as `device` or vLLM's `model_name`, is renamed `exported_device` or `exported_model_name`, as Prometheus does. A failed backend scrape does not fail the response.
 
 ### Example
 
