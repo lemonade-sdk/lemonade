@@ -1,0 +1,493 @@
+{
+  "major": 1,
+  "rfc": "https://github.com/lemonade-sdk/lemonade/discussions/3732",
+  "prefixes": ["/v1", "/api/v1"],
+  "rows": [
+    {
+      "id": "C-01",
+      "title": "Health",
+      "control": "gated",
+      "routes": ["GET health"],
+      "shapes": {
+        "ok": {
+          "status": "string",
+          "all_models_loaded": "array",
+          "all_models_loaded[].model_name": "string",
+          "all_models_loaded[].recipe": "string",
+          "all_models_loaded[].device": "string",
+          "all_models_loaded[].loaded": "boolean",
+          "all_models_loaded[].recipe_options.ctx_size": "integer"
+        }
+      },
+      "rules": [
+        "recipe_options.ctx_size of a loaded model equals the ctx_size passed to /load"
+      ]
+    },
+    {
+      "id": "C-02",
+      "title": "Model catalog",
+      "control": "gated",
+      "routes": ["GET models"],
+      "shapes": {
+        "list": {
+          "data": "array",
+          "data[].id": "string",
+          "data[].checkpoint": "string",
+          "data[].recipe": "string",
+          "data[].labels": "array",
+          "data[].labels[]": "string",
+          "data[].size?": "number",
+          "data[].downloaded": "boolean",
+          "data[].max_context_window?": "integer"
+        }
+      },
+      "rules": [
+        "show_all=true returns the same entry shape as the default listing",
+        "the catalog grammar is locked, its contents are not"
+      ]
+    },
+    {
+      "id": "C-03",
+      "title": "Backend install",
+      "control": "gated",
+      "routes": ["POST install"],
+      "shapes": {
+        "ok": {
+          "status": "string",
+          "recipe": "string",
+          "backend": "string"
+        }
+      },
+      "rules": [
+        "request body {recipe, backend, stream}",
+        "stream=false success returns status == \"success\"",
+        "stream=true emits only progress / complete / error events and exactly one complete on success"
+      ]
+    },
+    {
+      "id": "C-04",
+      "title": "Model pull",
+      "control": "gated",
+      "routes": ["POST pull"],
+      "shapes": {
+        "progress": {
+          "percent": "number",
+          "bytes_downloaded": "integer",
+          "bytes_total": "integer",
+          "file": "string",
+          "file_index": "integer",
+          "total_files": "integer"
+        },
+        "complete": {},
+        "ok": {
+          "status": "string"
+        }
+      },
+      "rules": [
+        "request body {model_name, stream}; optional checkpoint, recipe, mmproj, labels, registry_source, do_not_upgrade",
+        "a successful stream ends with exactly one complete event",
+        "an error event carries error or message",
+        "closing the stream cancels the download"
+      ]
+    },
+    {
+      "id": "C-05",
+      "title": "Model load",
+      "control": "gated",
+      "routes": ["POST load"],
+      "shapes": {
+        "ok": {
+          "status": "string",
+          "model_name": "string"
+        }
+      },
+      "rules": [
+        "request body {model_name, ctx_size, save_options}",
+        "success returns status == \"success\"",
+        "unknown model returns 404 with a C-10 error body",
+        "missing model_name returns 400 with a C-10 error body"
+      ]
+    },
+    {
+      "id": "C-06",
+      "title": "Model unload",
+      "control": "gated",
+      "routes": ["POST unload"],
+      "shapes": {
+        "ok": {
+          "status": "string",
+          "message": "string"
+        }
+      },
+      "rules": [
+        "empty body unloads all models",
+        "{model_name} unloads one model",
+        "a model that is not loaded returns 404"
+      ]
+    },
+    {
+      "id": "C-07",
+      "title": "Model delete",
+      "control": "gated",
+      "routes": ["POST delete"],
+      "shapes": {
+        "ok": {
+          "status": "string",
+          "message": "string"
+        }
+      },
+      "rules": [
+        "request body {model_name}; success returns status == \"success\"",
+        "a nonexistent model returns 422"
+      ]
+    },
+    {
+      "id": "C-08",
+      "title": "Chat completions",
+      "control": "gated",
+      "routes": ["POST chat/completions"],
+      "shapes": {
+        "chunk": {
+          "choices": "array",
+          "choices[].delta": "object",
+          "choices[].delta.content?": "string|null",
+          "choices[].delta.reasoning_content?": "string|null",
+          "choices[].delta.tool_calls?": "array",
+          "choices[].finish_reason?": "string|null"
+        },
+        "usage": {
+          "usage.prompt_tokens": "integer",
+          "usage.completion_tokens": "integer",
+          "usage.total_tokens": "integer"
+        },
+        "message": {
+          "choices": "array",
+          "choices[].message.content": "string|null",
+          "choices[].message.reasoning_content?": "string|null",
+          "choices[].finish_reason": "string",
+          "usage.prompt_tokens": "integer",
+          "usage.completion_tokens": "integer",
+          "usage.total_tokens": "integer"
+        }
+      },
+      "rules": [
+        "a stream ends with a non-null finish_reason followed by data: [DONE]",
+        "stream_options.include_usage adds a usage chunk",
+        "chat_template_kwargs and reasoning_effort are accepted"
+      ]
+    },
+    {
+      "id": "C-09",
+      "title": "Bearer authentication",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "with LEMONADE_API_KEY set, every gated route returns 401 on a missing or wrong key",
+        "/live stays reachable without a key"
+      ]
+    },
+    {
+      "id": "C-10",
+      "title": "Error body",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "every failure carries at least one of error.message, error (string), message"
+      ]
+    },
+    {
+      "id": "C-11",
+      "title": "Path prefixes",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "every contract route answers on both /v1 and /api/v1 with the same shape"
+      ]
+    },
+    {
+      "id": "C-12",
+      "title": "Internal config",
+      "control": "gated",
+      "routes": ["GET /internal/config", "POST /internal/set"],
+      "shapes": {
+        "config": {
+          "log_level": "string",
+          "llamacpp.backend": "string"
+        },
+        "set_ok": {
+          "status": "string",
+          "updated": "object"
+        }
+      },
+      "rules": [
+        "/internal/set accepts {log_level} and {llamacpp: {backend}}"
+      ]
+    },
+    {
+      "id": "C-13",
+      "title": "Release URL and asset name",
+      "control": "tested",
+      "status": "pending",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "https://github.com/lemonade-sdk/lemonade/releases/download/v{version}/lemonade-embeddable-{version}-{platform} resolves"
+      ]
+    },
+    {
+      "id": "C-14",
+      "title": "Archive layout",
+      "control": "tested",
+      "status": "pending",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "lemond / lemond.exe sits beside resources/ in the embeddable archive"
+      ]
+    },
+    {
+      "id": "C-15",
+      "title": "Launch interface",
+      "control": "tested",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "positionals cache_dir config_dir",
+        "flags --port, --host, --no-broadcast, --log-file",
+        "LEMONADE_API_KEY enables authentication"
+      ]
+    },
+    {
+      "id": "C-16",
+      "title": "Resource file grammar",
+      "control": "tested",
+      "routes": [],
+      "shapes": {},
+      "config_keys": [
+        "auto_check_model_updates",
+        "auto_update_models",
+        "broadcast",
+        "disable_model_filtering",
+        "host",
+        "log_file",
+        "log_level",
+        "max_loaded_models",
+        "models_dir",
+        "no_fetch_executables",
+        "flm.prefer_system",
+        "llamacpp.backend",
+        "llamacpp.prefer_system",
+        "llamacpp.cpu_bin",
+        "llamacpp.cuda_bin",
+        "llamacpp.rocm_bin",
+        "llamacpp.vulkan_bin"
+      ],
+      "backend_version_keys": ["flm.npu", "llamacpp.cpu", "llamacpp.vulkan", "checksums.github"],
+      "rules": [
+        "checksums.github maps repo -> version -> asset -> \"sha256:<hex>\""
+      ]
+    },
+    {
+      "id": "C-17",
+      "title": "Model detail",
+      "control": "gated",
+      "routes": ["GET models/{id}"],
+      "shapes": {
+        "ok": {
+          "id": "string",
+          "labels": "array",
+          "checkpoint": "string",
+          "checkpoints.main": "string",
+          "checkpoints.mmproj?": "string",
+          "max_context_window?": "integer",
+          "context_length?": "integer",
+          "downloaded": "boolean"
+        }
+      },
+      "rules": [
+        "an LLM exposes max_context_window or context_length"
+      ]
+    },
+    {
+      "id": "C-18",
+      "title": "System info",
+      "control": "gated",
+      "routes": ["GET system-info"],
+      "shapes": {
+        "ok": {
+          "devices": "object",
+          "devices.nvidia_gpu?": "array",
+          "devices.nvidia_gpu?[].available": "boolean",
+          "devices.nvidia_gpu?[].vram_gb?": "number",
+          "devices.amd_gpu?": "array",
+          "devices.amd_gpu?[].available": "boolean",
+          "devices.amd_gpu?[].vram_gb?": "number",
+          "recipes": "object",
+          "recipes{}.backends{}.state": "string"
+        }
+      },
+      "rules": [
+        "vram_gb is omitted when the server cannot measure VRAM, even for an available GPU",
+        "backend state values installed and installable keep their meaning"
+      ]
+    },
+    {
+      "id": "C-19",
+      "title": "Pull variants",
+      "control": "gated",
+      "routes": ["GET pull/variants"],
+      "shapes": {
+        "ok": {
+          "recipe": "string",
+          "variants": "array",
+          "variants[].name": "string",
+          "variants[].size_bytes?": "integer",
+          "mmproj_files": "array",
+          "suggested_labels": "array"
+        },
+        "error": {
+          "error": "string"
+        }
+      },
+      "rules": [
+        "query checkpoint and source (huggingface | modelscope)"
+      ]
+    },
+    {
+      "id": "C-20",
+      "title": "Embeddings",
+      "control": "gated",
+      "tier": "heavy",
+      "routes": ["POST embeddings"],
+      "shapes": {
+        "ok": {
+          "data": "array",
+          "data[].embedding": "array",
+          "data[].embedding[]": "number"
+        }
+      },
+      "rules": ["request body {model, input}"]
+    },
+    {
+      "id": "C-21",
+      "title": "Audio transcription",
+      "control": "gated",
+      "tier": "heavy",
+      "routes": ["POST audio/transcriptions"],
+      "shapes": {
+        "ok": {
+          "text": "string"
+        }
+      },
+      "rules": ["multipart fields file and model"]
+    },
+    {
+      "id": "C-22",
+      "title": "Image generation and edit",
+      "control": "gated",
+      "tier": "heavy",
+      "routes": ["POST images/generations", "POST images/edits"],
+      "shapes": {
+        "ok": {
+          "data": "array",
+          "data[].b64_json?": "string",
+          "data[].url?": "string"
+        }
+      },
+      "rules": [
+        "Content-Type is application/json",
+        "data[0] carries b64_json or url"
+      ]
+    },
+    {
+      "id": "C-23",
+      "title": "Label vocabulary",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "protected_labels": [
+        "chat",
+        "embeddings",
+        "image",
+        "mtp",
+        "reasoning",
+        "reranking",
+        "tool-calling",
+        "transcription",
+        "vision"
+      ],
+      "flm_passthrough_labels": ["decision", "single-turn"],
+      "rules": [
+        "additions are free; no removals or renames",
+        "labels FastFlowLM reports in `flm list` reach /models unchanged"
+      ]
+    },
+    {
+      "id": "C-24",
+      "title": "Recipe names",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "stable_recipes": ["flm", "llamacpp"],
+      "rules": ["recipe names are identifiers, not display strings"]
+    },
+    {
+      "id": "C-25",
+      "title": "Units",
+      "control": "gated",
+      "routes": [],
+      "shapes": {},
+      "rules": [
+        "size is decimal GB",
+        "vram_gb is GB",
+        "ctx_size is tokens",
+        "size_bytes is bytes"
+      ]
+    },
+    {
+      "id": "C-26",
+      "title": "user. namespace",
+      "control": "gated",
+      "routes": ["POST models/register"],
+      "shapes": {},
+      "rules": [
+        "a model registered as user.X is listed, loaded and deleted as X"
+      ]
+    },
+    {
+      "id": "C-27",
+      "title": "Local import",
+      "control": "gated",
+      "routes": ["POST pull"],
+      "shapes": {
+        "ok": {
+          "status": "string"
+        }
+      },
+      "rules": [
+        "{model_name: \"user.<name>\", recipe: \"llamacpp\", local_import: true, labels} registers files under <model_storage.path>/models--<name>/"
+      ]
+    },
+    {
+      "id": "C-28",
+      "title": "Model options",
+      "control": "gated",
+      "routes": ["GET models/{id}/options"],
+      "shapes": {
+        "ok": {
+          "model_name": "string",
+          "recipe": "string",
+          "effective": "object",
+          "effective.ctx_size": "integer"
+        },
+        "flm": {
+          "effective.flm_args": "string"
+        }
+      },
+      "rules": []
+    }
+  ]
+}

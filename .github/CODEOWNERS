@@ -6,3 +6,9 @@ CLAUDE.local.md @ramkrishna2910 @jeremyfowers
 # Protect client code
 /src/cpp/cli/ @bitgamma @jeremyfowers
 /src/app/ @kpoineal @jeremyfowers
+
+# Protect the downstream API contract: a PR that changes the server and the
+# contract together still needs compatibility-owner approval
+/test/contract/ @iswaryaalex @jeremyfowers @ramkrishna2910 @danielholanda
+/.github/workflows/api_contract.yml @iswaryaalex @jeremyfowers @ramkrishna2910 @danielholanda
+/.github/workflows/api_contract_notify.yml @iswaryaalex @jeremyfowers @ramkrishna2910 @danielholanda
