@@ -14,6 +14,7 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -37,8 +38,17 @@ const std::map<std::string, std::string>& draft_flags() {
 
 class GufoOps : public BackendOps {
 public:
+    // gufo drafts with a target's own MTP head only for the models it was written
+    // for, and other models with an MTP block in their GGUF (Flash-Next) refuse
+    // --speculative mtp without --mtp-model. So the mtp label that load() acts on
+    // comes from the registry, never from the GGUF.
     void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const override {
+        const bool declared_mtp = has_label(info.labels, "mtp");
         llamacpp::ops()->populate_metadata(info, ctx);
+        if (!declared_mtp) {
+            info.labels.erase(std::remove(info.labels.begin(), info.labels.end(), "mtp"),
+                              info.labels.end());
+        }
     }
 
     std::string resolve_checkpoint_path(const ModelInfo& info,
