@@ -3084,8 +3084,11 @@ ${finalText}`
       const api = await getApiClient();
       if (model.capability === 'image') {
         if (!text) throw new Error(t('Image mode needs a text prompt.'));
-        imageSettingsCommittedRef.current = true;
         const effectiveImageMode: ImageMode = images.length > 0 ? 'edit' : imageMode;
+        if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)) {
+          throw new Error('This model only generates images from text. Choose a model that supports image editing.');
+        }
+        imageSettingsCommittedRef.current = true;
         const imageOptions: Record<string, unknown> = fixedImagePreset
           ? { seed: imageSettings.seed === '' ? -1 : imageSettings.seed }
           : {

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { test } = require('node:test');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '..');
@@ -47,4 +48,89 @@ for (const label of ['Steps', 'CFG Scale', 'Width', 'Height']) {
   assert.ok(chatView.slice(Math.max(0, at - 220), at).includes('!fixedImagePreset'), `the ${label} control is hidden for a fixed preset`);
 }
 
-console.log('Loom image settings checks passed.');
+function chatCallback(name) {
+  const prefix = `  const ${name} = useCallback(`;
+  const start = chatView.indexOf(prefix);
+  assert.notEqual(start, -1, `${name} callback exists`);
+  const end = chatView.indexOf('\n  }, [', start);
+  assert.notEqual(end, -1, `${name} callback has a dependency list`);
+  return `const ${name} = ${chatView.slice(start + prefix.length, end + '\n  }'.length)};`;
+}
+
+const callbacks = ['runCapabilityRequest', 'startAssistantResponse', 'handleRetryAssistant', 'handleEditUserMessage'];
+const compiledCallbacks = ts.transpileModule(callbacks.map(chatCallback).join('\n'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 },
+}).outputText;
+
+function imageChat(recipe, withAttachment, fixedImagePreset) {
+  const calls = [];
+  const replies = [];
+  const image = new Blob(['image'], { type: 'image/png' });
+  const imageSettingsCommittedRef = { current: false };
+  const model = { name: `${recipe}-image`, capability: 'image', recipe };
+  const user = {
+    role: 'user', content: 'A garden',
+    ...(withAttachment ? { images: ['data:image/png;base64,AA=='], imageIds: ['image-1'] } : {}),
+  };
+  const api = {
+    imageEdit: async (...args) => { calls.push(['edit', ...args]); return []; },
+    imageGeneration: async (...args) => { calls.push(['generate', ...args]); return []; },
+  };
+  const context = {
+    activeId: 'chat', isBusy: false, connectionStatus: 'connected',
+    currentModel: model.name, currentModelSnapshot: model, currentKnownModelInfo: null,
+    conversations: [{ id: 'chat', messages: [user, { role: 'assistant' }] }],
+    threadFollowBottomRef: { current: false }, thinkingSticky: { current: false },
+    getApiClient: async () => api, modeSupportsChatCompletions: false,
+    fixedImagePreset, usesFixedImagePreset, imageMode: 'generate', imageSettingsCommittedRef,
+    imageSettings: { width: 512, height: 512, steps: 4, cfgScale: 1, seed: '' },
+    imageSizeTouchedRef: { current: false },
+    blobFromDataUrl: () => image,
+    imageRegistry: {
+      pruneForRestart: () => {},
+      resolve: (...args) => { calls.push(['resolve', ...args]); return [{ original: image }]; },
+      addOutputsBestEffort: async () => ({}),
+    },
+    appendAssistantMessage: (_id, reply) => replies.push(reply),
+    setConversations: () => {}, setCapabilityBusyConvoIds: () => {}, onRefresh: () => {},
+    hasBrowserPromptContext: () => false, holdsVideoJob: () => false, titleFromInput: text => text,
+    t: text => text, friendlyErrorMessage: error => error.message, friendlyChatError: text => text,
+  };
+  const handlers = new Function(...Object.keys(context), `${compiledCallbacks}\nreturn { ${callbacks.join(', ')} };`)(
+    ...Object.values(context),
+  );
+  return { ...handlers, calls, replies, imageSettingsCommittedRef, model, image, user };
+}
+
+for (const [label, send] of [
+  ['Retry', chat => chat.handleRetryAssistant(1)],
+  ['Save & resend', chat => chat.handleEditUserMessage(0, 'A sunny garden')],
+  ['New request', chat => chat.startAssistantResponse('chat', chat.model, chat.user, [], [], false)],
+]) {
+  test(`${label} blocks edits for a fixed-preset request`, async () => {
+    const chat = imageChat('loom', true, false);
+    await send(chat);
+    assert.deepEqual(chat.calls, [], 'Reject before resolving sources or calling the image API');
+    assert.equal(chat.imageSettingsCommittedRef.current, false);
+    assert.equal(chat.replies.length, 1);
+    assert.equal(chat.replies[0].isError, true);
+    assert.match(chat.replies[0].content, /Choose a model that supports image editing/);
+  });
+}
+
+test('Save & resend sends one edit for an eligible image model', async () => {
+  const edit = imageChat('sd-cpp', true, false);
+  await edit.handleEditUserMessage(0, 'A sunny garden');
+  assert.deepEqual(edit.calls, [
+    ['resolve', 'chat', ['image-1']],
+    ['edit', edit.model.name, 'A sunny garden', [edit.image], { steps: 4, cfg_scale: 1, seed: -1 }],
+  ]);
+  assert.equal(edit.replies[0].isError, undefined);
+});
+
+test('Retry sends one generation request for a text-only Loom prompt', async () => {
+  const generate = imageChat('loom', false, true);
+  await generate.handleRetryAssistant(1);
+  assert.deepEqual(generate.calls, [['generate', generate.model.name, 'A garden', { seed: -1 }]]);
+  assert.equal(generate.replies[0].isError, undefined);
+});

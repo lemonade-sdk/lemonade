@@ -779,6 +779,7 @@ public:
             info.model_name = catalog_model_name(bundle, taken);
             taken.insert(info.model_name);
             info.checkpoints["main"] = bundle.repo_id;
+            info.registry_source = models::huggingface_descriptor().id.str();
             info.recipe = descriptor.recipe;
             info.suggested = true;
             info.labels = bundle.labels;

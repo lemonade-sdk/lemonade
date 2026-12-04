@@ -8,7 +8,9 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_catalog.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/models/ingest.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/models/registry_id.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
@@ -1132,12 +1134,24 @@ void check_bundle_catalog() {
               }));
         {
             const ShowAllModels unfiltered;
+            const auto discovered = loom::ops()->discover_models({});
             std::set<std::string> checkpoints;
-            for (const auto& model : loom::ops()->discover_models({})) {
+            for (const auto& model : discovered) {
                 checkpoints.insert(model.checkpoint());
             }
             check("Unfiltered discovery lists every bundle in the catalog",
                   checkpoints == repo_ids(bundles));
+
+            const auto& huggingface = lemon::models::huggingface_descriptor().id;
+            auto default_source = lemon::models::modelscope_descriptor().id;
+            lemon::models::ModelIngest::Deps deps{};
+            deps.default_registry_source = [&default_source] { return default_source; };
+            const lemon::models::ModelIngest ingest(deps);
+            check("A discovered Loom bundle resolves to Hugging Face with a ModelScope default",
+                  !discovered.empty() && ingest.download_source_for(discovered.front()) == huggingface);
+            default_source = huggingface;
+            check("A discovered Loom bundle resolves to Hugging Face with a Hugging Face default",
+                  !discovered.empty() && ingest.download_source_for(discovered.front()) == huggingface);
         }
 
         hub.reset_requests();
