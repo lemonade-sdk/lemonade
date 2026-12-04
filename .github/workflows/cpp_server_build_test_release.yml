@@ -1599,7 +1599,9 @@ jobs:
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:backends'))
     timeout-minutes: 240
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      # Let other backends finish warming their persistent caches even if one
+      # fails. The required inference gate still reports any failed job.
+      fail-fast: false
       matrix:
         include:
           - name: ds4
@@ -1641,10 +1643,13 @@ jobs:
       PYTHONIOENCODING: utf-8
       GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
       LEMONADE_VERSION: ${{ needs.build-lemonade-deb.outputs.version }}
-    # No HF_HOME override: the runners set it to a cache on their scratch disk
-    # that outlives the job, so a model is downloaded once per machine.
     steps:
       - uses: actions/checkout@v5
+
+      # The install action starts lemond, so select its persistent model cache
+      # first. The LLM suite already pulls with do_not_upgrade=true.
+      - name: Prepare persistent HF cache
+        run: python3 .github/scripts/prepare_devlab_hf_cache.py
 
       - name: Print the Docker version
         run: docker --version
@@ -1696,10 +1701,11 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          df -h "$GITHUB_WORKSPACE" ${HF_HOME:+"$HF_HOME"} || true
-          if [ -n "${HF_HOME:-}" ] && [ -d "$HF_HOME" ]; then
-            timeout 120 du -sh "$HF_HOME" || true
-            timeout 120 du -sh "$HF_HOME"/hub/models--* 2>/dev/null | sort -h | tail -n 15 || true
+          hub="${HF_HUB_CACHE:-${HF_HOME:+$HF_HOME/hub}}"
+          df -h "$GITHUB_WORKSPACE" ${hub:+"$hub"} || true
+          if [ -n "$hub" ] && [ -d "$hub" ]; then
+            timeout 120 du -sh "$hub" || true
+            timeout 120 du -sh "$hub"/models--* 2>/dev/null | sort -h | tail -n 15 || true
           fi
           timeout 60 docker system df || true
 
