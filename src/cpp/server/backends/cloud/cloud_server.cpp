@@ -188,7 +188,7 @@ std::vector<std::string> capability_labels(const json& m) {
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
                                  m.contains("architecture") || m.contains("modalities") ||
-                                 m.contains("input_modalities");
+                                 m.contains("input_modalities") || m.contains("capabilities");
     const bool has_tools_meta = m.contains("supports_tools") ||
                                 m.contains("function_calling") ||
                                 m.contains("supports_function_calling") ||
@@ -230,6 +230,83 @@ std::vector<std::string> capability_labels(const json& m) {
     if (tools) labels.push_back("tool-calling");
     if (reasoning) labels.push_back("reasoning");
     return labels;
+}
+
+// Read a boolean capability flag from a model entry; false when absent.
+bool cap_flag(const json& m, const char* key) {
+    return m.contains(key) && m[key].is_boolean() && m[key].get<bool>();
+}
+
+// Whether a model entry's array (top-level `modalities`, `input_modalities`,
+// or nested `architecture.input_modalities` / `modalities.input`) lists `image`.
+bool cap_input_has_image(const json& m) {
+    auto array_has = [](const json& arr, const char* needle) -> bool {
+        if (!arr.is_array()) return false;
+        for (const auto& e : arr) {
+            if (e.is_string() && e.get<std::string>() == needle) return true;
+        }
+        return false;
+    };
+    if (array_has(m.value("modalities", json::array()), "image") ||
+        array_has(m.value("input_modalities", json::array()), "image")) {
+        return true;
+    }
+    if (m.contains("modalities") && m["modalities"].is_object() &&
+        array_has(m["modalities"].value("input", json::array()), "image")) {
+        return true;
+    }
+    if (m.contains("architecture") && m["architecture"].is_object() &&
+        array_has(m["architecture"].value("input_modalities", json::array()), "image")) {
+        return true;
+    }
+    return false;
+}
+
+// The explicit capability decision a model-info entry makes, or Unknown when
+// the entry carries no signal for that capability. Positive means the entry
+// declares the capability on; Negative means it declares it off. Unknown means
+// the entry says nothing, so the listing's value must be preserved.
+enum class CapDecision { Unknown, Positive, Negative };
+
+CapDecision vision_decision(const json& m) {
+    // Explicit boolean flags.
+    if (m.contains("supports_image_input") || m.contains("supports_vision") ||
+        m.contains("vision")) {
+        return (cap_flag(m, "supports_image_input") || cap_flag(m, "supports_vision") ||
+                cap_flag(m, "vision"))
+                   ? CapDecision::Positive
+                   : CapDecision::Negative;
+    }
+    // An explicit input-modalities list that includes image is positive; one
+    // that omits it is negative.
+    if (m.contains("input_modalities") ||
+        (m.contains("modalities") && m["modalities"].is_object() &&
+         m["modalities"].contains("input")) ||
+        (m.contains("architecture") && m["architecture"].is_object() &&
+         m["architecture"].contains("input_modalities"))) {
+        return cap_input_has_image(m) ? CapDecision::Positive : CapDecision::Negative;
+    }
+    return CapDecision::Unknown;
+}
+
+CapDecision tools_decision(const json& m) {
+    if (m.contains("supports_tools") || m.contains("function_calling") ||
+        m.contains("supports_function_calling")) {
+        return (cap_flag(m, "supports_tools") || cap_flag(m, "function_calling") ||
+                cap_flag(m, "supports_function_calling"))
+                   ? CapDecision::Positive
+                   : CapDecision::Negative;
+    }
+    return CapDecision::Unknown;
+}
+
+CapDecision reasoning_decision(const json& m) {
+    if (m.contains("reasoning") || m.contains("supports_reasoning")) {
+        return (cap_flag(m, "reasoning") || cap_flag(m, "supports_reasoning"))
+                   ? CapDecision::Positive
+                   : CapDecision::Negative;
+    }
+    return CapDecision::Unknown;
 }
 
 // Normalise a model's pricing to USD per 1,000,000 tokens. Returns
@@ -1344,45 +1421,56 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
             if (info.reasoning_efforts.empty()) {
                 info.reasoning_efforts = parse_cloud_reasoning_efforts(mi);
             }
-            // Explicit model-info metadata takes precedence over the listing's
-            // ID-based heuristics: drop listing capability labels that the
-            // model-info entry explicitly reports, then add the model-info labels.
-            // Vision metadata: explicit flags, input modality arrays (top-level
-            // or nested under architecture or modalities.input). Output-only
-            // modality metadata is not a vision decision.
-            const bool mi_vision_meta = mi.contains("supports_image_input") ||
-                                        mi.contains("supports_vision") ||
-                                        mi.contains("vision") ||
-                                        mi.contains("input_modalities") ||
-                                        (mi.contains("modalities") && mi["modalities"].is_object() &&
-                                         mi["modalities"].contains("input")) ||
-                                        (mi.contains("architecture") && mi["architecture"].is_object() &&
-                                         mi["architecture"].contains("input_modalities"));
-            const bool mi_tools_meta = mi.contains("supports_tools") ||
-                                       mi.contains("function_calling") ||
-                                       mi.contains("supports_function_calling") ||
-                                       mi.contains("supported_parameters") ||
-                                       mi.contains("capabilities") ||
-                                       mi.contains("supported_openai_params");
-            const bool mi_reasoning_meta = mi.contains("reasoning") ||
-                                           mi.contains("supports_reasoning") ||
-                                           mi.contains("supported_parameters");
+            // Explicit model-info metadata takes precedence over the listing,
+            // per capability. A Positive decision forces the label on; a
+            // Negative forces it off (and strips the associated modalities /
+            // effort tiers so the post-merge fallbacks cannot restore it);
+            // Unknown leaves the listing's value unchanged so missing metadata
+            // never disables an explicitly reported capability.
+            const CapDecision vision_dec = vision_decision(mi);
+            const CapDecision tools_dec = tools_decision(mi);
+            const CapDecision reasoning_dec = reasoning_decision(mi);
+            // Negative vision clears the image input modality the label gates on.
+            if (vision_dec == CapDecision::Negative && !info.input_modalities.empty()) {
+                info.input_modalities.erase(
+                    std::remove(info.input_modalities.begin(), info.input_modalities.end(),
+                                "image"),
+                    info.input_modalities.end());
+            }
+            // Negative reasoning clears the effort tiers the label implies.
+            if (reasoning_dec == CapDecision::Negative) {
+                info.reasoning_efforts.clear();
+            }
             std::vector<std::string> kept_labels;
             for (const auto& label : info.labels) {
                 if (label == "cloud" || label == "chat") {
                     kept_labels.push_back(label);
                     continue;
                 }
-                if (label == "vision" && mi_vision_meta) continue;
-                if (label == "tool-calling" && mi_tools_meta) continue;
-                if (label == "reasoning" && mi_reasoning_meta) continue;
+                if (label == "vision") {
+                    if (vision_dec != CapDecision::Negative) kept_labels.push_back(label);
+                    continue;
+                }
+                if (label == "tool-calling") {
+                    if (tools_dec != CapDecision::Negative) kept_labels.push_back(label);
+                    continue;
+                }
+                if (label == "reasoning") {
+                    if (reasoning_dec != CapDecision::Negative) kept_labels.push_back(label);
+                    continue;
+                }
                 kept_labels.push_back(label);
             }
             info.labels = kept_labels;
-            for (auto& cap : capability_labels(mi)) {
-                if (!has_label(info.labels, cap)) {
-                    info.labels.push_back(std::move(cap));
-                }
+            // A Positive decision that the listing lacked adds the label.
+            if (vision_dec == CapDecision::Positive && !has_label(info.labels, "vision")) {
+                info.labels.push_back("vision");
+            }
+            if (tools_dec == CapDecision::Positive && !has_label(info.labels, "tool-calling")) {
+                info.labels.push_back("tool-calling");
+            }
+            if (reasoning_dec == CapDecision::Positive && !has_label(info.labels, "reasoning")) {
+                info.labels.push_back("reasoning");
             }
             if (!info.supports_temperature) {
                 info.supports_temperature = parse_cloud_temperature(mi);

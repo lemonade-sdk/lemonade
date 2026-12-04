@@ -599,6 +599,84 @@ int main() {
         }
     }
 
+    // Capability precedence regressions (fl0rianr):
+    // 1. An explicit negative from model-info wins over retained modalities.
+    // 2. Missing model-info metadata never disables a listing capability.
+    // 3. A listing-only model with generic `capabilities` gets no vision via
+    //    ID-inference (conservative, as on main).
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "cap precedence: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "neg-vision", "owned_by": "test", "supports_chat": true,
+                     "input_modalities": ["text", "image"]},
+                    {"id": "reason-model", "owned_by": "test", "supports_chat": true,
+                     "supports_reasoning": true},
+                    {"id": "gpt-4o-compatible", "owned_by": "test", "supports_chat": true,
+                     "capabilities": ["chat", "tools"]}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "neg-vision", "model_info": {
+                        "supports_vision": false,
+                        "output_modalities": ["text"]
+                    }},
+                    {"model_name": "reason-model", "model_info": {
+                        "supported_parameters": ["temperature"]
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            auto find = [&models](const std::string& id) -> const lemon::ModelInfo* {
+                for (const auto& m : models) {
+                    if (m.checkpoint() == id) return &m;
+                }
+                return nullptr;
+            };
+
+            // 1. Explicit `supports_vision:false` overrides retained image modalities.
+            const lemon::ModelInfo* neg = find("neg-vision");
+            r.check(neg != nullptr, "cap precedence: neg-vision discovered");
+            if (neg) {
+                r.check(!has_label(neg->labels, "vision"),
+                        "cap precedence: supports_vision:false drops the vision label");
+                const bool has_image = std::find(neg->input_modalities.begin(),
+                                                 neg->input_modalities.end(), "image") !=
+                                       neg->input_modalities.end();
+                r.check(!has_image,
+                        "cap precedence: negative vision strips the image input modality");
+            }
+
+            // 2. model-info with only parameter metadata leaves listing reasoning intact.
+            const lemon::ModelInfo* reason = find("reason-model");
+            r.check(reason != nullptr, "cap precedence: reason-model discovered");
+            if (reason) {
+                r.check(has_label(reason->labels, "reasoning"),
+                        "cap precedence: missing reasoning metadata keeps the listing label");
+            }
+
+            // 3. Listing-only `gpt-4o-compatible` with `capabilities` gets no vision.
+            const lemon::ModelInfo* gpt = find("gpt-4o-compatible");
+            r.check(gpt != nullptr, "cap precedence: gpt-4o-compatible discovered");
+            if (gpt) {
+                r.check(!has_label(gpt->labels, "vision"),
+                        "cap precedence: generic capabilities suppress vision ID-inference");
+            }
+        }
+    }
+
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
     return r.failed == 0 ? 0 : 1;
 }
