@@ -1557,6 +1557,8 @@ The model loads when the job starts, not during this request.
 
 Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
 
+stable-diffusion.cpp reads a control video in AVI, animated WebP or WebM whose VP8 frames are all keyframes by itself. Other formats, such as a WebM recorded in a browser or an MP4, need FFmpeg on the server's `PATH` or in `SD_FFMPEG_PATH`; without it the video fails.
+
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 
 A video is an ordinary job, so it is also listed under [`GET /v1/jobs`](#get-v1jobs) and accepts the job control routes.
