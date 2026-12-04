@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "lemon/anthropic_conversion.h"
 #include "lemon/anthropic_error.h"
 #include "lemon/anthropic_relay_headers.h"
 #include "lemon/backends/cloud/cloud_server.h"
@@ -439,6 +440,7 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
 
             json content_parts = json::array();
             std::vector<std::string> text_parts;
+            std::vector<std::string> reasoning_parts;
             bool has_non_text = false;
             json assistant_tool_calls = json::array();
             std::vector<json> tool_result_messages;
@@ -455,6 +457,27 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
                         const std::string text = block["text"].get<std::string>();
                         content_parts.push_back({{"type", "text"}, {"text", text}});
                         text_parts.push_back(text);
+                        continue;
+                    }
+
+                    if (type == "thinking") {
+                        if (role != "assistant") {
+                            add_warning(warnings, "Ignored thinking block outside assistant role");
+                            continue;
+                        }
+                        if (block.contains("thinking") && block["thinking"].is_string()) {
+                            const std::string thinking = block["thinking"].get<std::string>();
+                            if (!thinking.empty()) {
+                                reasoning_parts.push_back(thinking);
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (type == "redacted_thinking") {
+                        if (role != "assistant") {
+                            add_warning(warnings, "Ignored redacted_thinking block outside assistant role");
+                        }
                         continue;
                     }
 
@@ -557,12 +580,16 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
             if (!assistant_tool_calls.empty()) {
                 openai_msg["tool_calls"] = assistant_tool_calls;
             }
+            if (!reasoning_parts.empty()) {
+                openai_msg["reasoning_content"] = join_strings(reasoning_parts);
+            }
 
             bool has_content = !content_parts.empty();
             bool has_tool_calls = !assistant_tool_calls.empty();
+            bool has_reasoning = !reasoning_parts.empty();
 
             bool is_tool_result_only = (role == "user" && !has_content && !has_tool_calls && !tool_result_messages.empty());
-            if (!is_tool_result_only && (role == "assistant" || has_content || has_tool_calls)) {
+            if (!is_tool_result_only && (role == "assistant" || has_content || has_tool_calls || has_reasoning)) {
                 messages.push_back(openai_msg);
             }
 
@@ -693,6 +720,7 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
                                       const std::vector<std::string>& warnings) {
     std::vector<std::string> mutable_warnings = warnings;
     std::string response_text;
+    json openai_message = json::object();
     json content_blocks = json::array();
     std::string stop_reason = "end_turn";
     std::string response_id = openai_response.value("id", anthropic_message_id());
@@ -703,7 +731,8 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
         stop_reason = anthropic_stop_reason(choice);
 
         if (choice.contains("message") && choice["message"].is_object()) {
-            const auto& message = choice["message"];
+            openai_message = choice["message"];
+            const auto& message = openai_message;
             if (message.contains("content") && message["content"].is_string()) {
                 response_text = message["content"].get<std::string>();
             } else if (message.contains("content") && message["content"].is_array()) {
@@ -744,17 +773,7 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
         }
     }
 
-    if (!response_text.empty() || content_blocks.empty()) {
-        json merged_blocks = json::array();
-        merged_blocks.push_back({
-            {"type", "text"},
-            {"text", response_text}
-        });
-        for (const auto& block : content_blocks) {
-            merged_blocks.push_back(block);
-        }
-        content_blocks = merged_blocks;
-    }
+    anthropic::populate_anthropic_content_blocks(openai_message, response_text, content_blocks);
 
     if (stop_reason == "end_turn") {
         for (const auto& block : content_blocks) {
