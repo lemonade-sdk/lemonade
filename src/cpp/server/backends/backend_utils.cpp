@@ -3,6 +3,7 @@
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
+#include "../system_info_utils.h"
 #include "lemon/backends/backend_registry.h"  // spec_for() — descriptor->install spec, no server includes
 #include "lemon/backends/backend_source.h"
 #include "lemon/models/download_progress.h"
@@ -13,6 +14,7 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/utils/version_utils.h"
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
@@ -206,6 +209,95 @@ namespace lemon::backends {
             return "tarball";
         }
         return method;
+    }
+
+    static std::string release_file_digest(const json& body, bool mirror, const std::string& name) {
+        const char* list = mirror ? "files" : "assets";
+        const char* key = mirror ? "sha256" : "digest";
+        if (!body.contains(list) || !body[list].is_array()) return "";
+        for (const auto& file : body[list]) {
+            if (!file.is_object() || file.value("name", "") != name) continue;
+            if (!file.contains(key) || !file[key].is_string()) continue;
+            const auto digest = (mirror ? "sha256:" : "") + file[key].get<std::string>();
+            if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
+                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
+                return digest;
+            }
+        }
+        return "";
+    }
+
+    // The SHA-256 of a release file backend_versions.json does not pin: GitHub's
+    // digest, or the one the mirror recorded from it in the release's assets.json.
+    static std::string published_sha256(const std::string& source, const std::string& endpoint,
+                                        const std::string& repo, const std::string& tag,
+                                        const std::string& name) {
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto response = mirror
+            ? utils::HttpClient::get(backend_source::release_manifest_url(endpoint, repo, tag))
+            : utils::github_api::get("https://api.github.com/repos/" + repo + "/releases/tags/" + tag);
+        if (response.status_code == 200) {
+            auto digest = release_file_digest(json::parse(response.body, nullptr, false), mirror, name);
+            if (!digest.empty()) return digest;
+        }
+        throw std::runtime_error("No published SHA-256 for " + repo + "@" + tag + "/" + name + " on " +
+                                 (mirror ? "the ModelScope mirror" : "GitHub") + " (HTTP " +
+                                 std::to_string(response.status_code) + ")");
+    }
+
+    std::string BackendUtils::latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                              const std::function<utils::HttpResponse(const std::string&)>& get) {
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Cannot resolve the latest Loom SDK with executable downloads disabled");
+        }
+        const auto repo = spec.install_params_fn("hrx", "").repo;
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto endpoint = modelscope_endpoint();
+        const std::string base = mirror
+            ? backend_source::modelscope_base(endpoint) + "/api/v1/datasets/" + backend_source::kModelScopeDataset +
+                "/repo/tree?Revision=master&Root=" + utils::url_encode("github/" + repo) + "&PageSize=100&PageNumber="
+            : "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=";
+        static const std::regex stable_tag(R"(v?[0-9]+\.[0-9]+\.[0-9]+)");
+        std::vector<std::string> mirror_tags;
+        size_t seen = 0;
+        for (size_t page = 1; ; ++page) {
+            const auto url = base + std::to_string(page);
+            const auto response = get(url);
+            if (response.status_code != 200) {
+                throw std::runtime_error("Cannot list Loom SDK releases on " + source + " (HTTP " +
+                                         std::to_string(response.status_code) + ")");
+            }
+            const auto body = json::parse(response.body);
+            const auto& entries = mirror ? body.at("Data").at("Files") : body;
+            if (!entries.is_array()) throw std::runtime_error("Invalid Loom release listing on " + source);
+            for (const auto& entry : entries) {
+                const auto tag = entry.value(mirror ? "Name" : "tag_name", "");
+                if (!std::regex_match(tag, stable_tag)) continue;
+                if (mirror) {
+                    if (entry.value("Type", "") == "tree") mirror_tags.push_back(tag);
+                } else if (!entry.value("prerelease", false) && !entry.value("draft", false) &&
+                           !release_file_digest(entry, false, spec.install_params_fn("hrx", tag).filename).empty()) {
+                    return tag;
+                }
+            }
+            seen += entries.size();
+            if (entries.empty() || (mirror ? seen >= body.at("Data").at("TotalCount").get<size_t>()
+                                          : entries.size() < 100)) break;
+        }
+        std::sort(mirror_tags.begin(), mirror_tags.end(), [](const auto& a, const auto& b) {
+            return utils::Version::parse(b) < utils::Version::parse(a);
+        });
+        for (const auto& tag : mirror_tags) {
+            const auto manifest = get(backend_source::release_manifest_url(endpoint, repo, tag));
+            if (manifest.status_code == 404) continue;
+            if (manifest.status_code != 200) {
+                throw std::runtime_error("Cannot read ModelScope manifest for Loom " + tag + " (HTTP " +
+                                         std::to_string(manifest.status_code) + ")");
+            }
+            const auto wheel = spec.install_params_fn("hrx", tag).filename;
+            if (!release_file_digest(json::parse(manifest.body), true, wheel).empty()) return tag;
+        }
+        throw std::runtime_error("No stable Loom SDK with a checksummed wheel for this platform on " + source);
     }
 
     // Resolve a '*' wildcard in a release asset filename to the concrete asset
@@ -489,6 +581,29 @@ namespace lemon::backends {
         return find_executable_in_dir(install_dir, binary_name);
     }
 
+    // Loom installs one folder per SDK release; report the newest.
+    static std::string installed_directory(const BackendSpec& spec, const std::string& backend) {
+        const auto dir = BackendUtils::get_install_directory(spec.recipe, backend);
+        if (spec.recipe != "loom" || backend != "hrx") return dir;
+        std::string newest = dir;
+        utils::Version newest_version = utils::Version::parse("");
+        std::error_code ec;
+        const auto releases = BackendUtils::get_install_directory("loom", "releases");
+        for (fs::directory_iterator it(releases, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            std::string tag;
+            std::ifstream(path / "version.txt") >> tag;
+            const auto version = utils::Version::parse(tag);
+            if (path.extension() != ".staging" && path.extension() != ".old" && !version.empty() &&
+                (newest_version.empty() || newest_version < version) &&
+                !find_executable_in_dir(path.string(), spec.binary).empty()) {
+                newest = path.string();
+                newest_version = version;
+            }
+        }
+        return newest;
+    }
+
     std::string BackendUtils::get_backend_binary_path(const BackendSpec& spec, const std::string& backend) {
         if (backend == "system") {
             // Check if binary exists in PATH
@@ -515,7 +630,7 @@ namespace lemon::backends {
             return exe_path;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         exe_path = find_executable_in_install_dir(install_dir, spec.binary);
 
         if (!exe_path.empty()) {
@@ -528,6 +643,16 @@ namespace lemon::backends {
 
     static std::string get_version_file(std::string& install_dir) {
         return (fs::path(install_dir) / "version.txt").string();
+    }
+
+    std::string BackendUtils::get_installed_llamacpp_cuda_asset_arch() {
+        // A user-managed binary has no trustworthy managed asset marker.
+        if (!find_external_backend_binary("llamacpp", "cuda").empty()) return "";
+        std::ifstream marker(fs::path(get_install_directory("llamacpp", "cuda")) /
+                             "cuda_asset.txt");
+        std::string filename;
+        std::getline(marker, filename);
+        return system_info_detail::llamacpp_cuda_asset_arch(filename);
     }
 
     std::string BackendUtils::get_installed_version_file(const BackendSpec& spec, const std::string& backend) {
@@ -549,7 +674,7 @@ namespace lemon::backends {
             resolved_backend = "rocm-" + channel;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         return get_version_file(install_dir);
     }
 
@@ -668,14 +793,17 @@ namespace lemon::backends {
                                            const std::string& asset_pattern,
                                            const std::string& backend,
                                            DownloadProgressCallback progress_cb,
-                                           const std::string& archive_subdir) {
+                                           const std::string& archive_subdir,
+                                           const std::string& url,
+                                           const std::string& release_dir) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
         bool needs_install = exe_path.empty();
+        const bool track_cuda_asset = spec.recipe == "llamacpp" && backend == "cuda";
 
         if (needs_install) {
-            install_dir = get_install_directory(spec.recipe, backend);
+            install_dir = release_dir.empty() ? get_install_directory(spec.recipe, backend) : release_dir;
             version_file = get_version_file(install_dir);
 
             // Check if already installed with correct version
@@ -708,6 +836,17 @@ namespace lemon::backends {
                 needs_install = true;
                 // See note above: removal is deferred to the verified atomic swap.
             }
+
+            if (!needs_install && track_cuda_asset) {
+                std::ifstream marker(fs::path(install_dir) / "cuda_asset.txt");
+                std::string installed_asset;
+                std::getline(marker, installed_asset);
+                if (!system_info_detail::llamacpp_cuda_asset_matches(installed_asset, asset_pattern)) {
+                    LOG(INFO, spec.log_name()) << "CUDA asset changed or unrecorded; installing "
+                                               << asset_pattern << std::endl;
+                    needs_install = true;
+                }
+            }
         }
 
         if (needs_install) {
@@ -717,8 +856,9 @@ namespace lemon::backends {
             // Resolve any '*' wildcard in the asset name (e.g. the macOS runner
             // version in sd-cpp's Darwin asset) to the concrete published name
             // before building any download URL. No-op when there is no wildcard.
-            const std::string filename =
-                resolve_asset_wildcard(repo, expected_version, asset_pattern, spec);
+            const std::string filename = url.empty()
+                ? resolve_asset_wildcard(repo, expected_version, asset_pattern, spec)
+                : asset_pattern;
 
             // Stage the new install in a sibling directory so the currently
             // installed (working) binary is left untouched until the download is
@@ -756,7 +896,10 @@ namespace lemon::backends {
             // Preserve the actual filename (sanitised for use in a path) so that
             // extract_archive() dispatches to the correct extractor based on extension,
             // and architecture-specific assets (e.g. sm_86 vs sm_89) don't collide.
-            fs::path cache_dir = fs::temp_directory_path();
+            // /tmp is often RAM-backed tmpfs, too small for a multi-GB direct-URL
+            // bundle, so that goes under the backend bin dir like TheRock's tarballs.
+            fs::path cache_dir = url.empty() ? fs::temp_directory_path()
+                                             : get_backend_download_cache_dir();
             fs::create_directories(cache_dir);
             std::string zip_name = backend.empty() ? spec.recipe : spec.recipe + "_" + backend;
             std::string safe_filename = filename;
@@ -781,9 +924,27 @@ namespace lemon::backends {
             const std::string source = BackendUtils::effective_backend_source();
             const std::string endpoint = modelscope_endpoint();
             auto asset_url = [&](const std::string& name) {
-                return backend_source::release_asset_url(source, endpoint, repo, expected_version, name);
+                return url.empty()
+                    ? backend_source::release_asset_url(source, endpoint, repo, expected_version, name)
+                    : url;
             };
-            if (backend_source::is_modelscope(source)) {
+            auto expected_hash_for = [&](const std::string& name) {
+                const std::string hash =
+                    lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
+                if (!release_dir.empty() && hash.empty()) {
+                    return published_sha256(source, endpoint, repo, expected_version, name);
+                }
+                return url.empty()
+                    ? backend_source::require_pinned_hash(source, hash, repo + "@" + expected_version + "/" + name)
+                    : backend_source::require_url_hash(hash, url);
+            };
+            if (!url.empty()) {
+                LOG(INFO, spec.log_name()) << "Downloading " << url
+                                           << (backend_source::is_modelscope(source)
+                                                   ? " (published outside GitHub, so not on the ModelScope mirror)"
+                                                   : "")
+                                           << std::endl;
+            } else if (backend_source::is_modelscope(source)) {
                 LOG(INFO, spec.log_name()) << "Downloading " << repo << "@" << expected_version
                                            << " from the ModelScope mirror" << std::endl;
             }
@@ -808,7 +969,7 @@ namespace lemon::backends {
 
             bool is_split = false;
             std::vector<std::string> part_assets;
-            if (spec.supports_split_archive) {
+            if (spec.supports_split_archive && url.empty()) {
                 const std::string partcount_url = asset_url(base + ".partcount");
                 auto resp = utils::HttpClient::get(partcount_url);
                 if (resp.status_code == 200) {
@@ -847,8 +1008,8 @@ namespace lemon::backends {
                 // 404 = no manifest = single-file release; fall through.
             }
             if (!is_split) {
-                std::string url = asset_url(filename);
-                LOG(DEBUG, spec.log_name()) << "Downloading from: " << url << std::endl;
+                const std::string download_url = asset_url(filename);
+                LOG(DEBUG, spec.log_name()) << "Downloading from: " << download_url << std::endl;
 
                 utils::ProgressCallback http_progress_cb;
                 if (progress_cb) {
@@ -868,16 +1029,16 @@ namespace lemon::backends {
                 }
 
                 utils::DownloadOptions archive_download_opts;
-                archive_download_opts.expected_hash = backend_source::require_pinned_hash(
-                    source, lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, filename),
-                    repo + "@" + expected_version + "/" + filename);
+                archive_download_opts.expected_hash = expected_hash_for(filename);
                 archive_download_opts.resume_partial = false;
+                // AMD's frameworks CDN intermittently answers a valid file with 403.
+                archive_download_opts.retry_forbidden = !url.empty();
 
                 auto download_result = utils::HttpClient::download_file(
-                    url, zip_path, http_progress_cb, {}, archive_download_opts);
+                    download_url, zip_path, http_progress_cb, {}, archive_download_opts);
 
                 if (!download_result.success) {
-                    throw std::runtime_error("Failed to download " + spec.binary + " from: " + url +
+                    throw std::runtime_error("Failed to download " + spec.binary + " from: " + download_url +
                                              " - " + download_result.error_message);
                 }
             } else {
@@ -926,10 +1087,7 @@ namespace lemon::backends {
                     }
 
                     utils::DownloadOptions part_download_opts;
-                    part_download_opts.expected_hash = backend_source::require_pinned_hash(
-                        source,
-                        lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, part_filename),
-                        repo + "@" + expected_version + "/" + part_filename);
+                    part_download_opts.expected_hash = expected_hash_for(part_filename);
                     part_download_opts.resume_partial = false;
 
                     auto part_result = utils::HttpClient::download_file(
@@ -983,6 +1141,16 @@ namespace lemon::backends {
                 vf.flush();
                 if (!vf.good()) {
                     throw std::runtime_error("Failed to write version file: " + staged_version_file);
+                }
+            }
+
+            if (track_cuda_asset) {
+                const auto marker = fs::path(staging_dir) / "cuda_asset.txt";
+                std::ofstream out(marker);
+                out << filename;
+                out.flush();
+                if (!out.good()) {
+                    throw std::runtime_error("Failed to write CUDA asset marker: " + marker.string());
                 }
             }
 
@@ -2619,23 +2787,27 @@ namespace lemon::backends {
     void BackendUtils::apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices) {
+            bool skip_visible_devices,
+            const std::string& installed_cuda_arch) {
         if (!skip_visible_devices) {
             std::string existing_visible_devices = utils::get_environment_variable_utf8("CUDA_VISIBLE_DEVICES");
-            const bool has_visible_override = !existing_visible_devices.empty();
+            const bool has_visible_override = !existing_visible_devices.empty() ||
+                                              std::getenv("CUDA_VISIBLE_DEVICES") != nullptr;
 
             if (has_visible_override) {
                 LOG(INFO, log_tag) << "Respecting existing CUDA_VISIBLE_DEVICES="
                                    << existing_visible_devices << std::endl;
             } else {
-                std::string cuda_arch = SystemInfo::get_cuda_arch();
-                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(cuda_arch);
+                std::string cuda_arch = installed_cuda_arch.empty()
+                    ? SystemInfo::get_cuda_arch() : installed_cuda_arch;
+                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(
+                    cuda_arch, /*require_safe_mask=*/!installed_cuda_arch.empty());
                 if (!cuda_arch.empty() && !visible_devices.empty()) {
                     env_vars.push_back({"CUDA_VISIBLE_DEVICES", visible_devices});
                     LOG(INFO, log_tag)
                         << "Restricting CUDA_VISIBLE_DEVICES to " << visible_devices
                         << " for " << cuda_arch
-                        << " CUDA asset; matching same-arch GPUs remain available for multi-GPU offload"
+                        << " CUDA asset; compatible GPUs remain available for multi-GPU offload"
                         << std::endl;
                 }
             }

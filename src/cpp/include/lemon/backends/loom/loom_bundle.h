@@ -15,13 +15,23 @@ using json = nlohmann::json;
 inline constexpr const char* kCardFile = "model.json";
 inline constexpr const char* kLockFile = "model.json.lock";
 inline constexpr const char* kInfoFile = "info.json";
-inline constexpr const char* kCompleteMarker = ".lemonade-loom.json";
+inline constexpr const char* kConfigFile = "llm_config.json";
 // Bound on the card, lock, and info.json read while inspecting a repository.
 inline constexpr std::uint64_t kMaxMetadataBytes = 8 * 1024 * 1024;
-// Loom release the bundles are fetched for: the loom-fun tag of the cards this
-// loom-serve reads, and the backend_versions.json pin. A snapshot Lemonade recorded
-// for another release (an older card loom-serve rejects) is fetched again.
-inline constexpr const char* kBundleRevision = "v0.2.0";
+
+struct SdkRelease {
+    std::string version;
+    std::string tag;
+};
+
+SdkRelease sdk_release(const json& config, const json& info);
+
+// Newest model.json schema_version this Lemonade reads.
+inline constexpr int kCardSchemaVersion = 1;
+bool supports_card(const json& card);
+// The SDK tags of a Hugging Face refs listing, newest first. loom-fun tags a
+// bundle's last revision for an SDK when its default branch moves to the next.
+std::vector<std::string> sdk_tags_newest_first(const json& refs);
 
 // Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
 inline constexpr const char* kStrixHaloTarget = "strix-halo";

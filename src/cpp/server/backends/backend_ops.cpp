@@ -9,6 +9,7 @@
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_store.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/utils/path_utils.h"
 
 namespace fs = std::filesystem;
@@ -127,6 +128,11 @@ DownloadPolicy BackendOps::plan_download(const ModelInfo& info,
         return DownloadPolicy::SelfManaged;
     }
     return DownloadPolicy::Repository;
+}
+
+models::RepoListing BackendOps::latest_listing(const models::FetchableRepository& repository,
+                                              const std::string& repo_id) const {
+    return repository.list(repo_id, "");
 }
 
 void BackendOps::download_model(const ModelInfo& info, bool do_not_upgrade,

@@ -37,6 +37,7 @@
 #include <comdef.h>
 #include <Wbemidl.h>
 #include <intrin.h>
+#include "platform/amd_metrics_windows.h"
 #include "utils/wmi_helper.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -607,6 +608,7 @@ std::string identify_npu_arch();
 static std::string compute_cap_to_sm(const std::string& compute_cap);
 static std::string read_version_file(const fs::path& version_file);
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend);
+static std::string select_cuda_arch_from_devices(const json& gpus, bool allow_mixed);
 
 // Check if device matches constraints (empty constraint set = all families allowed)
 // A trailing 'X' in an allowed family acts as a wildcard (e.g. "gfx110X" matches "gfx1103").
@@ -739,8 +741,16 @@ static std::optional<NvidiaDriverBlock> nvidia_driver_block(const RecipeBackendD
         return std::nullopt;
     }
 
+    bool legacy_cuda = false;
+    if (def.recipe == "llamacpp" && def.backend == "cuda") {
+        const auto pin = BackendUtils::get_bin_config_value(def.recipe, def.backend);
+        const int build = system_info_detail::llamacpp_cuda_build_number(pin);
+        legacy_cuda = utils::looks_like_path(pin) ||
+                      (build > 0 && !system_info_detail::llamacpp_cuda_has_sm_all(pin));
+    }
     const std::string minimum =
-        system_info_detail::cuda_min_driver_version(def.recipe, def.backend, current_os);
+        system_info_detail::cuda_min_driver_version(def.recipe, def.backend, current_os,
+                                                    legacy_cuda);
     if (!minimum.empty() &&
         system_info_detail::nvidia_driver_older_than(driver_version, minimum)) {
         return NvidiaDriverBlock{
@@ -914,21 +924,7 @@ static std::string get_expected_backend_version(const std::string& recipe, const
     if (!recipe_config.contains(resolved_backend) || !recipe_config[resolved_backend].is_string()) {
         return "";
     }
-    std::string base_version = recipe_config[resolved_backend].get<std::string>();
-
-    // The expected version must resolve the SAME per-arch override that install used,
-    // or these GPUs report update_required forever: versions_match tolerates the
-    // "-{family}" suffix but not a different base.
-    if (recipe == "vllm" && resolved_backend == "rocm") {
-        std::string asset_family = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
-        if (!asset_family.empty()) {
-            std::string override_version = SystemInfo::vllm_rocm_version_override(asset_family);
-            if (!override_version.empty()) {
-                return override_version;
-            }
-        }
-    }
-    return base_version;
+    return recipe_config[resolved_backend].get<std::string>();
 }
 
 // ============================================================================
@@ -1678,6 +1674,21 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     && (!version_known || !versions_match(installed_version, expected_version));
             }
 
+            // A release tag alone does not identify a CUDA archive. A GPU change
+            // can require sm_all (or another SM) even at the same installed tag.
+            if (!needs_update && def.recipe == "llamacpp" && def.backend == "cuda" &&
+                has_expected && version_known && devices.contains("nvidia_gpu") &&
+                devices["nvidia_gpu"].is_array()) {
+                const auto target = select_cuda_arch_from_devices(
+                    devices["nvidia_gpu"],
+                    system_info_detail::llamacpp_cuda_has_sm_all(installed_version));
+                const auto installed = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+                if (!target.empty()) {
+                    needs_update = installed != target &&
+                        !system_info_detail::cuda_asset_covers_arch(installed, target);
+                }
+            }
+
             if (needs_update) {
                 backend["state"] = "update_required";
                 backend["message"] = "Backend update is required before use.";
@@ -2321,27 +2332,6 @@ std::string SystemInfo::rocm_asset_family(const std::string& arch) {
     return arch;
 }
 
-std::string SystemInfo::vllm_rocm_version_override(const std::string& asset_family) {
-    static const json overrides = []() -> json {
-        try {
-            std::string config_path = utils::get_resource_path("resources/backend_versions.json");
-            std::ifstream file(config_path);
-            if (!file.is_open()) {
-                return json::object();
-            }
-            json vllm = json::parse(file).value("vllm", json::object());
-            return vllm.value("rocm_arch_overrides", json::object());
-        } catch (...) {
-            return json::object();
-        }
-    }();
-
-    if (auto it = overrides.find(asset_family); it != overrides.end() && it->is_string()) {
-        return it->get<std::string>();
-    }
-    return "";
-}
-
 std::string SystemInfo::select_rocm_arch(const json& amd_gpu_devices) {
     if (!amd_gpu_devices.is_array()) {
         return "";
@@ -2396,21 +2386,10 @@ std::string SystemInfo::get_rocm_arch() {
     return "";  // No supported architecture found
 }
 
-static int cuda_sm_value(const std::string& arch) {
-    if (arch.size() <= 3 || arch.substr(0, 3) != "sm_") {
-        return 0;
-    }
-    try {
-        return std::stoi(arch.substr(3));
-    } catch (...) {
-        return 0;
-    }
-}
-
 static std::string cuda_arch_from_gpu_json(const json& gpu) {
     std::string family = gpu.value("family", "");
-    if (!family.empty() && CUDA_SUPPORTED_ARCHS.count(family)) {
-        return family;
+    if (!family.empty()) {
+        return CUDA_SUPPORTED_ARCHS.count(family) ? family : "";
     }
 
     std::string name = gpu.value("name", "");
@@ -2424,11 +2403,17 @@ static std::string cuda_arch_from_gpu_json(const json& gpu) {
     return "";
 }
 
-std::string SystemInfo::get_cuda_arch() {
-    // Returns the sm_XX token for the best available NVIDIA GPU on this system.
-    // On multi-GPU systems, selects the GPU with the highest supported compute
-    // capability. Uses the cached family field (populated from nvidia-smi during
-    // device detection), falling back to marketing-name inference for older drivers.
+static std::string select_cuda_arch_from_devices(const json& gpus, bool allow_mixed) {
+    std::vector<std::string> archs;
+    for (const auto& gpu : gpus) {
+        if (gpu.value("available", false)) archs.push_back(cuda_arch_from_gpu_json(gpu));
+    }
+    return system_info_detail::select_cuda_asset_arch(archs, allow_mixed);
+}
+
+std::string SystemInfo::get_cuda_arch(bool allow_mixed) {
+    // Other CUDA backends still use the highest supported single SM. Only
+    // llama.cpp releases that actually publish sm_all opt into mixed SMs.
     try {
         json system_info = SystemInfoCache::get_system_info_with_cache();
 
@@ -2442,26 +2427,16 @@ std::string SystemInfo::get_cuda_arch() {
             return "";
         }
 
-        std::string best_arch;
-        int best_sm_val = 0;
-
-        for (const auto& gpu : devices["nvidia_gpu"]) {
-            if (!gpu.value("available", false)) continue;
-
-            std::string arch = cuda_arch_from_gpu_json(gpu);
-            int sm_val = cuda_sm_value(arch);
-            if (sm_val > best_sm_val) {
-                best_sm_val = sm_val;
-                best_arch = arch;
-            }
-        }
-
-        return best_arch;
+        return select_cuda_arch_from_devices(devices["nvidia_gpu"], allow_mixed);
     } catch (...) {
         // Detection failed
     }
 
     return "";
+}
+
+std::string SystemInfo::get_llamacpp_cuda_arch(const std::string& version) {
+    return get_cuda_arch(system_info_detail::llamacpp_cuda_has_sm_all(version));
 }
 
 std::vector<int> SystemInfo::get_cuda_device_indices_for_arch(const std::string& arch) {
@@ -2488,7 +2463,7 @@ std::vector<int> SystemInfo::get_cuda_device_indices_for_arch(const std::string&
                 continue;
             }
 
-            if (cuda_arch_from_gpu_json(gpu) == arch) {
+            if (system_info_detail::cuda_asset_covers_arch(arch, cuda_arch_from_gpu_json(gpu))) {
                 int index = gpu.value("index", -1);
                 if (index < 0) {
                     index = ordinal;
@@ -2504,67 +2479,33 @@ std::vector<int> SystemInfo::get_cuda_device_indices_for_arch(const std::string&
     return indices;
 }
 
-std::string SystemInfo::get_cuda_visible_devices_for_arch(const std::string& arch) {
-    // CUDA_VISIBLE_DEVICES accepts GPU UUIDs. Prefer UUIDs over numeric indices because
-    // CUDA runtime ordinals and nvidia-smi/NVML indices can differ on mixed systems.
-    // Passing a numeric nvidia-smi index can therefore accidentally expose the wrong GPU
-    // (e.g. selecting sm_120 but making an sm_89 RTX 4090 visible as CUDA0).
-    //
-    // Only restrict CUDA_VISIBLE_DEVICES when there are mixed architectures that need
-    // hiding. If every available NVIDIA GPU matches the target arch, returning empty
-    // string lets the CUDA runtime enumerate them all without UUID filtering — which
-    // avoids driver-level UUID mismatches seen on some single-arch systems (e.g. RTX 50
-    // Blackwell where UUID-based filtering can cause "no CUDA-capable device detected").
-    std::vector<std::string> devices_to_expose;
-    if (arch.empty()) {
+std::string SystemInfo::get_cuda_visible_devices_for_arch(const std::string& arch,
+                                                          bool require_safe_mask) {
+    if (arch.empty()) return "";
+
+    // Preserve native enumeration when all GPUs can run the installed asset.
+    // In particular, avoid UUID masks on all-compatible RTX 50 hosts.
+    std::vector<std::pair<std::string, std::string>> gpu_ids;
+    try {
+        json system_info = SystemInfoCache::get_system_info_with_cache();
+        if (!system_info.contains("devices")) return "";
+        const auto& devices = system_info["devices"];
+        if (!devices.contains("nvidia_gpu") || !devices["nvidia_gpu"].is_array()) return "";
+
+        for (const auto& gpu : devices["nvidia_gpu"]) {
+            if (!gpu.value("available", false)) continue;
+            gpu_ids.emplace_back(cuda_arch_from_gpu_json(gpu), gpu.value("uuid", ""));
+        }
+    } catch (...) {
         return "";
     }
 
-    try {
-        json system_info = SystemInfoCache::get_system_info_with_cache();
-        if (!system_info.contains("devices")) {
-            return "";
-        }
-
-        const auto& devices = system_info["devices"];
-        if (!devices.contains("nvidia_gpu") || !devices["nvidia_gpu"].is_array()) {
-            return "";
-        }
-
-        bool has_other_arch = false;
-        for (const auto& gpu : devices["nvidia_gpu"]) {
-            if (!gpu.value("available", false)) {
-                continue;
-            }
-
-            if (cuda_arch_from_gpu_json(gpu) == arch) {
-                std::string uuid = gpu.value("uuid", "");
-                if (!uuid.empty()) {
-                    devices_to_expose.push_back(uuid);
-                }
-                // If UUID is missing we skip this GPU rather than falling back to a numeric
-                // ordinal — ordinals are unreliable on mixed-arch systems and can expose the
-                // wrong GPU, causing "no kernel image available" crashes like the RTX 5090 +
-                // RTX 4090 case. Returning "" (no restriction) is safer than a wrong ordinal.
-            } else {
-                has_other_arch = true;
-            }
-        }
-
-        // No mixed architectures — no need to restrict CUDA_VISIBLE_DEVICES.
-        if (!has_other_arch) {
-            return "";
-        }
-    } catch (...) {
-        devices_to_expose.clear();
+    const auto mask = system_info_detail::cuda_visibility_for_asset(arch, gpu_ids);
+    if (!mask && require_safe_mask) {
+        throw std::runtime_error("Cannot safely expose GPUs compatible with installed llama.cpp CUDA asset " +
+                                 arch + "; update the CUDA backend or select a compatible device explicitly");
     }
-
-    std::ostringstream ss;
-    for (size_t i = 0; i < devices_to_expose.size(); ++i) {
-        if (i > 0) ss << ",";
-        ss << devices_to_expose[i];
-    }
-    return ss.str();
+    return mask.value_or("");
 }
 
 bool SystemInfo::get_has_igpu() {
@@ -2975,19 +2916,25 @@ NPUInfo WindowsSystemInfo::get_npu_device() {
 }
 
 // WMI reports no capacity for an AMD iGPU, so read its carve-out and shared
-// window from DXGI. Matches by adapter name, or takes the only AMD adapter.
+// window from DXGI, and their live usage from the PDH GPU counters. Matches by
+// adapter name, or takes the only AMD adapter. Usage stays -1 when unreadable.
 static bool query_dxgi_amd_memory(const std::string& name,
-                                  double& dedicated_gb, double& shared_gb) {
+                                  double& dedicated_gb, double& shared_gb,
+                                  double& dedicated_used_gb, double& shared_used_gb) {
+    dedicated_used_gb = -1.0;
+    shared_used_gb = -1.0;
     using Microsoft::WRL::ComPtr;
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
 
+    const amd_metrics_detail::D3dkmtLibrary d3dkmt;
     std::vector<DXGI_ADAPTER_DESC1> amd_adapters;
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 desc{};
         if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x1002 &&
-            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 &&
+            d3dkmt.runs_gpu_work(desc.AdapterLuid)) {
             amd_adapters.push_back(desc);
         }
     }
@@ -3004,6 +2951,13 @@ static bool query_dxgi_amd_memory(const std::string& name,
 
     dedicated_gb = static_cast<double>(match->DedicatedVideoMemory) / BYTES_PER_GIB;
     shared_gb = static_cast<double>(match->SharedSystemMemory) / BYTES_PER_GIB;
+
+    const auto live = amd_metrics_detail::sample_live_metrics();
+    const std::string luid = amd_metrics_detail::luid_token(match->AdapterLuid);
+    if (const auto it = live.dedicated_used.find(luid); it != live.dedicated_used.end())
+        dedicated_used_gb = it->second / BYTES_PER_GIB;
+    if (const auto it = live.shared_used.find(luid); it != live.shared_used.end())
+        shared_used_gb = it->second / BYTES_PER_GIB;
     return true;
 }
 
@@ -3075,9 +3029,14 @@ std::vector<GPUInfo> WindowsSystemInfo::detect_amd_gpus(const std::string& gpu_t
                 } else {
                     double dedicated_gb = 0.0;
                     double shared_gb = 0.0;
-                    if (query_dxgi_amd_memory(name, dedicated_gb, shared_gb)) {
+                    double dedicated_used_gb = -1.0;
+                    double shared_used_gb = -1.0;
+                    if (query_dxgi_amd_memory(name, dedicated_gb, shared_gb,
+                                              dedicated_used_gb, shared_used_gb)) {
                         gpu.vram_gb = dedicated_gb;
                         gpu.virtual_gb = shared_gb;
+                        gpu.vram_used_gb = dedicated_used_gb;
+                        gpu.virtual_used_gb = shared_used_gb;
                     }
                 }
 

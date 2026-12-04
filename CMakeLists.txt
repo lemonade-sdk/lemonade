@@ -1125,6 +1125,7 @@ set(SOURCES_CORE
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
     src/cpp/server/telemetry.cpp
+    src/cpp/server/usage_log.cpp
     src/cpp/server/logging_config.cpp
     src/cpp/server/log_stream.cpp
     src/cpp/server/api_docs.cpp
@@ -2495,7 +2496,7 @@ if(BUILD_TESTING AND EXISTS "${_FLM_ARG_RESOLVER_TEST_SRC}" AND EXISTS "${_FLM_A
         ${CMAKE_CURRENT_BINARY_DIR}/include
     )
 
-    add_cpp_ci_test(FlmArgResolverTest CI OFF COMMAND test_flm_arg_resolver)
+    add_cpp_ci_test(FlmArgResolverTest CI ON COMMAND test_flm_arg_resolver)
 endif()
 
 # Pure SystemInfo mapping/matching helpers. The production server calls the same
@@ -2826,8 +2827,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_cont
     add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
     target_compile_definitions(test_loom_contract PRIVATE
-        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json"
-        LOOM_TEST_BACKEND_VERSIONS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json")
+        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
     add_cpp_ci_test(LoomContractTest CI ON COMMAND test_loom_contract)
 endif()
 
@@ -3802,6 +3802,14 @@ if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_cpp_ci_test(TelemetryHelpersTest CI ON COMMAND test_telemetry_helpers)
 endif()
 
+set(_USAGE_LOG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_usage_log.cpp")
+if(BUILD_TESTING AND EXISTS "${_USAGE_LOG_TEST_SRC}")
+    add_executable(test_usage_log test/cpp/test_usage_log.cpp)
+    target_include_directories(test_usage_log PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
+    target_link_libraries(test_usage_log PRIVATE lemonade-server-core)
+    add_cpp_ci_test(UsageLogTest CI ON COMMAND test_usage_log)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_live_throughput.cpp")
     add_executable(test_live_throughput test/cpp/test_live_throughput.cpp)
     target_include_directories(test_live_throughput PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include")
@@ -4033,7 +4041,12 @@ set(_VLLM_CDNA_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_vllm_cdna_gat
 if(BUILD_TESTING AND EXISTS "${_VLLM_CDNA_TEST_SRC}")
     add_executable(test_vllm_cdna_gating test/cpp/test_vllm_cdna_gating.cpp)
     target_link_libraries(test_vllm_cdna_gating PRIVATE lemonade-server-core)
-    add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
+    # vLLM is Linux-only, so only Linux CI runs it.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_cpp_ci_test(VllmCdnaGatingTest CI ON COMMAND test_vllm_cdna_gating)
+    else()
+        add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
+    endif()
 endif()
 
 # llamacpp gfx950 (MI350) install gate: only the Linux + stable-channel asset is
@@ -4071,6 +4084,20 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_TIMEOUT_TEST_SRC}")
     add_cpp_ci_test(HttpClientTimeoutTest CI ON TIMEOUT 300 COMMAND test_http_client_timeout)
 endif()
 
+set(_HTTP_DOWNLOAD_RETRY_FORBIDDEN_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_retry_forbidden.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_RETRY_FORBIDDEN_TEST_SRC}")
+    add_executable(test_http_download_retry_forbidden test/cpp/test_http_download_retry_forbidden.cpp)
+    target_link_libraries(test_http_download_retry_forbidden PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadRetryForbiddenTest CI ON COMMAND test_http_download_retry_forbidden)
+endif()
+
+set(_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_partial_cleanup.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC}")
+    add_executable(test_http_download_partial_cleanup test/cpp/test_http_download_partial_cleanup.cpp)
+    target_link_libraries(test_http_download_partial_cleanup PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadPartialCleanupTest CI ON COMMAND test_http_download_partial_cleanup)
+endif()
+
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")
 if(BUILD_TESTING AND EXISTS "${_REQUEST_CANCELLATION_TEST_SRC}")
     add_executable(test_request_cancellation test/cpp/test_request_cancellation.cpp)
@@ -4090,6 +4117,13 @@ if(BUILD_TESTING AND EXISTS "${_THENOISE_VIDEO_POLL_TEST_SRC}")
     add_executable(test_thenoise_video_poll test/cpp/test_thenoise_video_poll.cpp)
     target_link_libraries(test_thenoise_video_poll PRIVATE lemonade-server-core)
     add_cpp_ci_test(TheNoiseVideoPollTest CI ON COMMAND test_thenoise_video_poll)
+endif()
+
+set(_THENOISE_MESH_TRANSPORT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_mesh_transport.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_MESH_TRANSPORT_TEST_SRC}")
+    add_executable(test_thenoise_mesh_transport test/cpp/test_thenoise_mesh_transport.cpp)
+    target_link_libraries(test_thenoise_mesh_transport PRIVATE lemonade-server-core)
+    add_cpp_ci_test(TheNoiseMeshTransportTest CI ON COMMAND test_thenoise_mesh_transport)
 endif()
 
 set(_STREAMING_HEARTBEAT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_streaming_heartbeat.cpp")
@@ -4160,6 +4194,13 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_RELAY_HEADERS_TEST_SRC}")
     add_executable(test_anthropic_relay_headers test/cpp/test_anthropic_relay_headers.cpp)
     target_link_libraries(test_anthropic_relay_headers PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicRelayHeadersTest CI ON COMMAND test_anthropic_relay_headers)
+endif()
+
+set(_MESSAGE_CONTENT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_message_content.cpp")
+if(BUILD_TESTING AND EXISTS "${_MESSAGE_CONTENT_TEST_SRC}")
+    add_executable(test_message_content test/cpp/test_message_content.cpp)
+    target_link_libraries(test_message_content PRIVATE lemonade-server-core)
+    add_cpp_ci_test(MessageContentTest CI ON COMMAND test_message_content)
 endif()
 
 set(_ORIGIN_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_origin_utils.cpp")

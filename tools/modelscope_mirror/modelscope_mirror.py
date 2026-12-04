@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Mirror the backend files pinned in backend_versions.json to a ModelScope dataset,
-and keep checksums.modelscope (GitHub's published digests, and TheRock hashes
+"""Mirror the backend files pinned in backend_versions.json (and every Loom SDK
+release, see ALL_RELEASES) to a ModelScope dataset, and keep checksums.modelscope (GitHub's published digests, and TheRock hashes
 taken from AMD's server) in sync with the pins.
 
 Dataset layout, with GitHub's file names:
@@ -27,6 +27,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -69,7 +70,10 @@ THEROCK_URL = "https://stable.repo.amd.com/rocm/core/tarball/"
 USER_AGENT = "lemonade-modelscope-mirror"
 
 # Client GPUs only; datacenter targets are not mirrored.
+# These lemonade-sdk/vllm-rocm releases are still pinned by older Lemonade releases.
 VLLM_FAMILIES = ["gfx110X", "gfx120X", "gfx1150", "gfx1151"]
+# AMD's vLLM bundle is not a GitHub release; lemond always downloads it from AMD.
+VLLM_AMD_BUNDLE_PREFIX = "vllm-portable-"
 THEROCK_DATACENTER = {"gfx908", "gfx90a", "gfx94X-dcgpu", "gfx950-dcgpu"}
 THEROCK_OS = ["windows", "linux"]
 
@@ -99,6 +103,17 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
     "trellis": {"*": ("pwilkin/trellis.cpp", "pwilkin")},
     "openmoss": {"*": ("pwilkin/openmoss", "pwilkin")},
 }
+# repo -> (recipe, group, files): Lemonade runs each Loom model on the SDK release
+# its card names, so every release is mirrored, checked against GitHub's digests.
+ALL_RELEASES: dict[str, tuple[str, str, re.Pattern]] = {
+    "ROCm/hrx-system": (
+        "loom",
+        "small",
+        re.compile(
+            r"hrx_loom-[0-9][^+]*-py3-none-(win_amd64|manylinux_[0-9]+_[0-9]+_x86_64)\.whl"
+        ),
+    ),
+}
 NOT_BACKENDS = {
     "comment",
     "checksums",
@@ -125,6 +140,7 @@ class Item:
     folder: str  # folder inside the ModelScope repo
     source: str  # human-readable source, written to assets.json
     files: list[dict] = field(default_factory=list)  # name, size, sha256, url
+    unpinned: bool = False  # verified by GitHub's digests alone (ALL_RELEASES)
 
 
 def log(msg: str) -> None:
@@ -219,6 +235,22 @@ def github_release(repo: str, tag: str) -> dict:
     return body
 
 
+def github_releases(repo: str) -> list[dict]:
+    releases: list[dict] = []
+    for page in range(1, 100):
+        url = f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
+        try:
+            batch = json.loads(http_get(url, "application/vnd.github+json"))
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                sys.exit("GitHub API rate limit hit. Set GITHUB_TOKEN and run again.")
+            raise RuntimeError(f"{repo} releases: GitHub returned HTTP {e.code}") from e
+        releases += batch
+        if len(batch) < 100:
+            break
+    return releases
+
+
 def load_versions(path: str | None, ref: str | None) -> dict:
     if path:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -260,6 +292,8 @@ def pinned_releases(
                 continue  # comments and vllm.rocm_arch_overrides (datacenter)
             if "@sha256:" in tag:
                 continue  # container image pin inside a native recipe
+            if recipe == "vllm" and tag.startswith(VLLM_AMD_BUNDLE_PREFIX):
+                continue
             src = SOURCES[recipe].get(variant) or SOURCES[recipe].get("*")
             if src is None:
                 warn_once(
@@ -277,8 +311,8 @@ def pinned_releases(
     return pins
 
 
-def release_item(repo: str, tag: str, group: str) -> Item:
-    rel = github_release(repo, tag)
+def release_item(repo: str, tag: str, group: str, rel: dict | None = None) -> Item:
+    rel = rel or github_release(repo, tag)
     real_tag = rel["tag_name"]
     item = Item(
         group=group,
@@ -347,6 +381,23 @@ def build_plan(
             continue  # skip the GitHub API call for other groups
         items.append(release_item(repo, tag, group))
 
+    for repo, (recipe, group, wanted) in sorted(ALL_RELEASES.items()):
+        if chosen["recipes"] is not None and recipe not in chosen["recipes"]:
+            continue
+        if only_group and group != only_group:
+            continue
+        pinned_tags = {tag for r, tag in pins if r == repo}
+        for rel in github_releases(repo):
+            if rel["tag_name"] in pinned_tags:
+                continue
+            item = release_item(repo, rel["tag_name"], group, rel)
+            item.unpinned = True
+            item.files = [
+                f for f in item.files if f["sha256"] and wanted.fullmatch(f["name"])
+            ]
+            if item.files:
+                items.append(item)
+
     if chosen["therock"] and only_group in (None, "therock"):
         merged: dict[str, dict] = {}
         for versions in all_versions:
@@ -376,7 +427,9 @@ def build_plan(
 
 
 def checksummed_only(items: list[Item], all_versions: list[dict]) -> list[Item]:
-    """Drop releases and TheRock tarballs with no checksums yet; lemond would refuse them."""
+    """Drop releases and TheRock tarballs with no checksums yet; lemond would refuse them.
+    Unpinned releases are kept: lemond reads their hashes from the mirror's assets.json.
+    """
     kept = []
     for item in items:
         if item.folder.startswith("therock/"):
@@ -393,8 +446,10 @@ def checksummed_only(items: list[Item], all_versions: list[dict]) -> list[Item]:
             if not hashed:
                 continue
             item.files = hashed
-        elif item.folder.startswith("github/") and not item.folder.startswith(
-            f"github/{LEMONADE_REPO}/"
+        elif (
+            item.folder.startswith("github/")
+            and not item.unpinned
+            and not item.folder.startswith(f"github/{LEMONADE_REPO}/")
         ):
             if not any(
                 pinned_sha256(all_versions, item.folder, f["name"]) for f in item.files
