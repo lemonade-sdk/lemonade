@@ -1506,6 +1506,18 @@
         ],
         "size": 23.3
     },
+    "Qwen4-35B-A3B-GGUF": {
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+        "mmproj": "mmproj-F16.gguf",
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling"
+        ],
+        "size": 37.1
+    },
     "Qwen3.6-35B-A3B-MTP-GGUF": {
         "checkpoint": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
         "mmproj": "mmproj-F16.gguf",
