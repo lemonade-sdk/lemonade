@@ -117,6 +117,19 @@ bool has_role(const nlohmann::json& request, const std::string& role) {
                        [&](const nlohmann::json& item) { return item.is_object() && role_of(item) == role; });
 }
 
+// Returns an error suffix such as "is missing", or an empty string.
+std::string read_input_file(const std::string& name, std::size_t limit, std::string& out) {
+    std::ifstream input(dir() / name, std::ios::binary | std::ios::ate);
+    if (!input) return "is missing";
+    const auto size = input.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(limit))
+        return "is empty or exceeds the " + mib(limit) + " encoded limit";
+    out.assign(static_cast<std::size_t>(size), '\0');
+    input.seekg(0);
+    if (!input.read(out.data(), static_cast<std::streamsize>(out.size()))) return "could not be read";
+    return {};
+}
+
 std::string normalize_references(nlohmann::json& request) {
     for (const char* internal : {"end_image", "control_video", "reference_media"}) {
         if (request.contains(internal))
@@ -319,6 +332,38 @@ std::string restore_image(nlohmann::json& request) {
         return "could not read stored video image";
     request.erase("image_file");
     request["image"] = std::move(image);
+    return {};
+}
+
+std::string restore_references(nlohmann::json& request) {
+    const auto refs = request.find("references");
+    if (refs == request.end()) return {};
+    nlohmann::json items = std::move(*refs);
+    request.erase("references");
+    if (items.is_null()) return {};
+    nlohmann::json reference_media = nlohmann::json::array();
+    for (auto& item : items) {
+        const std::string role = role_of(item);
+        std::string media;
+        if (item.contains("media_file") && !item["media_file"].is_null()) {
+            const auto error = read_input_file(item["media_file"].get<std::string>(), media_limit(role), media);
+            if (!error.empty()) return "stored video reference " + error;
+        } else {
+            media = item["media"].get<std::string>();
+        }
+        if (role == "first_frame") {
+            request["image"] = std::move(media);
+        } else if (role == "last_frame") {
+            request["end_image"] = std::move(media);
+        } else if (role == "control") {
+            request["control_video"] = std::move(media);
+        } else {
+            nlohmann::json entry = {{"media", std::move(media)}};
+            if (item.contains("frame") && !item["frame"].is_null()) entry["frame"] = item["frame"];
+            reference_media.push_back(std::move(entry));
+        }
+    }
+    if (!reference_media.empty()) request["reference_media"] = std::move(reference_media);
     return {};
 }
 

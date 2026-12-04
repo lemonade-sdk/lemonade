@@ -339,6 +339,19 @@ static void test_staged_references() {
     check("refs input: a published reference survives cleanup",
           fs::exists(store::dir() / *files.begin()));
 
+    json request = params;
+    check("refs input: restored request is still valid", store::normalize_request(request).empty());
+    check("refs input: restores into the backend fields",
+          store::restore_references(request).empty() && !request.contains("references") &&
+              request["image"] == "AAAA" && request["end_image"] == "BBBB" && request["control_video"] == video &&
+              request["reference_media"] ==
+                  json::array({{{"media", "CCCC"}, {"frame", 4}}, {{"media", "DDDD"}}}));
+
+    sweep({});
+    json gone = params;
+    check("refs input: a missing file fails rather than being dropped",
+          store::restore_references(gone).find("missing") != std::string::npos);
+
     json bad = {{"references", {{{"media", "data:x"}}}}};
     bool threw = false;
     try {
