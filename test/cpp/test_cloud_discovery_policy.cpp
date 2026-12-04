@@ -614,8 +614,10 @@ int main() {
                 res.set_content(R"json({"data": [
                     {"id": "neg-vision", "owned_by": "test", "supports_chat": true,
                      "input_modalities": ["text", "image"]},
+                    {"id": "neg-vision-refill", "owned_by": "test", "supports_chat": true},
                     {"id": "reason-model", "owned_by": "test", "supports_chat": true,
                      "supports_reasoning": true},
+                    {"id": "reason-object", "owned_by": "test", "supports_chat": true},
                     {"id": "gpt-4o-compatible", "owned_by": "test", "supports_chat": true,
                      "capabilities": ["chat", "tools"]}
                 ]})json", "application/json");
@@ -626,8 +628,15 @@ int main() {
                         "supports_vision": false,
                         "output_modalities": ["text"]
                     }},
+                    {"model_name": "neg-vision-refill", "model_info": {
+                        "supports_vision": false,
+                        "input_modalities": ["text", "image"]
+                    }},
                     {"model_name": "reason-model", "model_info": {
                         "supported_parameters": ["temperature"]
+                    }},
+                    {"model_name": "reason-object", "model_info": {
+                        "reasoning": {"supported_efforts": ["low", "high"]}
                     }}
                 ]})json", "application/json");
             });
@@ -673,6 +682,29 @@ int main() {
             if (gpt) {
                 r.check(!has_label(gpt->labels, "vision"),
                         "cap precedence: generic capabilities suppress vision ID-inference");
+            }
+
+            // 4. A reasoning object is not a false flag; effort tiers stay.
+            const lemon::ModelInfo* reasonObj = find("reason-object");
+            r.check(reasonObj != nullptr, "cap precedence: reason-object discovered");
+            if (reasonObj) {
+                r.check(reasonObj->reasoning_efforts.size() == 2,
+                        "cap precedence: reasoning object preserves parsed effort tiers");
+                r.check(has_label(reasonObj->labels, "reasoning"),
+                        "cap precedence: reasoning object implies the reasoning label");
+            }
+
+            // 5. Negative vision also strips an image vector refilled from model-info.
+            const lemon::ModelInfo* negRefill = find("neg-vision-refill");
+            r.check(negRefill != nullptr, "cap precedence: neg-vision-refill discovered");
+            if (negRefill) {
+                r.check(!has_label(negRefill->labels, "vision"),
+                        "cap precedence: negative vision drops the label even when model-info refills image");
+                const bool has_image = std::find(negRefill->input_modalities.begin(),
+                                                 negRefill->input_modalities.end(), "image") !=
+                                       negRefill->input_modalities.end();
+                r.check(!has_image,
+                        "cap precedence: negative vision strips refilled image input modality");
             }
         }
     }
