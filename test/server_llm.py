@@ -38,10 +38,9 @@ from utils.server_base import (
 from utils.capabilities import (
     skip_if_unsupported,
     get_extra_body,
-    get_test_model,
     get_capabilities,
-    supports,
 )
+from utils.llm_test_models import required_llm_models
 from utils.test_models import (
     PORT,
     STANDARD_MESSAGES,
@@ -79,18 +78,7 @@ class LLMTests(ServerTestBase):
 
     @staticmethod
     def _required_models():
-        models = [get_test_model("llm")]
-        if supports("tool_calls") or supports("tool_calls_streaming"):
-            models.append(get_test_model("tool_calling"))
-        if supports("embeddings"):
-            models.append(get_test_model("embedding"))
-        if supports("reranking"):
-            models.append(get_test_model("reranking"))
-        if supports("multi_model"):
-            models += [MULTI_MODEL_SECONDARY, MULTI_MODEL_TERTIARY]
-        if supports("host_exclusive"):
-            models.append(MULTI_MODEL_SECONDARY)
-        return list(dict.fromkeys(models))
+        return required_llm_models()
 
     @skip_if_unsupported("static_max_context_window")
     def test_000_model_info_includes_max_context_window(self):
