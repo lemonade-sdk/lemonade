@@ -4227,7 +4227,7 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 <li><code>rocm_install_method=auto</code> installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.</li>
 <li><code>MODELSCOPE_ENDPOINT</code> moves the API, as for model pulls. No token is sent: the dataset is public.</li>
 </ul>
-<p>When a pin changes on <code>main</code>, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to <code>checksums.modelscope</code>. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.</p>
+<p>A PR that changes a pin must add the new release's GitHub digests to <code>checksums.modelscope</code> (<code>python tools/modelscope_mirror/modelscope_mirror.py --write-checksums</code>); the <code>ModelScope checksums</code> check fails without them. Once it merges, a workflow uploads the new release to the mirror.</p>
 <p>Both <code>models_dir</code> and <code>extra_models_dir</code> can be changed at runtime through <a href="../../api/internal/#post-internalset"><code>POST /internal/set</code></a>. Existing <code>extra_models_dir</code> paths are preflighted as directories and must be enumerable by the <code>lemond</code> process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.</p>
 <h3 id="backend-configuration">Backend Configuration</h3>
 <p>Backend-specific settings are nested under their backend name:</p>
