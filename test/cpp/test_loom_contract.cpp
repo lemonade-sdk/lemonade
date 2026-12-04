@@ -264,6 +264,13 @@ void check_request_contract() {
     check("Without the template switch the request keeps the user's text and effort",
           untouched["reasoning_effort"] == "none" &&
               untouched["messages"][0]["content"] == "/no_think\nHello");
+    const json native = {{"model", "x"}, {"reasoning_effort", "xhigh"},
+                         {"messages", {{{"role", "user"}, {"content", "Hello"}}}}};
+    const json native_prepared = loom::prepare_chat_request(native, "Qwen/Qwen3.6-27B");
+    check("Native granular effort reaches Loom without a template switch",
+          native_prepared["reasoning_effort"] == "xhigh" &&
+              !native_prepared.contains("chat_template_kwargs") &&
+              native_prepared["messages"] == native["messages"]);
 
     const json raw_response = {{"id", "loom-1"}, {"model", "qwen3.8-27b"}, {"choices", json::array()}};
     check("Response model is normalized to the requested Lemonade model id",
