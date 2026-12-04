@@ -9,6 +9,7 @@
 #include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
@@ -257,6 +258,14 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
     }
     parallel_report_ =
         parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
+    auto levels = reasoning::from_models(read_reasoning_metadata("/v1/models"), model_name);
+    if (!levels) {
+        // GUFO 0.37 does not yet publish effort levels. Use its verified GGUF
+        // formatter capabilities, not the user-visible model name.
+        const GgufMetadata& metadata = model_info.gguf;
+        levels = reasoning::gufo_fallback(metadata.architecture, metadata.caps.qwen38_reasoning_template);
+    }
+    set_reasoning_effort_levels(std::move(*levels));
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
 }
 

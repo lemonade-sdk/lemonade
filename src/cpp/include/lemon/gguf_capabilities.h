@@ -13,6 +13,7 @@ struct GgufCapabilities {
     bool vision = false;
     bool tool_calling = false;
     bool mtp = false;
+    bool qwen38_reasoning_template = false;
 };
 
 namespace gguf_capabilities_detail {
@@ -58,6 +59,13 @@ inline void inspect_gguf_string(const std::string& key, const std::string& value
          contains(v, "mllama") || contains(v, "llava") || contains(v, "pixtral") ||
          contains(v, "paligemma"))) {
         caps.vision = true;
+    }
+
+    // GUFO's Qwen3.8 formatter recognizes this template's native effort set.
+    if (k == "tokenizer.chat_template" &&
+        contains(v, "reasoning_effort not in ('xhigh', 'medium', 'low')") &&
+        contains(v, "supported types are xhigh (default), medium, and low")) {
+        caps.qwen38_reasoning_template = true;
     }
 
     if (is_chat_template_key(k) &&
