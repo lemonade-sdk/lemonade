@@ -110,13 +110,13 @@
             "HRX_fastflowlm_1.0.14_ubuntu24.04_amd64.deb": "sha256:120760a86fcad3c12e8d8b64216c7f39fc4646b6a9833b926e98426c77cfbe11",
             "HRX_fastflowlm_1.0.14_ubuntu25.10_amd64.deb": "sha256:89dab31e9ccc7e3e2750de63d4eb5c95ee63f1b08cf17a01316340693357424b",
             "HRX_fastflowlm_1.0.14_ubuntu26.04_amd64.deb": "sha256:211d31e57eb81e7edb6ac4b3d29070861caefb90906b2dc0ca4405992c3967c9",
-            "HRX_fastflowlm_1.0.14_windows_amd64.zip": "sha256:702733f4259444b86d1b2b8bce22f8dd3893c189b69e38b1071ab9d6c526bab2",
+            "HRX_fastflowlm_1.0.14_windows_amd64.zip": "sha256:a0ad02b007cb2697aa17697a35c06a9358751057de195b80b37189a4df6820ca",
             "fastflowlm_1.0.14_debian13_amd64.deb": "sha256:4dacc5edf41dcca18bdec0b73b8b8f4788cece20b4b49a9b7f49a6f4073eb951",
             "fastflowlm_1.0.14_linux.tar.gz": "sha256:5b72ad4292e7348d6aa7170c26527aa5a5ea87a49557dd19290fadd4fbf3291c",
             "fastflowlm_1.0.14_ubuntu24.04_amd64.deb": "sha256:74762659f67ab622279512a8be7deb320325f03a389dec0b84aff787493f6592",
             "fastflowlm_1.0.14_ubuntu25.10_amd64.deb": "sha256:12990ea4a34e49cc85119ad3377d88a29a0ad2f6d126495b3e65b6e112639345",
             "fastflowlm_1.0.14_ubuntu26.04_amd64.deb": "sha256:169c249adb43cda0a520f9231eb55f79ca85cc130fb07c0816436d279a3a0624",
-            "fastflowlm_1.0.14_windows_amd64.zip": "sha256:17338b82e04d921899cd943ba9d02406c869bfbf418797a47729a62ddf011870",
+            "fastflowlm_1.0.14_windows_amd64.zip": "sha256:c92d73f831a03e724cc9a3f2f7bd3d3baefb90ea1c0dd24823335fbb451fba3f",
             "flm-setup.msi": "sha256:4ad219d620c46644adf95e1d0f38f78266f384b3683048e97fb6bb2f856e9d0e"
           }
         },
