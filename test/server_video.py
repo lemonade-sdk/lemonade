@@ -19,6 +19,7 @@ which is how CI runs this file:
 import base64
 import io
 import os
+import struct
 import time
 import unittest
 
@@ -62,6 +63,95 @@ TERMINAL = {"completed", "failed", "canceled"}
 TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 )
+
+
+def moving_square_avi(count, width=480, height=320, side=96, fps=8):
+    """An uncompressed AVI of a red square crossing a blue background, as base64.
+
+    stable-diffusion.cpp reads RGB AVI without FFmpeg, so the test needs no codec.
+    """
+
+    def chunk(kind, data):
+        pad = b"\x00" if len(data) % 2 else b""
+        return kind + struct.pack("<I", len(data)) + data + pad
+
+    def riff_list(kind, form, data):
+        return chunk(kind, form + data)
+
+    frame_size = width * height * 3
+    top = (height - side) // 2
+    frames = []
+    for i in range(count):
+        left = (width - side) * i // max(count - 1, 1)
+        background = b"\xa0\x28\x14" * width
+        square = (
+            b"\xa0\x28\x14" * left
+            + b"\x1e\x1e\xe6" * side
+            + b"\xa0\x28\x14" * (width - left - side)
+        )
+        # DIB rows are stored bottom-up, in BGR order.
+        rows = [
+            square if top <= y < top + side else background
+            for y in reversed(range(height))
+        ]
+        frames.append(b"".join(rows))
+
+    avih = struct.pack(
+        "<IIIIIIIIII4I",
+        1_000_000 // fps,
+        frame_size * fps,
+        0,
+        0x10,
+        count,
+        0,
+        1,
+        frame_size,
+        width,
+        height,
+        0,
+        0,
+        0,
+        0,
+    )
+    strh = (
+        b"vids"
+        + b"DIB "
+        + struct.pack(
+            "<IHHIIIIIIIIhhhh",
+            0,
+            0,
+            0,
+            0,
+            1,
+            fps,
+            0,
+            count,
+            frame_size,
+            0xFFFFFFFF,
+            0,
+            0,
+            0,
+            width,
+            height,
+        )
+    )
+    strf = struct.pack(
+        "<IiiHHIIiiII", 40, width, height, 1, 24, 0, frame_size, 0, 0, 0, 0
+    )
+    header = riff_list(
+        b"LIST",
+        b"hdrl",
+        chunk(b"avih", avih)
+        + riff_list(b"LIST", b"strl", chunk(b"strh", strh) + chunk(b"strf", strf)),
+    )
+    movi = riff_list(b"LIST", b"movi", b"".join(chunk(b"00db", f) for f in frames))
+    index = b""
+    offset = 4
+    for f in frames:
+        index += b"00db" + struct.pack("<III", 0x10, offset, len(f))
+        offset += 8 + len(f) + (len(f) % 2)
+    body = b"AVI " + header + movi + chunk(b"idx1", index)
+    return base64.b64encode(b"RIFF" + struct.pack("<I", len(body)) + body).decode()
 
 
 class VideoGenerationTests(ServerTestBase):
@@ -681,6 +771,121 @@ class VideoGenerationTests(ServerTestBase):
         counts = [p["completed"] for p in sampling]
         self.assertEqual(counts, sorted(counts), f"steps went backwards: {counts}")
         print(f"[OK] progress reported {len(sampling)} times while sampling: {counts}")
+
+    def test_017_references_are_checked(self):
+        """References a model cannot take, or malformed ones, are refused before any load."""
+        image = base64.b64encode(TINY_PNG).decode("ascii")
+        for references, error in (
+            ([{"media": image, "role": "control"}], "video-edit"),
+            ([{"media": image}], "takes no reference role"),
+            ([{"media": image, "role": "last_frame"}], "image-to-video"),
+        ):
+            response = requests.post(
+                f"{self.base_url}/videos",
+                json={
+                    "model": "Wan2.1-T2V-1.3B",
+                    "prompt": "a cat",
+                    "references": references,
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(response.status_code, 400, response.text[:300])
+            self.assertIn(error, response.text)
+
+        base = {"model": "Wan2.1-T2V-1.3B", "prompt": "a cat"}
+        for bad, error in (
+            ({"references": []}, "must not be empty"),
+            ({"references": image}, "expected array"),
+            ({"references": [{"media": image, "role": "mask"}]}, "role"),
+            (
+                {"references": [{"media": "data:image/png;base64," + image}]},
+                "data URLs",
+            ),
+            ({"references": [{"media_file": "video-x.ref.b64"}]}, "reserved"),
+            ({"control_video": image}, "reserved"),
+            ({"conditioning_strength": 1.0}, "control role"),
+            (
+                {
+                    "image": image,
+                    "references": [{"media": image, "role": "first_frame"}],
+                },
+                "same input",
+            ),
+        ):
+            response = requests.post(
+                f"{self.base_url}/videos", json={**base, **bad}, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(response.status_code, 400, f"{bad}: {response.text[:300]}")
+            self.assertIn(error, response.text, bad)
+
+    def test_018_references_stay_out_of_the_job_record(self):
+        """Reference media is kept in files, since the job store is rewritten on every transition."""
+        video = moving_square_avi(9, width=64, height=48, side=16)
+        params = {
+            "model": "user.does-not-exist",
+            "prompt": "a cat",
+            "references": [{"media": video, "role": "control"}],
+        }
+        body = {"steps": [{"id": "video", "op": "generate_video", "params": params}]}
+        response = requests.post(
+            f"{self.base_url}/jobs", json=body, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 202, response.text[:300])
+        job_id = response.json()["id"]
+        try:
+            record = requests.get(
+                f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT
+            )
+            stored = record.json()["steps"][0]["params"]["references"][0]
+            self.assertNotIn("media", stored)
+            self.assertRegex(stored["media_file"], r"^video-[0-9a-f]{32}\.ref\.b64$")
+            self.assertNotIn(video[:64], record.text)
+            result = self._wait(job_id, timeout=TIMEOUT_MODEL_OPERATION)
+            self.assertEqual(result["status"], "failed", result)
+        finally:
+            requests.delete(f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT)
+
+    @needs_video_model
+    def test_019_edits_a_video(self):
+        """A control video produces a clip with the requested frame count."""
+        model = get_test_model("video_edit")
+        pull_model_with_retry(model)
+        job_id = self._create(
+            {
+                "model": model,
+                "prompt": "a golden cube sliding across a starry night sky",
+                "references": [{"media": moving_square_avi(9), "role": "control"}],
+                "video_frames": 9,
+                "fps": 8,
+                "steps": 4,
+                "width": 480,
+                "height": 320,
+            }
+        )
+        payload = self._wait(job_id)
+        self.assertEqual(payload["status"], "completed", f"edit failed: {payload}")
+        self.assertEqual(payload["frame_count"], 9)
+        content = requests.get(
+            f"{self.base_url}/videos/{job_id}/content", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(content.status_code, 200, content.text[:200])
+        self.assertEqual(content.content[:4], WEBM_MAGIC)
+
+        broken = self._create(
+            {
+                "model": model,
+                "prompt": "a cat",
+                "references": [
+                    {"media": base64.b64encode(TINY_PNG).decode(), "role": "control"}
+                ],
+                "video_frames": 9,
+                "steps": 4,
+            }
+        )
+        failed = self._wait(broken)
+        self.assertEqual(failed["status"], "failed", failed)
+        unload_model(model)
+        print(f"[OK] edited clip: {len(content.content)} bytes, 9 frames")
 
 
 if __name__ == "__main__":
