@@ -37,4 +37,4 @@ jobs:
       - name: Tell the author how to fix it
         if: failure()
         run: |
-          echo "::error title=ModelScope checksums are out of date::This PR changes backend pins without matching hashes in checksums.modelscope. Run 'python tools/modelscope_mirror/modelscope_mirror.py --write-checksums' (set GITHUB_TOKEN to avoid rate limits) and commit src/cpp/resources/backend_versions.json. If it reports a differing hash, upstream replaced a pinned file: find out why before pinning the new hash."
+          echo "::error title=ModelScope checksums do not match the pins::See the check step's log. 'missing': run python tools/modelscope_mirror/modelscope_mirror.py --write-checksums (with GITHUB_TOKEN set) and commit src/cpp/resources/backend_versions.json. 'differs': upstream replaced a file Lemonade already pins; find out why before pinning the new hash."
