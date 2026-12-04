@@ -1,14 +1,17 @@
 #include "lemon/backends/loom/loom_bundle.h"
 
 #include "lemon/backends/loom/loom.h"
+#include "lemon/error_types.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/version_utils.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -19,6 +22,8 @@ namespace backends {
 namespace loom {
 
 namespace {
+
+constexpr int kMaxImageBatchSize = 10;
 
 struct Origin {
     std::string repository;
@@ -359,7 +364,8 @@ QuickStart quick_start(const json& info, const std::string& target) {
         throw std::runtime_error("Loom bundle records a preset Lemonade does not allow for " +
                                  target + ": " + preset.dump());
     }
-    const std::string device = string_field(*recorded, "device");
+    std::string device = string_field(*recorded, "device");
+    if (device == "amdgpu") device = "amdgpu://";
     const std::size_t query = device.find('?');
     qs.device_query = query == std::string::npos ? "" : device.substr(query + 1);
     if (!starts_with(device, "amdgpu://") ||
@@ -656,8 +662,12 @@ std::map<std::string, std::string> preset_targets(const json& card, const std::s
 
 bool can_launch_on(const json& info, const json& card, BundleMode mode, const std::string& target) {
     if (!bundle_supports_target(info, target)) return false;
-    if (records_quick_start(info, target)) return true;
-    return preset_targets(card, preset_base(mode)).count(target) > 0;
+    try {
+        (void)resolve_quick_start(info, card, mode, target);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
 }
 
 QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
@@ -714,8 +724,41 @@ std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json
 }
 
 bool listed_bundle_runs_on(const ListedBundle& bundle, const std::string& target) {
-    return target.empty() || bundle.targets.count(target) > 0;
+    return !target.empty() && bundle.targets.count(target) > 0;
 }
+
+namespace {
+
+std::int64_t checked_image_integer(const json& value, const char* field) {
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (std::trunc(number) != number || number < -0x1p63 || number >= 0x1p63) {
+            throw InvalidRequestException(
+                std::string("'") + field + "' must be an integer in the signed 64-bit range");
+        }
+        return static_cast<std::int64_t>(number);
+    }
+
+    constexpr auto max_integer = std::numeric_limits<std::int64_t>::max();
+    if (value.is_number_unsigned() && value.get<std::uint64_t>() > static_cast<std::uint64_t>(max_integer)) {
+        throw InvalidRequestException(std::string("'") + field + "' exceeds the signed 64-bit range");
+    }
+    return value.get<std::int64_t>();
+}
+
+std::int64_t checked_image_seed(const json& request, int index) {
+    const auto seed = request.find("seed");
+    if (seed == request.end() || !seed->is_number()) return -1;
+
+    constexpr auto max_seed = std::numeric_limits<std::int64_t>::max();
+    const auto value = checked_image_integer(*seed, "seed");
+    if (index > 0 && value > max_seed - index) {
+        throw InvalidRequestException("Seed is too large for the requested image batch");
+    }
+    return value;
+}
+
+}  // namespace
 
 json prepare_image_request(const json& request, const std::string& model_id, int index) {
     json body = {{"model", model_id}, {"response_format", "b64_json"}};
@@ -728,8 +771,7 @@ json prepare_image_request(const json& request, const std::string& model_id, int
         body["size"] = std::to_string(request["width"].get<int>()) + "x" +
                        std::to_string(request["height"].get<int>());
     }
-    const auto seed = request.find("seed");
-    std::int64_t value = seed != request.end() && seed->is_number_integer() ? seed->get<std::int64_t>() : -1;
+    std::int64_t value = checked_image_seed(request, index);
     if (value < 0) {
         static thread_local std::mt19937_64 engine{std::random_device{}()};
         value = static_cast<std::int64_t>(engine() & 0x7fffffff);
@@ -742,8 +784,18 @@ json prepare_image_request(const json& request, const std::string& model_id, int
 
 int image_count(const json& request) {
     const auto n = request.find("n");
-    if (n == request.end() || !n->is_number_integer()) return 1;
-    return std::max(1, n->get<int>());
+    if (n == request.end() || !n->is_number()) return 1;
+    const auto count = checked_image_integer(*n, "n");
+    if (count > kMaxImageBatchSize) {
+        throw InvalidRequestException("'n' must not exceed " + std::to_string(kMaxImageBatchSize));
+    }
+    return static_cast<int>(std::max<std::int64_t>(1, count));
+}
+
+int validate_image_batch(const json& request) {
+    const int count = image_count(request);
+    (void)checked_image_seed(request, count - 1);
+    return count;
 }
 
 json merge_image_responses(const std::vector<json>& responses) {

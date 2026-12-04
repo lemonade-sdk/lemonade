@@ -13,9 +13,11 @@
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_resolver.h"
 #include "lemon/models/artifact_transfer.h"
+#include "lemon/models/entry_identity.h"
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/models/store_builder.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
@@ -472,7 +474,12 @@ std::string catalog_model_name(const loom::ListedBundle& bundle, const std::set<
         name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
         name.resize(name.size() - kSuffix.size());
     }
-    return name + "-Loom";
+    const std::string fallback = name + "-Loom";
+    std::string candidate = fallback;
+    for (std::size_t suffix = 2; taken.count(candidate) > 0; ++suffix) {
+        candidate = fallback + "-" + std::to_string(suffix);
+    }
+    return candidate;
 }
 
 }  // namespace
@@ -616,7 +623,12 @@ json LoomServer::chat_completion(const json& request) {
 }
 
 json LoomServer::image_generations(const json& request) {
-    const int count = loom::image_count(request);
+    int count;
+    try {
+        count = loom::validate_image_batch(request);
+    } catch (const InvalidRequestException& error) {
+        return ErrorResponse::from_exception(error);
+    }
     std::vector<json> responses;
     for (int index = 0; index < count; ++index) {
         responses.push_back(forward_request(
@@ -651,6 +663,11 @@ void LoomServer::forward_streaming_request(const std::string& endpoint,
 namespace loom {
 
 namespace {
+
+bool discovery_supported(const RuntimeConfig* config) {
+    return (config != nullptr && config->disable_model_filtering()) ||
+           SystemInfo::check_recipe_supported(descriptor.recipe).empty();
+}
 
 class LoomOps : public BackendOps {
 public:
@@ -713,36 +730,48 @@ public:
         return "";
     }
 
-    std::vector<ModelInfo> discover_models(const BackendOpsContext& ctx) const override {
+    void poll_discovery(const BackendOpsContext& ctx) const override {
         const auto* config = RuntimeConfig::global();
-        const bool offline = config != nullptr && config->offline();
-        const bool unfiltered = config != nullptr && config->disable_model_filtering();
-        if (!unfiltered && !SystemInfo::check_recipe_supported(descriptor.recipe).empty()) return {};
+        if (ctx.fetch == nullptr || (config != nullptr && config->offline())) return;
 
-        std::vector<ListedBundle> bundles;
         try {
-            bundles = offline || ctx.fetch == nullptr
-                          ? bundle_catalog().cached()
-                          : bundle_catalog().poll(catalog_transport(*ctx.fetch), ctx.request_rebuild);
+            auto& catalog = bundle_catalog();
+            if (catalog.refresh_due() && discovery_supported(config)) {
+                catalog.poll(catalog_transport(*ctx.fetch), ctx.request_rebuild);
+            }
         } catch (const std::exception& error) {
             LOG(WARNING, "Loom") << "Cannot list the " << kBundleOrganization
                                  << " bundles: " << error.what() << std::endl;
-            bundles = bundle_catalog().cached();
         }
+    }
 
-        const std::string target = detect_supported_gpu();
+    std::vector<ModelInfo> discover_models(const BackendOpsContext& ctx) const override {
+        const auto* config = RuntimeConfig::global();
+        if (!discovery_supported(config)) return {};
+
+        const bool unfiltered = config != nullptr && config->disable_model_filtering();
+        const bool offline = config != nullptr && config->offline();
+        const auto bundles = bundle_catalog().cached();
+        if (bundles.empty()) return {};
+        const std::string target = unfiltered ? "" : detect_supported_gpu();
+        const bool keep_unverified = offline && !target.empty();
         std::set<std::string> claimed_checkpoints;
         std::set<std::string> taken;
         if (ctx.claimed_models != nullptr) {
-            for (const auto& [name, claimed] : *ctx.claimed_models) {
-                taken.insert(name);
+            for (const auto& [cache_key, claimed] : *ctx.claimed_models) {
+                taken.insert(cache_key);
                 if (claimed.recipe == descriptor.recipe) claimed_checkpoints.insert(claimed.checkpoint());
+            }
+            const auto host = models::filter_for_host(*ctx.claimed_models);
+            for (const auto& [cache_key, claimed] : host.visible) {
+                taken.insert(models::entry_identity(cache_key, claimed).bare);
             }
         }
 
         std::vector<ModelInfo> models;
         for (const auto& bundle : bundles) {
-            if (!listed_bundle_runs_on(bundle, target) ||
+            const bool cached_offline = keep_unverified && bundle.targets_unverified;
+            if ((!unfiltered && !cached_offline && !listed_bundle_runs_on(bundle, target)) ||
                 claimed_checkpoints.count(bundle.repo_id) > 0) {
                 continue;
             }

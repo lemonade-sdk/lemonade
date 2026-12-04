@@ -166,7 +166,11 @@ ModelManager::ModelManager(ModelManagerConfig config)
       alias_manager_(config_.cache_dir.empty() ? utils::get_cache_dir() : config_.cache_dir),
       registries_(load_server_models(), get_user_models_file()),
       recipe_options_(get_recipe_options_file()),
-      store_(alias_manager_, [this] { return composition_->run(); }),
+      store_(alias_manager_, [this] { return composition_->run(); },
+             [this] {
+                 models::poll_backend_discovery(
+                     *ingest_, [relay = rebuild_relay_] { relay->request(); });
+             }),
       resolver_(std::make_unique<models::ArtifactSourceResolver>(models::ArtifactSourceResolver::Hooks{
           [this](const ModelInfo& info) { return download_policy(info); },
           [this](const models::RegistryId& host, const models::ArtifactRef& ref,
@@ -199,6 +203,11 @@ ModelManager::ModelManager(ModelManagerConfig config)
     const models::RegistryDocuments::Pin builtins = registries_.pin();
     recipe_options_.migrate([&builtins](const std::string& bare_name) {
         return builtins.contains(models::RegistryDocument::Builtin, bare_name);
+    });
+
+    rebuild_relay_->bind_once([this] {
+        store_.invalidate();
+        notify_models_changed();
     });
 
     if (!extra_models_dir_.empty()) {
@@ -274,9 +283,15 @@ void ModelManager::catalog_set_changed() {
 }
 
 ModelManager::~ModelManager() {
-    rebuild_relay_->release();
-    models::quiesce_backend_discovery();
-    directory_watcher_.reset();
+    quiesce_background_work();
+}
+
+void ModelManager::quiesce_background_work() {
+    std::call_once(background_quiesced_, [this] {
+        rebuild_relay_->release();
+        directory_watcher_.reset();
+        models::quiesce_backend_discovery();
+    });
 }
 
 void ModelManager::start_directory_watcher() {
@@ -702,11 +717,6 @@ models::CatalogSetDeps ModelManager::make_catalog_deps(
                                    const std::map<std::string, ModelInfo>& claimed) {
         backends::BackendOpsContext octx;
         octx.claimed_models = &claimed;
-        rebuild_relay_->bind_once([this] {
-            store_.invalidate();
-            notify_models_changed();
-        });
-        octx.request_rebuild = [relay = rebuild_relay_] { relay->request(); };
         octx.fetch = ingest_.get();
         octx.artifacts = artifacts_.get();
         octx.cloud_registry = cloud_registry_;

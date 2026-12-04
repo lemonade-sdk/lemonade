@@ -45,6 +45,9 @@ struct CatalogSetDeps {
 // The catalogs the shipped product builds from.
 std::vector<std::shared_ptr<ModelCatalog>> product_catalogs(const CatalogSetDeps& deps);
 
+class ArtifactFetchService;
+
+void poll_backend_discovery(ArtifactFetchService& fetch, std::function<void()> request_rebuild);
 void quiesce_backend_discovery();
 
 class CatalogSet {

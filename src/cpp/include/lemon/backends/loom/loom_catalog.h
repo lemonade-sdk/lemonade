@@ -6,8 +6,10 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +54,7 @@ public:
     BundleCatalog& operator=(const BundleCatalog&) = delete;
 
     std::vector<ListedBundle> refresh(const CatalogTransport& transport);
+    bool refresh_due();
     std::vector<ListedBundle> poll(const CatalogTransport& transport, Notify on_change);
     std::vector<ListedBundle> cached();
     void wait_idle();
@@ -67,7 +70,9 @@ private:
     void save_locked() const;
     std::vector<ListedBundle> snapshot_locked() const;
     std::string fingerprint_locked() const;
-    void run_background(const CatalogTransport& transport);
+    bool refresh_due_locked() const;
+    bool worker_busy_locked() const;
+    void run_background(CatalogTransport transport);
 
     std::filesystem::path cache_file_;
     CatalogOptions options_;
@@ -78,8 +83,9 @@ private:
     std::chrono::steady_clock::time_point fresh_until_{};
     std::chrono::steady_clock::time_point retry_at_{};
     std::thread worker_;
-    bool running_ = false;
-    std::vector<Notify> waiters_;
+    std::shared_future<void> worker_done_;
+    bool accepting_notifications_ = false;
+    Notify pending_notify_;
     std::atomic<bool> stopping_{false};
 };
 

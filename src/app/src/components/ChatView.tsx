@@ -1663,8 +1663,8 @@ const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const supportsImageEdit = useMemo(
-    () => currentCapability === 'image' && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
-    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel],
+    () => currentCapability === 'image' && !fixedImagePreset && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
+    [currentCapability, fixedImagePreset, currentModel, currentKnownModelInfo, currentLoadedModel],
   );
 
   useEffect(() => {

@@ -98,9 +98,10 @@ public:
     // The paths-only shorthand.
     explicit ModelManager(const std::string& extra_models_dir = "");
 
-    // Joins the watcher thread: its callback locks the store, declared after
-    // directory_watcher_ and so freed first.
     ~ModelManager();
+
+    // Drain callbacks that can rebuild against the server-owned cloud registry.
+    void quiesce_background_work();
 
     CloudProviderRegistry* cloud_registry() const { return cloud_registry_; }
 
@@ -415,6 +416,7 @@ private:
     CloudProviderRegistry* cloud_registry_ = nullptr;  // Not owned
     std::function<std::string()> default_model_source_provider_;
     std::unique_ptr<DirectoryWatcher> directory_watcher_;
+    std::once_flag background_quiesced_;
 
     models::ModelChangeNotifier change_notifier_;
 

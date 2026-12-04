@@ -45,8 +45,12 @@ std::string without_latest_tag(const std::string& name) {
 
 }  // namespace
 
-ModelStore::ModelStore(const AliasManager& aliases, Composer composer)
-    : composer_(std::move(composer)), aliases_(aliases), catalogs_(std::make_unique<CatalogSet>()) {
+ModelStore::ModelStore(const AliasManager& aliases, Composer composer,
+                       std::function<void()> poll_discovery)
+    : composer_(std::move(composer)),
+      poll_discovery_(std::move(poll_discovery)),
+      aliases_(aliases),
+      catalogs_(std::make_unique<CatalogSet>()) {
     // Readers must always have a snapshot; an invalid one tells them to build.
     auto empty = std::make_shared<StoreSnapshot>();
     std::atomic_store(&snapshot_, std::const_pointer_cast<const StoreSnapshot>(empty));
@@ -324,6 +328,8 @@ void ModelStore::publish_locked(std::map<std::string, ModelInfo> models,
 // the caller asked about state the writer already persisted. Composing again answers
 // that; returning here would hand back a set that predates the write.
 void ModelStore::ensure_current(const std::function<CompositionResult()>& compose) {
+    if (poll_discovery_) poll_discovery_();
+
     constexpr int kComposeAttempts = 4;
     for (int attempt = 0; attempt < kComposeAttempts; ++attempt) {
         ModelStore::Build build(*this);

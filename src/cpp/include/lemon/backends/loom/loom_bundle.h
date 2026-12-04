@@ -174,6 +174,7 @@ struct ListedBundle {
     BundleMode mode = BundleMode::Unsupported;
     double size_gb = 0.0;
     std::set<std::string> targets;
+    bool targets_unverified = false;
 };
 
 std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json& card,
@@ -189,6 +190,7 @@ QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mo
 
 json prepare_image_request(const json& request, const std::string& model_id, int index = 0);
 int image_count(const json& request);
+int validate_image_batch(const json& request);
 json merge_image_responses(const std::vector<json>& responses);
 
 }  // namespace loom

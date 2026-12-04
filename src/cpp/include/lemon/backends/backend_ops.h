@@ -153,6 +153,7 @@ public:
         return {};
     }
 
+    virtual void poll_discovery(const BackendOpsContext& ctx) const { (void)ctx; }
     virtual void quiesce_discovery() const {}
 
     // Whether a model's local artifacts are present. Default: the artifact

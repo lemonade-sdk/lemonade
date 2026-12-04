@@ -12,6 +12,7 @@
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
+#include "show_all_models.h"
 #include "support/test_state_isolation.h"
 
 #include <nlohmann/json.hpp>
@@ -20,11 +21,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -914,8 +918,6 @@ void check_listed_bundles() {
     check("A name that is not a repository id is not listed",
           !loom::listed_bundle("../escape", kCard, kLock, info_for({"strix-halo"})));
 
-    check("Every target accepts a bundle with no target filter",
-          chat && loom::listed_bundle_runs_on(*chat, ""));
     check("A bundle runs on a GPU it records",
           chat && loom::listed_bundle_runs_on(*chat, "radeon-r9700"));
     check("A bundle does not run on a GPU it does not record",
@@ -947,17 +949,53 @@ void check_image_requests() {
     check("Later images of one request take later seeds",
           loom::prepare_image_request(request, "m", 1)["seed"] == 8);
     const json unseeded = loom::prepare_image_request(json{{"prompt", "x"}}, "m");
-    check("Without a seed a random one is chosen", unseeded.contains("seed") && unseeded["seed"] >= 0 &&
-                                                       unseeded["seed"] <= 2147483647);
-    check("A negative seed asks for a random one", loom::prepare_image_request(json{{"seed", -1}}, "m")["seed"] >= 0);
-    check("Random seeds differ between requests",
-          loom::prepare_image_request(json{{"prompt", "x"}}, "m")["seed"] !=
-              loom::prepare_image_request(json{{"prompt", "x"}}, "m")["seed"]);
+    check("An omitted seed produces a seed in range",
+          unseeded.contains("seed") && unseeded["seed"] >= 0 && unseeded["seed"] <= 2147483647);
+    const json negative_seed = loom::prepare_image_request(json{{"seed", -1}}, "m");
+    check("A negative seed produces a seed in range",
+          negative_seed.contains("seed") && negative_seed["seed"] >= 0 && negative_seed["seed"] <= 2147483647);
+    const json float_batch = json::parse(R"({"n": 2.0, "seed": -1.0})");
+    const json float_negative_seed = loom::prepare_image_request(float_batch, "m");
+    check("Integral float counts and negative seeds are accepted",
+          loom::validate_image_batch(float_batch) == 2 &&
+              float_negative_seed["seed"].is_number_integer() && float_negative_seed["seed"] >= 0 &&
+              float_negative_seed["seed"] <= 2147483647);
+    const json float_seed = loom::prepare_image_request(json{{"seed", 7.0}}, "m", 1)["seed"];
+    check("An integral float seed becomes an integer before the image offset is added",
+          float_seed.is_number_integer() && float_seed == 8);
+    check("A fractional seed is rejected", throws_exception([] {
+        (void)loom::validate_image_batch(json{{"seed", 1.5}});
+    }));
+    constexpr auto max_seed = std::numeric_limits<std::int64_t>::max();
+    const auto oversized_seed = static_cast<std::uint64_t>(max_seed) + 1;
+    check("A seed above INT64_MAX is rejected", throws_exception([&] {
+        (void)loom::prepare_image_request(json{{"seed", oversized_seed}}, "m");
+    }));
+    check("A batch whose last seed exceeds INT64_MAX is rejected", throws_exception([&] {
+        (void)loom::validate_image_batch(json{{"seed", max_seed}, {"n", 2}});
+    }));
+    const json last_seed_at_limit = {{"seed", max_seed - 1}, {"n", 2}};
+    check("A batch can use INT64_MAX as its last seed",
+          loom::validate_image_batch(last_seed_at_limit) == 2 &&
+              loom::prepare_image_request(last_seed_at_limit, "m", 1)["seed"] == max_seed);
+    check("A float seed above INT64_MAX is rejected before the batch starts", throws_exception([] {
+        (void)loom::validate_image_batch(json::parse(R"({"seed": 9223372036854775808.0})"));
+    }));
+    check("A float seed below INT64_MIN is rejected", throws_exception([] {
+        (void)loom::validate_image_batch(json{{"seed", -0x1.0000000000001p63}});
+    }));
 
     check("One image is the default", loom::image_count(json::object()) == 1);
     check("n sets the image count", loom::image_count(json{{"n", 3}}) == 3);
     check("n below one is one", loom::image_count(json{{"n", 0}}) == 1);
     check("A non-integer n is one", loom::image_count(json{{"n", "2"}}) == 1);
+    check("A float n at the batch limit is accepted", loom::validate_image_batch(json{{"n", 10.0}}) == 10);
+    check("A fractional n is rejected", throws_exception([] {
+        (void)loom::validate_image_batch(json{{"n", 2.5}});
+    }));
+    check("A float n above the batch limit is rejected", throws_exception([] {
+        (void)loom::validate_image_batch(json::parse(R"({"n": 11.0})"));
+    }));
 
     const json first = json::parse(R"({"created": 1, "data": [{"b64_json": "AA"}]})");
     const json second = json::parse(R"({"created": 2, "data": [{"b64_json": "BB"}]})");
@@ -1061,7 +1099,7 @@ loom::CatalogOptions test_options() {
 
 void check_bundle_catalog() {
     const fs::path dir = lemon::test::make_scratch_dir("loom-catalog");
-    const fs::path cache = dir / "bundle-catalog.json";
+    const fs::path cache = lemon::test::state_dir() / "loom" / "bundle-catalog.json";
     const json both = info_for({"strix-halo", "radeon-r9700"});
 
     FakeHub hub;
@@ -1088,6 +1126,19 @@ void check_bundle_catalog() {
         const auto bundles = catalog.refresh(hub.transport());
         check("The catalog lists the chat and image bundles only",
               repo_ids(bundles) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+        check("An empty detected target matches no bundle when filtering",
+              std::none_of(bundles.begin(), bundles.end(), [](const loom::ListedBundle& bundle) {
+                  return loom::listed_bundle_runs_on(bundle, "");
+              }));
+        {
+            const ShowAllModels unfiltered;
+            std::set<std::string> checkpoints;
+            for (const auto& model : loom::ops()->discover_models({})) {
+                checkpoints.insert(model.checkpoint());
+            }
+            check("Unfiltered discovery lists every bundle in the catalog",
+                  checkpoints == repo_ids(bundles));
+        }
 
         hub.reset_requests();
         const auto again = catalog.refresh(hub.transport());
@@ -1130,6 +1181,47 @@ void check_bundle_catalog() {
     }
 
     {
+        const std::string repo = "loom-fun/chat-loom";
+        const std::string sha = "s1";
+        const fs::path legacy_cache = dir / "legacy.json";
+        const json bundle = {{"repo_id", repo},
+                             {"name", "chat-loom"},
+                             {"labels", json::array()},
+                             {"mode", "chat"},
+                             {"size_gb", 1.0},
+                             {"targets", {"strix-halo", "radeon-r9700"}}};
+        const json document = {{"schema", 3},
+                               {"repos", {{repo, {{"sha", sha}, {"bundle", bundle}}}}}};
+        std::ofstream(legacy_cache) << document.dump();
+
+        json info = both;
+        info["devices"]["radeon-r9700"]["quick_start"]["device"] = "cpu";
+        FakeHub legacy;
+        legacy.list(json::array({listing_entry(repo, sha)}));
+        loom::BundleCatalog migrated(legacy_cache, test_options());
+        const auto offline = migrated.cached();
+        check("An offline catalog keeps the schema-3 bundle without its old targets",
+              offline.size() == 1 && offline.front().repo_id == repo &&
+                  offline.front().targets.empty() && offline.front().targets_unverified &&
+                  !loom::listed_bundle_runs_on(offline.front(), "radeon-r9700"));
+
+        const auto transport = legacy.transport();
+        legacy.put_status(transport.file_url(repo, sha, "model.json"), 503);
+        check("A failed revalidation keeps the legacy bundle cached",
+              repo_ids(migrated.refresh(transport)) == std::set<std::string>{repo});
+        loom::BundleCatalog restarted(legacy_cache, test_options());
+        const auto saved = restarted.cached();
+        check("The unverified bundle survives a restart without its old targets",
+              saved.size() == 1 && saved.front().targets_unverified && saved.front().targets.empty());
+
+        legacy.add_bundle(repo, sha, card_with(kChatServices), info);
+        const auto refreshed = restarted.refresh(transport);
+        check("A schema-3 row is revalidated at the same SHA",
+              refreshed.size() == 1 && !refreshed.front().targets_unverified &&
+                  refreshed.front().targets == std::set<std::string>{"strix-halo"});
+    }
+
+    {
         FakeHub flaky;
         flaky.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
         const std::string base = "https://hub.test/loom-fun/chat-loom/resolve/s1/";
@@ -1137,9 +1229,11 @@ void check_bundle_catalog() {
         flaky.put_status(base + "model.json.lock", 503);
         loom::BundleCatalog catalog(dir / "flaky.json", test_options());
         check("A transient failure leaves the repository out", catalog.refresh(flaky.transport()).empty());
+        flaky.put_status(base + "model.json.lock", 200);
+        check("A malformed lock leaves the repository out", catalog.refresh(flaky.transport()).empty());
         flaky.put(base + "model.json.lock", kLock);
         flaky.put(base + "info.json", both);
-        check("A repository that failed transiently is read again",
+        check("The lock is retried at the same SHA after a malformed HTTP 200",
               catalog.refresh(flaky.transport()).size() == 1);
     }
 
@@ -1179,22 +1273,58 @@ void check_bundle_catalog() {
         FakeHub tagged;
         tagged.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
         tagged.add_bundle("loom-fun/chat-loom", "s1", newer, both);
-        tagged.put("https://hub.test/api/models/loom-fun/chat-loom/refs",
+        const std::string refs_url = "https://hub.test/api/models/loom-fun/chat-loom/refs";
+        loom::BundleCatalog catalog(dir / "tagged.json", test_options());
+        tagged.put_status(refs_url, 503);
+        check("A transient refs failure leaves the repository out",
+              catalog.refresh(tagged.transport()).empty());
+        tagged.put_status(refs_url, 200);
+        check("A malformed refs response leaves the repository out",
+              catalog.refresh(tagged.transport()).empty());
+        tagged.put(refs_url, json::parse(R"({"tags": [null]})"));
+        check("A malformed tag entry leaves the repository out",
+              catalog.refresh(tagged.transport()).empty());
+        tagged.put(refs_url,
                    json::parse(R"({"tags": [{"name": "v0.2.0"}, {"name": "v0.1.0"}, {"name": "latest"}]})"));
         const std::string old_base = "https://hub.test/loom-fun/chat-loom/resolve/v0.1.0/";
         tagged.put("https://hub.test/loom-fun/chat-loom/resolve/v0.2.0/model.json", newer);
         tagged.put(old_base + "model.json", card_with(kChatServices));
         tagged.put(old_base + "model.json.lock", kLock);
         tagged.put(old_base + "info.json", both);
-        loom::BundleCatalog catalog(dir / "tagged.json", test_options());
-        check("A card newer than this Lemonade reads falls back to the newest readable SDK tag",
+        check("The refs response is retried at the same SHA and uses the newest readable SDK tag",
               catalog.refresh(tagged.transport()).size() == 1);
 
         tagged.drop(old_base + "model.json");
         loom::BundleCatalog none(dir / "tagged-none.json", test_options());
         check("A repository with no readable card or tag is not listed",
               none.refresh(tagged.transport()).empty());
+
+        tagged.drop(refs_url);
+        loom::BundleCatalog missing_refs(dir / "missing-refs.json", test_options());
+        check("A refs 404 leaves the repository out", missing_refs.refresh(tagged.transport()).empty());
+        tagged.reset_requests();
+        check("A refs 404 settles the repository at its current SHA",
+              missing_refs.refresh(tagged.transport()).empty() && tagged.request_count() == 1);
     }
+}
+
+void check_discovery_names() {
+    const ShowAllModels unfiltered;
+    std::map<std::string, lemon::ModelInfo> claimed;
+    lemon::backends::BackendOpsContext ctx;
+    ctx.claimed_models = &claimed;
+    const auto chat_name = [&] {
+        const auto discovered = loom::ops()->discover_models(ctx);
+        const auto chat = std::find_if(discovered.begin(), discovered.end(), [](const auto& model) {
+            return model.checkpoint() == "loom-fun/chat-loom";
+        });
+        return chat == discovered.end() ? std::string{} : chat->model_name;
+    };
+    check("Loom discovery keeps a free preferred name", chat_name() == "chat-Loom");
+    claimed["chat-Loom"].model_name = "chat-Loom";
+    check("Loom discovery uses a free numbered suffix", chat_name() == "chat-Loom-2");
+    claimed["user.chat-Loom-2"].model_name = "user.chat-Loom-2";
+    check("Loom discovery skips a suffix claimed by a registered model", chat_name() == "chat-Loom-3");
 }
 
 void check_background_catalog() {
@@ -1212,7 +1342,7 @@ void check_background_catalog() {
         check("A cold poll returns at once with nothing listed yet", cold.empty());
         catalog.wait_idle();
         check("The refresh announces the bundles it found", announced == 1);
-        check("The next poll lists them", catalog.poll(hub.transport(), nullptr).size() == 1);
+        check("The next poll lists them", catalog.poll(hub.transport(), [&] { ++announced; }).size() == 1);
         catalog.wait_idle();
         check("A refresh that changes nothing announces nothing", announced == 1);
     }
@@ -1221,6 +1351,7 @@ void check_background_catalog() {
         std::mutex gate_mutex;
         std::condition_variable gate;
         bool open = false;
+        bool timed_out = false;
         FakeHub slow;
         slow.list(json::array({listing_entry("loom-fun/chat-loom", "s1")}));
         slow.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
@@ -1228,7 +1359,11 @@ void check_background_catalog() {
         const auto inner = transport.get;
         transport.get = [&](const std::string& url, std::atomic<bool>* stop) {
             std::unique_lock<std::mutex> lock(gate_mutex);
-            gate.wait(lock, [&] { return open || (stop != nullptr && stop->load()); });
+            if (!gate.wait_for(lock, std::chrono::seconds(5),
+                               [&] { return open || (stop != nullptr && stop->load()); })) {
+                timed_out = true;
+                return loom::TextResponse{};
+            }
             lock.unlock();
             return inner(url, stop);
         };
@@ -1247,23 +1382,34 @@ void check_background_catalog() {
         }
         gate.notify_all();
         catalog.wait_idle();
-        check("Every poll that arrived during a refresh hears about it", first == 1 && second == 1);
+        check("The transport gate opened before its deadline", !timed_out);
+        check("A refresh notifies only the first poll", first == 1 && second == 0);
     }
 
     {
         FakeHub stuck;
         loom::CatalogTransport transport = stuck.transport();
-        transport.get = [](const std::string&, std::atomic<bool>* stop) {
-            while (stop != nullptr && !stop->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::promise<void> entered;
+        auto entry = entered.get_future();
+        std::atomic<bool> cancelled{false};
+        transport.get = [&](const std::string&, std::atomic<bool>* stop) {
+            if (stop == nullptr || stop->load()) return loom::TextResponse{};
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            entered.set_value();
+            while (!stop->load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            cancelled = stop->load();
             return loom::TextResponse{};
         };
-        const auto started = std::chrono::steady_clock::now();
         {
             loom::BundleCatalog catalog(dir / "stuck.json", test_options());
             catalog.poll(transport, nullptr);
+            check("The transport starts before catalog destruction",
+                  entry.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
         }
-        check("Destroying a catalog cancels a request in flight",
-              std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+        check("Destroying a catalog cancels a request in flight", cancelled);
     }
 }
 
@@ -1433,6 +1579,7 @@ int main() {
         check_preset_targets();
         check_image_requests();
         check_bundle_catalog();
+        check_discovery_names();
         check_background_catalog();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);

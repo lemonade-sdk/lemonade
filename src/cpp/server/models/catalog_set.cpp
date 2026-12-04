@@ -104,6 +104,15 @@ std::vector<std::shared_ptr<ModelCatalog>> product_catalogs(const CatalogSetDeps
     return catalogs;
 }
 
+void poll_backend_discovery(ArtifactFetchService& fetch, std::function<void()> request_rebuild) {
+    backends::BackendOpsContext ctx;
+    ctx.fetch = &fetch;
+    ctx.request_rebuild = std::move(request_rebuild);
+    for (const auto* desc : backends::all_descriptors()) {
+        if (desc->dynamic_models) backends::ops_for(desc->recipe)->poll_discovery(ctx);
+    }
+}
+
 void quiesce_backend_discovery() {
     for (const auto* desc : backends::all_descriptors()) {
         if (desc->dynamic_models) backends::ops_for(desc->recipe)->quiesce_discovery();
