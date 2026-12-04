@@ -444,25 +444,74 @@ std::uint64_t ModelArtifactStore::size_bytes(const fs::path& path) {
     return total;
 }
 
-std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info) const {
+std::vector<ModelFileInfo> ModelArtifactStore::list_files(const ModelInfo& info) {
     std::vector<ModelFileInfo> files;
     files.reserve(info.resolved_paths.size());
 
+    const auto has_parent_reference = [](const fs::path& path) {
+        return std::find(path.begin(), path.end(), fs::path("..")) != path.end();
+    };
+    const auto has_unresolved_parent_reference = [&](const fs::path& path) {
+#ifdef _WIN32
+        // Win32 normalizes ordinary paths before lookup, but not extended-length paths.
+        if (path.native().compare(0, 4, L"\\\\?\\") != 0) return false;
+#endif
+        fs::path prefix;
+        for (const auto& component : path) {
+            if (component == fs::path("..") && !prefix.empty() &&
+                !safe_is_directory(prefix)) {
+                return true;
+            }
+            prefix /= component;
+        }
+        return false;
+    };
+    const auto display_path = [&](const fs::path& path) {
+        fs::path result = has_parent_reference(path) ? path : path.lexically_normal();
+        if (!result.has_filename() && result != result.root_path()) result = result.parent_path();
+        return result;
+    };
+    const auto identity_path = [&](const fs::path& path) {
+        if (has_unresolved_parent_reference(path)) return path;
+
+        std::error_code ec;
+        fs::path result = fs::weakly_canonical(path, ec);
+        if (ec) {
+            LOG(WARNING, kLog) << "Failed to resolve model file identity for '"
+                               << utils::path_to_utf8(path) << "': " << ec.message() << std::endl;
+            return path;
+        }
+        return result;
+    };
+    std::map<fs::path, std::string> explicit_roles;
+    for (const auto& [role, resolved_path] : info.resolved_paths) {
+        if (!resolved_path.empty()) {
+            explicit_roles.emplace(identity_path(utils::path_from_utf8(resolved_path)), role);
+        }
+    }
+    std::set<fs::path> listed_paths;
     for (const auto& [role, resolved_path] : info.resolved_paths) {
         if (resolved_path.empty()) {
             continue;
         }
 
-        auto checkpoint_files = gguf_files(resolved_path);
+        const fs::path checkpoint_path = utils::path_from_utf8(resolved_path);
+        auto checkpoint_files = has_unresolved_parent_reference(checkpoint_path)
+                                    ? std::vector<std::string>{resolved_path}
+                                    : gguf_files(resolved_path);
         std::sort(checkpoint_files.begin(), checkpoint_files.end());
         for (const auto& file_path : checkpoint_files) {
-            fs::path path = utils::path_from_utf8(file_path);
-            const bool path_exists = safe_exists(path);
+            const fs::path path = utils::path_from_utf8(file_path);
+            const fs::path key = identity_path(path);
+            if (!listed_paths.insert(key).second) continue;
+            const fs::path metadata_path = display_path(path);
+            const bool path_exists = !has_unresolved_parent_reference(path) && safe_exists(path);
+            const auto explicit_role = explicit_roles.find(key);
 
             ModelFileInfo file;
-            file.name = utils::path_to_utf8(path.filename());
-            file.path = file_path;
-            file.role = role;
+            file.name = utils::path_to_utf8(metadata_path.filename());
+            file.path = utils::path_to_utf8(metadata_path);
+            file.role = explicit_role != explicit_roles.end() ? explicit_role->second : role;
             file.exists = path_exists;
             file.size_bytes = path_exists ? size_bytes(path) : 0;
             files.push_back(std::move(file));
@@ -1423,17 +1472,11 @@ void ModelArtifactStore::resolve_all(ModelInfo& info) const {
 }
 
 // Replace the static registry size with the aggregate on-disk size once the
-// files exist, so directory-checkpoint models (whose repos can carry more than
-// the registry estimate) report what was actually downloaded. A sharded GGUF
-// resolves to a single shard, which for unsloth-style layouts is a small stub,
-// so the whole family is summed instead.
+// files exist. The inventory expands shard families and counts shared paths once.
 void ModelArtifactStore::refresh_on_disk_size(ModelInfo& info) {
     uintmax_t total_size = 0;
-    for (auto& [type, path] : info.resolved_paths) {
-        (void)type;
-        fs::path resolved = utils::path_from_utf8(path);
-        uintmax_t shard_total = sharded_gguf_size_bytes(resolved);
-        total_size += (shard_total > 0) ? shard_total : models::ModelArtifactStore::size_bytes(resolved);
+    for (const auto& file : list_files(info)) {
+        total_size += file.size_bytes;
     }
     if (total_size == 0) {
         return;
