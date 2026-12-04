@@ -88,8 +88,8 @@
         }
       },
       "gufo-org/gufo": {
-        "v0.37.0": {
-          "gufo-v0.37.0-windows-x86_64.zip": "sha256:617c339cc1706473b395bd92132540531f1d56e743fa0b716836928981e64d6e"
+        "v0.40.0": {
+          "gufo-v0.40.0-windows-x86_64.zip": "sha256:0bd8fb79a800366dbce4d7bce344d02d9eacaa06fe29e2a97b9c742e4aab523e"
         }
       }
     },
@@ -525,7 +525,7 @@
     "rocm": "0.21.0@sha256:382e8296ff68fcd7deda7847a3bf4b55882d31041bec6bfb2dffe4ea9bb90de6"
   },
   "gufo": {
-    "rocm": "0.37.0@sha256:9548e9946c18cab9d135dd5dc2fad47e7bae0285d6240c100bb36a855bb1d4dc"
+    "rocm": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
   },
   "ds4": {
     "rocm": "rocm-10.0@sha256:686650eed951f80d861905642b3d1d4347b44c0369aa2de5d1db1033bb72813f"

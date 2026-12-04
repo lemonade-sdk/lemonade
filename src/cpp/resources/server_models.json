@@ -3199,6 +3199,22 @@
         ],
         "size": 92.7
     },
+    "Qwen4-35B-A3B-Gufo": {
+        "checkpoints": {
+            "main": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+            "mmproj": "unsloth/Qwen4-35B-A3B-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp"
+        ],
+        "size": 37.1
+    },
     "Flint-Loom": {
         "checkpoint": "loom-fun/ggml-org-Flint-loom",
         "recipe": "loom",
