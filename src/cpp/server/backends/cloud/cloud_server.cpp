@@ -240,23 +240,30 @@ bool cap_flag(const json& m, const char* key) {
 // Whether a model entry's array (top-level `modalities`, `input_modalities`,
 // or nested `architecture.input_modalities` / `modalities.input`) lists `image`.
 bool cap_input_has_image(const json& m) {
-    auto array_has = [](const json& arr, const char* needle) -> bool {
+    // Case-insensitive: providers write modalities in either case, and the
+    // modal parser normalises them to lowercase before the merge, so a vision
+    // decision must not treat "IMAGE"/"Image" as the absence of image input.
+    auto array_has_image = [](const json& arr) -> bool {
         if (!arr.is_array()) return false;
         for (const auto& e : arr) {
-            if (e.is_string() && e.get<std::string>() == needle) return true;
+            if (!e.is_string()) continue;
+            std::string s = e.get<std::string>();
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (s == "image") return true;
         }
         return false;
     };
-    if (array_has(m.value("modalities", json::array()), "image") ||
-        array_has(m.value("input_modalities", json::array()), "image")) {
+    if (array_has_image(m.value("modalities", json::array())) ||
+        array_has_image(m.value("input_modalities", json::array()))) {
         return true;
     }
     if (m.contains("modalities") && m["modalities"].is_object() &&
-        array_has(m["modalities"].value("input", json::array()), "image")) {
+        array_has_image(m["modalities"].value("input", json::array()))) {
         return true;
     }
     if (m.contains("architecture") && m["architecture"].is_object() &&
-        array_has(m["architecture"].value("input_modalities", json::array()), "image")) {
+        array_has_image(m["architecture"].value("input_modalities", json::array()))) {
         return true;
     }
     return false;
