@@ -161,6 +161,7 @@ jobs:
               "sm_100",
               "sm_120",
               "sm_121",
+              "sm_all",
           )
           ROCM_NIGHTLY_ARCHES = (
               "gfx1151",

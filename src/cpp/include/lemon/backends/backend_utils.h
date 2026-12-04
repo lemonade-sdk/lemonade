@@ -318,6 +318,9 @@ namespace lemon::backends {
         /** Get the path where the version indicator is installed. Does not check existence. */
         static std::string get_installed_version_file(const BackendSpec& spec, const std::string& backend);
 
+        // Managed llama.cpp CUDA archive's SM target, or "" for legacy/external binaries.
+        static std::string get_installed_llamacpp_cuda_asset_arch();
+
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
 
@@ -348,9 +351,9 @@ namespace lemon::backends {
         /**
          * Append shared CUDA environment variables to env_vars.
          *
-         * Sets CUDA_VISIBLE_DEVICES to device indices matching the installed CUDA arch
-         * (unless skip_visible_devices is true or the variable is already set in the
-         * environment). On Linux, always sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
+         * Restricts CUDA_VISIBLE_DEVICES to GPUs compatible with installed_cuda_arch
+         * (default: highest supported single SM) only when needed, unless skipped or
+         * overridden by the user. On Linux, sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
          * dGPU is activated on Optimus/PRIME systems in On-Demand mode.
          *
          * Call this for every CUDA backend subprocess launch. Pass
@@ -360,7 +363,8 @@ namespace lemon::backends {
         static void apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices = false);
+            bool skip_visible_devices = false,
+            const std::string& installed_cuda_arch = "");
 
         // Parse a single physical GPU selection like CUDA1 or ROCm0. Reject lists and
         // invalid indices: these backends run on a single selected device.

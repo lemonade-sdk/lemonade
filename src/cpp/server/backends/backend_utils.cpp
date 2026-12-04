@@ -3,6 +3,7 @@
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
+#include "../system_info_utils.h"
 #include "lemon/backends/backend_registry.h"  // spec_for() — descriptor->install spec, no server includes
 #include "lemon/backends/backend_source.h"
 #include "lemon/models/download_progress.h"
@@ -645,6 +646,16 @@ namespace lemon::backends {
         return (fs::path(install_dir) / "version.txt").string();
     }
 
+    std::string BackendUtils::get_installed_llamacpp_cuda_asset_arch() {
+        // A user-managed binary has no trustworthy managed asset marker.
+        if (!find_external_backend_binary("llamacpp", "cuda").empty()) return "";
+        std::ifstream marker(fs::path(get_install_directory("llamacpp", "cuda")) /
+                             "cuda_asset.txt");
+        std::string filename;
+        std::getline(marker, filename);
+        return system_info_detail::llamacpp_cuda_asset_arch(filename);
+    }
+
     std::string BackendUtils::get_installed_version_file(const BackendSpec& spec, const std::string& backend) {
         if (backend == "system") {
             return "";
@@ -790,6 +801,7 @@ namespace lemon::backends {
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
         bool needs_install = exe_path.empty();
+        const bool track_cuda_asset = spec.recipe == "llamacpp" && backend == "cuda";
 
         if (needs_install) {
             install_dir = release_dir.empty() ? get_install_directory(spec.recipe, backend) : release_dir;
@@ -834,6 +846,17 @@ namespace lemon::backends {
                         << spec.binary << " version " << expected_version << std::endl;
                 needs_install = true;
                 // See note above: removal is deferred to the verified atomic swap.
+            }
+
+            if (!needs_install && track_cuda_asset) {
+                std::ifstream marker(fs::path(install_dir) / "cuda_asset.txt");
+                std::string installed_asset;
+                std::getline(marker, installed_asset);
+                if (!system_info_detail::llamacpp_cuda_asset_matches(installed_asset, asset_pattern)) {
+                    LOG(INFO, spec.log_name()) << "CUDA asset changed or unrecorded; installing "
+                                               << asset_pattern << std::endl;
+                    needs_install = true;
+                }
             }
         }
 
@@ -1181,6 +1204,16 @@ namespace lemon::backends {
                 vf.flush();
                 if (!vf.good()) {
                     throw std::runtime_error("Failed to write version file: " + staged_version_file);
+                }
+            }
+
+            if (track_cuda_asset) {
+                const auto marker = fs::path(staging_dir) / "cuda_asset.txt";
+                std::ofstream out(marker);
+                out << filename;
+                out.flush();
+                if (!out.good()) {
+                    throw std::runtime_error("Failed to write CUDA asset marker: " + marker.string());
                 }
             }
 
@@ -2817,23 +2850,27 @@ namespace lemon::backends {
     void BackendUtils::apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices) {
+            bool skip_visible_devices,
+            const std::string& installed_cuda_arch) {
         if (!skip_visible_devices) {
             std::string existing_visible_devices = utils::get_environment_variable_utf8("CUDA_VISIBLE_DEVICES");
-            const bool has_visible_override = !existing_visible_devices.empty();
+            const bool has_visible_override = !existing_visible_devices.empty() ||
+                                              std::getenv("CUDA_VISIBLE_DEVICES") != nullptr;
 
             if (has_visible_override) {
                 LOG(INFO, log_tag) << "Respecting existing CUDA_VISIBLE_DEVICES="
                                    << existing_visible_devices << std::endl;
             } else {
-                std::string cuda_arch = SystemInfo::get_cuda_arch();
-                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(cuda_arch);
+                std::string cuda_arch = installed_cuda_arch.empty()
+                    ? SystemInfo::get_cuda_arch() : installed_cuda_arch;
+                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(
+                    cuda_arch, /*require_safe_mask=*/!installed_cuda_arch.empty());
                 if (!cuda_arch.empty() && !visible_devices.empty()) {
                     env_vars.push_back({"CUDA_VISIBLE_DEVICES", visible_devices});
                     LOG(INFO, log_tag)
                         << "Restricting CUDA_VISIBLE_DEVICES to " << visible_devices
                         << " for " << cuda_arch
-                        << " CUDA asset; matching same-arch GPUs remain available for multi-GPU offload"
+                        << " CUDA asset; compatible GPUs remain available for multi-GPU offload"
                         << std::endl;
                 }
             }

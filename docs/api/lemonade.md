@@ -1916,33 +1916,35 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.47.0~1769.72f32ebd",
+  "version": "2026.51.0~1892.baf2515c",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
-  "models_generation": 5,
+  "models_generation": 4,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 74815978,
+      "last_use": 1066013033,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
-      "backend_url": "http://127.0.0.1:8005/v1",
-      "pid": 1283552,
+      "backend_url": "http://127.0.0.1:8002/v1",
+      "pid": 7928,
       "launch_command": [
-        "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
+        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
-        "~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf",
+        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
         "--port",
-        "8005",
+        "8002",
         "--jinja",
         "--metrics",
+        "-lv",
+        "4",
         "--embeddings",
         "--parallel",
         "1"
@@ -1970,8 +1972,8 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9001,
-  "telemetry": {"enabled": false},
+  "websocket_port": 9000,
+  "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
 ```
