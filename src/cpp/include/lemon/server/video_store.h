@@ -61,6 +61,12 @@ private:
 // Missing, invalid, oversized or conflicting references return an error.
 std::string restore_image(nlohmann::json& request);
 
+// Reads back each reference's media_file, then replaces `references` with the fields
+// the backends take: `image` (first_frame), `end_image` (last_frame), `control_video`
+// (control) and `reference_media`, a list of {media, frame?}. Run it after
+// normalize_request(), which rejects those fields when a client sends them.
+std::string restore_references(nlohmann::json& request);
+
 // Returns an error when a client request carries a field only the server sets:
 // `image_file` or a reference's `media_file`, which name stored inputs of other jobs.
 std::string reject_server_fields(const nlohmann::json& request);
