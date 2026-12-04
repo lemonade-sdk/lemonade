@@ -834,7 +834,13 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
     const auto supplied = [&](const char* key) {
         return request.contains(key) && !request[key].is_null();
     };
+    if (supplied("control_video")) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("TheNoise video takes no control reference"));
+    }
     if (supplied("image")) body["image"] = request["image"];
+    if (supplied("end_image")) body["end_image"] = request["end_image"];
+    if (supplied("reference_media")) body["references"] = request["reference_media"];
     const auto option = [&](const char* key, const char* target, bool zero_is_unset = false) {
         if (supplied(key)) {
             body[target] = request[key];
