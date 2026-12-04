@@ -857,7 +857,8 @@ class WhisperTests(ServerTestBase):
             response.raise_for_status()
             return response.json()["result"]
 
-        refused = transcribe(os.path.abspath(self._test_audio_path))
+        name = f"mcp-{uuid.uuid4().hex}.wav"
+        refused = transcribe(name)
         self.assertTrue(refused["isError"], refused)
         match = re.search(
             r"sandbox \((.+)\)\. Set LEMONADE_MCP_IMAGE_DIR",
@@ -868,7 +869,6 @@ class WhisperTests(ServerTestBase):
         if not os.access(sandbox, os.W_OK):
             self.skipTest(f"The server's MCP sandbox {sandbox} is not writable here")
 
-        name = f"mcp-{uuid.uuid4().hex}.wav"
         shutil.copyfile(self._test_audio_path, os.path.join(sandbox, name))
         self.addCleanup(os.remove, os.path.join(sandbox, name))
         result = transcribe(name)
