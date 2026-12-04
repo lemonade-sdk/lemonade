@@ -47,14 +47,26 @@ public:
     StagedImages(const StagedImages&) = delete;
     StagedImages& operator=(const StagedImages&) = delete;
     std::string stage(const std::string& base64);
+    // Moves each item's `media` into a file and names it in `media_file`. Items whose
+    // media is a job expression are left for the job engine to resolve.
+    void stage_references(nlohmann::json& references);
 
 private:
+    std::string stage_file(const std::string& base64, const std::string& field, std::size_t limit,
+                           const std::string& suffix);
     std::vector<std::string> names_;
 };
 
 // Rehydrates a server-owned image_file into the backend's raw base64 image field.
 // Missing, invalid, oversized or conflicting references return an error.
 std::string restore_image(nlohmann::json& request);
+
+// Returns an error when a client request carries a field only the server sets:
+// `image_file` or a reference's `media_file`, which name stored inputs of other jobs.
+std::string reject_server_fields(const nlohmann::json& request);
+
+// The stored input file names a job's generate_video params hold, so clean_up() keeps them.
+void collect_input_files(const nlohmann::json& params, std::set<std::string>& names);
 
 struct CleanupSnapshot {
     std::set<std::string> referenced;  // clip and input image names in job records
