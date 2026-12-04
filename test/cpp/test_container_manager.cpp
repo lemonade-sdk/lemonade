@@ -661,6 +661,15 @@ void test_gufo_argv() {
               join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf",
                                                             "dspark", 0, "127.0.0.1", 1, ""))
                       .find("--speculative dspark --dspark-model d.gguf") != std::string::npos);
+    const std::string own_head = join(lemon::backends::gufo::build_server_argv(
+        "m", "t.gguf", "", "", "mtp", 0, "127.0.0.1", 1, ""));
+    check("gufo drafts with the target's own MTP head when it has no MTP draft",
+          own_head.find("--speculative mtp") != std::string::npos &&
+              own_head.find("--mtp-model") == std::string::npos);
+    check("gufo runs without speculative decoding when it has no mode",
+          join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "", "", 0,
+                                                        "127.0.0.1", 1, ""))
+                  .find("--speculative") == std::string::npos);
     using lemon::backends::gufo::speculative_mode;
     check("gufo reads a draft's mode from its GGUF architecture",
           speculative_mode("dflash", "qwen35") == "dflash2" &&
