@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "lemon/models/artifact_fetch.h"  // ArtifactFetchService
 #include "lemon/models/download_progress.h"
@@ -16,6 +17,8 @@ class CloudProviderRegistry;
 namespace models {
 struct CheckpointRef;
 class ArtifactLayout;
+class FetchableRepository;
+struct RepoListing;
 class ModelArtifactStore;
 }  // namespace models
 
@@ -164,6 +167,11 @@ public:
         return "";
     }
 
+    // The revision a download would fetch now, which update checks compare the
+    // local snapshot against. Default: the repository's default branch.
+    virtual models::RepoListing latest_listing(const models::FetchableRepository& repository,
+                                               const std::string& repo_id) const;
+
     // Download a model's artifacts. Default: the shared remote-registry download.
     virtual void download_model(const ModelInfo& info, bool do_not_upgrade,
                                 DownloadProgressCallback progress,
@@ -201,6 +209,14 @@ public:
     virtual InstallCheck check_install(const std::string& backend, bool binary_found) const {
         (void)backend;
         return {binary_found, ""};
+    }
+
+    // Optional device discovery for an installed backend. A missing value means
+    // the backend does not expose device discovery; an empty list means none found.
+    virtual std::optional<std::vector<std::pair<std::string, std::string>>> runtime_devices(
+        const std::string& backend) const {
+        (void)backend;
+        return std::nullopt;
     }
 
     // The /system-info state for a backend variant that is supported but not

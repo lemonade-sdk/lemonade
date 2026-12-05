@@ -31,6 +31,7 @@ from utils.server_base import (
 )
 from utils.test_models import (
     PORT,
+    DELETE_TEST_MODEL,
     ENDPOINT_TEST_MODEL,
     TOOL_CALLING_MODEL,
     VISION_MODEL,
@@ -44,6 +45,11 @@ from utils.test_models import (
 
 OLLAMA_BASE_URL = f"http://localhost:{PORT}"
 TOOL_CALLING_LLAMA_ARGS = "--reasoning-format none"
+JSON_SCHEMA_FORMAT = {
+    "type": "object",
+    "properties": {"colour": {"type": "string", "maxLength": 32}},
+    "required": ["colour"],
+}
 
 # Context the backend-error tests pin the model to so their prompt overflows it.
 OVERFLOW_CTX_SIZE = 2048
@@ -663,6 +669,72 @@ class OllamaTests(ServerTestBase):
         self.assertIn("response", data)
         self.assertTrue(data["done"])
         self.assertEqual(data["model"], ENDPOINT_TEST_MODEL)
+
+    def test_014a_generate_applies_system(self):
+        """Test /api/generate sends `system` to the model."""
+        self.ensure_model_pulled()
+
+        # Any system prompt moves the request onto the chat path, which adds template
+        # tokens on its own, so compare two system prompts rather than none against one.
+        def prompt_tokens(system):
+            response = requests.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={
+                    "model": ENDPOINT_TEST_MODEL,
+                    "prompt": "Hello, how are you?",
+                    "system": system,
+                    "stream": False,
+                    "options": {"num_predict": 5},
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["prompt_eval_count"]
+
+        short_system = prompt_tokens("Be brief.")
+        long_system = prompt_tokens(
+            "You are a pirate. Answer every question like a pirate would, with plenty "
+            "of nautical slang, and end every answer by naming your ship."
+        )
+        self.assertGreater(long_system, short_system)
+
+    def test_014b_generate_applies_format_schema(self):
+        """Test /api/generate constrains the reply to a `format` JSON schema."""
+        self.ensure_model_pulled()
+        for stream in (False, True):
+            response = requests.post(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                json={
+                    "model": ENDPOINT_TEST_MODEL,
+                    "prompt": "Name a colour.",
+                    "stream": stream,
+                    "format": JSON_SCHEMA_FORMAT,
+                    "options": {"num_predict": 200},
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            lines = [json.loads(line) for line in response.text.splitlines() if line]
+            text = "".join(line.get("response", "") for line in lines)
+            self.assertIsInstance(json.loads(text).get("colour"), str, text)
+
+    def test_014c_chat_applies_format_schema(self):
+        """Test /api/chat constrains the reply to a `format` JSON schema."""
+        self.ensure_model_pulled()
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json={
+                "model": ENDPOINT_TEST_MODEL,
+                "messages": [{"role": "user", "content": "Name a colour."}],
+                "stream": False,
+                "format": JSON_SCHEMA_FORMAT,
+                "options": {"num_predict": 200},
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        content = response.json()["message"]["content"]
+        self.assertIsInstance(json.loads(content).get("colour"), str, content)
 
     def test_015_generate_streaming(self):
         """Test /api/generate streaming returns NDJSON."""
@@ -1494,23 +1566,19 @@ class OllamaTests(ServerTestBase):
 
     def test_099_delete_go_client_request(self):
         """`ollama rm X` sends /api/delete with name set and model empty."""
-        self.ensure_model_pulled()
-        try:
-            response = requests.delete(
-                f"{OLLAMA_BASE_URL}/api/delete",
-                json={"model": "", "name": ENDPOINT_TEST_MODEL},
-                timeout=TIMEOUT_MODEL_OPERATION,
-            )
-            self.assertEqual(response.status_code, 200, response.text)
+        pull_model_with_retry(DELETE_TEST_MODEL)
+        response = requests.delete(
+            f"{OLLAMA_BASE_URL}/api/delete",
+            json={"model": "", "name": DELETE_TEST_MODEL},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
 
-            tags = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=TIMEOUT_DEFAULT)
-            names = [m["name"] for m in tags.json()["models"]]
-            self.assertFalse(
-                any(n.split(":")[0] == ENDPOINT_TEST_MODEL for n in names), names
-            )
-        finally:
-            OllamaTests._model_pulled = False
-            self.ensure_model_pulled()
+        tags = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=TIMEOUT_DEFAULT)
+        names = [m["name"] for m in tags.json()["models"]]
+        self.assertFalse(
+            any(n.split(":")[0] == DELETE_TEST_MODEL for n in names), names
+        )
 
 
 if __name__ == "__main__":

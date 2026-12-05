@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemon/backends/backend_registry.h"
+#include "lemon/backends/backend_utils.h"
 #include "lemon/wrapped_server.h"
 
 #include <string>
@@ -11,6 +12,8 @@ namespace backends {
 
 class GufoServer : public WrappedServer {
 public:
+    static InstallParams get_install_params(const std::string& backend, const std::string& version);
+
     GufoServer(const std::string& log_level, ModelManager* model_manager,
                BackendManager* backend_manager);
     ~GufoServer() override;
@@ -22,6 +25,17 @@ public:
     json chat_completion(const json& request) override;
     json completion(const json& request) override;
     json responses(const json& request) override;
+
+    // Override to put the served model name in the model field
+    void forward_streaming_request(const std::string& endpoint,
+                                   const std::string& request_body,
+                                   httplib::DataSink& sink,
+                                   bool sse = true,
+                                   long timeout_seconds = 0,
+                                   TelemetryCallback telemetry_callback = nullptr) override;
+
+private:
+    json with_served_model_name(const json& request) const;
 };
 
 namespace gufo {
@@ -30,15 +44,28 @@ namespace gufo {
 std::string speculative_mode(const std::string& draft_architecture,
                              const std::string& target_architecture);
 
+// The gufo release a backend_versions.json pin names: the image's X.Y.Z tag is
+// the release vX.Y.Z. A version that is not an image pin is already a release.
+std::string release_tag(const std::string& version);
+
+// The version a host install reports, given its version.txt, the
+// backend_versions.json pin and the user's *_bin setting. An install of the
+// pin's release reports the pin, which is what Lemonade expects; under an
+// explicit release in *_bin it reports the release, which is then expected.
+std::string installed_version(const std::string& file_version, const std::string& pin,
+                              const std::string& user_pin);
+
 // `gufo serve llm`'s arguments for a model. `mmproj_path` and `draft_path` are ""
-// when the model has none; `speculative` is speculative_mode()'s answer for the
-// draft and is ignored without one.
+// when the model has none. `speculative` is speculative_mode()'s answer for the
+// draft, "mtp" without a draft to draft with the target's own MTP head, or ""
+// to run without speculative decoding.
 std::vector<std::string> build_server_argv(const std::string& model_name,
                                            const std::string& gguf_path,
                                            const std::string& mmproj_path,
                                            const std::string& draft_path,
                                            const std::string& speculative,
                                            int ctx_size,
+                                           const std::string& host,
                                            int port,
                                            const std::string& gufo_args);
 

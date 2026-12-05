@@ -89,6 +89,7 @@ struct DownloadOptions {
     int no_progress_timeout = 0;       // Seconds without byte progress before aborting; 0 uses the default timeout
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
+    bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
 
     // Optional content verification. expected_hash accepts plain hex or
     // prefixed values like "sha256:<hex>", "sha1:<hex>", or
@@ -126,11 +127,14 @@ public:
 
     // Simple GET request. timeout_seconds=0 (default) uses default_timeout_seconds_.
     // max_body_bytes > 0 aborts and throws once the response grows past it.
+    // follow_redirects=false pins the request to its original host.
     static HttpResponse get(const std::string& url,
                            const std::map<std::string, std::string>& headers = {},
                            long timeout_seconds = 0,
                            HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
-                           size_t max_body_bytes = 0);
+                           size_t max_body_bytes = 0,
+                           const RequestCancelToken& cancel = {},
+                           bool follow_redirects = true);
 
     // Simple POST request. Redirects are never followed.
     // timeout_seconds=0 uses default_timeout_seconds_, as in get(); pass
@@ -196,11 +200,13 @@ public:
                                         HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
                                         const CancelToken& cancel = CancelToken());
 
-    // Check if URL is reachable. Redirects are never followed.
+    // Check if URL is reachable. Redirects are never followed; with accept_redirect,
+    // a 3xx answer also counts as reachable.
     static bool is_reachable(
         const std::string& url,
         int timeout_seconds = 5,
-        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly);
+        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
+        bool accept_redirect = false);
 
 private:
     static std::atomic<long> default_timeout_seconds_;

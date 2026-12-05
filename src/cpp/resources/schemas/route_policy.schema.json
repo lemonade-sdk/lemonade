@@ -56,15 +56,21 @@
       "additionalProperties": false
     },
     "router_sugar": {
-      "description": "Zero-config L0(a) LLM-as-router. Desugars at load into one `llm` classifier (labels = candidates) + identity rules (label X -> route_to X). This desugaring is pure, deterministic engine logic and is frozen for v1: its expansion must stay behavior-equivalent so existing L0(a) policies keep routing identically across server versions.",
+      "description": "Zero-config L0 sugar. `llm` (L0(a)) desugars at load into one `llm` classifier (labels = candidates) + identity rules (label X -> route_to X). `cost_select` (L0(b)) desugars the same way into one `cost` classifier instead, ranking candidates by cost_input_per_million + cost_output_per_million and falling open to default_model when no candidate has cost data. Both desugarings are pure, deterministic engine logic and are frozen for v1: their expansion must stay behavior-equivalent so existing policies keep routing identically across server versions.",
       "type": "object",
-      "required": ["type", "model", "prompt"],
+      "required": ["type"],
       "properties": {
-        "type": { "const": "llm" },
+        "type": { "enum": ["llm", "cost_select"] },
         "model": { "type": "string", "minLength": 1 },
         "prompt": { "type": "string", "minLength": 1 }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        { "if":   { "required": ["type"], "properties": { "type": { "const": "llm" } } },
+          "then": { "required": ["model", "prompt"] } },
+        { "if":   { "required": ["type"], "properties": { "type": { "const": "cost_select" } } },
+          "then": { "not": { "anyOf": [{ "required": ["model"] }, { "required": ["prompt"] }] } } }
+      ]
     },
     "classifier": {
       "type": "object",
@@ -72,13 +78,14 @@
       "properties": {
         "id": { "type": "string" },
         "type": {
-          "description": "v1: semantic_similarity, classifier, zero_shot, systemone, llm. Reserved vLLM-SR presets ship post-v1 as thin presets over `classifier`.",
+          "description": "v1: semantic_similarity, classifier, zero_shot, systemone, llm, cost. Reserved vLLM-SR presets ship post-v1 as thin presets over `classifier`.",
           "enum": [
             "semantic_similarity",
             "classifier",
             "zero_shot",
             "systemone",
             "llm",
+            "cost",
             "pii_detection",
             "prompt_safety",
             "language_detection",
@@ -162,6 +169,19 @@
         { "if":   { "required": ["type"], "properties": { "type": { "const": "llm" } } },
           "then": { "required": ["model", "prompt", "labels"],
                     "properties": { "labels": { "minItems": 1 } } } },
+        { "if":   { "required": ["type"], "properties": { "type": { "const": "cost" } } },
+          "then": { "required": ["labels"],
+                    "properties": {
+                      "labels": {
+                        "description": "Cost candidates; each must be a unique member of routing.candidates. All cost classifiers of a policy list at most 64 labels together.",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true
+                      }
+                    },
+                    "not": { "anyOf": [{ "required": ["model"] },
+                                       { "required": ["prompt"] },
+                                       { "required": ["reference_phrases"] }] } } },
         { "if":   { "required": ["question"] },
           "then": { "properties": { "type": { "const": "systemone" } } } },
         { "if":   { "required": ["on_truncation"] },
@@ -248,6 +268,16 @@
           "type": "integer",
           "minimum": 0
         },
+        "min_turns": {
+          "description": "Inclusive lower bound on conversation depth: the count of role:\"user\" turns in the request's messages/input array (at least 1 for any request that reaches the engine). Harness-agnostic — pure message count, no tool-call or error semantics.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_turns": {
+          "description": "Inclusive upper bound on conversation depth, same unit as min_turns.",
+          "type": "integer",
+          "minimum": 0
+        },
         "has_tools": { "type": "boolean" },
         "has_images": { "type": "boolean" },
         "metadata": { "$ref": "#/$defs/metadata_match" }
@@ -255,7 +285,7 @@
       "additionalProperties": false
     },
     "metadata_match": {
-      "description": "Deterministic leaf matching a caller-supplied OpenAI `metadata` key (e.g. task_class, consent), read verbatim from the request metadata map. Frozen v1 semantics: values are compared case-sensitively; a value is decoded into a token set by splitting on comma and trimming, so scalar and list-valued metadata match uniformly. A missing, empty, or whitespace-only value counts as absent (matches only `exists: false`). Exactly one comparator (equals / any / exists) must be present. A future comparator (regex, all, ...) ships as a new key, never a redefinition of these.",
+      "description": "Deterministic leaf matching a caller-supplied OpenAI `metadata` key (e.g. task_class, consent, or a harness-precomputed signal like tool_error_streak), read verbatim from the request metadata map. Frozen v1 semantics: string comparators (equals/any) are case-sensitive; a value is decoded into a token set by splitting on comma and trimming, so scalar and list-valued metadata match uniformly. A missing, empty, or whitespace-only value counts as absent (matches only `exists: false`, and never satisfies gte/lte). gte/lte parse the value as a number (leading/trailing ASCII whitespace tolerated, otherwise the entire value must be numeric); a non-numeric value never matches. Exactly one comparator (equals / any / exists / gte / lte) must be present. A future comparator ships as a new key, never a redefinition of these.",
       "type": "object",
       "required": ["key"],
       "properties": {
@@ -277,12 +307,22 @@
         "exists": {
           "description": "exists:true matches when the key is present and non-empty; exists:false matches when it is absent or empty.",
           "type": "boolean"
+        },
+        "gte": {
+          "description": "True if the metadata value parses as a number >= this threshold. A missing or non-numeric value never matches.",
+          "type": "number"
+        },
+        "lte": {
+          "description": "True if the metadata value parses as a number <= this threshold. A missing or non-numeric value never matches.",
+          "type": "number"
         }
       },
       "oneOf": [
         { "required": ["equals"] },
         { "required": ["any"] },
-        { "required": ["exists"] }
+        { "required": ["exists"] },
+        { "required": ["gte"] },
+        { "required": ["lte"] }
       ],
       "additionalProperties": false
     }

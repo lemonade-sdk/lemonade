@@ -10,10 +10,13 @@
 #include "lemon/model_manager.h"
 #include "lemon/router.h"
 #include "lemon/runtime_config.h"
+#include "lemon/server.h"
 #include "lemon/server/http_listener.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
+
+#include "../usage_log.h"
 
 namespace lemon {
 
@@ -55,6 +58,9 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         ctx_.model_manager->catalog_set_changed();
     } else if (key == "default_model_source") {
         ctx_.model_manager->invalidate_models_cache(true);
+        ctx_.server->refresh_model_source();
+    } else if (key == "offline") {
+        ctx_.server->refresh_model_source();
     } else if (key == "extra_models_dir") {
         std::string dir = config.extra_models_dir();
         LOG(INFO, "Server") << "Extra models dir changed to: " << dir << std::endl;
@@ -73,12 +79,28 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
             if (value.contains("otlp") && value["otlp"].is_object() && value["otlp"].contains("endpoint")) {
                 LOG(INFO, "Server") << "Telemetry endpoint changed to: " << config.telemetry_otlp_endpoint() << std::endl;
             }
+            if (value.contains("usage_log")) usage::start();
         }
     } else if (value.is_object()) {
         // Nested backend section change (llamacpp / whispercpp / sdcpp / ryzenai / kokoro).
         // Recipe defaults (e.g. default_backend) are derived from these settings, so
         // drop the memoized recipes so the next /system-info recomputes them.
         SystemInfoCache::invalidate_recipes();
+        if (key == "flm" && value.contains("runtime")) {
+            for (const auto& model : ctx_.router->get_all_loaded_models()) {
+                if (model.value("recipe", "") != "flm") continue;
+                const std::string name = model.value("model_name", "");
+                if (name.empty()) continue;
+                LOG(INFO, "Server") << "Unloading " << name
+                                    << " after flm.runtime changed" << std::endl;
+                try {
+                    ctx_.router->unload_model(name);
+                } catch (const std::exception& e) {
+                    LOG(WARNING, "Server") << "Failed to unload " << name
+                                           << ": " << e.what() << std::endl;
+                }
+            }
+        }
         for (auto& [sub_key, sub_value] : value.items()) {
             if (sub_key.size() >= 4
                 && sub_key.compare(sub_key.size() - 4, 4, "_bin") == 0) {
