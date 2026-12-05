@@ -3,14 +3,15 @@
 Validate a vLLM backend release against all "hot" vLLM models.
 
 Usage:
-    python test/validate_vllm.py --backend rocm
+    python test/validate_vllm.py --backend rocm --channel stable
 
 This script expects `lemond` to already be running on the target port.
 
 This script:
 1. Queries `/api/v1/models?show_all=true` and selects models with recipe
    `vllm` and label `hot`
-2. Installs the requested vLLM backend via `POST /api/v1/install`
+2. Selects the ROCm channel when `--channel` is given, then installs the
+   requested vLLM backend via `POST /api/v1/install`
 3. For each hot model, loads it with the requested backend, sends a
    `chat/completions` request, queries `/api/v1/stats`, and unloads it
 4. Checks lemond's captured logs for proof that vLLM ran on the GPU
@@ -189,6 +190,46 @@ def get_hot_vllm_models(base_url):
     return hot_models
 
 
+def set_rocm_channel(base_url, channel):
+    """Select which ROCm channel's bundle `vllm:rocm` resolves to."""
+    print(f"Setting rocm_channel={channel} via /internal/set", flush=True)
+    response, body = request_json(
+        "POST",
+        f"{base_url.rsplit('/api/v1', 1)[0]}/internal/set",
+        timeout=TIMEOUT_DEFAULT,
+        json={"rocm_channel": channel},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to set rocm_channel: HTTP {response.status_code} - {body}"
+        )
+
+
+def require_installed_pin(base_url, backend, expected_pin):
+    """Fail unless lemond reports `expected_pin` as the installed vLLM bundle.
+
+    The two ROCm channels can carry the same vLLM version, so the engine's
+    version line alone cannot tell which channel's bundle ran.
+    """
+    response, body = request_json(
+        "GET", f"{base_url}/system-info", timeout=TIMEOUT_INFERENCE
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"/system-info returned HTTP {response.status_code}: {body}")
+    info = body
+    for key in ("recipes", "vllm", "backends", backend):
+        info = info.get(key) if isinstance(info, dict) else None
+    if not isinstance(info, dict):
+        raise RuntimeError(f"/system-info has no vllm:{backend} entry")
+    state, version = info.get("state"), info.get("version")
+    if state != "installed" or version != expected_pin:
+        raise RuntimeError(
+            f"Expected vllm:{backend} installed at '{expected_pin}', "
+            f"but /system-info reports state={state!r} version={version!r}"
+        )
+    print(f"Installed bundle matches the pin: {version}", flush=True)
+
+
 def install_backend(base_url, backend):
     """Install or update the requested vLLM backend through the streaming API.
 
@@ -219,6 +260,7 @@ def install_backend(base_url, backend):
 
         event = ""
         last_decile = -1
+        completed = False
         for raw_line in response.iter_lines(decode_unicode=True):
             line = (raw_line or "").strip()
             if line.startswith("event:"):
@@ -231,7 +273,10 @@ def install_backend(base_url, backend):
                 raise RuntimeError(f"Backend install failed: {data[:1000]}")
             if event == "complete":
                 print(f"Install complete: {data[:300]}", flush=True)
-                return
+                # Keep reading: lemond refreshes /system-info only after the
+                # install returns, which is when it closes the stream.
+                completed = True
+                continue
             try:
                 percent = int(json.loads(data).get("percent", 0))
             except (ValueError, TypeError, AttributeError):
@@ -239,7 +284,8 @@ def install_backend(base_url, backend):
             if percent // 10 > last_decile:
                 last_decile = percent // 10
                 print(f"  install progress: {percent}%", flush=True)
-    raise RuntimeError("Backend install stream ended without a 'complete' event")
+    if not completed:
+        raise RuntimeError("Backend install stream ended without a 'complete' event")
 
 
 def unload_model(base_url, model_name=None):
@@ -388,11 +434,20 @@ def main():
         help="Lite mode: only test the smallest hot model",
     )
     parser.add_argument(
+        "--channel",
+        default=None,
+        choices=["stable", "nightly"],
+        help="ROCm channel to validate; sets rocm_channel on the server first "
+        "(default: the server's current channel)",
+    )
+    parser.add_argument(
         "--expected-pin",
         default=None,
-        help="vllm.rocm pin from backend_versions.json; the engine must report its version",
+        help="The channel's vllm pin from backend_versions.json; it must be the "
+        "installed bundle, and the engine must report its version",
     )
     args = parser.parse_args()
+    label = f"{args.backend}-{args.channel}" if args.channel else args.backend
 
     expected_version = expected_vllm_version(args.expected_pin)
     if args.expected_pin and not expected_version:
@@ -422,7 +477,7 @@ def main():
     log_offsets = {}
 
     base_url = f"http://localhost:{args.port}/api/v1"
-    output_path = args.output or f"vllm_validation_{args.backend}.json"
+    output_path = args.output or f"vllm_validation_{label}.json"
 
     require_running_server(base_url, args.port)
 
@@ -450,8 +505,12 @@ def main():
         )
         hot_models = [smallest]
 
+    if args.channel:
+        set_rocm_channel(base_url, args.channel)
     if not args.skip_install:
         install_backend(base_url, args.backend)
+    if args.expected_pin:
+        require_installed_pin(base_url, args.backend, args.expected_pin)
 
     results = []
     all_passed = True
@@ -474,6 +533,8 @@ def main():
             result = {
                 "model": model_name,
                 "backend": args.backend,
+                "label": label,
+                "pin": args.expected_pin,
                 "pass": success,
                 "gpu": gpu_status,
                 "gpu_evidence": gpu_details,
@@ -489,7 +550,7 @@ def main():
             print(f"  GPU evidence: {json.dumps(gpu_details)}", flush=True)
             if gpu_status == "FAIL":
                 print(
-                    f"  [WARN] {model_name} on {args.backend}: vLLM did not log GPU "
+                    f"  [WARN] {model_name} on {label}: vLLM did not log GPU "
                     f"placement (missing: {', '.join(gpu_details['missing'])})"
                     + (
                         f"; hints: {', '.join(gpu_details['hints'])}"
