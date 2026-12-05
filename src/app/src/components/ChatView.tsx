@@ -1089,6 +1089,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     files: File[];
     imageEdit: boolean;
   } | null>(null);
+  const branchRestoreTokenRef = useRef<object | null>(null);
   const [imageAttachmentError, setImageAttachmentError] = useState('');
   const [imageRegistry] = useState(() => new ConversationImageRegistry());
   const imageSizeTouchedRef = useRef(false);
@@ -3682,7 +3683,7 @@ ${index}`;
             : currentCapability === 'tts'
               ? (!!text && !openMossDescribeUnavailable && !openMossCloneUnavailable)
               : (!!text || hasImages || (canUseAudioInput && audioFiles.length > 0));
-    if (!canSubmitContent || isBusy || !currentModelSnapshot) return;
+    if (!canSubmitContent || isBusy || !currentModelSnapshot || branchDraft) return;
     if (hasImages && currentCapability === 'chat' && !supportsChatImageInput
       && (isExternalPrompt || draftFromBrowserPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []))) {
       setImageAttachmentError(t('The selected text model does not support image input. Choose a vision-capable model to send images.'));
@@ -3919,7 +3920,7 @@ ${index}`;
   const acceptsAudioAttachments = canUseAudioInput
     || (isOpenMossTts && openMossMode === 'clone');
 
-  const addAttachments = useCallback(async (files: File[]) => {
+  const addAttachments = useCallback(async (files: File[], isCurrent: () => boolean = () => true) => {
     if (isOpenMossTts && openMossMode === 'clone') {
       const wav = files.find(file => file.type.toLowerCase().includes('wav') || file.name.toLowerCase().endsWith('.wav'));
       if (wav) setPendingAudioFiles([wav]);
@@ -3956,7 +3957,8 @@ ${index}`;
       // TRELLIS accepts these source formats directly. Preserve alpha and the
       // original pixels instead of routing the reference through the generic
       // chat attachment JPEG compressor.
-      setPendingImages([{ preview: await blobToDataUrl(source), original: source }]);
+      const preview = await blobToDataUrl(source);
+      if (isCurrent()) setPendingImages([{ preview, original: source }]);
       return;
     }
 
@@ -3965,6 +3967,7 @@ ${index}`;
     try {
       if (currentCapability === 'image' && imageMode === 'edit') {
         await imageRegistry.validateUploadBytes(toProcess);
+        if (!isCurrent()) return;
       }
       const encoded = await Promise.all(toProcess.map(async original => ({
         // JPEG thumbnails lose transparency and detail in image-edit previews.
@@ -3973,9 +3976,9 @@ ${index}`;
           : await imageToBase64(original),
         original,
       })));
-      setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
+      if (isCurrent()) setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
     } catch {
-      setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
+      if (isCurrent()) setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
     }
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
@@ -3983,30 +3986,43 @@ ${index}`;
     openMossMode, pendingImages.length, t, createImageEditPreview,
   ]);
 
+  // Invalidate only when the draft or its conversation changes, not when
+  // addAttachments changes identity during the restore (e.g. pendingImages).
+  useEffect(() => () => { branchRestoreTokenRef.current = null; }, [activeId, branchDraft]);
+
   // Declared after the model-switch effects so that, in the render where the
   // branch's model becomes current, these attachments are applied after the
   // reset that switch performs.
   useEffect(() => {
     if (!branchDraft) return;
     if (activeId !== branchDraft.conversationId) {
-      setBranchDraft(null);
+      setBranchDraft(current => current === branchDraft ? null : current);
       return;
     }
     if (branchDraft.model && currentModel !== branchDraft.model) return;
-    setBranchDraft(null);
+    if (branchRestoreTokenRef.current) return;
+    const token = {};
+    branchRestoreTokenRef.current = token;
+    const isCurrent = () => branchRestoreTokenRef.current === token
+      && activeIdRef.current === branchDraft.conversationId;
     if (branchDraft.imageEdit) {
+      setBranchDraft(null);
       if (!supportsImageEdit) return;
       setImageMode('edit');
       setPendingImages(branchDraft.files.slice(0, MAX_IMAGES)
         .map(file => ({ preview: createImageEditPreview(file), original: file })));
       return;
     }
-    void addAttachments(branchDraft.files);
-  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel, supportsImageEdit]);
+    void addAttachments(branchDraft.files, isCurrent).catch(() => {
+      if (isCurrent()) setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
+    }).finally(() => {
+      if (isCurrent()) setBranchDraft(current => current === branchDraft ? null : current);
+    });
+  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel, supportsImageEdit, t]);
 
   useEffect(() => {
-    if (!inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);
-  }, [inputValue, pendingImages.length]);
+    if (!branchDraft && !inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);
+  }, [branchDraft, inputValue, pendingImages.length]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -4164,7 +4180,7 @@ ${index}`;
             : acceptsAudioAttachments
               ? 'audio/*'
               : '';
-  const canSubmit = !!currentModel && !isBusy && (currentCapability === 'audio' && !modeSupportsChatCompletions
+  const canSubmit = !!currentModel && !isBusy && !branchDraft && (currentCapability === 'audio' && !modeSupportsChatCompletions
     ? pendingAudioFiles.length > 0
     : currentCapability === 'image'
       ? (imageMode === 'edit' ? (!!inputValue.trim() && pendingImages.length > 0) : !!inputValue.trim())

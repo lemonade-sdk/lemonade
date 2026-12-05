@@ -124,7 +124,78 @@ const branchHandler = chat.slice(chat.indexOf('const handleBranchConversation'),
 assert.doesNotMatch(branchHandler, /createImageEditPreview/, 'branch attachments are not restored before the model switch settles');
 const branchDraftEffect = chat.slice(chat.indexOf('if (!branchDraft) return;'));
 assert.match(branchDraftEffect, /setImageMode\('edit'\)/, 'image-edit drafts return in edit mode');
-assert.match(branchDraftEffect, /void addAttachments\(branchDraft\.files\)/, 'chat drafts use the regular attachment encoding');
+assert.match(branchDraftEffect, /void addAttachments\(branchDraft\.files, isCurrent\)/, 'chat drafts use the regular attachment encoding');
+assert.match(chat, /if \(!canSubmitContent \|\| isBusy \|\| !currentModelSnapshot \|\| branchDraft\) return;/, 'Enter and programmatic sends wait for branch attachments');
+assert.match(chat, /const canSubmit = !!currentModel && !isBusy && !branchDraft/, 'the Send button waits for branch attachments');
 assert.ok(chat.indexOf('if (!branchDraft) return;') > chat.indexOf('const addAttachments'), 'branch draft effect runs after the model-switch resets');
 
-console.log('Chat message actions regression checks passed.');
+// Exercise the real attachment callback and restore effects with deferred image encoding.
+const restoreSource = chat.slice(chat.indexOf('  const addAttachments ='), chat.indexOf('  const handlePaste ='));
+const restoreJs = ts.transpileModule(restoreSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const runRestore = Function('ctx', `
+  const {
+    useCallback, useEffect, activeId, activeIdRef, branchDraft, branchRestoreTokenRef,
+    currentModel, supportsImageEdit, setBranchDraft, inputValue, pendingImages,
+    setPendingImages, setDraftFromBrowserPrompt, isOpenMossTts, openMossMode,
+    canUseAudioInput, currentCapability, modeSupportsChatCompletions,
+    acceptsImageAttachments, imageMode, model3dSettings, MAX_IMAGES, t,
+    imageToBase64, createImageEditPreview, setImageAttachmentError,
+  } = ctx;
+  ${restoreJs}
+`);
+
+async function checkBranchRestore(cancel) {
+  const file = { type: 'image/png', size: 1 };
+  const originalDraft = { conversationId: 'branch', model: 'vision', files: [file], imageEdit: false };
+  let draft = originalDraft;
+  let provenance = true;
+  let images = [];
+  let finishEncoding;
+  let encodeCalls = 0;
+  const encoding = new Promise(resolve => { finishEncoding = resolve; });
+  const activeIdRef = { current: 'branch' };
+  const branchRestoreTokenRef = { current: null };
+  const cleanups = [];
+  const ctx = {
+    useCallback: callback => callback,
+    useEffect: effect => { cleanups.push(effect()); },
+    activeId: 'branch', activeIdRef, branchDraft: draft, branchRestoreTokenRef,
+    currentModel: 'vision', supportsImageEdit: false, inputValue: '',
+    pendingImages: images, isOpenMossTts: false, openMossMode: 'design',
+    canUseAudioInput: false, currentCapability: 'chat', modeSupportsChatCompletions: true,
+    acceptsImageAttachments: true, imageMode: 'generate', model3dSettings: { sourceMode: 'text' },
+    MAX_IMAGES: 4, t: text => text, setImageAttachmentError: () => {},
+    createImageEditPreview: () => assert.fail('chat restore must not create blob previews'),
+    imageToBase64: () => { encodeCalls++; return encoding; },
+    setBranchDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    setPendingImages: update => { images = typeof update === 'function' ? update(images) : update; },
+    setDraftFromBrowserPrompt: value => { provenance = value; },
+  };
+  runRestore(ctx);
+  // A render caused by unrelated state must not start a second conversion.
+  runRestore({ ...ctx, useEffect: effect => { effect(); } });
+  assert.equal(encodeCalls, 1);
+  assert.equal(draft, originalDraft, 'restore stays pending during encoding');
+  assert.equal(provenance, true, 'an image-only imported draft keeps its provenance');
+  assert.deepEqual(images, []);
+  const replacement = { ...originalDraft, conversationId: 'other' };
+  if (cancel === 'navigate') activeIdRef.current = 'other';
+  if (cancel === 'cleanup') cleanups.forEach(cleanup => cleanup?.());
+  if (cancel) draft = replacement;
+  finishEncoding('data:image/jpeg;base64,AA==');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(images, cancel ? [] : [{ preview: 'data:image/jpeg;base64,AA==', original: file }]);
+  assert.equal(draft, cancel ? replacement : null, 'stale completion cannot clear a newer draft');
+}
+
+(async () => {
+  await checkBranchRestore(null);
+  await checkBranchRestore('navigate');
+  await checkBranchRestore('cleanup');
+  console.log('Chat message actions regression checks passed.');
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
