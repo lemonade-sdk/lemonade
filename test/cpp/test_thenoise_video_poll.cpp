@@ -137,7 +137,8 @@ void test_success() {
         {"sampling_method", "euler"}, {"seed", -7}, {"fps", 24}, {"output_format", "mp4"}});
     const auto body = backend.body();
     check("request maps only video fields", body == json({{"prompt", "a cat"}, {"frames", 33},
-        {"guidance_scale", 1.0}, {"sampler", "euler"}, {"seed", -1}, {"fps", 24}, {"output_format", "mp4"}}));
+        {"guidance_scale", 1.0}, {"sampler", "euler"}, {"seed", -1}, {"fps", 24},
+        {"upscale", false}, {"output_format", "mp4"}}));
     check("transient poll failure retried, submit not repeated", backend.polls == 2 && backend.submits == 1);
     check("resolved metadata and MIME", result.value("frame_count", 0) == 33 &&
         result.value("fps", 0.0) == 24 && result.value("mime_type", "") == "video/mp4");
@@ -146,7 +147,7 @@ void test_success() {
     const auto next = model.video_generations({{"prompt", "another cat"}, {"duration", 2.0},
         {"image", "aW1hZ2U="}});
     check("duration and start image forwarded, no image defaults", backend.body() == json({{"prompt", "another cat"},
-        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"output_format", "webm"}}));
+        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"upscale", false}, {"output_format", "webm"}}));
     check("WebM content", next.value("mime_type", "") == "video/webm");
 
     model.options({{"video_frames", 65}, {"fps", 16}, {"width", 832}, {"height", 480},
@@ -156,7 +157,13 @@ void test_success() {
     check("explicit duration and steps override stored defaults", backend.body() == json({
         {"prompt", "recipe"}, {"duration", 2}, {"fps", 16}, {"width", 832}, {"height", 480},
         {"steps", 4}, {"guidance_scale", 1.0}, {"sampler", "unipc"}, {"flow_shift", 5.0},
-        {"output_format", "webm"}}));
+        {"upscale", false}, {"output_format", "webm"}}));
+
+    model.video_generations({{"prompt", "bigger"}, {"upscale", true}});
+    check("explicit upscale forwarded", backend.body().value("upscale", false) == true);
+    model.video_generations({{"prompt", "model answer"}, {"upscale", nullptr}});
+    check("explicit null asks the model", backend.body().contains("upscale") &&
+          backend.body()["upscale"].is_null());
 }
 
 void test_cancel(bool during_submit, bool completion_wins) {
