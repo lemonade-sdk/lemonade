@@ -731,13 +731,13 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
             if (progress && status.contains("progress") && status["progress"].is_object()) {
                 // TheNoise reports a stage it cannot count with `of` 0.
                 const json& reported = status["progress"];
-                auto count = [&](const char* key) {
-                    return reported.contains(key) && reported[key].is_number_integer() ? reported[key].get<int64_t>() : 0;
+                auto counted = [&](const char* key) {
+                    return reported.contains(key) && reported[key].is_number_integer();
                 };
                 const bool named = reported.contains("stage") && reported["stage"].is_string();
-                const int64_t of = count("of");
+                const int64_t of = counted("of") ? reported["of"].get<int64_t>() : 0;
                 progress({{"stage", named ? reported["stage"].get<std::string>() : std::string()},
-                          {"completed", of > 0 ? json(count("step")) : json(nullptr)},
+                          {"completed", of > 0 && counted("step") ? reported["step"] : json(nullptr)},
                           {"total", of > 0 ? json(of) : json(nullptr)}});
             }
         } catch (const std::exception& e) {
