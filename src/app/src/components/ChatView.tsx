@@ -115,6 +115,7 @@ interface Conversation {
   messages: Message[];
   updatedAt: number;
   schemaVersion?: number;
+  branchedFrom?: string;
 }
 
 const STORAGE_KEY = 'conversations';
@@ -333,6 +334,7 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
     messages,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
     schemaVersion: STORAGE_VERSION,
+    branchedFrom: typeof obj.branchedFrom === 'string' && obj.branchedFrom ? obj.branchedFrom : undefined,
   };
 }
 
@@ -517,17 +519,33 @@ function deriveTitle(messages: Message[]): string {
   return titleFromInput(first.content, !!first.images?.length);
 }
 
+function branchTitle(title: string, t: Translate): string {
+  return t('Branch: {title}', { title });
+}
+
+// A branch always ends on a successful assistant reply. Branching from a user
+// message keeps only the history before it so the caller can offer that prompt
+// for resending; a trailing user or error turn would otherwise be sent as
+// consecutive user messages, which many chat templates reject.
 function createConversationBranch(source: Conversation, messageIndex: number, t: Translate): Conversation | null {
   const message = source.messages[messageIndex];
-  if (!message) return null;
-  const messages = source.messages.slice(0, messageIndex + 1);
+  if (!message || message.isError) return null;
+  const messages = source.messages.slice(0, message.role === 'user' ? messageIndex : messageIndex + 1);
+  while (messages.length > 0) {
+    const last = messages[messages.length - 1];
+    if (last.role === 'assistant' && isPersistableAssistantMessage(last)) break;
+    messages.pop();
+  }
   return {
     ...source,
     id: generateId(),
-    title: t('Branch: {title}', { title: deriveTitle(messages) }),
+    // Stored titles keep the original text; message content may have been
+    // redacted when image prompts were persisted.
+    title: source.branchedFrom ? source.title : branchTitle(source.title || deriveTitle(source.messages), t),
     model: message.model || source.model,
     messages,
     updatedAt: Date.now(),
+    branchedFrom: source.id,
   };
 }
 
@@ -2562,19 +2580,36 @@ const ChatView: React.FC<ChatViewProps> = ({
     const branch = createConversationBranch(activeConvo, messageIndex, t);
     if (!branch) return;
 
-    const lastMessage = branch.messages[branch.messages.length - 1];
+    const source = activeConvo.messages[messageIndex];
+    let resendImages: File[] = [];
+    if (source.role === 'user' && source.imageIds?.length) {
+      try {
+        resendImages = imageRegistry.resolve(activeConvo.id, source.imageIds).map((image, index) =>
+          new File([image.original], `image-${index + 1}`, { type: image.mimeType || image.original.type }));
+      } catch {
+        // Uploads from an earlier page session are gone; the text can still be resent.
+      }
+    }
+
     imageRegistry.forkConversation(
       activeConvo.id,
       branch.id,
       branch.messages.flatMap(message => message.imageMessageId ? [message.imageMessageId] : []),
-      lastMessage.role === 'user' ? lastMessage.imageMessageId : undefined,
     );
-    if (dismissIncomingPrompt()) setInputValue('');
+    const dismissedIncomingPrompt = dismissIncomingPrompt();
+    if (source.role === 'user') {
+      const isAudioPlaceholder = !!source.audioName && source.content === `Audio file: ${source.audioName}`;
+      setInputValue(isAudioPlaceholder ? '' : source.content);
+      setPendingImages(resendImages.map(file => ({ preview: createImageEditPreview(file), original: file })));
+      setPendingAudioFiles([]);
+    } else if (dismissedIncomingPrompt) {
+      setInputValue('');
+    }
     setConversations(prev => [branch, ...prev]);
     setActiveId(branch.id);
     applyConversationModel(branch.model?.name);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [activeConvo, applyConversationModel, dismissIncomingPrompt, imageRegistry, isBusy, t]);
+  }, [activeConvo, applyConversationModel, createImageEditPreview, dismissIncomingPrompt, imageRegistry, isBusy, t]);
 
   // An explicit pick outranks a conversation-restored override, which would
   // otherwise keep winning and make the click look like it did nothing.
@@ -3151,7 +3186,7 @@ ${finalText}`
         ...c,
         messages: [...c.messages, userMessage],
         model: modelSnapshot,
-        title: c.messages.length === 0 ? titleFromInput(text, hasImages, audioFiles) : c.title,
+        title: c.messages.length === 0 && !c.branchedFrom ? titleFromInput(text, hasImages, audioFiles) : c.title,
         updatedAt: Date.now(),
       }));
       void speakWithPinnedTts(text, 'user');
@@ -3462,7 +3497,7 @@ ${index}`;
         ...conversation,
         messages: [...conversation.messages, userMessage],
         model: initialSnapshot,
-        title: conversation.messages.length === 0 ? titleFromInput(text, hasImages, audioFiles) : conversation.title,
+        title: conversation.messages.length === 0 && !conversation.branchedFrom ? titleFromInput(text, hasImages, audioFiles) : conversation.title,
         updatedAt: Date.now(),
       }));
     }
@@ -3537,11 +3572,17 @@ ${index}`;
       return;
     }
 
-    const trimmedMessages = convo.messages.slice(0, userIndex + 1);
+    // Restored history has no turn IDs; outputs of an untagged turn would be
+    // dropped by later restarts and branches.
+    const restartUserMessage: Message = {
+      ...originalUserMessage,
+      imageMessageId: originalUserMessage.imageMessageId ?? generateId(),
+    };
+    const trimmedMessages = [...convo.messages.slice(0, userIndex), restartUserMessage];
     imageRegistry.pruneForRestart(
       activeId,
       trimmedMessages.flatMap(message => message.imageMessageId ? [message.imageMessageId] : []),
-      originalUserMessage.imageMessageId,
+      restartUserMessage.imageMessageId,
     );
     setConversations(prev => prev.map(c => c.id === activeId ? {
       ...c,
@@ -3552,7 +3593,7 @@ ${index}`;
     await startAssistantResponse(
       activeId,
       currentModelSnapshot,
-      { ...originalUserMessage, model: currentModelSnapshot },
+      { ...restartUserMessage, model: currentModelSnapshot },
       trimmedMessages.slice(0, -1),
       [],
       false,
@@ -3577,6 +3618,7 @@ ${index}`;
     const priorMessages = convo.messages.slice(0, messageIndex);
     const editedUserMessage: Message = {
       ...originalMessage,
+      imageMessageId: originalMessage.imageMessageId ?? generateId(),
       content: text,
       model: currentModelSnapshot,
     };
@@ -3590,7 +3632,9 @@ ${index}`;
       ...c,
       messages: [...priorMessages, editedUserMessage],
       model: currentModelSnapshot,
-      title: messageIndex === 0 ? titleFromInput(text, !!editedUserMessage.images?.length) : c.title,
+      title: messageIndex !== 0 ? c.title
+        : c.branchedFrom ? branchTitle(titleFromInput(text, !!editedUserMessage.images?.length), t)
+          : titleFromInput(text, !!editedUserMessage.images?.length),
       updatedAt: Date.now(),
     } : c));
 
@@ -3602,7 +3646,7 @@ ${index}`;
       [],
       false,
     );
-  }, [activeId, connectionStatus, conversations, currentModel, currentModelSnapshot, isBusy, startAssistantResponse]);
+  }, [activeId, connectionStatus, conversations, currentModel, currentModelSnapshot, isBusy, startAssistantResponse, t]);
 
   // Keep option-button callbacks stable across unrelated Chat state updates. This
   // lets memoized completed Markdown messages retain their DOM and selection.
@@ -4157,7 +4201,7 @@ ${index}`;
                   onRetry={msg.role === 'assistant' ? () => handleRetryAssistant(i) : undefined}
                   onSpeak={canReadAssistantMessages && msg.role === 'assistant' && !msg.isError && msg.content ? () => handleSpeakAssistantMessage(msg.content) : undefined}
                   onEditUser={msg.role === 'user' ? (text) => handleEditUserMessage(i, text) : undefined}
-                  onBranch={!isBusy ? () => handleBranchConversation(i) : undefined}
+                  onBranch={!isBusy && !msg.isError ? () => handleBranchConversation(i) : undefined}
                 />
               ))}
 
