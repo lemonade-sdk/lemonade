@@ -1,6 +1,5 @@
 #include "telemetry.h"
 #include "usage_log.h"
-#include <mbedtls/md.h>
 #include "lemon/runtime_config.h"
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/http_client.h"
@@ -11,6 +10,7 @@
 #include <deque>
 #include <iomanip>
 #include <mutex>
+#include <openssl/evp.h>
 #include <queue>
 #include <random>
 #include <sstream>
@@ -1566,32 +1566,18 @@ static std::string get_telemetry_salt() {
 
 std::string hash_token(const std::string& token) {
     if (token.empty()) return "";
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md_info) return "";
 
     std::string input = get_telemetry_salt() + token;
-    unsigned char digest[32] = {};
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    bool success = false;
-    if (mbedtls_md_setup(&ctx, md_info, 0) == 0) {
-        if (mbedtls_md_starts(&ctx) == 0 &&
-            mbedtls_md_update(&ctx, reinterpret_cast<const unsigned char*>(input.data()), input.size()) == 0 &&
-            mbedtls_md_finish(&ctx, digest) == 0) {
-            success = true;
-        }
-    }
-    mbedtls_md_free(&ctx);
-
-    if (!success) {
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
+    unsigned int digest_len = 0;
+    if (EVP_Digest(input.data(), input.size(), digest, &digest_len, EVP_sha256(), nullptr) != 1) {
         return "";
     }
 
     std::ostringstream oss;
     oss << std::hex << std::setfill('0');
-    for (unsigned char b : digest) {
-        oss << std::setw(2) << static_cast<unsigned int>(b);
+    for (unsigned int i = 0; i < digest_len; ++i) {
+        oss << std::setw(2) << static_cast<unsigned int>(digest[i]);
     }
     return oss.str();
 }
