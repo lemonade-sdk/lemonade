@@ -12,12 +12,17 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <thread>
+
+#include <httplib.h>
 
 #include <lemon/backends/cloud/cloud_server.h>
+#include <lemon/model_types.h>
 #include <lemon/utils/http_client.h>
 
 using lemon::CloudProviderRegistry;
 using lemon::backends::CloudServer;
+using lemon::has_label;
 using lemon::utils::HttpSecurityPolicy;
 
 struct TestResult {
@@ -251,10 +256,474 @@ int main() {
     }
 
     {
+        // LiteLLM-style max_input_tokens is read as the context window.
+        nlohmann::json litellm_entry = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"max_output_tokens", 32768}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(litellm_entry);
+        r.check(limits.first == 1015808, "LiteLLM: reads max_input_tokens as context");
+        r.check(limits.second == 32768, "LiteLLM: reads max_output_tokens");
+    }
+
+    {
+        // max_input_tokens is lower priority than explicit context keys.
+        nlohmann::json explicit_ctx = {
+            {"id", "provider/model"},
+            {"context_window", 262144},
+            {"max_input_tokens", 229376}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(explicit_ctx);
+        r.check(limits.first == 262144, "explicit context_window beats max_input_tokens");
+    }
+
+    {
+        // max_input_tokens is the last fallback: max_model_len wins over it.
+        nlohmann::json model_len_wins = {
+            {"id", "omlx/model"},
+            {"max_model_len", 1048576},
+            {"max_input_tokens", 1015808}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(model_len_wins);
+        r.check(limits.first == 1048576, "max_model_len beats max_input_tokens");
+    }
+
+    {
+        // max_input_tokens is the last fallback: nested top_provider context_length wins.
+        nlohmann::json nested_wins = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"top_provider", {
+                {"context_length", 262144}
+            }}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(nested_wins);
+        r.check(limits.first == 262144, "nested top_provider context_length beats max_input_tokens");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
         r.check(limits.first == 0 && limits.second == 0, "missing limits -> 0, 0");
+    }
+
+    {
+        // OpenRouter-style reasoning.supported_efforts.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning", {{"supported_efforts", nlohmann::json::array({"low", "medium", "high"})}}}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "medium" && efforts[2] == "high",
+                "OpenRouter: reads reasoning.supported_efforts");
+    }
+
+    {
+        // Flat supported_efforts, case-insensitive, deduped.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supported_efforts", nlohmann::json::array({"Low", "HIGH", "low", "bogus"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "flat supported_efforts: normalises case, dedupes, drops unknown tiers");
+    }
+
+    {
+        // LiteLLM-style supports_<tier>_reasoning_effort flags.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supports_reasoning", true},
+            {"supports_low_reasoning_effort", true},
+            {"supports_high_reasoning_effort", true},
+            {"supports_none_reasoning_effort", false}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "LiteLLM: reads supports_<tier>_reasoning_effort flags (canonical order, booleans only)");
+    }
+
+    {
+        // LiteLLM-style reasoning_effort_levels array.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "high" && efforts[2] == "max",
+                "LiteLLM: reads reasoning_effort_levels array");
+    }
+
+    {
+        // No reasoning metadata -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.empty(), "missing reasoning metadata -> empty");
+    }
+
+    {
+        // OpenRouter-style architecture modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})},
+                              {"output_modalities", nlohmann::json::array({"text"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[0] == "text" && modalities.first[1] == "image" &&
+                    modalities.second.size() == 1 && modalities.second[0] == "text",
+                "OpenRouter: reads architecture.input/output_modalities");
+    }
+
+    {
+        // LiteLLM-style modalities.input/output, with speech normalised to audio.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"modalities", {{"input", nlohmann::json::array({"text", "speech"})},
+                             {"output", nlohmann::json::array({"audio"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "audio" &&
+                    modalities.second.size() == 1,
+                "LiteLLM: reads modalities.input/output, normalises speech -> audio");
+    }
+
+    {
+        // Top-level input_modalities/output_modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"input_modalities", nlohmann::json::array({"text", "video"})},
+            {"output_modalities", nlohmann::json::array({"text"})}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "video" &&
+                    modalities.second.size() == 1,
+                "top-level input/output_modalities");
+    }
+
+    {
+        // Missing modalities -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.empty() && modalities.second.empty(), "missing modalities -> empty");
+    }
+
+    {
+        // Temperature support from supported_parameters / supported_openai_params.
+        nlohmann::json with_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"temperature", "top_p"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp), "supported_parameters with temperature -> true");
+
+        nlohmann::json with_temp2 = {
+            {"id", "provider/model"},
+            {"supported_openai_params", nlohmann::json::array({"temperature"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp2), "supported_openai_params with temperature -> true");
+
+        nlohmann::json without_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"top_p"})}
+        };
+        r.check(!CloudServer::parse_cloud_temperature(without_temp), "supported_parameters without temperature -> false");
+
+        nlohmann::json bare = {{"id", "provider/model"}};
+        r.check(!CloudServer::parse_cloud_temperature(bare), "missing supported_parameters -> false");
+    }
+
+    {
+        // /v1/model/info envelope: data array with model_name + model_info.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {
+                    {"model_name", "Inkling-2-Mini"},
+                    {"litellm_params", {{"model", "openai/Inkling-2-Mini-Prime-oQ4e-mtp"}}},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})},
+                        {"context_window", 1048576},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                },
+                {
+                    {"model_name", "Qwen3.8-Flash-Next"},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "medium", "xhigh"})},
+                        {"context_window", 262144},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                }
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 2, "model/info: indexes 2 entries");
+        r.check(index.count("Inkling-2-Mini") == 1, "model/info: indexes by model_name");
+        r.check(index.at("Inkling-2-Mini").at("context_window").get<int>() == 1048576,
+                "model/info: carries model_info fields");
+        r.check(index.at("Qwen3.8-Flash-Next").at("context_window").get<int>() == 262144,
+                "model/info: second entry carries its own fields");
+    }
+
+    {
+        // Bare top-level array shape.
+        nlohmann::json body = nlohmann::json::array({
+            {{"model_name", "m1"}, {"model_info", {{"context_window", 100}}}}
+        });
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("m1") == 1, "model/info: accepts bare array");
+    }
+
+    {
+        // Entries missing model_name or model_info are skipped.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "ok"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "no-info"}},
+                {{"model_info", {{"context_window", 100}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("ok") == 1,
+                "model/info: skips entries missing model_name or model_info");
+    }
+
+    {
+        // Shape mismatch -> empty map.
+        nlohmann::json body = {{"object", "list"}};
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.empty(), "model/info: shape mismatch -> empty map");
+    }
+
+    {
+        // Duplicate model_name entries conflict: the name is dropped so
+        // discovery falls back to listing metadata.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 200}}}},
+                {{"model_name", "unique"}, {"model_info", {{"context_window", 300}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("unique") == 1,
+                "model/info: duplicate model_name is dropped, unique entry kept");
+        r.check(index.at("unique").at("context_window").get<int>() == 300,
+                "model/info: unique entry carries its own fields");
+    }
+
+    // Integration test: successful enrichment and listing-only fallback.
+    // A local httplib server stands in for the provider.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "test-model", "model_info": {
+                        "context_window": 262144,
+                        "max_output_tokens": 8192,
+                        "supports_vision": true,
+                        "reasoning_effort_levels": ["low", "medium", "high"]
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 262144,
+                        "integration: enriched context_window from model/info");
+                r.check(info.max_output_tokens == 4096,
+                        "integration: listing max_output_tokens retained over model/info");
+                r.check(has_label(info.labels, "vision"),
+                        "integration: enriched vision label from model/info");
+                r.check(info.reasoning_efforts.size() == 3,
+                        "integration: enriched reasoning efforts from model/info");
+            }
+        }
+    }
+
+    // Listing-only fallback: /v1/model/info fails, discovery proceeds unenriched.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration fallback: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.status = 404;
+                res.set_content("not found", "text/plain");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration fallback: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 100000,
+                        "integration fallback: listing max_input_tokens used when model/info fails");
+                r.check(info.max_output_tokens == 4096,
+                        "integration fallback: listing max_output_tokens used when model/info fails");
+            }
+        }
+    }
+
+    // Capability precedence regressions (fl0rianr):
+    // 1. An explicit negative from model-info wins over retained modalities.
+    // 2. Missing model-info metadata never disables a listing capability.
+    // 3. A listing-only model with generic `capabilities` gets no vision via
+    //    ID-inference (conservative, as on main).
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "cap precedence: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "neg-vision", "owned_by": "test", "supports_chat": true,
+                     "input_modalities": ["text", "image"]},
+                    {"id": "neg-vision-refill", "owned_by": "test", "supports_chat": true},
+                    {"id": "reason-model", "owned_by": "test", "supports_chat": true,
+                     "supports_reasoning": true},
+                    {"id": "reason-object", "owned_by": "test", "supports_chat": true},
+                    {"id": "uppercase-vision", "owned_by": "test", "supports_chat": true},
+                    {"id": "gpt-4o-compatible", "owned_by": "test", "supports_chat": true,
+                     "capabilities": ["chat", "tools"]}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "neg-vision", "model_info": {
+                        "supports_vision": false,
+                        "output_modalities": ["text"]
+                    }},
+                    {"model_name": "neg-vision-refill", "model_info": {
+                        "supports_vision": false,
+                        "input_modalities": ["text", "image"]
+                    }},
+                    {"model_name": "reason-model", "model_info": {
+                        "supported_parameters": ["temperature"]
+                    }},
+                    {"model_name": "reason-object", "model_info": {
+                        "reasoning": {"supported_efforts": ["low", "high"]}
+                    }},
+                    {"model_name": "uppercase-vision", "model_info": {
+                        "input_modalities": ["TEXT", "IMAGE"]
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            auto find = [&models](const std::string& id) -> const lemon::ModelInfo* {
+                for (const auto& m : models) {
+                    if (m.checkpoint() == id) return &m;
+                }
+                return nullptr;
+            };
+
+            // 1. Explicit `supports_vision:false` overrides retained image modalities.
+            const lemon::ModelInfo* neg = find("neg-vision");
+            r.check(neg != nullptr, "cap precedence: neg-vision discovered");
+            if (neg) {
+                r.check(!has_label(neg->labels, "vision"),
+                        "cap precedence: supports_vision:false drops the vision label");
+                const bool has_image = std::find(neg->input_modalities.begin(),
+                                                 neg->input_modalities.end(), "image") !=
+                                       neg->input_modalities.end();
+                r.check(!has_image,
+                        "cap precedence: negative vision strips the image input modality");
+            }
+
+            // 2. model-info with only parameter metadata leaves listing reasoning intact.
+            const lemon::ModelInfo* reason = find("reason-model");
+            r.check(reason != nullptr, "cap precedence: reason-model discovered");
+            if (reason) {
+                r.check(has_label(reason->labels, "reasoning"),
+                        "cap precedence: missing reasoning metadata keeps the listing label");
+            }
+
+            // 3. Listing-only `gpt-4o-compatible` with `capabilities` gets no vision.
+            const lemon::ModelInfo* gpt = find("gpt-4o-compatible");
+            r.check(gpt != nullptr, "cap precedence: gpt-4o-compatible discovered");
+            if (gpt) {
+                r.check(!has_label(gpt->labels, "vision"),
+                        "cap precedence: generic capabilities suppress vision ID-inference");
+            }
+
+            // 4. A reasoning object is not a false flag; effort tiers stay.
+            const lemon::ModelInfo* reasonObj = find("reason-object");
+            r.check(reasonObj != nullptr, "cap precedence: reason-object discovered");
+            if (reasonObj) {
+                r.check(reasonObj->reasoning_efforts.size() == 2,
+                        "cap precedence: reasoning object preserves parsed effort tiers");
+                r.check(has_label(reasonObj->labels, "reasoning"),
+                        "cap precedence: reasoning object implies the reasoning label");
+            }
+
+            // 5. Negative vision also strips an image vector refilled from model-info.
+            const lemon::ModelInfo* negRefill = find("neg-vision-refill");
+            r.check(negRefill != nullptr, "cap precedence: neg-vision-refill discovered");
+            if (negRefill) {
+                r.check(!has_label(negRefill->labels, "vision"),
+                        "cap precedence: negative vision drops the label even when model-info refills image");
+                const bool has_image = std::find(negRefill->input_modalities.begin(),
+                                                 negRefill->input_modalities.end(), "image") !=
+                                       negRefill->input_modalities.end();
+                r.check(!has_image,
+                        "cap precedence: negative vision strips refilled image input modality");
+            }
+
+            // 6. Uppercase input modalities still imply vision (case-insensitive).
+            const lemon::ModelInfo* upper = find("uppercase-vision");
+            r.check(upper != nullptr, "cap precedence: uppercase-vision discovered");
+            if (upper) {
+                r.check(has_label(upper->labels, "vision"),
+                        "cap precedence: uppercase IMAGE modality implies the vision label");
+                const bool has_image = std::find(upper->input_modalities.begin(),
+                                                 upper->input_modalities.end(), "image") !=
+                                       upper->input_modalities.end();
+                r.check(has_image,
+                        "cap precedence: uppercase IMAGE is normalized to lowercase image");
+            }
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

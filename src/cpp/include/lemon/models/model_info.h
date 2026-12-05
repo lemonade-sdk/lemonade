@@ -111,6 +111,16 @@ struct ModelInfo {
     // illustrative outputs.estimated_cost — not a billing figure.
     double cost_input_per_million = -1.0;
     double cost_output_per_million = -1.0;
+    // Reasoning effort tiers the provider reports for this model (e.g. "low",
+    // "medium", "high"), normalised to lowercase. Empty when the provider
+    // doesn't report them. Cloud models only.
+    std::vector<std::string> reasoning_efforts;
+    // Input/output modalities reported by the provider (e.g. input ["text",
+    // "image"], output ["text"]). Empty when unknown. Cloud models only.
+    std::vector<std::string> input_modalities;
+    std::vector<std::string> output_modalities;
+    // Whether the provider reports the model accepts a "temperature" parameter.
+    bool supports_temperature = false;
 
     // Generic per-model fields a backend declares for itself. Any server_models.json
     // key not consumed by a typed field above lands here, so a new backend can read

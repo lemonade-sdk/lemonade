@@ -139,9 +139,11 @@ Env vars always win. If you `POST /v1/cloud/auth` while the env var is set, the 
 
 - **Public name** — `<provider>.<cleaned_upstream_id>` after stripping `accounts/<x>/models/` wrappers and deduplicating leading provider segments.
 - **Capability labels** — `vision`, `tool-calling`, `reasoning`, normalized from each provider's divergent metadata into Lemonade's shared vocabulary.
-- **Context window** — from `context_length`, `max_context_length`, `context_window`, `max_context_window`, or `max_model_len` (vLLM-style), plus provider-specific nested limits (such as `top_provider.context_length`), when reported.
+- **Context window** — from `context_length`, `max_context_length`, `context_window`, `max_context_window`, `max_input_tokens`, or `max_model_len` (vLLM-style), plus provider-specific nested limits (such as `top_provider.context_length`), when reported. When the provider also serves `/v1/model/info`, the authoritative full `context_window` reported there overrides the listing value.
 - **Completion limit** — maximum output/completion tokens (from `max_completion_tokens`, `max_output_tokens`, or `top_provider.max_completion_tokens`), surfaced as `max_output_tokens` and `max_completion_tokens` on `/v1/models` when reported.
 - **Per-million-token cost** — USD per 1M input/output tokens, from OpenRouter (per-token × 1e6) or Together (per-1M), when reported. Surfaced on `/v1/models` for display, and attached to `collection.router` decisions as illustrative `outputs.estimated_cost` (not a billing figure).
+
+When the provider serves `/v1/model/info`, discovery also fetches it (best-effort, 5 s timeout — shorter than the 15 s `/v1/models` fetch) and merges the richer per-model metadata into the discovered record: the authoritative full `context_window`, `max_output_tokens` gap-fill, reasoning effort tiers (`reasoning_effort_levels`, `supports_<tier>_reasoning_effort` flags, and OpenRouter-style keys), vision/tool-calling/reasoning labels, temperature support, and input/output modalities. A failure of the `/v1/model/info` fetch never breaks discovery — the listing-only path is unchanged.
 
 Discovery runs at every cache build (server startup, install, auth) and is best-effort: an unreachable provider logs a warning and is skipped without blocking the rest of the catalog.
 
