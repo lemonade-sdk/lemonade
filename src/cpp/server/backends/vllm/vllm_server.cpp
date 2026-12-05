@@ -305,29 +305,44 @@ static bool host_c_toolchain_missing() {
 #endif
 }
 
+static std::string resolve_vllm_rocm_backend(const std::string& backend) {
+    if (backend != "rocm") {
+        return backend;
+    }
+    std::string channel = "stable";
+    if (auto* cfg = RuntimeConfig::global()) {
+        channel = cfg->rocm_channel_for_recipe("vllm");
+    }
+    return "rocm-" + channel;
+}
+
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
-    if (backend == "rocm") {
-#ifdef __linux__
-        // AMD publishes one "device-all" bundle for every supported GPU, so the
-        // pin is the bundle's file name without ".tar.gz".
-        if (version.rfind("vllm-portable-", 0) != 0) {
-            throw std::runtime_error(
-                "vLLM ROCm version '" + version + "' is not an AMD vLLM bundle "
-                "(vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. "
-                "Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle.");
-        }
-        params.filename = version + ".tar.gz";
-        params.url =
-            "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/" +
-            params.filename;
-#else
-        throw std::runtime_error("vLLM ROCm is only supported on Linux");
-#endif
-    } else {
+    const std::string resolved_backend = resolve_vllm_rocm_backend(backend);
+    if (resolved_backend != "rocm-stable" && resolved_backend != "rocm-nightly") {
         throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm");
     }
+
+#ifdef __linux__
+    // AMD publishes one "device-all" bundle for every supported GPU, so the
+    // pin is the bundle's file name without ".tar.gz".
+    if (version.rfind("vllm-portable-", 0) != 0) {
+        throw std::runtime_error(
+            "vLLM ROCm version '" + version + "' is not an AMD vLLM bundle "
+            "(vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. "
+            "Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle.");
+    }
+    // Each ROCm channel is published on its own AMD host.
+    const std::string base_url = resolved_backend == "rocm-nightly"
+        ? "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/"
+        : "https://rocm.frameworks.amd.com/whl-multi-arch/vllm/tarball/";
+    params.filename = version + ".tar.gz";
+    params.url = base_url + params.filename;
+#else
+    (void)version;
+    throw std::runtime_error("vLLM ROCm is only supported on Linux");
+#endif
 
     return params;
 }

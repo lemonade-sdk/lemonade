@@ -306,6 +306,13 @@ namespace lemon::backends {
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
 
+        /** A recipe that gains ROCm channels installed into <recipe_dir>/rocm before.
+         *  Move that install to <recipe_dir>/<channel_backend> so it keeps working and
+         *  is upgraded in place. If that directory already exists, nothing can reach
+         *  the old install any more, so it is removed. Never throws. */
+        static void adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                   const std::string& channel_backend);
+
         /** Find the executable in the installation directory. Generally only used internally by BackendUtils */
         static std::string find_executable_in_install_dir(const std::string& install_dir, const std::string& binary_name);
 

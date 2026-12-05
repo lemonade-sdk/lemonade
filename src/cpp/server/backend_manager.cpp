@@ -472,6 +472,22 @@ std::string BackendManager::canonical_backend_name(const std::string& recipe,
     return normalize_backend_name(recipe, backend);
 }
 
+void BackendManager::adopt_unchanneled_rocm_installs() {
+    for (const char* recipe : {"vllm"}) {
+        try {
+            // Built by hand: get_install_directory() creates bin/ and can throw.
+            const fs::path recipe_dir =
+                utils::path_from_utf8(utils::get_cache_dir()) / "bin" / recipe;
+            backends::BackendUtils::adopt_unchanneled_rocm_install(
+                utils::path_to_utf8(recipe_dir), normalize_backend_name(recipe, "rocm"));
+        } catch (const std::exception& e) {
+            LOG(WARNING, "BackendManager") << "Could not check " << recipe
+                                           << " for an older ROCm install: " << e.what()
+                                           << std::endl;
+        }
+    }
+}
+
 BackendManager::BackendManager() {
     try {
         std::string config_path = utils::get_resource_path("resources/backend_versions.json");
@@ -888,7 +904,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     // Do that here before inflating the install to a multi-file UX flow.
     const std::string os = get_current_os();
     const bool is_rocm_stable_backend =
-        backends::recipe_has_rocm_channels(recipe) &&
+        backends::recipe_uses_therock_runtime(recipe) &&
         resolved_backend == "rocm-stable";
     const bool therock_applicable =
         is_rocm_stable_backend && will_install_therock(os, backend_versions_);

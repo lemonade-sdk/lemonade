@@ -26,6 +26,10 @@ bool has_backend(const std::string& recipe);
 // rocm build is a single artifact (or that have no rocm build at all).
 bool recipe_has_rocm_channels(const std::string& recipe);
 
+// True if the recipe's rocm-stable build needs the TheRock runtime installed next
+// to it. False for recipes with no ROCm channels or whose artifacts bundle ROCm.
+bool recipe_uses_therock_runtime(const std::string& recipe);
+
 // Every deployment mode the recipe's backend can serve, most-default first.
 // Empty for recipes with no registered descriptor (collections, unknown recipes).
 const std::vector<std::string>& supported_modes_for(const std::string& recipe);
