@@ -2,6 +2,7 @@
 #include "lemon_cli/bench_comparison.h"
 #include "lemon_cli/bench_context.h"
 #include "lemon_cli/bench_output.h"
+#include "lemon_cli/bench_stream_timing.h"
 #include "lemon_cli/bench_sysinfo.h"
 #include "lemon_cli/lemonade_client.h"
 #include "lemon/backends/backend_descriptor_registry.h"
@@ -957,10 +958,7 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
     json timings = json::object();
     json cache_details = json::object();
     std::map<int, json> tool_calls;
-    std::optional<steady_clock::time_point> first_output;
-    steady_clock::time_point last_output;
-    size_t output_bytes = 0;
-    size_t first_read_bytes = 0;
+    BenchStreamTiming stream_timing;
     bool done = false;
     auto on_event = [&](const std::string& event, const std::string& data, auto received) {
         if (event == "error") throw std::runtime_error(data);
@@ -1013,11 +1011,7 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
                 }
             }
         }
-        if (bytes == 0) return;
-        if (!first_output) first_output = received;
-        if (received == *first_output) first_read_bytes += bytes;
-        last_output = received;
-        output_bytes += bytes;
+        stream_timing.record_output(bytes, received);
         if (capture_response) {
             result.response_text += content;
             result.reasoning_text += reasoning;
@@ -1044,24 +1038,26 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
         result.output_tokens = token_count(usage, "completion_tokens").value_or(0);
         if (result.output_tokens == 0) result.output_tokens = predicted;
 
+        const auto client_ttft = stream_timing.ttft_ms(start);
         if (prompt_ms > 0) {
             result.ttft_ms = prompt_ms;
             result.ttft_method = "backend_prefill";
         } else if (const double seconds = timing_value(usage, "prefill_duration_ttft"); seconds > 0) {
             result.ttft_ms = seconds * 1000.0;
             result.ttft_method = "backend_ttft";
-        } else if (first_output) {
-            result.ttft_ms = duration<double, std::milli>(*first_output - start).count();
+        } else if (client_ttft) {
+            result.ttft_ms = *client_ttft;
             result.ttft_method = "client_ttft";
         }
 
         result.pp_tps = timing_value(timings, "prompt_per_second");
         if (result.pp_tps > 0) {
             result.pp_tps_method = "backend";
-        } else if (int uncached = processed.value_or(std::max(0, result.input_tokens - cached));
-                   uncached > 0 && result.ttft_ms > 0) {
-            result.pp_tps = uncached * 1000.0 / result.ttft_ms;
-            result.pp_tps_method = prompt_ms > 0 && processed ? "backend" : result.ttft_method;
+        } else {
+            const auto uncached = processed.value_or(std::max(0, result.input_tokens - cached));
+            result.pp_tps = bench_prefill_tps(uncached, result.ttft_ms);
+            if (result.pp_tps > 0)
+                result.pp_tps_method = prompt_ms > 0 && processed ? "backend" : result.ttft_method;
         }
 
         result.tps = timing_value(timings, "predicted_per_second");
@@ -1071,15 +1067,12 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
             result.tps = timed_tokens * 1000.0 / predicted_ms;
         if (result.tps > 0) {
             result.tps_method = "backend";
-        } else if (first_output && last_output - *first_output >= milliseconds(1) &&
-                   output_bytes > first_read_bytes && result.output_tokens > 0) {
-            const auto decode_ms = duration<double, std::milli>(last_output - *first_output).count();
-            const auto later_fraction = static_cast<double>(output_bytes - first_read_bytes) / output_bytes;
-            result.tps = result.output_tokens * later_fraction * 1000.0 / decode_ms;
-            result.tps_method = "client_arrival_estimate";
+        } else {
+            result.tps = stream_timing.decode_tps(result.output_tokens);
+            if (result.tps > 0) result.tps_method = "client_arrival_estimate";
         }
 
-        if (!first_output && result.ttft_ms <= 0 && result.tps <= 0 &&
+        if (!client_ttft && result.ttft_ms <= 0 && result.tps <= 0 &&
             result.pp_tps <= 0 && result.input_tokens <= 0 && result.output_tokens <= 0)
             throw std::runtime_error("No meaningful data extracted");
     } catch (const std::exception& e) {

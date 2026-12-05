@@ -1,6 +1,9 @@
 #include "lemon_cli/lemonade_client.h"
 #include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/utils/http_client.h"
 #include "lemon/utils/url_utils.h"
+#include <curl/curl.h>
+#include <exception>
 #include <httplib.h>
 #include <iostream>
 #include <algorithm>
@@ -126,6 +129,16 @@ static httplib::Client make_client(const std::string& host, int port, const std:
     return cli;
 }
 
+static void assert_http_status(int status, const std::string& body) {
+    if (status == 401) {
+        throw std::runtime_error(
+            "Unauthorized (401): the server requires a valid API key.\n"
+            "Use --api-key KEY or LEMONADE_API_KEY.");
+    }
+    if (status != 200)
+        throw HttpError(status, body, "Request failed: " + std::to_string(status));
+}
+
 static void assert_http_ok(const httplib::Result& res, const std::string& url) {
     if (!res) {
         const std::string detail = " (" + httplib::to_string(res.error()) + ")";
@@ -138,15 +151,8 @@ static void assert_http_ok(const httplib::Result& res, const std::string& url) {
         throw std::runtime_error(
             "Could not connect to Lemonade server at " + url + detail + ".\n"
             "Make sure the server is running and try again.");
-    } else if (res->status == 401) {
-        throw std::runtime_error(
-            "Unauthorized (401): the server requires a valid API key.\n"
-            "Use --api-key KEY or LEMONADE_API_KEY.");
-    } else if (res->status != 200) {
-        throw HttpError(res->status, res->body,
-                        "Request failed: " + std::to_string(res->status));
     }
-
+    assert_http_status(res->status, res->body);
 }
 
 std::string extract_server_error_message(const HttpError& error) {
@@ -214,8 +220,7 @@ bool LemonadeClient::post_event_stream(const std::string& path, const std::strin
                                        time_t connection_timeout_ms, time_t read_timeout_ms,
                                        std::function<bool()> should_abort, time_t total_timeout_ms) const {
     const auto host = normalize_host(host_);
-    auto cli = make_client(host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
-    if (total_timeout_ms > 0) cli.set_max_timeout(total_timeout_ms);
+    const auto url = server_url(host, port_, is_ssl_);
 
     std::string line, event_type, event_data, error_body;
     bool skip_lf = false;
@@ -224,20 +229,9 @@ bool LemonadeClient::post_event_stream(const std::string& path, const std::strin
     bool timed_out = false;
     int status = 0;
 
-    httplib::Request request;
-    request.method = "POST";
-    request.path = path;
-    request.set_header("Content-Type", content_type);
-    request.body = body;
     const auto start = std::chrono::steady_clock::now();
     const auto timeout = std::chrono::milliseconds(total_timeout_ms);
-    // Unlike Post(), send() does not initialize the start time for max_timeout.
-    if (total_timeout_ms > 0) request.start_time_ = start;
-    request.response_handler = [&](const httplib::Response& response) {
-        status = response.status;
-        return true;
-    };
-    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+    auto receive = [&](const char* data, size_t length) {
         const auto received = std::chrono::steady_clock::now();
         if (total_timeout_ms > 0 && received - start >= timeout) {
             timed_out = true;
@@ -290,12 +284,55 @@ bool LemonadeClient::post_event_stream(const std::string& path, const std::strin
         }
         return true;
     };
+    if (total_timeout_ms > 0) {
+        using namespace lemon::utils;
+        std::map<std::string, std::string> headers{{"Content-Type", content_type}};
+        if (!api_key_.empty()) headers["Authorization"] = "Bearer " + api_key_;
+        std::exception_ptr callback_failure;
+        const auto res = HttpClient::post_stream(
+            url + path, body,
+            [&](const char* data, size_t length) {
+                try {
+                    return receive(data, length);
+                } catch (...) {
+                    callback_failure = std::current_exception();
+                    return false;
+                }
+            },
+            headers, std::chrono::ceil<std::chrono::seconds>(
+                std::chrono::milliseconds(read_timeout_ms)).count(),
+            [&](int response_status) { status = response_status; },
+            is_ssl_ ? HttpSecurityPolicy::ExternalHttpsOnly : HttpSecurityPolicy::AllowInsecureHttp,
+            nullptr, nullptr,
+            {static_cast<long>(total_timeout_ms), static_cast<long>(connection_timeout_ms), true});
+        if (callback_failure) std::rethrow_exception(callback_failure);
+        if (aborted) return false;
+        if (timed_out || res.curl_code == CURLE_OPERATION_TIMEDOUT ||
+            std::chrono::steady_clock::now() - start >= timeout)
+            throw std::runtime_error("Event stream exceeded its request timeout");
+        if (res.curl_code != CURLE_OK)
+            throw std::runtime_error("Event stream failed: " + res.curl_error);
+        assert_http_status(res.status_code, error_body);
+        return true;
+    }
+
+    auto cli = make_client(host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
+    httplib::Request request;
+    request.method = "POST";
+    request.path = path;
+    request.set_header("Content-Type", content_type);
+    request.body = body;
+    request.response_handler = [&](const httplib::Response& response) {
+        status = response.status;
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        return receive(data, length);
+    };
     auto res = cli.send(request);
-    if (timed_out || (!aborted && total_timeout_ms > 0 && std::chrono::steady_clock::now() - start >= timeout))
-        throw std::runtime_error("Event stream exceeded its request timeout");
     if (aborted || (should_abort && should_abort())) return false;
     if (res && status != 200) res->body = std::move(error_body);
-    assert_http_ok(res, server_url(host, port_, is_ssl_));
+    assert_http_ok(res, url);
     return true;
 }
 

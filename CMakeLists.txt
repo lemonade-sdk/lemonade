@@ -2508,6 +2508,16 @@ if(BUILD_TESTING AND EXISTS "${_BENCH_CONTEXT_TEST_SRC}")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(test_bench_stream_timing test/cpp/test_bench_stream_timing.cpp)
+    target_include_directories(test_bench_stream_timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    add_cpp_ci_test(BenchStreamTimingTest CI ON COMMAND test_bench_stream_timing)
+
+    add_cpp_ci_test(BenchRegressionTest CI ON
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_regression.py"
+        DEPENDS lemonade
+    )
+
     add_cpp_ci_test(BenchTimingTest CI ON
         COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_timing.py"

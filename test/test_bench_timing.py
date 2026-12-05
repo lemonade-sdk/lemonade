@@ -16,7 +16,6 @@ CASES = [
     "framing",
     "late-zero",
     "cached",
-    "coalesced",
     "heartbeat-timeout",
     "done-open",
     "wire-error",
@@ -64,6 +63,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/api/v1/chat/completions":
             self.send_error(404)
             return
+        if self.headers.get("Authorization") != "Bearer bench-test-key":
+            self.send_error(401, "benchmark request must carry the CLI key")
+            return
         case = request["messages"][0]["content"]
         if request.get("stream") is not True:
             self.send_error(400, "streaming must be requested")
@@ -99,11 +101,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if case == "wire-error":
             self.wfile.write(b"event:error\r\ndata:backend error text\r\n\r\n")
+            event({"timings": TIMINGS})
+            event("[DONE]")
             return
         if case == "framing":
             self.wfile.write(b'data:ping\r\n\r\ndata:{"choices":\r')
             self.wfile.flush()
-            time.sleep(0.02)
             self.wfile.write(b'\ndata:[{"delta":{"content":"framed"}}]}\r\n\r\n')
             self.wfile.write(
                 b'data:{"timings":{"predicted_per_second":123}}\r\rdata:[DONE]\r\r'
@@ -145,24 +148,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
             event("[DONE]")
             return
-        if case == "coalesced":
-            packet = [
-                delta(content="First batch"),
-                delta(content="Second batch"),
-                {"usage": USAGE},
-                "[DONE]",
-            ]
-            self.wfile.write(
-                "".join(
-                    f"data: {x if isinstance(x, str) else json.dumps(x)}\n\n"
-                    for x in packet
-                ).encode()
-            )
-            return
         if case == "done-open":
             event({"timings": TIMINGS})
             event("[DONE]")
-            time.sleep(1.3)
+            self.server.release_done_open.wait()
             return
         if case == "mixed":
             self.server.mixed_runs += 1
@@ -191,13 +180,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 event("[DONE]")
             return
         event(delta(role="assistant", content=""))
-        time.sleep(0.30)
         event(delta(reasoning_content="Thinking"))
-        time.sleep(0.10)
         event(delta(content="Hello"))
-        time.sleep(0.15)
         event(delta(content=" there"))
-        time.sleep(0.18)
         event({"choices": [], "usage": USAGE})
         event("[DONE]")
 
@@ -207,6 +192,7 @@ def run(binary):
         ("127.0.0.1", 0), Handler
     ) as server:
         server.mixed_runs = 0
+        server.release_done_open = threading.Event()
         scenarios = Path(work) / "scenarios.json"
         output = Path(work) / "results.json"
         responses = Path(work) / "responses.jsonl"
@@ -232,6 +218,8 @@ def run(binary):
                     "127.0.0.1",
                     "--port",
                     str(server.server_port),
+                    "--api-key",
+                    "bench-test-key",
                     "bench",
                     "test-model",
                     "--no-memory",
@@ -253,10 +241,10 @@ def run(binary):
             )
             print(result.stdout, end="")
             assert result.returncode == 0, result.returncode
-            return json.loads(output.read_text(encoding="utf-8"))
+            return json.loads(output.read_text(encoding="utf-8")), result.stdout
 
         try:
-            data = bench("--runs", "2", "--response-log", str(responses))
+            data, stdout = bench("--runs", "2", "--response-log", str(responses))
             model = data["models"][0]
             assert model["metrics_version"] == 2, model
             results = {case["name"]: case for case in model["results"][0]["scenarios"]}
@@ -267,12 +255,8 @@ def run(binary):
                 )
             }
             usage = results["usage-only"]
-            assert 230 < usage["ttft_ms"]["mean"] < 370, usage
-            assert 155 < usage["pp_tps"]["mean"] < 245, usage
-            assert 37 < logged["usage-only"]["tps"] < 63, logged
-            assert (
-                logged["usage-only"]["tps_method"] == "client_arrival_estimate"
-            ), logged
+            assert usage["ttft_ms"]["method"] == "client_ttft", usage
+            assert usage["pp_tps"]["method"] == "client_ttft", usage
             assert logged["usage-only"]["response"] == "Hello there", logged
             assert logged["usage-only"]["output_tokens"] == 21, logged
             backend = logged["backend-timings"]
@@ -284,14 +268,13 @@ def run(binary):
             assert durations["tps"] == 200 and durations["pp_tps"] == 800, durations
             assert logged["no-counts"]["tps"] is None, logged
             assert "tps" not in results["no-counts"], results
-            assert "tps" not in results["coalesced"], results
             assert "pp_tps" not in results["no-counts"], results
             assert results["incomplete"]["all_runs_failed"], results
             assert results["heartbeat-timeout"]["all_runs_failed"], results
             assert results["wire-error"]["all_runs_failed"], results
-            assert results["done-open"]["duration_ms"]["max"] < 950, results[
-                "done-open"
-            ]
+            assert results["wire-error"]["failed_runs"] == 2, results["wire-error"]
+            assert stdout.count("Benchmark run failed: backend error text") == 2, stdout
+            assert results["done-open"]["failed_runs"] == 0, results["done-open"]
             assert (
                 logged["framing"]["tps"] == 123
                 and logged["framing"]["response"] == "framed"
@@ -317,7 +300,7 @@ def run(binary):
 
             baseline = Path(work) / "baseline.json"
             baseline.write_text(json.dumps(data), encoding="utf-8")
-            matched = bench(
+            matched, _ = bench(
                 "--runs", "2", "--scenarios", "mixed", "--compare", str(baseline)
             )
             matched_comparison = next(
@@ -328,7 +311,7 @@ def run(binary):
             assert matched_comparison["tps_pct_change"] == 0, matched_comparison
 
             server.mixed_runs = 1
-            missing = bench(
+            missing, _ = bench(
                 "--runs", "1", "--scenarios", "mixed", "--compare", str(baseline)
             )
             missing_comparison = next(
@@ -340,7 +323,7 @@ def run(binary):
 
             model.pop("metrics_version")
             baseline.write_text(json.dumps(data), encoding="utf-8")
-            legacy = bench(
+            legacy, _ = bench(
                 "--runs", "1", "--scenarios", "mixed", "--compare", str(baseline)
             )
             legacy_comparison = next(
@@ -351,6 +334,7 @@ def run(binary):
             assert legacy_comparison["status"] == "different_metrics", legacy_comparison
             assert legacy_comparison["tps_pct_change"] is None, legacy_comparison
         finally:
+            server.release_done_open.set()
             server.shutdown()
             thread.join()
 
