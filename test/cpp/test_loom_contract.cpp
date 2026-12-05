@@ -1510,6 +1510,66 @@ json card_with_presets(const std::vector<std::string>& names, const json& servic
     return card;
 }
 
+void check_edit_presets() {
+    const json card =
+        card_with_presets({"image-r9700", "edit", "edit-2mp-gfx1201-32gb", "chat"}, kImageServices);
+    check("An edit preset names its GPU like an image preset",
+          loom::edit_preset_for_target(card, "radeon-r9700") == "edit-2mp-gfx1201-32gb");
+    check("A plain edit preset is the Strix Halo one",
+          loom::edit_preset_for_target(card, "strix-halo") == "edit");
+    check("A GPU with no edit preset gets none",
+          loom::edit_preset_for_target(card, "gfx1201-16gb").empty());
+    check("A card with an edit preset says so", loom::card_has_edit_preset(card));
+    check("A card without one does not",
+          !loom::card_has_edit_preset(card_with_presets({"image-r9700"}, kImageServices)));
+
+    json sized = card_with_presets({"image-r9700", "edit-2mp-gfx1201-32gb"}, kImageServices);
+    sized["presets"]["image-r9700"]["execution"] = {{"width", 2048}, {"height", 2048}};
+    sized["presets"]["edit-2mp-gfx1201-32gb"]["execution"] = {{"width", 2048}, {"height", 2048}};
+    int width = 0;
+    int height = 0;
+    check("A preset's geometry reads back", loom::preset_geometry(sized, "edit-2mp-gfx1201-32gb", width, height) &&
+                                               width == 2048 && height == 2048);
+    check("A preset without geometry reports none",
+          !loom::preset_geometry(card_with_presets({"edit"}, kImageServices), "edit", width, height));
+
+    check("Hex encoding is lowercase",
+          loom::hex_encode(reinterpret_cast<const unsigned char*>("\x00\xab\xff\x5a"), 4) == "00abff5a");
+
+    // A 1x1 red PNG, resized to 2x2: the wire prompt is 12 bytes of ff0000 plus the instruction.
+    static const unsigned char kRedPixelPng[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    const std::string png(reinterpret_cast<const char*>(kRedPixelPng), sizeof(kRedPixelPng));
+    const std::string wire = loom::pack_edit_prompt(png, 2, 2, "make it blue");
+    check("An edit prompt is the hex-packed reference plus the instruction",
+          wire == "ff0000ff0000ff0000ff0000make it blue");
+    bool threw = false;
+    try {
+        (void)loom::pack_edit_prompt("not an image", 2, 2, "x");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check("An undecodable reference rejects", threw);
+
+    const auto bundle = loom::listed_bundle("loom-fun/example-loom",
+                                            card_with_presets({"image-r9700", "edit-2mp-gfx1201-32gb"},
+                                                              kImageServices),
+                                            kLock, json());
+    check("A bundle with an edit preset carries the edit label",
+          bundle && std::find(bundle->labels.begin(), bundle->labels.end(), "edit") !=
+                        bundle->labels.end());
+    const auto plain = loom::listed_bundle("loom-fun/example-loom",
+                                           card_with_presets({"image-r9700"}, kImageServices),
+                                           kLock, json());
+    check("A bundle without one does not",
+          plain && std::find(plain->labels.begin(), plain->labels.end(), "edit") ==
+                       plain->labels.end());
+}
+
 void check_preset_targets() {
     using Map = std::map<std::string, std::string>;
     const json chat = card_with_presets({"chat", "chat-r9700", "chat-16gb", "chat-gfx1150",
@@ -1667,6 +1727,7 @@ int main() {
         check_bundle_modes();
         check_listed_bundles();
         check_preset_targets();
+        check_edit_presets();
         check_image_requests();
         check_bundle_catalog();
         check_discovery_names();

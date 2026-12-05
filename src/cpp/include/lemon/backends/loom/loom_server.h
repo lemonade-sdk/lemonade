@@ -6,6 +6,7 @@
 #include "lemon/wrapped_server.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 namespace lemon {
@@ -34,10 +35,19 @@ public:
 
 private:
     void wait_for_bundle(const std::string& model_name);
+    void wait_for_model(const std::string& label, const std::string& model_id);
+    void register_edit_deployment(const std::filesystem::path& edit_dir);
 
     std::string served_model_id_;
     // "WIDTHxHEIGHT" the loaded preset fixes, empty for chat bundles.
     std::string fixed_image_size_;
+    // The card's "edit-*" preset for the loaded GPU and the deployment loom-serve
+    // registers for it; empty when the card declares no edit preset.
+    std::string edit_preset_;
+    std::string edit_model_name_;
+    std::string edit_image_size_;
+    int edit_width_ = 0;
+    int edit_height_ = 0;
 };
 
 namespace loom {

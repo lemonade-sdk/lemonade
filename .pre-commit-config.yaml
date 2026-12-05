@@ -1,4 +1,4 @@
-exclude: '\.svg$'
+exclude: '(\.svg$|^src/cpp/include/lemon/utils/stb/)'
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -35,3 +35,5 @@ repos:
         pass_filenames: false
         require_serial: true
         types_or: [c, c++, python]
+        # Vendored third-party headers (stb) are not ours to edit.
+        exclude: ^src/cpp/include/lemon/utils/stb/

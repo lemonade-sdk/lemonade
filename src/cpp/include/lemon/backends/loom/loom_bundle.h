@@ -128,6 +128,25 @@ PresetLimits preset_limits(const json& card, const std::string& preset = "");
 // any request size other than this.
 std::string preset_image_size(const json& card, const std::string& preset);
 
+// The preset's fixed output geometry; false when it records none.
+bool preset_geometry(const json& card, const std::string& preset, int& width, int& height);
+
+// The "edit-*" preset that serves `target`, or "" when the card declares none.
+std::string edit_preset_for_target(const json& card, const std::string& target);
+
+// Whether the card declares any "edit-*" preset.
+bool card_has_edit_preset(const json& card);
+
+// Lowercase hex of raw bytes — the wire encoding a reference image takes at the
+// start of an edit prompt.
+std::string hex_encode(const unsigned char* data, std::size_t size);
+
+// Decode an uploaded reference image (PNG/JPEG/GIF/BMP), resize it to the edit
+// preset's geometry as RGB, and pack the loom edit wire prompt: hex(RGB pixels)
+// followed by the instruction. Throws std::runtime_error on undecodable input.
+std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
+                             const std::string& instruction);
+
 struct QuickStart {
     std::string preset;
     std::string device_query;

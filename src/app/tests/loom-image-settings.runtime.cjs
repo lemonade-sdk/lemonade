@@ -21,7 +21,7 @@ function loadTypeScriptModule(filename) {
   return module.exports;
 }
 
-const { capabilityFromModelInfo, usesFixedImagePreset } = loadTypeScriptModule(
+const { capabilityFromModelInfo, modelSupportsImageEdit, usesFixedImagePreset } = loadTypeScriptModule(
   path.join(root, 'src/modelCapabilities.ts'),
 );
 
@@ -62,7 +62,7 @@ const compiledCallbacks = ts.transpileModule(callbacks.map(chatCallback).join('\
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-function imageChat(recipe, withAttachment, fixedImagePreset) {
+function imageChat(recipe, withAttachment, fixedImagePreset, labels = null) {
   const calls = [];
   const replies = [];
   const image = new Blob(['image'], { type: 'image/png' });
@@ -78,11 +78,13 @@ function imageChat(recipe, withAttachment, fixedImagePreset) {
   };
   const context = {
     activeId: 'chat', isBusy: false, connectionStatus: 'connected',
-    currentModel: model.name, currentModelSnapshot: model, currentKnownModelInfo: null,
+    currentModel: model.name, currentModelSnapshot: model, currentLoadedModel: null,
+    currentKnownModelInfo: labels ? { labels } : null,
+    isCollectionModel: () => false,
     conversations: [{ id: 'chat', messages: [user, { role: 'assistant' }] }],
     threadFollowBottomRef: { current: false }, thinkingSticky: { current: false },
     getApiClient: async () => api, modeSupportsChatCompletions: false,
-    fixedImagePreset, usesFixedImagePreset, imageMode: 'generate', imageSettingsCommittedRef,
+    fixedImagePreset, usesFixedImagePreset, modelSupportsImageEdit, imageMode: 'generate', imageSettingsCommittedRef,
     imageSettings: { width: 512, height: 512, steps: 4, cfgScale: 1, seed: '' },
     imageSizeTouchedRef: { current: false },
     blobFromDataUrl: () => image,
@@ -117,6 +119,16 @@ for (const [label, send] of [
     assert.match(chat.replies[0].content, /Choose a model that supports image editing/);
   });
 }
+
+test('Edit mode is allowed for a fixed-preset Loom model that declares edit support', async () => {
+  const chat = imageChat('loom', true, true, ['image', 'edit']);
+  await chat.handleEditUserMessage(0, 'A sunny garden');
+  assert.deepEqual(chat.calls, [
+    ['resolve', 'chat', ['image-1']],
+    ['edit', chat.model.name, 'A sunny garden', [chat.image], { seed: -1 }],
+  ]);
+  assert.equal(chat.replies[0].isError, undefined);
+});
 
 test('Save & resend sends one edit for an eligible image model', async () => {
   const edit = imageChat('sd-cpp', true, false);

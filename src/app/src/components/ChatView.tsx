@@ -48,6 +48,7 @@ import {
   isOnDemandModelInfo,
   isRouterRecipe,
   modelStructure,
+  modelSupportsImageEdit,
   usesFixedImagePreset,
 } from '../modelCapabilities';
 import { storageKey } from '../storage';
@@ -795,27 +796,6 @@ function imageDefaultsForModel(loadedModel: LoadedModel | null, modelInfo: Model
     ...loadedRecipeOptions,
     ...directDefaults,
   };
-}
-
-function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
-  const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
-  if (labels.some(label => ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'].includes(label))) return true;
-
-  const haystack = [
-    modelName,
-    modelInfo?.id,
-    modelInfo?.name,
-    modelInfo?.display_name,
-    String((modelInfo as any)?.model_name || ''),
-    loadedModel?.checkpoint,
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  return haystack.includes('flux-2-klein')
-    || haystack.includes('flux_2_klein')
-    || haystack.includes('flux.2.klein')
-    || haystack.includes('flux2-klein')
-    || haystack.includes('qwen-edit')
-    || haystack.includes('image-edit');
 }
 
 function modelSupportsRealtimeAudio(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
@@ -1663,8 +1643,8 @@ const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const supportsImageEdit = useMemo(
-    () => currentCapability === 'image' && !fixedImagePreset && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
-    [currentCapability, fixedImagePreset, currentModel, currentKnownModelInfo, currentLoadedModel],
+    () => currentCapability === 'image' && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
+    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel],
   );
 
   useEffect(() => {
@@ -3085,7 +3065,8 @@ ${finalText}`
       if (model.capability === 'image') {
         if (!text) throw new Error(t('Image mode needs a text prompt.'));
         const effectiveImageMode: ImageMode = images.length > 0 ? 'edit' : imageMode;
-        if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)) {
+        if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)
+            && !modelSupportsImageEdit(model.name, currentKnownModelInfo, currentLoadedModel)) {
           throw new Error('This model only generates images from text. Choose a model that supports image editing.');
         }
         imageSettingsCommittedRef.current = true;

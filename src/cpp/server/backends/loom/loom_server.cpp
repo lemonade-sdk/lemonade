@@ -22,6 +22,7 @@
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
+#include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/safe_fs.h"
@@ -155,6 +156,32 @@ bool place_bundle_file(const fs::path& source, const fs::path& target) {
     if (ec) return false;
     ec.clear();
     return fs::is_regular_file(target, ec) && !ec && fs::file_size(target, ec) == size && !ec;
+}
+
+// A second deployment selects a different preset of the same card, whose program
+// files materialize at the same runtime paths — so it needs its own directory:
+// symlink the bundle's entries, then place the edit preset's files beside them.
+fs::path materialize_preset_dir(const fs::path& dir, const json& card, const std::string& preset) {
+    fs::path edit_dir = dir;
+    edit_dir += "-edit";
+    std::error_code ec;
+    fs::remove_all(edit_dir, ec);
+    fs::create_directories(edit_dir, ec);
+    if (ec) throw std::runtime_error("Cannot create the edit preset directory: " + ec.message());
+    for (fs::directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
+        std::error_code link_ec;
+        const fs::path resolved = fs::canonical(it->path(), link_ec);
+        if (link_ec) continue;
+        fs::create_symlink(resolved, edit_dir / it->path().filename(), link_ec);
+    }
+    for (const auto& file : loom::preset_files(card, preset)) {
+        if (!place_bundle_file(edit_dir / utils::path_from_utf8(file.origin),
+                               edit_dir / utils::path_from_utf8(file.path))) {
+            throw std::runtime_error(file.origin + " is missing from the Loom bundle for preset " +
+                                     preset);
+        }
+    }
+    return edit_dir;
 }
 
 bool snapshot_ready(const fs::path& dir) {
@@ -586,7 +613,23 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         }
     }
     fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
-    const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
+    std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
+
+    // An edit preset ships its reference image as hex inside the prompt, so the
+    // wire prompt is width*height*6 characters; size loom-serve's body limit for it.
+    if (loom::bundle_mode(card) == loom::BundleMode::Image) {
+        edit_preset_ = loom::edit_preset_for_target(card, target);
+        if (!edit_preset_.empty() &&
+            !loom::preset_geometry(card, edit_preset_, edit_width_, edit_height_)) {
+            edit_preset_.clear();
+        }
+    }
+    if (!edit_preset_.empty()) {
+        edit_image_size_ = std::to_string(edit_width_) + "x" + std::to_string(edit_height_);
+        const std::int64_t body_bytes =
+            static_cast<std::int64_t>(edit_width_) * edit_height_ * 6 + 8LL * 1024 * 1024;
+        serve_args.push_back("--request_body_bytes=" + std::to_string(body_bytes));
+    }
 
     port_ = choose_port();
     ServerCommand command;
@@ -610,34 +653,59 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         throw std::runtime_error("loom-serve failed to start: " + detail);
     }
     wait_for_bundle(model_name);
+    if (!edit_preset_.empty()) {
+        edit_model_name_ = served_model_id_ + "-edit";
+        const fs::path edit_dir = materialize_preset_dir(dir, card, edit_preset_);
+        register_edit_deployment(edit_dir);
+        wait_for_model("edit deployment of " + model_name, edit_model_name_);
+    }
+}
+
+void LoomServer::register_edit_deployment(const fs::path& edit_dir) {
+    const json body = {{"name", edit_model_name_},
+                       {"model", {{"path", utils::path_to_utf8(edit_dir / loom::kCardFile)},
+                                  {"preset", edit_preset_}}},
+                       {"definition", {{"kind", "image"}}}};
+    const auto response = utils::HttpClient::post(
+        "http://127.0.0.1:" + std::to_string(port_) + "/v1/models/register", body.dump(),
+        {{"Content-Type", "application/json"}}, 30, utils::HttpSecurityPolicy::TrustedLoopback);
+    if (response.status_code != 200 && response.status_code != 202) {
+        throw std::runtime_error("loom-serve rejected the edit deployment: " + response.body);
+    }
+    LOG(INFO, "Loom") << "Registered edit deployment " << edit_model_name_ << " (preset "
+                      << edit_preset_ << ")" << std::endl;
 }
 
 void LoomServer::wait_for_bundle(const std::string& model_name) {
+    wait_for_model(model_name, served_model_id_);
+}
+
+void LoomServer::wait_for_model(const std::string& label, const std::string& model_id) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kBundleTimeoutSeconds);
     while (std::chrono::steady_clock::now() < deadline) {
         if (load_cancelled()) {
             stop_server();
-            throw std::runtime_error("Load of " + model_name + " was cancelled");
+            throw std::runtime_error("Load of " + label + " was cancelled");
         }
         if (!is_backend_alive()) {
             stop_server();
-            throw std::runtime_error("loom-serve exited while preparing " + model_name);
+            throw std::runtime_error("loom-serve exited while preparing " + label);
         }
         const loom::ReadinessState state = loom::parse_readiness(
             get_loopback_json(port_, "/v1/models"), get_loopback_json(port_, "/v1/status"),
-            served_model_id_);
+            model_id);
         if (state.state == loom::Readiness::Ready) {
-            LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
+            LOG(INFO, "Loom") << label << " is ready" << std::endl;
             return;
         }
         if (state.state == loom::Readiness::Failed) {
             stop_server();
-            throw std::runtime_error("loom-serve could not prepare " + model_name + ": " + state.error);
+            throw std::runtime_error("loom-serve could not prepare " + label + ": " + state.error);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     stop_server();
-    throw std::runtime_error("loom-serve did not prepare " + model_name + " in time");
+    throw std::runtime_error("loom-serve did not prepare " + label + " in time");
 }
 
 json LoomServer::chat_completion(const json& request) {
@@ -684,8 +752,73 @@ json LoomServer::image_generations(const json& request) {
     return loom::merge_image_responses(responses);
 }
 
-json LoomServer::image_edits(const json&) {
-    return ErrorResponse::from_exception(UnsupportedOperationException("Image editing", "loom"));
+json LoomServer::image_edits(const json& request) {
+    if (edit_preset_.empty()) {
+        return ErrorResponse::from_exception(UnsupportedOperationException(
+            "Image editing", "loom (this bundle has no edit preset for this GPU)"));
+    }
+    // The edit deployment runs the same fixed-shape program, so it accepts only
+    // the preset's size.
+    if (!edit_image_size_.empty()) {
+        std::string requested;
+        const auto size = request.find("size");
+        if (size != request.end() && size->is_string()) {
+            requested = size->get<std::string>();
+        } else if (request.contains("width") && request.contains("height") &&
+                   request["width"].is_number_integer() && request["height"].is_number_integer()) {
+            requested = std::to_string(request["width"].get<int>()) + "x" +
+                        std::to_string(request["height"].get<int>());
+        }
+        if (!requested.empty() && requested != edit_image_size_) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "model '" + get_model_name() + "' edits at the fixed preset image size " +
+                edit_image_size_ + "; omit 'size' or send \"" + edit_image_size_ + "\""));
+        }
+    }
+    const auto images = request.find("image_files");
+    if (images == request.end() || !images->is_array() || images->empty()) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Image editing requires a reference image ('image')"));
+    }
+    if (images->size() > 1) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Loom image editing takes a single reference image"));
+    }
+    const std::string prompt = request.value("prompt", "");
+    if (prompt.empty()) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Image editing requires a 'prompt' instruction"));
+    }
+    std::string reference;
+    try {
+        reference = utils::JsonUtils::base64_decode((*images)[0].at("data").get<std::string>());
+    } catch (const std::exception&) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("The reference image is not valid base64"));
+    }
+    std::string wire_prompt;
+    try {
+        wire_prompt = loom::pack_edit_prompt(reference, edit_width_, edit_height_, prompt);
+    } catch (const std::exception& error) {
+        return ErrorResponse::from_exception(InvalidRequestException(error.what()));
+    }
+    int count;
+    try {
+        count = loom::validate_image_batch(request);
+    } catch (const InvalidRequestException& error) {
+        return ErrorResponse::from_exception(error);
+    }
+    std::vector<json> responses;
+    for (int index = 0; index < count; ++index) {
+        // The edit protocol rides the generations endpoint of the edit deployment:
+        // the prompt is the hex-packed reference image followed by the instruction.
+        json body = loom::prepare_image_request(request, edit_model_name_, index);
+        body["prompt"] = wire_prompt;
+        body["size"] = edit_image_size_;
+        responses.push_back(forward_request("/v1/images/generations", body, 0));
+        if (responses.back().contains("error")) break;
+    }
+    return loom::merge_image_responses(responses);
 }
 
 json LoomServer::image_variations(const json&) {
