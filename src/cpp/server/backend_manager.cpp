@@ -735,6 +735,15 @@ std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::
     return install_locks_[vllm_variant ? "vllm:rocm-variant" : recipe + ":" + backend];
 }
 
+std::mutex& BackendManager::vllm_startup_mutex(const std::string& backend) {
+    return backend == "omni-rocm" ? vllm_omni_startup_mutex_ : vllm_rocm_startup_mutex_;
+}
+
+std::unique_lock<std::mutex> BackendManager::lock_vllm_startup(const std::string& backend) {
+    if (backend != "rocm" && backend != "omni-rocm") return {};
+    return std::unique_lock<std::mutex>(vllm_startup_mutex(backend));
+}
+
 std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,
                                                 std::atomic<bool>* cancel) {
     using backends::BackendUtils;
@@ -814,6 +823,20 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     const bool vllm_variant = recipe == "vllm" &&
         (resolved_backend == "rocm" || resolved_backend == "omni-rocm");
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    // A managed switch retires the sibling directory after installation. Keep
+    // it reserved from before the download until cleanup is complete. Never
+    // wait for a starting sibling while holding the install mutex: its tracked
+    // install may itself be waiting for this mutex on a worker thread.
+    const bool managed_vllm_switch = vllm_variant &&
+        backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty();
+    std::unique_lock<std::mutex> sibling_guard;
+    if (managed_vllm_switch) {
+        sibling_guard = std::unique_lock<std::mutex>(vllm_startup_mutex(
+            resolved_backend == "rocm" ? "omni-rocm" : "rocm"), std::try_to_lock);
+        if (!sibling_guard.owns_lock()) {
+            throw std::runtime_error("Cannot switch vLLM distributions while the other distribution is starting");
+        }
+    }
 
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
@@ -1095,7 +1118,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
 
         // Only retire the other version after a successful, committed install.
         // On download failure the previous working version remains untouched.
-        if (vllm_variant) {
+        if (managed_vllm_switch) {
             const std::string replaced = resolved_backend == "rocm" ? "omni-rocm" : "rocm";
             const fs::path previous_dir =
                 backends::BackendUtils::get_install_directory(spec->recipe, replaced);
@@ -1134,6 +1157,12 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     }
 
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    std::unique_lock<std::mutex> rocm_guard(vllm_rocm_startup_mutex_, std::defer_lock);
+    std::unique_lock<std::mutex> omni_guard(vllm_omni_startup_mutex_, std::defer_lock);
+    if (recipe == "vllm" && resolved_backend == "rocm" &&
+        std::try_lock(rocm_guard, omni_guard) != -1) {
+        throw std::runtime_error("Cannot uninstall vLLM while a distribution is starting");
+    }
     const auto install_dir = backends::BackendUtils::get_install_directory(
         spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 

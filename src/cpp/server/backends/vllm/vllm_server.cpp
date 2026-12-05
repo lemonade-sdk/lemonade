@@ -13,6 +13,7 @@
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/process_manager.h"
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
 #include <chrono>
@@ -309,6 +310,63 @@ static bool host_c_toolchain_missing() {
 #endif
 }
 
+// Probe the same bundled PyTorch/HIP runtime and visible device as the Omni
+// launcher. Sysfs VRAM total/used is not the HIP-visible pool on UMA systems.
+static uint64_t omni_device_total(const fs::path& bin) {
+    const auto root = bin.parent_path();
+    const auto lib = root / "lib";
+    fs::path packages;
+    for (const auto& entry : fs::directory_iterator(lib)) {
+        const auto candidate = entry.path() / "site-packages";
+        if (!fs::is_directory(candidate / "torch")) continue;
+        if (!packages.empty()) {
+            throw std::runtime_error("Ambiguous bundled vLLM Omni Python environment");
+        }
+        packages = candidate;
+    }
+    const auto python = bin / "python3";
+    if (packages.empty() || !fs::is_regular_file(python)) {
+        throw std::runtime_error("Missing bundled vLLM Omni Python environment");
+    }
+    // Match the bundle launcher's library search path without a shell or the
+    // system Python. Inherit the GPU visibility settings used by the launcher.
+    std::string libraries = path_to_utf8(lib) + ":" + path_to_utf8(packages / "torch/lib") +
+        ":" + path_to_utf8(packages / "_rocm_sdk_core/lib/llvm/lib");
+    std::vector<std::string> rocm_libraries;
+    for (const auto& entry : fs::directory_iterator(packages)) {
+        if (entry.path().filename().string().rfind("_rocm_sdk_", 0) == 0 &&
+            fs::is_directory(entry.path() / "lib")) {
+            rocm_libraries.push_back(path_to_utf8(entry.path() / "lib"));
+        }
+    }
+    std::sort(rocm_libraries.begin(), rocm_libraries.end());
+    for (const auto& dir : rocm_libraries) libraries += ":" + dir;
+    if (const char* inherited = std::getenv("LD_LIBRARY_PATH"); inherited && *inherited) {
+        libraries += ":" + std::string(inherited);
+    }
+    uint64_t total = 0;
+    std::string diagnostic;
+    const std::string marker = "LEMONADE_OMNI_DEVICE_TOTAL=";
+    const int rc = ProcessManager::run_process_with_output(path_to_utf8(python),
+        {"-I", "-c", "import torch; "
+         "assert torch.version.hip and torch.cuda.get_device_properties(0).gcnArchName.split(':')[0] == 'gfx1151'; "
+         "print('LEMONADE_OMNI_DEVICE_TOTAL=' + str(torch.cuda.mem_get_info(0)[1]))"},
+        [&](const std::string& line) {
+            if (line.rfind(marker, 0) == 0) {
+                std::istringstream value(line.substr(marker.size()));
+                value >> total;
+            } else if (!line.empty()) {
+                diagnostic = line;
+            }
+            return true;
+        }, "", 120, true, {{"LD_LIBRARY_PATH", libraries}});
+    if (rc != 0 || total == 0) {
+        throw std::runtime_error("Cannot determine HIP device memory for vLLM Omni on gfx1151" +
+                                 (diagnostic.empty() ? std::string() : ": " + diagnostic));
+    }
+    return total;
+}
+
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
@@ -390,9 +448,14 @@ void VLLMServer::load(const std::string& model_name,
     const bool omni_installed = !BackendUtils::find_executable_in_install_dir(
         BackendUtils::get_install_directory(vllm::spec()->recipe, "omni-rocm"),
         vllm::spec()->binary).empty();
+    const std::string rocm_bin = BackendUtils::get_bin_config_value("vllm", "rocm");
+    const bool builtin_rocm = rocm_bin.empty() || rocm_bin == "builtin";
     const std::string runtime_backend =
         (omni_runtime_ || vllm_backend == "omni-rocm" ||
-         (vllm_backend == "rocm" && omni_installed)) ? "omni-rocm" : vllm_backend;
+         (vllm_backend == "rocm" && omni_installed && builtin_rocm)) ? "omni-rocm" : vllm_backend;
+    // Protect the chosen distribution from sibling removal across the tracked
+    // install (which may run on another thread) and subprocess startup.
+    auto startup_guard = backend_manager_->lock_vllm_startup(runtime_backend);
     backend_manager_->install_backend(vllm::spec()->recipe, runtime_backend);
 
     std::string model_id = model_info.checkpoint();
@@ -492,7 +555,8 @@ void VLLMServer::load(const std::string& model_name,
         // Integrated gfx1151 uses system RAM. The VRAM sysfs "used" reading
         // can disagree with HIP's UMA pool, so never gate Omni on its free ratio.
         // The bundled deploy YAMLs otherwise reserve most of a 128 GiB machine.
-        const OmniUmaBudget memory = detect_omni_uma_budget();
+        const auto device_total = omni_device_total(normal_launcher.parent_path());
+        const OmniUmaBudget memory = detect_omni_uma_budget(device_total);
         std::vector<double> portions;
         if (config_name == "qwen2_5_omni_1gpu.yaml") {
             portions = {0.55, 0.28, 0.17};
@@ -519,7 +583,8 @@ void VLLMServer::load(const std::string& model_name,
         }
         LOG(INFO, "vLLM") << "gfx1151 Omni UMA budget "
                           << (memory.max_gpu_bytes >> 20) << " MiB (host available "
-                          << (memory.available_ram >> 20) << " MiB, "
+                          << (memory.available_ram >> 20) << " MiB, HIP device "
+                          << (device_total >> 20) << " MiB, "
                           << portions.size() << " stages)" << std::endl;
         omni_args.push_back("--stage-overrides");
         omni_args.push_back(overrides.dump());

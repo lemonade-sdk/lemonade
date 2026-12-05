@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const read = p => fs.readFileSync(path.join(root, p), 'utf8');
 const chat = read('src/components/ChatView.tsx');
 const detail = read('src/components/ModelDetailPanel.tsx');
+const list = read('src/components/ModelListPanel.tsx');
 const server = fs.readFileSync(path.resolve(root, '../cpp/server/backends/vllm/vllm_server.cpp'), 'utf8');
 const models = JSON.parse(fs.readFileSync(path.resolve(root, '../cpp/resources/server_models.json'), 'utf8'));
 
@@ -43,6 +44,7 @@ assert.equal(modeHelpers.modelModeDisplayLabel('tts', false, 'vllm', true), 'tts
 assert.equal(modeHelpers.modelModeBadge('chat', 'collection.omni', true), 'omni');
 assert.equal(modeHelpers.modelModeDisplayLabel('chat', true, 'collection.omni', true), 'Omni');
 assert.match(chat, /const modeSupportsMcp = modeSupportsChatCompletions && !currentIsNativeOmni/);
+assert.equal((chat.match(/mcpEnabled=\{useMcp && modeSupportsMcp && !toolsUnavailable\}/g) || []).length, 2);
 assert.match(chat, /capability=\{capability\}/);
 assert.match(chat, /glyphs=\{option.audioInput && option.capability === 'chat'/);
 
@@ -60,9 +62,32 @@ const info = { recipes: { vllm: { default_backend: 'omni-rocm', backends: {
 } } } };
 assert.equal(backendHelpers.backendIsSelectable('vllm', 'rocm', info.recipes.vllm.backends.rocm), true);
 assert.equal(backendHelpers.backendIsSelectable('vllm', 'omni-rocm', info.recipes.vllm.backends['omni-rocm']), false);
-assert.deepEqual(Array.from(backendHelpers.backendOptionsForKey('vllm_backend', 'omni-rocm', { recipe: 'vllm' }, info)), ['auto', 'rocm']);
-assert.equal(backendHelpers.activeBackendValue('vllm_backend', undefined, { recipe: 'vllm' }, info), 'rocm');
-assert.equal(backendHelpers.activeBackendValue('vllm_backend', 'omni-rocm', { recipe: 'vllm' }, info), 'rocm');
+assert.deepEqual(Array.from(backendHelpers.backendOptionsForKey('vllm_backend', 'omni-rocm', { recipe: 'vllm' }, info)), ['omni-rocm', 'auto', 'rocm']);
+assert.deepEqual(Array.from(backendHelpers.backendOptionsForKey('vllm_backend', undefined, { recipe: 'vllm' }, info)), ['auto', 'rocm']);
+assert.equal(backendHelpers.activeBackendValue('vllm_backend', undefined, { recipe: 'vllm' }, info), 'omni-rocm');
+assert.equal(backendHelpers.activeBackendValue('vllm_backend', 'omni-rocm', { recipe: 'vllm' }, info), 'omni-rocm');
+
+// A legacy forced Omni draft must remain distinct from the logical ROCm default.
+const normalDefault = { recipes: { vllm: { ...info.recipes.vllm, default_backend: 'rocm' } } };
+assert.equal(backendHelpers.activeBackendValue('vllm_backend', undefined, { recipe: 'vllm' }, normalDefault), 'rocm');
+assert.ok(backendHelpers.backendOptionsForKey('vllm_backend', 'omni-rocm', { recipe: 'vllm' }, normalDefault).includes('omni-rocm'));
+assert.match(detail, /const displayedDraft = activeRecipe === 'vllm' && draftValue === activeBackend \? '' : draftValue/);
+
+const readiness = functionsFrom(list, 'ModelListPanel.tsx',
+  ['needsLocalBackend', 'asRecord', 'normalizedBackend', 'configuredBackendForModel', 'modelBackendReadiness'], {
+    recipeBackendOptionName: (_, recipe) => `${recipe}_backend`,
+    backendLabel: recipe => recipe,
+  }).modelBackendReadiness;
+const onlyNormal = { recipes: { vllm: { default_backend: 'rocm', backends: {
+  rocm: { state: 'installed' }, 'omni-rocm': { state: 'installable' },
+} } } };
+const forced = readiness({ recipe: 'vllm', recipe_options: { vllm_backend: 'omni-rocm' } }, onlyNormal);
+assert.equal(forced.backend, 'omni-rocm');
+assert.equal(forced.state, 'installable');
+assert.equal(forced.tone, 'attention');
+assert.equal(readiness({ recipe: 'vllm', labels: ['omni'] }, onlyNormal).state, 'installable');
+assert.equal(readiness({ recipe: 'vllm' }, onlyNormal).tone, 'ready');
+assert.equal(readiness({ recipe: 'vllm' }, info).backend, 'omni-rocm');
 
 for (const name of ['Qwen3-TTS-1.7B-VoiceDesign-vLLM', 'Fish-Speech-S2-Pro-vLLM']) {
   assert.equal(models[name]?.omni_preserve_stage_context, true, name);
@@ -71,5 +96,9 @@ assert.equal(models['Qwen2.5-Omni-3B-vLLM']?.omni_preserve_stage_context, undefi
 assert.equal(models['Voxtral-4B-TTS-2603-vLLM'], undefined);
 assert.match(server, /ctx_size > 0 && !model_info\.extra<bool>\("omni_preserve_stage_context", false\)/);
 assert.match(server, /ProcessOutput\{true, true\}/);
-assert.match(server, /const OmniUmaBudget memory = detect_omni_uma_budget\(\)/);
+assert.match(server, /const OmniUmaBudget memory = detect_omni_uma_budget\(device_total\)/);
+assert.match(server, /torch\.cuda\.mem_get_info\(0\)\[1\]/);
+assert.match(server, /const bool builtin_rocm = rocm_bin\.empty\(\) \|\| rocm_bin == "builtin"/);
+assert.match(server, /vllm_backend == "rocm" && omni_installed && builtin_rocm/);
+assert.match(server, /lock_vllm_startup\(runtime_backend\);\s*backend_manager_->install_backend\(vllm::spec\(\)->recipe, runtime_backend\)/);
 console.log('Native Omni task routing and vLLM variant selector regressions passed.');
