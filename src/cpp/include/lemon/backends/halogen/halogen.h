@@ -45,10 +45,6 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {},
     /*config_extra*/    nlohmann::json::object(),
-    // The HGN checkpoint is mapped read-only and registered with the GPU in
-    // place, so what must fit in the GPU's pool is each model's
-    // min_resident_gb, not the checkpoint's size.
-    /*streams_model_from_storage*/ true,
     /*containers*/ {
         {"rocm", {
             /*image*/   "ghcr.io/peonist-ai/halogen-flash-server",

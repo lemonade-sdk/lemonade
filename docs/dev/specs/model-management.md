@@ -623,7 +623,7 @@ FilterResult filter_hardware(const std::map<std::string, ModelInfo>&,
 Rules:
 
 1. Every build produces `StoreSnapshot::rejected` and `StoreSnapshot::empty_recipes` for the whole set. There is no build mode that skips them, and no side table for a caller to remember to consult.
-2. Memory-fit inputs are `ModelInfo::size` and `ModelInfo::min_resident_gb`, against the streaming pools in `BackendAvailability`. The working-set comparison — `streaming_working_set_gb()` and `streaming_model_exceeds_pool()` — are file-local helpers beside `filter_hardware()`.
+2. Memory-fit inputs are `ModelInfo::size` and `ModelInfo::min_resident_gb`, against the pools in `BackendAvailability`. A model that declares `min_resident_gb` streams the rest from disk: that working set is compared with the largest device pool (`streaming_model_exceeds_pool()`, beside `filter_hardware()`). Any other model must fit whole, in the larger of that pool and 80% of system RAM.
 3. A rejection reason is retrieved from the snapshot by canonical id, so an error message and the set it describes are always the same generation.
 4. A filter pass writes nothing: it answers with the visible set and its reasons, and the rebuild that ran it keeps them. A pass over part of the registry would report every recipe it did not look at as having nothing runnable, which is why the incremental add path carries no filter of its own.
 
