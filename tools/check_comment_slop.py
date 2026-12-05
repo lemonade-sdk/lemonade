@@ -128,6 +128,9 @@ SOURCE_SUFFIXES = (
     ".pyi",
 )
 
+# Vendored third-party trees are not ours to edit; their comments are upstream's.
+VENDORED_PATH_PREFIXES = ("src/cpp/include/lemon/utils/stb/",)
+
 
 def is_comment_line(path, text):
     pattern = COMMENT_RE_PY if path.endswith((".py", ".pyi")) else COMMENT_RE_CISH
@@ -283,6 +286,8 @@ def collect(diff):
     in_block, expected = False, None
     for path, lineno, text, is_comment in added_lines(diff):
         if not path.endswith(SOURCE_SUFFIXES):
+            continue
+        if path.startswith(VENDORED_PATH_PREFIXES):
             continue
 
         # The body of a /* */ block need not start its lines with a star, so whether a

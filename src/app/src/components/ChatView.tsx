@@ -48,6 +48,8 @@ import {
   isOnDemandModelInfo,
   isRouterRecipe,
   modelStructure,
+  modelSupportsImageEdit,
+  usesFixedImagePreset,
 } from '../modelCapabilities';
 import { storageKey } from '../storage';
 import { captureBrowserDraftSend, hasBrowserPromptContext, readBrowserPromptDraft, saveBrowserPromptDraft } from '../features/browserPrompt';
@@ -830,27 +832,6 @@ function imageDefaultsForModel(loadedModel: LoadedModel | null, modelInfo: Model
     ...loadedRecipeOptions,
     ...directDefaults,
   };
-}
-
-function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
-  const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
-  if (labels.some(label => ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'].includes(label))) return true;
-
-  const haystack = [
-    modelName,
-    modelInfo?.id,
-    modelInfo?.name,
-    modelInfo?.display_name,
-    String((modelInfo as any)?.model_name || ''),
-    loadedModel?.checkpoint,
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  return haystack.includes('flux-2-klein')
-    || haystack.includes('flux_2_klein')
-    || haystack.includes('flux.2.klein')
-    || haystack.includes('flux2-klein')
-    || haystack.includes('qwen-edit')
-    || haystack.includes('image-edit');
 }
 
 function modelSupportsRealtimeAudio(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
@@ -1698,6 +1679,12 @@ const ChatView: React.FC<ChatViewProps> = ({
     imageSettingsTouchedRef.current = true;
     setImageSettings(updater);
   }, []);
+
+  const fixedImagePreset = useMemo(
+    () => currentCapability === 'image'
+      && usesFixedImagePreset(String((currentKnownModelInfo as any)?.recipe || currentLoadedModel?.recipe || '')),
+    [currentCapability, currentKnownModelInfo, currentLoadedModel],
+  );
 
   const supportsImageEdit = useMemo(
     () => currentCapability === 'image' && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
@@ -3164,15 +3151,21 @@ ${finalText}`
       const api = await getApiClient();
       if (model.capability === 'image') {
         if (!text) throw new Error(t('Image mode needs a text prompt.'));
-        imageSettingsCommittedRef.current = true;
         const effectiveImageMode: ImageMode = images.length > 0 ? 'edit' : imageMode;
-        const imageOptions: Record<string, unknown> = {
-          ...(effectiveImageMode === 'generate' || imageSizeTouchedRef.current
-            ? { size: `${imageSettings.width}x${imageSettings.height}` } : {}),
-          steps: imageSettings.steps,
-          cfg_scale: imageSettings.cfgScale,
-          seed: imageSettings.seed === '' ? -1 : imageSettings.seed,
-        };
+        if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)
+            && !modelSupportsImageEdit(model.name, currentKnownModelInfo, currentLoadedModel)) {
+          throw new Error('This model only generates images from text. Choose a model that supports image editing.');
+        }
+        imageSettingsCommittedRef.current = true;
+        const imageOptions: Record<string, unknown> = fixedImagePreset
+          ? { seed: imageSettings.seed === '' ? -1 : imageSettings.seed }
+          : {
+            ...(effectiveImageMode === 'generate' || imageSizeTouchedRef.current
+              ? { size: `${imageSettings.width}x${imageSettings.height}` } : {}),
+            steps: imageSettings.steps,
+            cfg_scale: imageSettings.cfgScale,
+            seed: imageSettings.seed === '' ? -1 : imageSettings.seed,
+          };
         const sources = imageIds.length > 0
           ? imageRegistry.resolve(convoId, imageIds).map(image => image.original)
           : images.map(blobFromDataUrl);
@@ -3372,7 +3365,7 @@ ${finalText}`
       });
     }
   }, [
-    appendAssistantMessage, audioGenerationSettings, followVideoJob, imageMode, imageSettings, videoSettings,
+    appendAssistantMessage, audioGenerationSettings, fixedImagePreset, followVideoJob, imageMode, imageSettings, videoSettings,
     isOpenMossTts, knownModelInfos, loadedModels, model3dSettings, onRefresh,
     loadModelForChat, openMossMode, openMossSettings, openMossSpeechParams,
     speakWithPinnedTts, trackGeneratedMediaUrl,
@@ -4826,49 +4819,57 @@ ${index}`;
                 {supportsImageEdit && <option value="edit">{t('Edit')}</option>}
               </select>
             </label>
-            <label className="composer__image-setting">
-              <span>{t('Steps')}</span>
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={imageSettings.steps}
-                onChange={e => markImageSettingsEdited(prev => ({ ...prev, steps: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
-                disabled={isBusy}
-              />
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('CFG Scale')}</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                step={0.5}
-                value={imageSettings.cfgScale}
-                onChange={e => markImageSettingsEdited(prev => ({ ...prev, cfgScale: Math.max(1, parseFloat(e.target.value) || 1) }))}
-                disabled={isBusy}
-              />
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('Width')}</span>
-              <select
-                value={imageSettings.width}
-                onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, width: parseInt(e.target.value, 10) })); }}
-                disabled={isBusy}
-              >
-                {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
-              </select>
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('Height')}</span>
-              <select
-                value={imageSettings.height}
-                onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, height: parseInt(e.target.value, 10) })); }}
-                disabled={isBusy}
-              >
-                {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
-              </select>
-            </label>
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Steps')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={imageSettings.steps}
+                  onChange={e => markImageSettingsEdited(prev => ({ ...prev, steps: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('CFG Scale')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  step={0.5}
+                  value={imageSettings.cfgScale}
+                  onChange={e => markImageSettingsEdited(prev => ({ ...prev, cfgScale: Math.max(1, parseFloat(e.target.value) || 1) }))}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Width')}</span>
+                <select
+                  value={imageSettings.width}
+                  onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, width: parseInt(e.target.value, 10) })); }}
+                  disabled={isBusy}
+                >
+                  {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
+                </select>
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Height')}</span>
+                <select
+                  value={imageSettings.height}
+                  onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, height: parseInt(e.target.value, 10) })); }}
+                  disabled={isBusy}
+                >
+                  {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
+                </select>
+              </label>
+            )}
             <label className="composer__image-setting">
               <span>{t('Seed')}</span>
               <input

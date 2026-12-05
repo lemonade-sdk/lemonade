@@ -5,7 +5,6 @@
  */
 
 import type { RecipeOptions } from './modelConfiguration';
-import { COLLECTION_IMAGE_SIZE } from './features/collections/collectionImageConfig';
 import {
   resumeVideoJob,
   runVideoJob,
@@ -2017,14 +2016,15 @@ class LemonadeAPI {
   // ── Capability-specific inference endpoints ────────────────────
 
   async imageGeneration(model: string, prompt: string, opts: Record<string, unknown> = {}): Promise<string[]> {
-    const requestedSize = typeof opts.size === 'string' && opts.size.trim() ? opts.size.trim() : COLLECTION_IMAGE_SIZE;
+    const { size, ...rest } = opts;
+    const requestedSize = typeof size === 'string' && size.trim() ? size.trim() : '';
     const data = await this._json<Record<string, any>>('/api/v1/images/generations', {
       method: 'POST',
       body: {
-        ...opts,
+        ...rest,
         model,
         prompt,
-        size: requestedSize,
+        ...(requestedSize ? { size: requestedSize } : {}),
         response_format: 'b64_json',
       },
       includeSessionHeaders: true,

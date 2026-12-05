@@ -109,6 +109,31 @@ export function deploymentKindFromLabels(labels?: readonly string[] | null): Mod
   return 'unknown';
 }
 
+export function usesFixedImagePreset(recipe?: string | null): boolean {
+  return normalizeModelType(recipe) === 'loom';
+}
+
+export function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
+  const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
+  if (labels.some(label => ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'].includes(label))) return true;
+
+  const haystack = [
+    modelName,
+    modelInfo?.id,
+    modelInfo?.name,
+    modelInfo?.display_name,
+    String((modelInfo as any)?.model_name || ''),
+    loadedModel?.checkpoint,
+  ].filter(Boolean).join(' ').toLowerCase();
+
+  return haystack.includes('flux-2-klein')
+    || haystack.includes('flux_2_klein')
+    || haystack.includes('flux.2.klein')
+    || haystack.includes('flux2-klein')
+    || haystack.includes('qwen-edit')
+    || haystack.includes('image-edit');
+}
+
 export function modelStructure(recipe?: string | null): ModelStructure {
   const r = normalizeModelType(recipe);
   if (r === OMNI_COLLECTION_RECIPE || r.startsWith(OMNI_COLLECTION_PREFIX) || r === 'collection') return 'omni';

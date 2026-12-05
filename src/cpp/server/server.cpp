@@ -217,6 +217,19 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
     manager_config.model_catalogs = [this]() { return config_->model_catalogs(); };
     model_manager_ = std::make_unique<ModelManager>(std::move(manager_config));
 
+    struct ConstructorCleanup {
+        ModelSourceMonitor& source_monitor;
+        ModelManager& model_manager;
+        bool armed = true;
+
+        ~ConstructorCleanup() {
+            if (armed) {
+                source_monitor.stop();
+                model_manager.quiesce_background_work();
+            }
+        }
+    } cleanup{*model_source_monitor_, *model_manager_};
+
     backend_manager_ = std::make_unique<BackendManager>();
     BackendManager::set_global(backend_manager_.get());
 
@@ -305,12 +318,14 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
 
     refresh_model_source();
     start_model_cache_warmup();
+    cleanup.armed = false;
 }
 
 Server::~Server() {
     downloads_->cancel_all();
     model_manager_->cancel_sync();
     stop();
+    model_manager_->quiesce_background_work();
 }
 
 std::string Server::effective_default_model_source() const {

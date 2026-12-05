@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,6 +43,8 @@ struct BackendOpsContext {
     // Fetching mutates the models directory, so the service is not const.
     models::ArtifactFetchService* fetch = nullptr;
     CloudProviderRegistry* cloud_registry = nullptr;  // for dynamic cloud discovery
+    const std::map<std::string, ModelInfo>* claimed_models = nullptr;
+    std::function<void()> request_rebuild;
     // Who may stop this download, if anyone.
     utils::CancelToken cancel;
 };
@@ -148,6 +152,9 @@ public:
         (void)ctx;
         return {};
     }
+
+    virtual void poll_discovery(const BackendOpsContext& ctx) const { (void)ctx; }
+    virtual void quiesce_discovery() const {}
 
     // Whether a model's local artifacts are present. Default: the artifact
     // store's checkpoint-completeness check.

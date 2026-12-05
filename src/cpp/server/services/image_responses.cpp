@@ -73,8 +73,22 @@ void write_image_backend_response(const json& response, httplib::Response& res) 
     if (response.contains("error")) {
         LOG(ERROR, "Server") << "Image backend error: " << response.dump() << std::endl;
         const auto& error = response["error"];
-        res.status = error.is_object() && error.contains("status_code") && error["status_code"] == 429
-            ? kImageBackendOverloaded.status : kImageBackendError.status;
+        int status = kImageBackendError.status;
+        if (error.is_object()) {
+            // A client error the backend (or Lemonade on its behalf) already
+            // classified keeps its status instead of surfacing as a 500.
+            if (error.contains("status_code") && error["status_code"].is_number_integer()) {
+                const int code = error["status_code"].get<int>();
+                if (code == 429) {
+                    status = kImageBackendOverloaded.status;
+                } else if (code >= 400 && code < 600) {
+                    status = code;
+                }
+            }
+            const std::string type = error.value("type", "");
+            if (type == "invalid_request" || type == "invalid_request_error") status = 400;
+        }
+        res.status = status;
     }
     res.set_content(response.dump(), "application/json");
 }
