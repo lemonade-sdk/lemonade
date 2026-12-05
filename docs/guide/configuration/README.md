@@ -230,7 +230,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `log_file` | string | "auto" | File logging mode: "auto" (console-only for direct server runs, lemonade-server.log for embedded tray app), "disabled", "enabled", or custom target file path |
 | `log_max_file_size_mb` | int | 10 | Max active log file size in MB before triggering rotation (steady-state footprint bounded to ~`log_max_file_size_mb * (log_max_files + 1)`) |
 | `log_max_files` | int | 5 | Max number of rotated log backup files to retain (.1 through .N); legacy oversized files are rotated into .1 and pruned over cycles |
-| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks |
+| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks. sd-cpp image generation, edit, and variation requests are exempt; connection timeouts and client disconnections can still stop them. |
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
@@ -273,7 +273,7 @@ lemonade config set default_model_source=modelscope
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 
-When a pin changes on `main`, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to `checksums.modelscope`. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.
+A PR that changes a pin must add the new release's GitHub digests to `checksums.modelscope` (`python tools/modelscope_mirror/modelscope_mirror.py --write-checksums`); the `ModelScope checksums` check fails without them. Once it merges, a workflow uploads the new release to the mirror.
 
 Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 

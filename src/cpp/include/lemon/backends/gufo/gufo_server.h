@@ -45,8 +45,9 @@ std::string installed_version(const std::string& file_version, const std::string
                               const std::string& user_pin);
 
 // `gufo serve llm`'s arguments for a model. `mmproj_path` and `draft_path` are ""
-// when the model has none; `speculative` is speculative_mode()'s answer for the
-// draft and is ignored without one.
+// when the model has none. `speculative` is speculative_mode()'s answer for the
+// draft, "mtp" without a draft to draft with the target's own MTP head, or ""
+// to run without speculative decoding.
 std::vector<std::string> build_server_argv(const std::string& model_name,
                                            const std::string& gguf_path,
                                            const std::string& mmproj_path,

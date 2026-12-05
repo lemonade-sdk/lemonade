@@ -9,6 +9,7 @@
 #include <httplib.h>
 
 #include <lemon/backends/sdcpp/sdcpp_server.h>
+#include <lemon/utils/http_client.h>
 
 namespace {
 
@@ -28,6 +29,53 @@ public:
 
     bool is_backend_alive() const override { return true; }
 };
+
+constexpr long kGlobalTimeoutSeconds = 1;
+constexpr auto kGenerationTime = std::chrono::seconds(3);
+
+struct SlowImageBackend {
+    httplib::Server server;
+    std::thread thread;
+    int port = 0;
+
+    SlowImageBackend() {
+        auto generate = [](const httplib::Request&, httplib::Response& res) {
+            std::this_thread::sleep_for(kGenerationTime);
+            res.set_content(R"({"created":1,"data":[{"b64_json":"AAAA"}]})", "application/json");
+        };
+        server.Post("/v1/images/generations", generate);
+        server.Post("/v1/images/edits", generate);
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+
+    ~SlowImageBackend() {
+        server.stop();
+        thread.join();
+    }
+};
+
+bool has_image(const lemon::json& result) {
+    return !result.contains("error") && result.contains("data") && result["data"].is_array() &&
+           result["data"].size() == 1;
+}
+
+void test_image_requests_outlive_the_global_timeout() {
+    const long previous_timeout = lemon::utils::HttpClient::get_default_timeout();
+    lemon::utils::HttpClient::set_default_timeout(kGlobalTimeoutSeconds);
+    {
+        SlowImageBackend backend;
+        FakeSdServer sd(backend.port);
+        check("generations: the image comes back after the global timeout",
+              has_image(sd.image_generations({{"prompt", "a lemon"}})));
+        check("edits: the image comes back after the global timeout",
+              has_image(sd.image_edits({{"prompt", "a lemon"}})));
+        check("variations: the image comes back after the global timeout",
+              has_image(sd.image_variations(lemon::json::object())));
+    }
+    lemon::utils::HttpClient::set_default_timeout(previous_timeout);
+}
 
 // Answers each poll with the next of `reports` while generating, then the finished clip.
 struct ProgressBackend {
@@ -294,6 +342,7 @@ int main() {
     test_cancel_is_not_held_by_a_stalled_backend();
     test_cancel_is_not_held_by_a_stalled_submit();
     test_negative_seed_becomes_random();
+    test_image_requests_outlive_the_global_timeout();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;
