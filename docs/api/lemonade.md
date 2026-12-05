@@ -23,7 +23,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/unload`](#post-v1unload) | Unload a model |
 | `POST` | [`/v1/audio/generations`](#post-v1audiogenerations) | Generate audio (music or sound effects) from a text prompt |
 | `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a 3D mesh from an image |
-| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from a text prompt |
+| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text or an image |
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
@@ -266,6 +266,7 @@ Requires `LEMONADE_API_KEY` when it is set.
     "downloaded": false,
     "update_available": false,
     "suggested": true,
+    "user_registered": true,
     "labels": ["chat", "custom"],
     "components": [],
     "checkpoints": {"main": "unsloth/Phi-4-mini-instruct-GGUF:Q3_K_M"},
@@ -299,6 +300,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1114,7 +1116,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `save_options` | No | If `true`, saves the options sent in this request as the model's `recipe_options.json` entry, replacing the stored one, so an option the request omits is no longer saved; one sent as `null` keeps its stored value. To save options without loading, or to change one option without resending the rest, use [`POST /v1/models/{id}/options`](openai.md#post-v1modelsidoptions). Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `llamacpp_backend` | No | `llamacpp`: the llama.cpp backend: `auto`, `vulkan`, `rocm`, `cuda`, `metal`, `cpu`, `nathanw`, `halobox`, or `system` for a `llama-server` already installed where supported. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. `--no-mmproj` is allowed: it loads a vision model without its projector, saving the projector's memory; load again without it to enable image input. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_backend` | No | `whispercpp`: the whisper.cpp backend, such as `cpu`, `npu`, `vulkan`, `rocm` or `metal`. [`/v1/system-info`](#get-v1system-info) lists the ones this system supports. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_args` | No | `whispercpp`: extra arguments for `whisper-server`, such as `--convert`. `-m`, `--model` and `--port` are rejected. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `steps` | No | `sd-cpp`: inference steps per image. Defaults to the model's own, else `20`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1525,7 +1527,7 @@ Errors carry a JSON `error` object.
 ## `POST /v1/videos`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Starts generating a video from a text prompt and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
+Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1533,9 +1535,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 | Parameter | Required | Description | Status |
 |-----------|----------|-------------|--------|
-| `prompt` | Yes | The text description of the video to generate. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `prompt` | No | Text describing the video. Required without an image; image-only requests use the default prompt: Animate the image. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `negative_prompt` | No | Text describing what to avoid. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `image` | No | Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the `image-to-video` label. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `duration` | No | Length of the clip in seconds. Approximate: it is converted to frames at `fps` and rounded to the nearest count the model takes, which is 4n+1 for Wan. `video_frames` wins when both are given. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `video_frames` | No | Number of frames to generate. Defaults to the model's `video_frames` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `fps` | No | Frames per second of the returned clip. Defaults to the model's `fps` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1550,7 +1553,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 The model loads when the job starts, not during this request.
 
-The clip is kept on disk under the cache directory. Generating another video deletes the clips of deleted or evicted jobs.
+Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
 
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 
@@ -1914,33 +1917,35 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.47.0~1769.72f32ebd",
+  "version": "2026.51.0~1892.baf2515c",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
-  "models_generation": 5,
+  "models_generation": 4,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 74815978,
+      "last_use": 1066013033,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
-      "backend_url": "http://127.0.0.1:8005/v1",
-      "pid": 1283552,
+      "backend_url": "http://127.0.0.1:8002/v1",
+      "pid": 7928,
       "launch_command": [
-        "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
+        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
-        "~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf",
+        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
         "--port",
-        "8005",
+        "8002",
         "--jinja",
         "--metrics",
+        "-lv",
+        "4",
         "--embeddings",
         "--parallel",
         "1"
@@ -1968,8 +1973,8 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9001,
-  "telemetry": {"enabled": false},
+  "websocket_port": 9000,
+  "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
 ```
@@ -2024,6 +2029,11 @@ This endpoint does not take any parameters.
 - `telemetry` - Telemetry state.
   - `enabled` - Whether telemetry collection is active
   - `captures` - The parts of each request telemetry captures, present when `enabled` is `true`.
+  - `usage_log` - State of the [local usage log](../guide/telemetry.md#local-usage-log). Only `enabled` is present when it is off.
+    - `enabled` - Whether `telemetry.usage_log.enabled` is set
+    - `path` - Directory the files are written to
+    - `disk_usage_bytes` - Total size of the usage files in `path`
+    - `failed` - `true` after a write failed: records are dropped until the log retries, 5 minutes later
 - `pinned_helper_models` - Loaded pinned routing-helper models, counted per model type.
   - How many pinned routing-helper models of this type are loaded.
 <!-- END GENERATED: lemonade.health -->
@@ -2117,7 +2127,7 @@ This endpoint does not take any parameters.
 
 `HEAD` returns `200 OK` with an empty body.
 
-`gpu_percent` and `vram_gb` come from the primary GPU: the one with the largest known GPU-accessible memory capacity (ties broken by ID), whatever its current utilization, and not necessarily the GPU a model recipe targets. `vram_gb` keeps its historical name but reports GPU memory usage, which can be shared system memory on AMD APUs.
+`gpus` retains the order in which GPUs are first detected, rather than sorting by memory size. Devices first detected in the same poll follow platform enumeration order. Missing GPUs retain their slots for up to five minutes; after expiry they are removed and appended if rediscovered, so the primary GPU may change. The first listed GPU is primary; `gpu_percent` and `vram_gb` describe it, which need not match an inference backend's device index. `vram_gb` may include shared GPU memory on AMD APUs.
 
 GPU, VRAM and NPU telemetry depends on the operating system and installed drivers. On Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS `gpus` is empty. NVML does not report whether memory is dedicated or shared, so NVIDIA GPUs report `memory_type` as `unknown`.
 
@@ -2208,7 +2218,7 @@ The names, types, labels and help text are defined by the `metrics.describe(...)
 
 ### llama.cpp Backend Metrics
 
-Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A failed backend scrape does not fail the response.
+Lemonade starts llama.cpp backends with metrics enabled and, for each loaded `llamacpp` model, makes a best-effort scrape of the backend's private `/metrics` endpoint. Those metrics are renamed under the `lemonade_llamacpp_*` prefix and labeled with the same model metadata as `lemonade_model_info`. A backend label with the same name as one of those, such as `device`, is renamed `exported_device`, as Prometheus does. A failed backend scrape does not fail the response.
 
 ### Example
 

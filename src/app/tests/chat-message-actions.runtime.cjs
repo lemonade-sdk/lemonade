@@ -99,6 +99,11 @@ assert.equal(createBranch(source, 5, t), null, 'error replies cannot be branched
 assert.deepEqual(createBranch(source, 2, t).messages, source.messages.slice(0, 2), 'a user branch ends before that message');
 assert.deepEqual(createBranch(source, 6, t).messages, source.messages.slice(0, 4), 'a user branch drops trailing failed turns');
 assert.deepEqual(createBranch(source, 0, t).messages, []);
+const videoJob = { id: 'job-1', baseUrl: 'http://server' };
+const withJob = { ...source, messages: [...source.messages.slice(0, 3), { role: 'assistant', content: 'Lost contact with the video job.', videoJob, model }] };
+const jobBranch = createBranch(withJob, 3, t);
+assert.equal(jobBranch.messages.at(-1).videoJob, undefined, 'a branch never shares a resumable video job');
+assert.equal(withJob.messages[3].videoJob, videoJob, 'the source keeps its video job');
 for (const index of [0, 1, 2, 6]) {
   const branch = createBranch(source, index, t);
   const last = branch.messages.at(-1);

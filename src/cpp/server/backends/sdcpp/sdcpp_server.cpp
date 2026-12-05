@@ -665,7 +665,7 @@ json SDServer::image_generations(const json& request) {
                   << sd_request.dump(2) << std::endl;
 
     // Image generation can take 20+ minutes for large models; avoid timeout.
-    return forward_request("/v1/images/generations", sd_request, 0);
+    return forward_request("/v1/images/generations", sd_request, HttpClient::kNoTimeout);
 }
 
 json SDServer::video_generations(const json& request, std::atomic<bool>* cancel) {
@@ -685,6 +685,10 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
     body["prompt"] = request.value("prompt", std::string());
     if (request.contains("negative_prompt") && request["negative_prompt"].is_string()) {
         body["negative_prompt"] = request["negative_prompt"];
+    }
+
+    if (request.contains("image") && !request["image"].is_null()) {
+        body["init_image"] = request["image"];
     }
 
     // Prefer explicit request dimensions, then the model's recipe options.
@@ -784,8 +788,12 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
             BackendException(server_name_, "video generation canceled", 499));
     }
 
-    LOG(DEBUG, "SDServer") << "Forwarding video request to sd-server: "
-                           << body.dump(2) << std::endl;
+    if (body.contains("init_image")) {
+        LOG(DEBUG, "SDServer") << "Forwarding image-conditioned video request to sd-server" << std::endl;
+    } else {
+        LOG(DEBUG, "SDServer") << "Forwarding video request to sd-server: "
+                               << body.dump(2) << std::endl;
+    }
 
     // vid_gen is asynchronous: it answers 202 with a job handle and does the
     // work in the background. forward_request reports any non-200 as a backend
@@ -953,7 +961,7 @@ json SDServer::image_edits(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, 0);
+    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
 }
 
 json SDServer::image_variations(const json& request) {
@@ -985,7 +993,7 @@ json SDServer::image_variations(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, 0);
+    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
 }
 
 std::string SDServer::upscale_via_cli(

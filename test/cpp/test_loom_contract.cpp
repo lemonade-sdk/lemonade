@@ -8,6 +8,7 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
 #include "support/test_state_isolation.h"
@@ -207,8 +208,12 @@ void check_device_targets() {
           loom::device_target("gfx1201", "120001", 15.9) == loom::kGfx120116gbTarget);
     check("A gfx1201 ISA with 14 GiB is the 16 GB class",
           loom::device_target("gfx1201", "120001", 14.0) == loom::kGfx120116gbTarget);
-    check("A gfx1201 ISA with 30 GiB is the 32 GB class",
-          loom::device_target("gfx1201", "120001", 30.0) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA with 29.9 GiB (R9700 usable VRAM) runs the radeon-r9700 build",
+          loom::device_target("gfx1201", "120001", 29.9) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA with 24 GiB is the 32 GB class",
+          loom::device_target("gfx1201", "120001", 24.0) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA below 24 GiB is the 16 GB class",
+          loom::device_target("gfx1201", "120001", 23.9) == loom::kGfx120116gbTarget);
     check("A gfx1201 ISA below 14 GiB has no build",
           loom::device_target("gfx1201", "120001", 8.0).empty());
     check("A Windows gfx120X family with 16 GB runs the gfx1201-16gb build",
@@ -329,9 +334,9 @@ void check_card_metadata() {
               strix.args == Args({"--pool_backing=fixed", "--parameter_mode=preload"}));
     check("The R9700 serves its own recorded preset",
           loom::quick_start(cards, loom::kRadeonR9700Target).preset == "chat-r9700");
-    const loom::QuickStart small = loom::quick_start(cards, loom::kGfx120116gbTarget);
+    const loom::QuickStart gfx1201 = loom::quick_start(cards, loom::kGfx120116gbTarget);
     check("A card without a preset or device query leaves both empty",
-          small.preset.empty() && small.device_query.empty());
+          gfx1201.preset.empty() && gfx1201.device_query.empty());
     check("Recorded flags are served as they are where the host preloads",
           loom::serve_args(strix, true, "") == Args({"--pool_backing=fixed", "--parameter_mode=preload"}));
     check("No preload where the host has no memlock problem",
@@ -340,11 +345,11 @@ void check_card_metadata() {
           loom::serve_args(strix, true, "--memory_bytes=16gib") ==
               Args({"--parameter_mode=preload"}));
     check("A size the user asks for replaces the recorded one",
-          loom::serve_args(small, true, "--memory_bytes 8gib") == Args({"--state_slab_bytes=4mib"}));
+          loom::serve_args(gfx1201, true, "--memory_bytes 8gib") == Args({"--state_slab_bytes=4mib"}));
     check("Other custom flags keep the recorded size",
-          loom::serve_args(small, true, "--workers=4") == small.args);
+          loom::serve_args(gfx1201, true, "--workers=4") == gfx1201.args);
     check("Preload is not added when the card omits it",
-          loom::serve_args(small, true, "") == small.args);
+          loom::serve_args(gfx1201, true, "") == gfx1201.args);
     check("A bundle reports whether it records a Quick start for a GPU",
           loom::records_quick_start(cards, loom::kStrixHaloTarget) &&
               !loom::records_quick_start(cards, "gfx1150") &&
@@ -412,6 +417,49 @@ void check_card_metadata() {
           loom::locked_bytes(kLock) == 19095766304ull + 1033066592ull + 9832586ull);
 }
 
+void check_sdk_release() {
+    const json older = {{"source", "pypi"}, {"hrx_loom", "0.2.0"}};
+    const json newer = {{"source", "pypi"}, {"hrx_loom", "0.3.0"}};
+    json info, config;
+    info["sources"]["old"]["hrx_loom"] = older;
+    info["sources"]["new"]["hrx_loom"] = newer;
+    info["versions"]["package"]["hrx_loom"] = older;
+    config["generator"]["hrx_loom"] = {{"source", "release"}, {"hrx_loom", "0.3.0rc1"},
+                                       {"branch", "v0.3.0-rc1"}, {"wheel_sha256", std::string(64, 'a')}};
+    config["sdk"] = newer;
+    check("Explicit SDK overrides generation and measurement records",
+          loom::sdk_release(config, info).tag == "v0.3.0");
+    config.erase("sdk");
+    const auto release = loom::sdk_release(config, info);
+    check("Generator pin keeps the release tag and wheel version",
+          release.tag == "v0.3.0-rc1" && release.version == "0.3.0rc1");
+    check("Older package records precede measurements", loom::sdk_release({}, info).tag == "v0.2.0");
+    info.erase("versions");
+    check("Conflicting runs cannot select an SDK", throws_exception([&] { (void)loom::sdk_release({}, info); }));
+    info["sources"].erase("new");
+    check("Agreeing runs supply the release", loom::sdk_release({}, info).tag == "v0.2.0");
+    check("Pre-pin cards use 0.1.0", loom::sdk_release({}, {}).tag == "v0.1.0");
+    for (const json& invalid : std::vector<json>{
+             {{"source", "ci"}, {"hrx_loom", "0.3.0"}}, {{"hrx_loom", "1/../bad"}},
+             {{"source", "release"}, {"hrx_loom", "0.3.0"}, {"branch", "../bad"}}}) {
+        check("Unpublished or unsafe pins are rejected",
+              throws_exception([&] { (void)loom::sdk_release({{"sdk", invalid}}, info); }));
+    }
+}
+
+void check_card_format() {
+    check("A card at the supported schema is read", loom::supports_card(kCard));
+    check("A newer card schema is not read",
+          !loom::supports_card({{"schema_version", loom::kCardSchemaVersion + 1}}));
+    check("A card without a schema is not read", !loom::supports_card({{"model", json::object()}}));
+    const json refs = {{"tags", {{{"name", "v0.2.0"}}, {{"name", "v0.3.0rc1"}}, {{"name", "v0.10.0"}},
+                                 {{"name", "v0.3.0"}}, {{"name", "latest"}}, {{"name", "v"}}}}};
+    check("SDK tags are tried newest first, a release before its candidates",
+          loom::sdk_tags_newest_first(refs) ==
+              std::vector<std::string>({"v0.10.0", "v0.3.0", "v0.3.0rc1", "v0.2.0"}));
+    check("A refs listing without tags offers no fallback", loom::sdk_tags_newest_first({}).empty());
+}
+
 void check_installer_contract() {
 #if defined(_WIN32)
     const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
@@ -451,6 +499,47 @@ void check_installer_contract() {
     fs::remove_all(staging, ec);
 }
 
+void check_latest_sdk() {
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__amd64__)))
+    using lemon::backends::BackendUtils;
+    using lemon::utils::HttpResponse;
+    const auto& spec = *loom::spec();
+    const std::string digest(64, 'a');
+    const auto mirror = [&](const std::string& url) -> HttpResponse {
+        if (url.find("/repo/tree?") != std::string::npos) {
+            const auto tags = url.find("PageNumber=1") != std::string::npos
+                ? std::vector<std::string>{"v0.9.0", "v1.0.0rc1"}
+                : std::vector<std::string>{"v0.10.0", "v0.11.0"};
+            json files = json::array();
+            for (const auto& tag : tags) files.push_back({{"Name", tag}, {"Type", "tree"}});
+            return {200, json({{"Data", {{"Files", files}, {"TotalCount", 4}}}}).dump()};
+        }
+        for (const auto& tag : {"v0.9.0", "v0.10.0", "v0.11.0", "v1.0.0rc1"}) {
+            if (url.find(tag) == std::string::npos) continue;
+            const auto name = spec.install_params_fn("hrx", tag).filename;
+            const json file = {{"name", name}, {"sha256", std::string(tag) == "v0.11.0" ? "" : digest}};
+            return {200, json({{"files", json::array({file})}}).dump()};
+        }
+        return {404, ""};
+    };
+    check("Latest mirrored SDK skips RCs and unverified wheels across pages",
+          BackendUtils::latest_loom_tag(spec, "modelscope", mirror) == "v0.10.0");
+    json releases = json::array();
+    for (const std::string tag : {"v1.0.0rc1", "v0.12.0", "v0.11.0", "v0.10.0"}) {
+        const json asset = {{"name", spec.install_params_fn("hrx", tag).filename}, {"digest", "sha256:" + digest}};
+        releases.push_back({{"tag_name", tag}, {"draft", tag == "v0.12.0"}, {"prerelease", tag == "v0.11.0"},
+                            {"assets", json::array({asset})}});
+    }
+    const auto github = [&](const std::string&) -> HttpResponse { return {200, releases.dump()}; };
+    check("Latest GitHub SDK skips RC tags, drafts and marked prereleases",
+          BackendUtils::latest_loom_tag(spec, "github", github) == "v0.10.0");
+    releases.erase(releases.end() - 1);
+    check("A registry with only prereleases and drafts has no latest stable SDK", throws_exception([&] {
+        BackendUtils::latest_loom_tag(spec, "github", github);
+    }));
+#endif
+}
+
 void check_descriptor_contract() {
     const auto& support = loom::descriptor.support;
     check("Loom has one experimental native variant",
@@ -463,11 +552,6 @@ void check_descriptor_contract() {
                   gpus->second.count("gfx1151") == 1 && gpus->second.count("gfx120X") == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
-
-    std::ifstream versions_stream(LOOM_TEST_BACKEND_VERSIONS_PATH);
-    const auto versions = json::parse(versions_stream);
-    check("Bundles are fetched for the pinned Loom release",
-          versions["loom"]["hrx"] == loom::kBundleRevision);
 }
 
 void check_catalog_contract() {
@@ -515,6 +599,7 @@ public:
 
     static json card() {
         return json::parse(R"({
+          "schema_version": 1,
           "model": {"id": "Fixture/Model"},
           "programs": {"source": {
             "inputs": [{"path": "program/prepare.loom", "data": ["weights.loom"]}],
@@ -663,13 +748,19 @@ void check_cache_layout() {
         FixtureHub hub("loom_old_marker");
         hub.write_bundle();
         hub.write_gguf_snapshot();
-        FixtureHub::write(hub.snapshot() / loom::kCompleteMarker, json{{"loom", "v0.1.0"}}.dump());
-        check("A snapshot Lemonade fetched for another Loom release is not downloaded",
-              !FixtureHub::downloaded());
-        FixtureHub::write(hub.snapshot() / loom::kCompleteMarker,
-                          json{{"loom", loom::kBundleRevision}}.dump());
-        check("A snapshot Lemonade fetched for this Loom release is downloaded",
-              FixtureHub::downloaded());
+        FixtureHub::write(hub.snapshot() / ".lemonade-loom.json", json{{"loom", "v0.1.0"}}.dump());
+        check("A legacy SDK marker does not invalidate a complete bundle", FixtureHub::downloaded());
+        fs::remove(hub.snapshot() / "tokenizer.json");
+        check("A legacy SDK marker does not hide a missing file", !FixtureHub::downloaded());
+    }
+    {
+        FixtureHub hub("loom_newer_card");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        json card = FixtureHub::card();
+        card["schema_version"] = loom::kCardSchemaVersion + 1;
+        FixtureHub::write(hub.snapshot() / "model.json", card.dump());
+        check("A snapshot with a newer card format is not downloaded", !FixtureHub::downloaded());
     }
     {
         FixtureHub hub("loom_snapshot_choice");
@@ -713,6 +804,9 @@ int main() {
         check_startup_failure_detail();
         check_card_metadata();
         check_installer_contract();
+        check_latest_sdk();
+        check_sdk_release();
+        check_card_format();
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();

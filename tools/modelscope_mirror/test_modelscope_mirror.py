@@ -133,6 +133,51 @@ class PinsTest(unittest.TestCase):
         )
         self.assertEqual([f["name"] for f in rock.files], ["t.tar.gz"])
 
+    def test_every_loom_release_is_mirrored(self):
+        def asset(name, digest="sha256:" + "e" * 64):
+            return {
+                "name": name,
+                "size": 1,
+                "digest": digest,
+                "browser_download_url": name,
+            }
+
+        releases = [
+            {
+                "tag_name": "v0.3.0rc1",
+                "assets": [
+                    asset("hrx_loom-0.3.0rc1-py3-none-win_amd64.whl"),
+                    asset("hrx_loom-0.3.0rc1-py3-none-manylinux_2_39_x86_64.whl"),
+                    asset("hrx_loom-0.3.0rc1+debug-py3-none-win_amd64.whl"),
+                    asset("loom-serve-0.3.0rc1-win_amd64.zip"),
+                ],
+            },
+            {
+                "tag_name": "v0.1.0",
+                "assets": [asset("hrx_loom-0.1.0-py3-none-win_amd64.whl", None)],
+            },
+            {"tag_name": "v0.2.0", "assets": []},
+        ]
+        with (
+            mock.patch.object(m, "github_releases", return_value=releases),
+            mock.patch.object(m, "github_release", return_value=releases[2]),
+        ):
+            plan = m.build_plan(
+                [{"loom": {"hrx": "v0.2.0"}}], "core", False, "none", "small"
+            )
+        unpinned = [i for i in plan if i.unpinned]
+        self.assertEqual(
+            [i.folder for i in unpinned], ["github/ROCm/hrx-system/v0.3.0rc1"]
+        )
+        self.assertEqual(
+            [f["name"] for f in unpinned[0].files],
+            [
+                "hrx_loom-0.3.0rc1-py3-none-win_amd64.whl",
+                "hrx_loom-0.3.0rc1-py3-none-manylinux_2_39_x86_64.whl",
+            ],
+        )
+        self.assertEqual(m.checksummed_only(unpinned, [{}]), unpinned)
+
     def test_new_container_backends_are_skipped(self):
         versions = {"aim": {"rocm": "2026.11.0@sha256:" + "0" * 64}}
         self.assertEqual(m.pinned_releases(versions, None, True), {})
@@ -146,7 +191,7 @@ class PinsTest(unittest.TestCase):
                 (True, "  missing  checksums.github.r.new"),
                 (False, "  stale    checksums.github.r.old"),
                 (True, "  differs  checksums.github.r.t.a: pinned 9, upstream 1"),
-                (False, "  missing  checksums.github.r.t.b"),
+                (True, "  missing  checksums.github.r.t.b"),
                 (False, "  stale    checksums.github.r.t.c"),
             ],
         )

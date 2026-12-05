@@ -4,6 +4,7 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
@@ -727,12 +728,67 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
             final_params.url};
 }
 
+std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::string& backend) {
+    std::lock_guard<std::mutex> guard(install_locks_mutex_);
+    return install_locks_[recipe + ":" + backend];
+}
+
+std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,
+                                                std::atomic<bool>* cancel) {
+    using backends::BackendUtils;
+    const std::string external = BackendUtils::find_external_backend_binary("loom", "hrx");
+    if (!external.empty()) return external;
+
+    const auto* spec = backends::try_get_spec_for_recipe("loom");
+    const std::string key = release.tag == "v" + release.version ? release.tag : release.tag + "@" + release.version;
+    const std::string dir = (fs::path(BackendUtils::get_install_directory("loom", "releases")) / key).string();
+    const auto cached = [release, spec, dir] {
+        return read_version_file(fs::path(dir) / "version.txt") == release.tag
+            ? BackendUtils::find_executable_in_install_dir(dir, spec->binary)
+            : std::string();
+    };
+    if (const auto exe = cached(); !exe.empty()) return exe;
+
+    auto install = [this, release, spec, dir, cached](DownloadProgressCallback progress, utils::CancelToken) {
+        std::lock_guard<std::mutex> guard(install_mutex("loom", "hrx"));
+        if (!cached().empty()) return;
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Loom SDK " + release.tag + " is missing and executable downloads are disabled");
+        }
+        const auto params = spec->install_params_fn("hrx", release.version);
+        BackendUtils::install_from_github(*spec, release.tag, params.repo, params.filename, "hrx",
+                                          progress, params.archive_subdir, "", dir);
+        SystemInfoCache::invalidate_recipes();
+    };
+    if (download_manager_) {
+        const std::string name = "loom:hrx@" + key;
+        download_manager_->run_tracked("backend:" + name, "backend", name,
+                                       backend_source::carry_to_worker(install), cancel);
+    } else {
+        install(nullptr, {});
+    }
+    if (const auto exe = cached(); !exe.empty()) return exe;
+    throw std::runtime_error("Missing loom-serve after installing " + release.tag);
+}
+
 void BackendManager::install_backend(const std::string& recipe, const std::string& backend,
                                      bool force,
                                      DownloadProgressCallback progress_cb,
                                      std::atomic<bool>* cancel) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Installing " << recipe << ":" << resolved_backend << std::endl;
+
+    // Each Loom model installs the SDK release its card names on load, so
+    // Lemonade pins none; an explicit install takes the newest release.
+    if (recipe == "loom" && resolved_backend == "hrx") {
+        const auto* spec = backends::try_get_spec_for_recipe(recipe);
+        const auto source = backends::BackendUtils::effective_backend_source();
+        const auto tag = backends::BackendUtils::latest_loom_tag(*spec, source, [&](const std::string& url) {
+            return backend_source::is_modelscope(source) ? utils::HttpClient::get(url) : utils::github_api::get(url);
+        });
+        (void)ensure_loom_release({tag.rfind('v', 0) == 0 ? tag.substr(1) : tag, tag}, cancel);
+        return;
+    }
 
     if (!progress_cb && download_manager_ && resolved_backend != "system") {
         const std::string name = recipe + ":" + resolved_backend;
@@ -751,12 +807,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    std::mutex* install_lock;
-    {
-        std::lock_guard<std::mutex> guard(install_locks_mutex_);
-        install_lock = &install_locks_[recipe + ":" + resolved_backend];
-    }
-    std::lock_guard<std::mutex> serialized_install(*install_lock);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
 
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
@@ -775,12 +826,23 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     const std::string existing_backend_binary =
         installed_backend_binary_path(*spec, resolved_backend);
     const bool has_existing_backend = !existing_backend_binary.empty();
+    const auto can_use_existing_backend = [&] {
+        if (!has_existing_backend) return false;
+        if (!spec->build_matches ||
+            !backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
+            return true;
+        }
+        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        const auto params = spec->install_params_fn(resolved_backend, pinned);
+        return spec->build_matches(
+            backends::BackendUtils::get_install_directory(recipe, resolved_backend), params.filename);
+    };
 
     if (auto* cfg = RuntimeConfig::global()) {
         const bool offline = cfg->offline();
         const bool no_fetch = cfg->no_fetch_executables();
         if (offline || no_fetch) {
-            if (!force && has_existing_backend) {
+            if (!force && can_use_existing_backend()) {
                 LOG(WARNING, "BackendManager")
                     << (offline ? "offline mode" : "Fetching executable artifacts is disabled")
                     << "; using installed " << recipe << ":" << resolved_backend
@@ -805,7 +867,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             // get_install_params below reports the same failure.
         }
     }
-    if (!force && has_existing_backend && !backend_download_service_reachable(direct_url)) {
+    if (!force && can_use_existing_backend() && !backend_download_service_reachable(direct_url)) {
         // enter install_from_github() when GitHub is reachable, so available
         // backend updates are applied before the model starts. Only skip the
         // update path when the machine is effectively offline and a usable
@@ -937,7 +999,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     bool backend_committed = false;
 
     auto handle_install_failure = [&](const std::string& message) -> bool {
-        if (backend_committed || !has_existing_backend || force) {
+        if (backend_committed || force || !can_use_existing_backend()) {
             if (!backend_install_dir_existed_before) {
                 std::error_code cleanup_ec;
                 fs::remove_all(backend_install_dir, cleanup_ec);
@@ -1047,7 +1109,9 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
-    std::string install_dir = backends::BackendUtils::get_install_directory(spec->recipe, resolved_backend);
+    std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    const auto install_dir = backends::BackendUtils::get_install_directory(
+        spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
     if (fs::exists(install_dir)) {
         // On Windows, antivirus scanning or indexing can briefly lock files after extraction.

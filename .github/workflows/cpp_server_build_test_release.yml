@@ -1068,6 +1068,23 @@ jobs:
           key: fetchcontent-windows-embeddable-vs2026-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: fetchcontent-windows-embeddable-vs2026-
 
+      - name: Install OpenSSL 3 (static MSVC libraries)
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # Do not rely on whatever OpenSSL the runner image happens to ship.
+          winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $root = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64") |
+              Where-Object { Test-Path (Join-Path $_ "lib\VC\x64\MT\libcrypto_static.lib") } |
+              Select-Object -First 1
+          if (-not $root) { throw "OpenSSL static libraries not found after install" }
+
+          "OPENSSL_ROOT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_LIBRARY_PATH=$root\lib\VC\x64\MT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build embeddable archive
         shell: PowerShell
         run: |
@@ -1118,6 +1135,9 @@ jobs:
           # deps where possible, matching the Linux/Windows embeddable jobs.
           if ! command -v ninja >/dev/null 2>&1; then
             brew install ninja
+          fi
+          if [ ! -d "/opt/homebrew/opt/openssl@3" ] && [ ! -d "/usr/local/opt/openssl@3" ]; then
+            brew install openssl@3
           fi
 
       - name: Build embeddable archive
@@ -2397,6 +2417,7 @@ jobs:
         shell: bash
         run: |
           .venv/bin/python -m test.utils.reset_server_state --best-effort --label "ubuntu endpoints"
+          .venv/bin/python test/test_api_contract.py
           .venv/bin/python test/server_endpoints.py --cli-binary lemonade
           .venv/bin/python test/server_cancellation.py --cli-binary lemonade
           echo "Running WebSocket idle test..."
@@ -2573,6 +2594,7 @@ jobs:
             $VENV_PYTHON test/server_cli2.py --cli-binary "$CLI_BINARY"
           elif [ "${{ matrix.test_type }}" = "endpoints" ]; then
             echo "Running endpoint tests..."
+            $VENV_PYTHON test/test_api_contract.py
             $VENV_PYTHON test/server_endpoints.py --cli-binary "$CLI_BINARY"
             echo "Running WebSocket idle test..."
             $VENV_PYTHON test/test_websocket_idle.py
@@ -2666,6 +2688,7 @@ jobs:
         shell: bash
         run: |
           $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest endpoints"
+          $VENV_PYTHON test/test_api_contract.py
           $VENV_PYTHON test/server_endpoints.py --cli-binary "$CLI_BINARY"
           echo "Running WebSocket idle test..."
           $VENV_PYTHON test/test_websocket_idle.py
@@ -2856,6 +2879,7 @@ jobs:
         shell: bash
         run: |
           $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "macos-latest endpoints"
+          $VENV_PYTHON test/test_api_contract.py
           $VENV_PYTHON test/server_endpoints.py --cli-binary "$CLI_BINARY"
           $VENV_PYTHON test/test_websocket_idle.py
           $VENV_PYTHON test/server_websocket_auth.py
