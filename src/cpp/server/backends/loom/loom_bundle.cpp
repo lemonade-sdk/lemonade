@@ -431,8 +431,8 @@ json prepare_chat_request(json request, const std::string& model_id) {
                               !(*kwargs)["enable_thinking"].get<bool>();
     if (!thinking_off) return request;
 
-    // Lemonade sends reasoning_effort=none beside the template switch, and no
-    // Loom card accepts a reasoning effort.
+    // Legacy Lemonade thinking-off sends both controls. Keep the template
+    // switch for older cards; standalone native reasoning_effort is untouched.
     if (request.value("reasoning_effort", json()) == "none") request.erase("reasoning_effort");
 
     static const std::string kPrefix = "/no_think\n";
