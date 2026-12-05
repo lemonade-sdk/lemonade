@@ -1,12 +1,15 @@
 #pragma once
 
-#include <string>
-#include <functional>
-#include <nlohmann/json.hpp>
-#include <httplib.h>
-#include "utils/http_client.h"
 #include "utils/aixlog.hpp"
+#include "utils/cancel_token.h"
+#include "utils/http_client.h"
+
+#include <functional>
 #include <iomanip>
+#include <string>
+
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 
 namespace lemon {
 
@@ -26,6 +29,12 @@ public:
         int cache_tokens = -1;
         double time_to_first_token = 0.0;
         double tokens_per_second = 0.0;
+        bool tokens_reported = false;
+        bool input_reported = false;
+        bool output_reported = false;
+        // Content-bearing chunks relayed; the output estimate when a client disconnects mid-stream.
+        int output_chunks = 0;
+        bool client_disconnected = false;
         std::string error_message = "";
         std::string model_name = "";
 
@@ -60,7 +69,8 @@ public:
         std::function<void(const TelemetryData&)> on_complete = nullptr,
         long timeout_seconds = 300,
         std::function<void()> on_chunk = nullptr,
-        long heartbeat_interval_ms = 1000
+        long heartbeat_interval_ms = 1000,
+        const lemon::utils::CancelToken& cancel = {}
     );
 
     static void forward_byte_stream(
@@ -68,7 +78,8 @@ public:
         const std::string& request_body,
         httplib::DataSink& sink,
         long timeout_seconds = 300,
-        std::function<void()> on_chunk = nullptr
+        std::function<void()> on_chunk = nullptr,
+        const lemon::utils::CancelToken& cancel = {}
     );
 
     // Splits on all three SSE line terminators (LF, CRLF, CR). A trailing CR is
@@ -84,9 +95,39 @@ public:
     // cached-token details) and llama.cpp timings.
     static TelemetryData extract_telemetry(const nlohmann::json& payload);
 
+    // Fold one SSE chunk into a running stream's telemetry (usage, timings, output chunk count).
+    static void accumulate_telemetry(const nlohmann::json& chunk, TelemetryData& telemetry);
+
+    // Usage counts for the inference span; a count the backend did not report is left out.
+    static nlohmann::json usage_payload(const TelemetryData& telemetry);
+
     static void accumulate_responses_delta(const nlohmann::json& parsed, std::string& accumulated_text);
 
 private:
+};
+
+// Relays an SSE stream to `out` without the usage-only chunks (usage set,
+// choices empty or absent) that stream_options.include_usage adds. Used when
+// Lemonade sets include_usage itself, so the client sees the stream it asked for.
+class UsageChunkFilter {
+public:
+    explicit UsageChunkFilter(httplib::DataSink& out);
+    UsageChunkFilter(const UsageChunkFilter&) = delete;
+    UsageChunkFilter& operator=(const UsageChunkFilter&) = delete;
+
+    httplib::DataSink& sink() { return sink_; }
+    // Relays a trailing line that has no terminator.
+    void finish();
+
+    static bool is_usage_only_line(const std::string& line);
+
+private:
+    bool drain(bool end_of_stream);
+
+    httplib::DataSink& out_;
+    httplib::DataSink sink_;
+    std::string buffer_;
+    bool drop_blank_line_ = false;
 };
 
 } // namespace lemon

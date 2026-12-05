@@ -24,6 +24,7 @@
 #include <utility>
 #include "lemon/auto_tune.h"
 #include "lemon/backend_manager.h"
+#include "lemon/cuda_device_selection.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
@@ -63,6 +64,8 @@ using namespace lemon::utils;
 
 namespace lemon {
 namespace backends {
+
+static constexpr size_t MAX_CACHED_LABEL_BLOCKS = 256;
 
 // Helper to push reserved flags and their aliases
 static void push_reserved(std::set<std::string>& reserved,
@@ -231,15 +234,14 @@ InstallParams LlamaCppServer::get_install_params(const std::string& backend, con
 #endif
     } else if (resolved_backend == "cuda") {
         params.repo = "lemonade-sdk/llama.cpp";
-        std::string target_arch = SystemInfo::get_cuda_arch();
+        std::string target_arch = SystemInfo::get_llamacpp_cuda_arch(version);
         if (target_arch.empty()) {
             throw std::runtime_error(
                 SystemInfo::get_unsupported_backend_error("llamacpp", "cuda")
             );
         }
-        // lemonade-sdk/llama.cpp releases publish per-Compute-Capability binaries
-        // and embed the build tag in the asset filename, e.g.
-        // llama-b1011-ubuntu-cuda-sm_120-x64.tar.xz.
+        // Single-SM hosts keep the smaller architecture-specific archive.
+        // Mixed supported SMs use the universal sm_all build when available.
 #ifdef _WIN32
         params.filename = "llama-" + version + "-windows-cuda-" + target_arch + "-x64.7z";
 #elif defined(__linux__)
@@ -304,6 +306,11 @@ void LlamaCppServer::load(const std::string& model_name,
     int ctx_size = options.get_option("ctx_size");
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
+    // "auto" is kept by the option layers so it can override an inherited device;
+    // llama-server has no such device name, so it means "pass no --device".
+    if (llamacpp_device == "auto") {
+        llamacpp_device.clear();
+    }
     std::string llamacpp_backend_option = options.get_option("llamacpp_backend");
     std::string llamacpp_backend = resolve_llamacpp_backend(llamacpp_backend_option);
     std::string llamacpp_args = options.get_option("llamacpp_args");
@@ -342,6 +349,7 @@ void LlamaCppServer::load(const std::string& model_name,
     // Get mmproj path for vision models and drafter path for mtp or other drafting strategies
     std::string mmproj_path = model_info.resolved_path("mmproj");
     std::string draft_path = model_info.resolved_path("draft");
+    std::string lora_path = model_info.resolved_path("lora");
 
     port_ = choose_port();
 
@@ -362,6 +370,7 @@ void LlamaCppServer::load(const std::string& model_name,
     {
         std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
         rule_head_counts_.reset();
+        rule_head_label_tokens_.clear();
     }
     if (is_rule_head_router_model(model_info)) {
         const std::string rule_head_path = model_info.resolved_path("rulehead");
@@ -425,7 +434,27 @@ void LlamaCppServer::load(const std::string& model_name,
     }
     push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
 
-    if (!llamacpp_device.empty()) {
+    std::optional<CudaUuidSelection> cuda_uuid_selection;
+    if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
+        const auto gpus = create_system_info()->get_nvidia_gpu_devices();
+        cuda_uuid_selection = resolve_cuda_uuid_selection(llamacpp_device, gpus);
+
+        // A failed/offline upgrade can leave an older single-SM archive installed.
+        // Never start that binary on an explicitly selected incompatible GPU.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        if (!installed_arch.empty()) {
+            const auto compatible = SystemInfo::get_cuda_device_indices_for_arch(installed_arch);
+            for (const auto pos : cuda_uuid_selection->positions) {
+                const auto& gpu = gpus[pos];
+                const int index = gpu.index >= 0 ? gpu.index : static_cast<int>(pos);
+                if (std::find(compatible.begin(), compatible.end(), index) == compatible.end()) {
+                    throw std::invalid_argument("Selected GPU " + gpu.uuid +
+                        " is incompatible with the installed llama.cpp CUDA asset " + installed_arch);
+                }
+            }
+        }
+        push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
+    } else if (!llamacpp_device.empty()) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -449,16 +478,25 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Using backend: " << llamacpp_backend << "\n"
             << "[LlamaCpp] Use GPU: " << (use_gpu ? "true" : "false") << std::endl;
 
+    // --no-mmproj is the one projector flag users may pass: it loads a vision
+    // model text-only so the projector's memory is not spent.
+    const bool disable_mmproj =
+        custom_args_has_flag(parse_custom_args(llamacpp_args), "--no-mmproj");
+
     // Add mmproj file if present (for vision models). Skip when hf_load is set —
     // llama-server resolves the mmproj companion itself from the HF repo.
-    if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
+    if (disable_mmproj) {
+        if (!mmproj_path.empty()) {
+            LOG(INFO, "LlamaCpp") << "--no-mmproj requested, loading without the vision projector" << std::endl;
+        }
+    } else if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
         push_arg(args, reserved_flags, "--mmproj", mmproj_path);
         if (!use_gpu) {
             LOG(DEBUG, "LlamaCpp") << "Skipping mmproj argument since GPU mode is not enabled" << std::endl;
             push_arg(args, reserved_flags, "--no-mmproj-offload");
         }
     }
-    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--no-mmproj", "--mmproj-auto", "--no-mmproj-auto"});
+    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--mmproj-auto", "--no-mmproj-auto"});
 
     const bool has_dflash_label =
         std::find(model_info.labels.begin(), model_info.labels.end(), "dflash") != model_info.labels.end();
@@ -471,6 +509,13 @@ void LlamaCppServer::load(const std::string& model_name,
         push_arg(args, reserved_flags, "--model-draft", draft_path);
     }
     push_reserved(reserved_flags, "--model-draft", std::vector<std::string>{"-md", "--spec-draft-model"});
+
+    // Not reserved: llama-server stacks repeated --lora flags, so llamacpp_args
+    // can still add adapters on top of the registered one.
+    if (!lora_path.empty()) {
+        args.push_back("--lora");
+        args.push_back(lora_path);
+    }
 
     // Add embeddings support if the model supports it
     if (supports_embeddings || rule_head_) {
@@ -537,7 +582,8 @@ void LlamaCppServer::load(const std::string& model_name,
         command.program = llamacpp::descriptor.binary;
         command.args = std::move(args);
         for (const std::string& path : {gguf_path, mmproj_path,
-                                        use_draft_checkpoint ? draft_path : std::string()}) {
+                                        use_draft_checkpoint ? draft_path : std::string(),
+                                        lora_path}) {
             if (!path.empty()) {
                 const auto files = gguf_files(path);
                 command.model_files.insert(command.model_files.end(), files.begin(), files.end());
@@ -558,6 +604,12 @@ void LlamaCppServer::load(const std::string& model_name,
 
     // For ROCm on Linux, set LD_LIBRARY_PATH to include the ROCm library directory
     std::vector<std::pair<std::string, std::string>> env_vars;
+    if (cuda_uuid_selection) {
+        env_vars.emplace_back("CUDA_VISIBLE_DEVICES", cuda_uuid_selection->visible_devices);
+        LOG(INFO, "LlamaCpp") << "Selecting " << llamacpp_device
+            << " via CUDA_VISIBLE_DEVICES=" << cuda_uuid_selection->visible_devices
+            << " --device " << cuda_uuid_selection->llama_devices << std::endl;
+    }
 #ifndef _WIN32
     if (is_llamacpp_rocm_backend(llamacpp_backend)) {
         // Get the directory containing the executable (where ROCm .so files are)
@@ -673,7 +725,11 @@ void LlamaCppServer::load(const std::string& model_name,
                 << std::endl;
             skip_visible_devices = true;
         }
-        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices);
+        // Use the archive that was actually installed, not the desired target:
+        // an offline/failed upgrade may have kept a working older single-SM binary.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices,
+                                          installed_arch);
     }
 
 #ifdef __APPLE__
@@ -848,24 +904,67 @@ json LlamaCppServer::classify_with_rule_head(const json& request) {
     };
 
     try {
-        size_t n_specials = 0;
-        size_t elision_tokens = 0;
+        RuleHeadCounts counts;
         {
             std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
             if (!rule_head_counts_) {
-                rule_head_counts_.emplace(tokens_of("", true).size(),
-                                          tokens_of("\n...\n", false).size());
+                RuleHeadCounts fresh;
+                fresh.specials = tokens_of("", true).size();
+                fresh.elision = tokens_of("\n...\n", false).size();
+                const json with_special = tokens_of("a", true);
+                const json plain = tokens_of("a", false);
+                try {
+                    fresh.lead = llamacpp::special_token_lead(with_special, plain);
+                    fresh.one_call = with_special.size() == plain.size() + fresh.specials;
+                } catch (const std::runtime_error&) {
+                    fresh.one_call = false;
+                }
+                rule_head_counts_ = fresh;
             }
-            std::tie(n_specials, elision_tokens) = *rule_head_counts_;
+            counts = *rule_head_counts_;
         }
 
+        // One add_special call gives the ids for /embedding and the pieces for the
+        // spans, so the last prompt that the fit tokenizes is not tokenized again.
+        const std::string label_block = llamacpp::build_router_input(labels, "").text;
+        std::string last_content;
+        json last_with_special;
+        auto pieces_of = [&](const std::string& content) -> json {
+            const bool is_label_block = content == label_block;
+            if (is_label_block) {
+                std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+                const auto cached = rule_head_label_tokens_.find(content);
+                if (cached != rule_head_label_tokens_.end()) return cached->second;
+            }
+            json plain;
+            if (counts.one_call) {
+                json response = tokenize(
+                    json{{"content", content}, {"add_special", true}, {"with_pieces", true}});
+                if (response.contains("error")) throw TokenizeFailure{std::move(response)};
+                json with_special = response.value("tokens", json());
+                plain = llamacpp::strip_special_tokens(with_special, counts.lead, counts.specials);
+                last_content = content;
+                last_with_special = std::move(with_special);
+            } else {
+                plain = tokens_of(content, false);
+            }
+            if (is_label_block && plain.is_array() && plain.size() <= window) {
+                std::lock_guard<std::mutex> lock(rule_head_counts_mutex_);
+                if (rule_head_label_tokens_.size() >= MAX_CACHED_LABEL_BLOCKS) {
+                    rule_head_label_tokens_.clear();
+                }
+                rule_head_label_tokens_.emplace(content, plain);
+            }
+            return plain;
+        };
+
         const llamacpp::RouterFit fit = llamacpp::fit_router_input(
-            labels, text.get<std::string>(), window, n_specials, elision_tokens,
-            [&](const std::string& content) { return tokens_of(content, false); });
+            labels, text.get<std::string>(), window, counts.specials, counts.elision, pieces_of);
         bool truncated = fit.truncated;
 
         llamacpp::RouterTokens tokens = llamacpp::router_tokens(
-            tokens_of(fit.input.text, true), fit.tokens, fit.input.text.size());
+            last_content == fit.input.text ? last_with_special : tokens_of(fit.input.text, true),
+            fit.tokens, fit.input.text.size());
         if (tokens.ids.size() > window) {
             tokens.ids.resize(window);
             tokens.spans.resize(window);

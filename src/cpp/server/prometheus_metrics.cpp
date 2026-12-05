@@ -14,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <httplib.h>
 
@@ -76,13 +77,13 @@ std::string sanitize_prometheus_metric_name(const std::string& name) {
     return sanitized;
 }
 
-std::string normalize_llamacpp_metric_name(const std::string& name) {
+std::string normalize_backend_metric_name(const std::string& name, const std::string& prefix) {
     std::string sanitized = sanitize_prometheus_metric_name(name);
-    const std::string prefix = "llamacpp_";
-    if (sanitized.rfind(prefix, 0) == 0) {
-        sanitized = sanitized.substr(prefix.size());
+    const std::string own_prefix = prefix + "_";
+    if (sanitized.rfind(own_prefix, 0) == 0) {
+        sanitized = sanitized.substr(own_prefix.size());
     }
-    return "lemonade_llamacpp_" + sanitized;
+    return "lemonade_" + own_prefix + sanitized;
 }
 
 std::string append_prometheus_labels(const std::string& existing_labels,
@@ -100,6 +101,92 @@ std::string append_prometheus_labels(const std::string& existing_labels,
         oss << key << "=\"" << prometheus_escape_label_value(value) << "\"";
     }
     return oss.str();
+}
+
+struct BackendLabel {
+    std::string name;
+    std::string quoted_value;
+};
+
+// Splits `a="x",b="y"` into its labels, keeping each value's escapes as written. False when
+// the text is not well-formed.
+bool parse_backend_labels(const std::string& text, std::vector<BackendLabel>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && (text[pos] == ',' || std::isspace(static_cast<unsigned char>(text[pos])))) {
+            ++pos;
+        }
+        if (pos >= text.size()) {
+            break;
+        }
+        size_t eq = text.find('=', pos);
+        if (eq == std::string::npos) {
+            return false;
+        }
+        size_t quote = eq + 1;
+        while (quote < text.size() && (text[quote] == ' ' || text[quote] == '\t')) {
+            ++quote;
+        }
+        if (quote >= text.size() || text[quote] != '"') {
+            return false;
+        }
+        std::string name = text.substr(pos, eq - pos);
+        while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
+            name.pop_back();
+        }
+        size_t value_end = quote + 1;
+        while (value_end < text.size() && text[value_end] != '"') {
+            value_end += (text[value_end] == '\\') ? 2 : 1;
+        }
+        if (value_end >= text.size() || name.empty()) {
+            return false;
+        }
+        out.push_back({name, text.substr(quote, value_end - quote + 1)});
+        pos = value_end + 1;
+    }
+    return true;
+}
+
+std::string rename_colliding_backend_labels(const std::string& label_text,
+                                            const std::map<std::string, std::string>& labels) {
+    std::vector<BackendLabel> backend_labels;
+    if (!parse_backend_labels(label_text, backend_labels)) {
+        return label_text;
+    }
+
+    std::set<std::string> taken;
+    for (const auto& label : backend_labels) {
+        taken.insert(label.name);
+    }
+    for (const auto& [key, value] : labels) {
+        taken.insert(key);
+    }
+
+    bool renamed = false;
+    for (auto& label : backend_labels) {
+        if (labels.count(label.name) == 0) {
+            continue;
+        }
+        std::string name = "exported_" + label.name;
+        while (taken.count(name) != 0) {
+            name = "exported_" + name;
+        }
+        taken.insert(name);
+        label.name = name;
+        renamed = true;
+    }
+    if (!renamed) {
+        return label_text;
+    }
+
+    std::string out;
+    for (const auto& label : backend_labels) {
+        if (!out.empty()) {
+            out += ",";
+        }
+        out += label.name + "=" + label.quoted_value;
+    }
+    return out;
 }
 
 class PrometheusBuilder {
@@ -166,8 +253,9 @@ private:
     std::set<std::string> described_;
 };
 
-std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
-                                               std::set<std::string>& described_backend_metrics) {
+std::string rewrite_backend_help_or_type_line(const std::string& line,
+                                              const std::string& prefix,
+                                              std::set<std::string>& described_backend_metrics) {
     const bool is_help = line.rfind("# HELP ", 0) == 0;
     const bool is_type = line.rfind("# TYPE ", 0) == 0;
     if (!is_help && !is_type) {
@@ -180,7 +268,7 @@ std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
         return "";
     }
 
-    std::string normalized_name = normalize_llamacpp_metric_name(line.substr(name_start, name_end - name_start));
+    std::string normalized_name = normalize_backend_metric_name(line.substr(name_start, name_end - name_start), prefix);
     std::string key = std::string(is_help ? "HELP:" : "TYPE:") + normalized_name;
     if (!described_backend_metrics.insert(key).second) {
         return "";
@@ -188,8 +276,11 @@ std::string rewrite_llamacpp_help_or_type_line(const std::string& line,
     return line.substr(0, name_start) + normalized_name + line.substr(name_end);
 }
 
-std::string rewrite_llamacpp_sample_line(const std::string& line,
-                                         const std::map<std::string, std::string>& labels) {
+} // namespace
+
+std::string rewrite_backend_metric_sample(const std::string& line,
+                                          const std::map<std::string, std::string>& labels,
+                                          const std::string& prefix) {
     if (line.empty() || line[0] == '#') {
         return "";
     }
@@ -199,7 +290,7 @@ std::string rewrite_llamacpp_sample_line(const std::string& line,
         return "";
     }
 
-    std::string metric_name = normalize_llamacpp_metric_name(line.substr(0, name_end));
+    std::string metric_name = normalize_backend_metric_name(line.substr(0, name_end), prefix);
     std::string label_text;
     size_t value_start = name_end;
     if (line[name_end] == '{') {
@@ -211,13 +302,15 @@ std::string rewrite_llamacpp_sample_line(const std::string& line,
         value_start = label_end + 1;
     }
 
-    std::string merged_labels = append_prometheus_labels(label_text, labels);
+    std::string merged_labels = append_prometheus_labels(rename_colliding_backend_labels(label_text, labels), labels);
     if (!merged_labels.empty()) {
         metric_name += "{" + merged_labels + "}";
     }
 
     return metric_name + line.substr(value_start);
 }
+
+namespace {
 
 double get_memory_usage_gb() {
 #ifdef _WIN32
@@ -250,10 +343,10 @@ double get_memory_usage_gb() {
     return -1.0;
 }
 
-void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
-                                     const json& model,
-                                     const std::map<std::string, std::string>& labels,
-                                     std::set<std::string>& described_backend_metrics) {
+void append_backend_metrics(PrometheusBuilder& metrics,
+                            const json& model,
+                            const std::map<std::string, std::string>& labels,
+                            std::set<std::string>& described_backend_metrics) {
     const auto* desc = backends::descriptor_for(model.value("recipe", ""));
     if (desc == nullptr || !desc->exposes_prometheus_metrics) {
         return;
@@ -279,9 +372,10 @@ void append_llamacpp_backend_metrics(PrometheusBuilder& metrics,
                     if (!line.empty() && line.back() == '\r') {
                         line.pop_back();
                     }
-                    std::string rewritten = rewrite_llamacpp_help_or_type_line(line, described_backend_metrics);
+                    std::string rewritten = rewrite_backend_help_or_type_line(
+                        line, desc->prometheus_metrics_prefix, described_backend_metrics);
                     if (rewritten.empty()) {
-                        rewritten = rewrite_llamacpp_sample_line(line, labels);
+                        rewritten = rewrite_backend_metric_sample(line, labels, desc->prometheus_metrics_prefix);
                     }
                     if (!rewritten.empty()) {
                         metrics.append_raw_line(rewritten);
@@ -380,7 +474,7 @@ std::string build_prometheus_metrics(Router& router, const SystemMetrics& system
             {"device", model.value("device", "")},
             {"recipe", model.value("recipe", "")}
         };
-        append_llamacpp_backend_metrics(metrics, model, labels, described_backend_metrics);
+        append_backend_metrics(metrics, model, labels, described_backend_metrics);
     }
 
     json max_models = router.get_max_model_limits();

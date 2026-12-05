@@ -12,6 +12,7 @@ import { backendCompactLabel, capabilityColor } from '../modelPresentation';
 import { scheduleIdleWork } from '../startupScheduler';
 import { useI18n } from '../i18n';
 import ChatReadinessProgress from './ChatReadinessProgress';
+import ContextMeter from './ContextMeter';
 
 const Model3DResult = lazy(() => import(/* webpackChunkName: "chat-model3d" */ './Model3DResult'));
 const LogViewer = lazy(() => import(/* webpackChunkName: "chat-logs" */ './LogViewer'));
@@ -65,7 +66,7 @@ import { prepareToolCallsForStorage } from '../features/chatHistory/toolCallPers
 import { ConversationImageRegistry } from '../features/images/imageRegistry';
 import type { DownloadListItem } from '../features/downloadManager/downloadStore';
 import { findModelInfoByName, getAudioTranscriptionComponent, getPrimaryChatComponent, getVisionChatComponent, isCollectionModel, virtualLoadedCollection } from '../features/collections/collectionModels';
-import { LEMONADE_MCP_SERVER_ID, LEMONADE_MCP_TOOL_COUNT, MAX_MCP_SERVER_SELECTION, type McpServerToolOption } from '../tools/mcpMetadata';
+import { LEMONADE_MCP_SERVER_ID, LEMONADE_MCP_TOOL_COUNT, MAX_MCP_SERVER_SELECTION, WEB_SEARCH_TOOL_NAME, isDefaultMcpTool, type McpServerToolOption } from '../tools/mcpMetadata';
 import { isRouterModelInfo, preflightRouter, routerPreflightError } from '../features/router/routerRuntime';
 import { TTS_SETTINGS_EVENT, loadTtsPlaybackSettings, ttsVoiceFromRecipeOptions } from '../features/audio/ttsSettings';
 import { selectDictationModel, updateDraftWithDictation } from '../features/audio/dictationModels';
@@ -86,6 +87,14 @@ import {
   GLOBAL_MODEL_SETTINGS_EVENT,
   loadGlobalModelSettings,
 } from '../features/modelSettings/globalModelSettings';
+import type { VideoGenerationControl, VideoGenerationResult, VideoJobRef } from '../api';
+import {
+  isVideoJobCanceled,
+  isVideoJobStopUnconfirmed,
+  parseVideoJobRef,
+  recoverableVideoJobId,
+  VideoJobDownloadError,
+} from '../features/videoGeneration/videoJob';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -99,6 +108,9 @@ interface Message {
   audioName?: string;
   model3dUrl?: string; // transient generated GLB object URL
   model3dName?: string;
+  videoUrl?: string; // transient generated clip object URL
+  videoName?: string;
+  videoJob?: VideoJobRef; // a clip the chat lost track of; cleared once it is resumed
   thinking?: string;
   stats?: ChatCompletionStats;
   toolCalls?: ToolCallEntry[];
@@ -308,6 +320,12 @@ function normalizeSnapshot(raw: unknown): ModelSnapshot | null {
   };
 }
 
+// Retry and Edit & Resend drop every message from `from` on, which would lose
+// a job that can still be resumed.
+function holdsVideoJob(messages: Message[], from: number): boolean {
+  return messages.slice(from).some(m => m.videoJob);
+}
+
 function normalizeConversation(raw: unknown, stableId?: string): Conversation | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -322,6 +340,7 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
       stats: m.stats as ChatCompletionStats | undefined,
       toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls as ToolCallEntry[] : undefined,
       model: normalizeSnapshot(m.model),
+      videoJob: parseVideoJobRef(m.videoJob),
       isError: m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content)),
       fromBrowserPrompt: m.fromBrowserPrompt === true || undefined,
     }));
@@ -390,6 +409,8 @@ function saveConversations(convos: Conversation[]): boolean {
       audioName: undefined,
       model3dUrl: undefined,
       model3dName: undefined,
+      videoUrl: undefined,
+      videoName: undefined,
       toolCalls: prepareToolCallsForStorage(m.toolCalls),
     })),
   }));
@@ -460,7 +481,7 @@ function mcpToolNamesForServers(servers: McpServerToolOption[], serverIds: strin
   const selected = new Set(serverIds);
   return servers
     .filter(server => selected.has(server.id))
-    .flatMap(server => server.toolOptions.map(tool => tool.runtimeName));
+    .flatMap(server => server.toolOptions.map(tool => tool.runtimeName).filter(isDefaultMcpTool));
 }
 
 function modelModeBadge(capability: ModelCapability, recipe?: string | null): string {
@@ -606,6 +627,8 @@ interface AudioGenerationSettings {
   seed: number | '';
   lyrics: string;
   vocalLanguage: string;
+  sigmaShift: number;
+  negativePrompt: string;
 }
 
 const DEFAULT_AUDIO_GENERATION_SETTINGS: AudioGenerationSettings = {
@@ -615,7 +638,33 @@ const DEFAULT_AUDIO_GENERATION_SETTINGS: AudioGenerationSettings = {
   seed: -1,
   lyrics: '',
   vocalLanguage: 'en',
+  sigmaShift: 5,
+  negativePrompt: '',
 };
+
+interface VideoSettings {
+  frames: number;
+  width: number;
+  height: number;
+  steps: number;
+  seed: number | '';
+}
+
+const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
+  frames: 33,
+  width: 832,
+  height: 480,
+  steps: 20,
+  seed: -1,
+};
+
+const OPENMOSS_SFX_DEFAULTS = {
+  steps: 100,
+  cfg: 4,
+  sigmaShift: 5,
+};
+
+const OPENMOSS_SFX_SEED_LIMIT = 0x100000000;
 
 type OpenMossMode = 'plain' | 'describe' | 'clone';
 
@@ -629,14 +678,24 @@ const DEFAULT_OPENMOSS_SETTINGS: OpenMossSettings = {
   voiceDescription: '',
 };
 
-const OPENMOSS_VOICE_DESIGN_PHRASE =
-  'Hello there. This is a short sample of the voice you described.';
+const OPENMOSS_SPEECH_PARAMS = [
+  { key: 'audio_temperature', label: 'Audio temp', min: 0, max: 3, step: 0.05 },
+  { key: 'audio_top_p', label: 'Audio top-p', min: 0, max: 1, step: 0.05 },
+  { key: 'audio_top_k', label: 'Audio top-k', min: 0, max: 200, step: 1 },
+  { key: 'audio_repetition_penalty', label: 'Repetition', min: 1, max: 2, step: 0.05 },
+  { key: 'text_temperature', label: 'Text temp', min: 0, max: 3, step: 0.05 },
+  { key: 'text_top_p', label: 'Text top-p', min: 0, max: 1, step: 0.05 },
+  { key: 'text_top_k', label: 'Text top-k', min: 0, max: 200, step: 1 },
+  { key: 'speed', label: 'Speed', min: 0.25, max: 4, step: 0.05 },
+] as const;
 
 type Model3DSourceMode = 'image' | 'text';
 
 interface Model3DSettings {
   sourceMode: Model3DSourceMode;
   resolution: 512 | 1024 | 1536;
+  octreeResolution: 96 | 192 | 384 | 768 | '';
+  triangles: number | '';
   backgroundRemoval: 'birefnet' | 'threshold';
   seed: number | '';
   imageModel: string;
@@ -645,6 +704,8 @@ interface Model3DSettings {
 const DEFAULT_MODEL3D_SETTINGS: Model3DSettings = {
   sourceMode: 'image',
   resolution: 512,
+  octreeResolution: '',
+  triangles: '',
   backgroundRemoval: 'birefnet',
   seed: -1,
   imageModel: '',
@@ -864,12 +925,6 @@ async function audioToInputAudio(file: File): Promise<{ type: 'input_audio'; inp
   return { type: 'input_audio', input_audio: { data: payload, format } };
 }
 
-async function fileToBase64(file: Blob): Promise<string> {
-  const dataUrl = await blobToDataUrl(file);
-  const comma = dataUrl.indexOf(',');
-  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-}
-
 async function wavVoiceSampleToBase64(file: File): Promise<string> {
   const maxBytes = 10 * 1024 * 1024;
   if (file.size > maxBytes) {
@@ -960,16 +1015,36 @@ const ChatView: React.FC<ChatViewProps> = ({
   const pendingDeletionsRef = useRef<Set<string>>(new Set());
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const modelSelectionEpochRef = useRef(modelSelectionEpoch);
+  modelSelectionEpochRef.current = modelSelectionEpoch;
   const [incomingPrompt] = useState(readBrowserPromptDraft);
   const [inputValue, setInputValue] = useState(incomingPrompt);
   const [imageMode, setImageMode] = useState<ImageMode>('generate');
   const [imageSettings, setImageSettings] = useState<ImageGenerationSettings>(DEFAULT_IMAGE_SETTINGS);
   const [audioGenerationSettings, setAudioGenerationSettings] = useState<AudioGenerationSettings>(DEFAULT_AUDIO_GENERATION_SETTINGS);
+  const [videoSettings, setVideoSettings] = useState<VideoSettings>(DEFAULT_VIDEO_SETTINGS);
+  const videoSettingsEditedRef = useRef<{ model: string | null; fields: Set<keyof VideoSettings> }>({
+    model: null,
+    fields: new Set(),
+  });
+  const editVideoSetting = useCallback((patch: Partial<VideoSettings>) => {
+    for (const key of Object.keys(patch) as Array<keyof VideoSettings>) videoSettingsEditedRef.current.fields.add(key);
+    setVideoSettings(prev => ({ ...prev, ...patch }));
+  }, []);
+  const [videoJobStatus, setVideoJobStatus] = useState<Record<string, string>>({});
+  const videoAbortRef = useRef<Map<string, AbortController>>(new Map());
   const [openMossSettings, setOpenMossSettings] = useState<OpenMossSettings>(DEFAULT_OPENMOSS_SETTINGS);
+  const [openMossSpeechParams, setOpenMossSpeechParams] = useState<Record<string, number>>({});
   const [model3dSettings, setModel3dSettings] = useState<Model3DSettings>(DEFAULT_MODEL3D_SETTINGS);
   const imageSettingsModelRef = useRef<string | null>(null);
   const imageSettingsTouchedRef = useRef(false);
   const imageSettingsCommittedRef = useRef(false);
+  const audioGenerationSettingsModelRef = useRef<string | null>(null);
+  const audioGenerationEditedRef = useRef<Set<string>>(new Set());
+  const openMossSettingsModelRef = useRef<string | null>(null);
+  const openMossDescriptionEditedRef = useRef(false);
   const [pendingImages, setPendingImages] = useState<Array<{ preview: string; original: File }>>([]);
   const [imageAttachmentError, setImageAttachmentError] = useState('');
   const [imageRegistry] = useState(() => new ConversationImageRegistry());
@@ -1002,6 +1077,9 @@ const ChatView: React.FC<ChatViewProps> = ({
   });
   const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>(() => loadScopedStringArray(MCP_SERVER_IDS_KEY) || DEFAULT_MCP_SERVER_IDS);
   const [selectedMcpToolNames, setSelectedMcpToolNames] = useState<string[] | null>(() => loadScopedStringArray(MCP_TOOL_NAMES_KEY));
+  const mcpConfigurationVersionRef = useRef(0);
+  const [webSearchToggleBusy, setWebSearchToggleBusy] = useState(false);
+  const [webSearchToggleError, setWebSearchToggleError] = useState('');
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
   const [mcpPickerTab, setMcpPickerTab] = useState<'lemonade' | 'external'>('lemonade');
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -1263,6 +1341,9 @@ const ChatView: React.FC<ChatViewProps> = ({
     || selectedModel
     || modelInfoName(lastReadyModelInfo)
     || preferredDefaultModelName;
+  useEffect(() => {
+    setModel3dSettings(prev => ({ ...prev, octreeResolution: '', triangles: '' }));
+  }, [currentModel]);
   const currentLoadedModel = useMemo(
     () => loadedModels.find(m => m.model_name.toLowerCase() === currentModel.toLowerCase()) || null,
     [loadedModels, currentModel],
@@ -1314,40 +1395,22 @@ const ChatView: React.FC<ChatViewProps> = ({
   const isAceStepAudio = currentCapability === 'audio-generation'
     && (currentRecipe.includes('acestep') || currentRecipe.includes('ace-step') || (/ace[-_ ]?step/.test(String(currentModel || '').toLowerCase())));
   const currentLabels = (currentKnownModelInfo?.labels || []).map(label => String(label).toLowerCase());
+  const isOpenMossSfx = currentCapability === 'audio-generation'
+    && (currentRecipe.includes('openmoss') || /moss[-_ ]?soundeffect/i.test(String(currentModel || '')));
   const isOpenMossTts = currentCapability === 'tts'
     && (currentRecipe.includes('openmoss') || /moss[-_ ]?(tts|voicegen)/i.test(String(currentModel || '')));
   const currentIsVoiceDesign = currentLabels.includes('voice-design')
     || /voicegen/i.test(String(currentModel || ''));
-  const openMossModels = useMemo(() => {
-    const loadedNames = new Set(loadedModels.map(model => model.model_name.toLowerCase()));
-    return knownModelInfos
-      .map(info => {
-        const name = String((info as any).model_name || info.name || info.id || '').trim();
-        const recipe = String(
-          (info as any).recipe
-          || ((Array.isArray(info.recipes) && info.recipes[0]) ? (info.recipes[0] as any).recipe : ''),
-        ).toLowerCase();
-        const labels = (info.labels || []).map(label => String(label).toLowerCase());
-        return { name, recipe, labels, downloaded: Boolean((info as any).downloaded) };
-      })
-      .filter(model => model.name
-        && (model.recipe.includes('openmoss') || /moss[-_ ]?(tts|voicegen)/i.test(model.name))
-        && (loadedNames.has(model.name.toLowerCase())
-          || model.name === currentModel
-          || (model.downloaded && !activeDownloadForModel(downloadItems, model.name))));
-  }, [currentModel, downloadItems, knownModelInfos, loadedModels]);
-  const openMossVoiceDesignModel = currentIsVoiceDesign && isOpenMossTts
-    ? currentModel
-    : (openMossModels.find(model => model.labels.includes('voice-design') || /voicegen/i.test(model.name))?.name || '');
-  const openMossCloneModel = isOpenMossTts && !currentIsVoiceDesign
-    ? currentModel
-    : (openMossModels.find(model => !model.labels.includes('voice-design') && !/voicegen/i.test(model.name))?.name || '');
+  const openMossModes: OpenMossMode[] = currentIsVoiceDesign ? ['describe'] : ['plain', 'describe', 'clone'];
+  const openMossMode: OpenMossMode = openMossModes.includes(openMossSettings.mode)
+    ? openMossSettings.mode
+    : openMossModes[0];
   const openMossDescribeUnavailable = isOpenMossTts
-    && openMossSettings.mode === 'describe'
-    && !openMossVoiceDesignModel;
+    && openMossMode === 'describe'
+    && !openMossSettings.voiceDescription.trim();
   const openMossCloneUnavailable = isOpenMossTts
-    && openMossSettings.mode === 'clone'
-    && (!openMossCloneModel || pendingAudioFiles.length === 0);
+    && openMossMode === 'clone'
+    && pendingAudioFiles.length === 0;
   const imageGenerationModels = useMemo(() => {
     const names = new Set<string>();
     loadedModels.forEach(model => {
@@ -1424,6 +1487,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     const needsModelOptions = connectionStatus === 'connected' && !!currentModel && (
       currentCapability === 'image'
       || currentCapability === 'audio-generation'
+      || currentCapability === 'video'
       || currentCapability === 'tts'
       || isOpenMossTts
     );
@@ -1443,25 +1507,89 @@ const ChatView: React.FC<ChatViewProps> = ({
     return () => { cancelled = true; };
   }, [connectionStatus, currentCapability, currentModel, isOpenMossTts]);
 
-  useEffect(() => {
-    if (currentCapability !== 'audio-generation') return;
-    const recipeOptions = currentModelRecipeOptions || {};
-    setAudioGenerationSettings(prev => ({
-      ...prev,
-      duration: isAceStepAudio ? 150 : 10,
-      steps: typeof recipeOptions.steps === 'number' ? recipeOptions.steps : 50,
-      cfg: typeof recipeOptions.cfg_scale === 'number' ? recipeOptions.cfg_scale : 4.5,
-      lyrics: '',
-    }));
-  }, [currentModel, currentCapability, currentModelRecipeOptions, isAceStepAudio]);
+  const editAudioGenerationSetting = useCallback(<K extends keyof AudioGenerationSettings>(
+    key: K,
+    value: AudioGenerationSettings[K],
+  ) => {
+    audioGenerationEditedRef.current.add(key);
+    setAudioGenerationSettings(prev => ({ ...prev, [key]: value }));
+  }, []);
+
+  const editOpenMossDescription = useCallback((voiceDescription: string) => {
+    openMossDescriptionEditedRef.current = true;
+    setOpenMossSettings(prev => ({ ...prev, voiceDescription }));
+  }, []);
 
   useEffect(() => {
-    if (!isOpenMossTts) return;
-    setOpenMossSettings({
-      mode: 'plain',
-      voiceDescription: String(currentModelRecipeOptions?.voice || ''),
+    const modelKey = currentModel || '';
+    if (audioGenerationSettingsModelRef.current !== modelKey) {
+      audioGenerationSettingsModelRef.current = modelKey;
+      audioGenerationEditedRef.current = new Set();
+    }
+    if (currentCapability !== 'audio-generation') return;
+    const recipeOptions = currentModelRecipeOptions || {};
+    const fallback = isOpenMossSfx ? OPENMOSS_SFX_DEFAULTS : DEFAULT_AUDIO_GENERATION_SETTINGS;
+    const numericOption = (key: string, value: number) => (
+      typeof recipeOptions[key] === 'number' ? recipeOptions[key] as number : value
+    );
+    const defaults: Partial<AudioGenerationSettings> = {
+      duration: isAceStepAudio ? 150 : 10,
+      steps: numericOption('steps', fallback.steps),
+      cfg: numericOption('cfg_scale', fallback.cfg),
+      sigmaShift: numericOption('sigma_shift', fallback.sigmaShift),
+      negativePrompt: '',
+      lyrics: '',
+    };
+    const edited = audioGenerationEditedRef.current;
+    const untouched = Object.fromEntries(
+      Object.entries(defaults).filter(([key]) => !edited.has(key)),
+    ) as Partial<AudioGenerationSettings>;
+    setAudioGenerationSettings(prev => ({ ...prev, ...untouched }));
+  }, [currentModel, currentCapability, currentModelRecipeOptions, isAceStepAudio, isOpenMossSfx]);
+
+  useEffect(() => {
+    if (currentCapability !== 'video') return;
+    // The model's options can arrive after the user has edited a field, and
+    // those edits win until another model is picked.
+    const edited = videoSettingsEditedRef.current;
+    if (edited.model !== currentModel) {
+      edited.model = currentModel;
+      edited.fields.clear();
+    }
+    const recipeOptions = currentModelRecipeOptions || {};
+    const positive = (value: unknown, fallback: number) => (
+      typeof value === 'number' && value > 0 ? value : fallback
+    );
+    const seeded: Pick<VideoSettings, 'frames' | 'width' | 'height' | 'steps'> = {
+      frames: positive(recipeOptions.video_frames, DEFAULT_VIDEO_SETTINGS.frames),
+      width: positive(recipeOptions.width, DEFAULT_VIDEO_SETTINGS.width),
+      height: positive(recipeOptions.height, DEFAULT_VIDEO_SETTINGS.height),
+      steps: positive(recipeOptions.steps, DEFAULT_VIDEO_SETTINGS.steps),
+    };
+    setVideoSettings(prev => {
+      const next = { ...prev };
+      for (const key of Object.keys(seeded) as Array<keyof typeof seeded>) {
+        if (!edited.fields.has(key)) next[key] = seeded[key];
+      }
+      return next;
     });
-    setPendingAudioFiles([]);
+  }, [currentModel, currentCapability, currentModelRecipeOptions]);
+
+  useEffect(() => {
+    if (!isOpenMossTts) {
+      openMossSettingsModelRef.current = null;
+      return;
+    }
+    if (openMossSettingsModelRef.current !== currentModel) {
+      openMossSettingsModelRef.current = currentModel;
+      openMossDescriptionEditedRef.current = false;
+      setOpenMossSettings(DEFAULT_OPENMOSS_SETTINGS);
+      setOpenMossSpeechParams({});
+      setPendingAudioFiles([]);
+    }
+    if (openMossDescriptionEditedRef.current) return;
+    const recipeVoice = String(currentModelRecipeOptions?.voice || '');
+    setOpenMossSettings(prev => (prev.voiceDescription === recipeVoice ? prev : { ...prev, voiceDescription: recipeVoice }));
   }, [currentModel, currentModelRecipeOptions, isOpenMossTts]);
 
   useEffect(() => {
@@ -1469,14 +1597,14 @@ const ChatView: React.FC<ChatViewProps> = ({
       || currentIsOmniCollection
       || modelSupportsChatAudioInput(currentKnownModelInfo, currentLoadedModel);
     if (keepsAudioAttachments) return;
-    if (isOpenMossTts && openMossSettings.mode === 'clone') return;
+    if (isOpenMossTts && openMossMode === 'clone') return;
     setPendingAudioFiles([]);
   }, [
     currentCapability,
     currentKnownModelInfo,
     currentLoadedModel,
     isOpenMossTts,
-    openMossSettings.mode,
+    openMossMode,
   ]);
 
   const hasRealtimeAudio = useMemo(
@@ -1488,7 +1616,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     [hasRealtimeAudio],
   );
   const supportsDictation = canUseMicrophone() && (
-    ['chat', 'image', 'audio-generation', 'tts'].includes(currentCapability)
+    ['chat', 'image', 'audio-generation', 'video', 'tts'].includes(currentCapability)
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'text')
   );
   const supportsChatAudioInput = useMemo(
@@ -1661,11 +1789,13 @@ const ChatView: React.FC<ChatViewProps> = ({
   const canUseAudioInput = currentIsOmniCollection || currentCapability === 'audio' || (currentCapability === 'chat' && supportsChatAudioInput);
 
   const persistMcpEnabled = useCallback((next: boolean) => {
+    mcpConfigurationVersionRef.current += 1;
     setUseMcp(next);
     try { localStorage.setItem(scopedKey(MCP_ENABLED_KEY), String(next)); } catch { /* ignore */ }
   }, []);
 
   const persistMcpSelection = useCallback((serverIds: string[], toolNames: string[] | null) => {
+    mcpConfigurationVersionRef.current += 1;
     const uniqueServerIds = [...new Set(serverIds.filter(Boolean))].slice(0, MAX_MCP_SERVER_SELECTION);
     const uniqueToolNames = toolNames === null ? null : [...new Set(toolNames.filter(Boolean))];
     setSelectedMcpServerIds(uniqueServerIds);
@@ -1683,7 +1813,10 @@ const ChatView: React.FC<ChatViewProps> = ({
   }, [dismissIncomingPrompt, persistMcpEnabled, persistMcpSelection]);
 
   const selectedMcpServerIdSet = useMemo(() => new Set(selectedMcpServerIds), [selectedMcpServerIds]);
-  const selectedMcpToolNameSet = useMemo(() => selectedMcpToolNames === null ? null : new Set(selectedMcpToolNames), [selectedMcpToolNames]);
+  const selectedMcpToolNameSet = useMemo(
+    () => new Set(selectedMcpToolNames ?? mcpToolNamesForServers(mcpOptions, selectedMcpServerIds)),
+    [mcpOptions, selectedMcpServerIds, selectedMcpToolNames],
+  );
   const selectedMcpToolCount = useMemo(() => {
     if (selectedMcpToolNames !== null) return selectedMcpToolNames.length;
     const visibleToolCount = mcpToolNamesForServers(mcpOptions, selectedMcpServerIds).length;
@@ -1759,7 +1892,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       const serverToolNames = new Set(server.toolOptions.map(tool => tool.runtimeName));
       nextToolNames = selected
         ? nextToolNames.filter(name => !serverToolNames.has(name))
-        : [...new Set([...nextToolNames, ...serverToolNames])];
+        : [...new Set([...nextToolNames, ...[...serverToolNames].filter(isDefaultMcpTool)])];
     }
     persistMcpSelection(nextIds, nextToolNames);
     if (!useMcp && nextIds.length > 0) persistMcpEnabled(true);
@@ -1778,6 +1911,47 @@ const ChatView: React.FC<ChatViewProps> = ({
     persistMcpSelection(nextIds, nextToolNames);
     if (!useMcp) persistMcpEnabled(true);
   }, [mcpOptions, persistMcpEnabled, persistMcpSelection, selectedMcpServerIdSet, selectedMcpServerIds, selectedMcpToolNames, useMcp]);
+
+  // The quick switch and the Tools dialog write the same selection. Resolve the
+  // full catalog before materializing implicit defaults, so toggling web search
+  // cannot accidentally replace all default tools with only web_search.
+  const handleWebSearchToggle = useCallback(async () => {
+    if (webSearchToggleBusy) return;
+    const startingVersion = mcpConfigurationVersionRef.current;
+    setWebSearchToggleBusy(true);
+    setWebSearchToggleError('');
+    try {
+      const { listMcpServerToolOptions } = await import(
+        /* webpackChunkName: "mcp-runtime" */ '../tools/mcpRuntime'
+      );
+      const options = mcpOptions.length ? mcpOptions : await listMcpServerToolOptions();
+      // Do not undo a later Tools dialog change while the runtime chunk loads.
+      if (mcpConfigurationVersionRef.current !== startingVersion) return;
+      if (!options.some(server => server.id === LEMONADE_MCP_SERVER_ID &&
+        server.toolOptions.some(tool => tool.runtimeName === WEB_SEARCH_TOOL_NAME))) {
+        throw new Error('Web search is not available.');
+      }
+      if (!mcpOptions.length) setMcpOptions(options);
+
+      const enabled = useMcp && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
+        && selectedMcpToolNameSet.has(WEB_SEARCH_TOOL_NAME);
+      const nextIds = selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
+        ? selectedMcpServerIds : [...selectedMcpServerIds, LEMONADE_MCP_SERVER_ID];
+      if (nextIds.length > MAX_MCP_SERVER_SELECTION) {
+        throw new Error('Deselect an MCP server in Tools to enable web search.');
+      }
+      const base = selectedMcpToolNames ?? mcpToolNamesForServers(options, selectedMcpServerIds);
+      persistMcpSelection(nextIds, enabled
+        ? base.filter(name => name !== WEB_SEARCH_TOOL_NAME)
+        : [...new Set([...base, WEB_SEARCH_TOOL_NAME])]);
+      if (!enabled && !useMcp) persistMcpEnabled(true);
+    } catch (error) {
+      setWebSearchToggleError(friendlyErrorMessage(error));
+    } finally {
+      setWebSearchToggleBusy(false);
+    }
+  }, [mcpOptions, persistMcpEnabled, persistMcpSelection, selectedMcpServerIdSet,
+    selectedMcpServerIds, selectedMcpToolNameSet, selectedMcpToolNames, useMcp, webSearchToggleBusy]);
 
   const openMcpPicker = useCallback(() => {
     mcpReturnFocusEntryRef.current = 'tools';
@@ -1887,6 +2061,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     modelName: string,
     info: ModelInfo | null,
     recipeOptions?: Record<string, unknown>,
+    expectedBaseUrl?: string,
   ) => {
     const api = await getApiClient();
     const target = info || findModelInfoByName(knownModelInfos, modelName) || null;
@@ -1906,7 +2081,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       if (!preflight.ok) throw new Error(routerPreflightError(preflight));
       return { mode: 'router', status: 'ready', virtual: true };
     }
-    return api.loadModel(modelName, recipeOptions, target);
+    return api.loadModel(modelName, recipeOptions, target, undefined, expectedBaseUrl);
   }, [knownModelInfos, loadedModels]);
 
   const waitForExistingModelDownload = useCallback(async (modelName: string): Promise<boolean> => {
@@ -2139,6 +2314,10 @@ const ChatView: React.FC<ChatViewProps> = ({
     ? currentKnownModelInfo : findModelInfoByName(knownModelInfos, progressModelName);
   const progressRecipe = String((progressModelInfo as any)?.recipe || (progressModelName === currentModel ? currentRecipe : '')).toLowerCase();
   const capabilityBusy = activeId ? capabilityBusyConvoIds.has(activeId) : false;
+  const activeVideoStatus = activeId ? videoJobStatus[activeId] : undefined;
+  // Once the clip is done, Stop would only throw the finished video away.
+  const videoStoppable = activeVideoStatus !== undefined
+    && !['canceling', 'completed', 'downloading'].includes(activeVideoStatus);
   const isBusy = isStreaming || capabilityBusy || isLiveRecording || micPreparation !== null || modelPreparation !== null;
 
   useEffect(() => {
@@ -2176,8 +2355,43 @@ const ChatView: React.FC<ChatViewProps> = ({
 
   const activeConvo = conversations.find(c => c.id === activeId) || null;
   const messages = activeConvo?.messages || [];
+  const lastVideoJobIndex = messages.reduce((last, m, i) => (m.videoJob ? i : last), -1);
+  const contextUsage = useMemo(() => {
+    const thread = activeConvo?.messages || [];
+    for (let i = thread.length - 1; i >= 0; i--) {
+      const message = thread[i];
+      if (message.role !== 'assistant' || !message.stats?.context) continue;
+      // Never display another model's last token count after switching models.
+      return message.model?.name?.toLowerCase() === currentModel.toLowerCase()
+        ? message.stats.context : null;
+    }
+    return null;
+  }, [activeConvo?.messages, currentModel]);
+  const liveModel = activeId ? streamModelsRef.current[activeId] : null;
+  const liveContextUsage = activeId && isStreaming
+    && liveModel?.name?.toLowerCase() === currentModel.toLowerCase()
+    ? streaming.getLiveStats(activeId)?.context ?? null : null;
+  const displayedContextUsage = isStreaming ? liveContextUsage : contextUsage;
+  const contextHistory = useMemo(() => (activeConvo?.messages || [])
+    .filter(message => {
+      if (message.role === 'assistant' && !isPersistableAssistantMessage(message)) return false;
+      if (message.generatedImages?.length || message.audioUrl || message.model3dUrl) return false;
+      return true;
+    })
+    .map(message => ({
+      role: message.role,
+      content: message.images?.length && supportsChatImageInput && !isCollectionModel(currentKnownModelInfo)
+        ? [
+          { type: 'text' as const, text: message.content },
+          ...message.images.map(url => ({ type: 'image_url' as const, image_url: { url } })),
+        ]
+        : message.content,
+    })), [activeConvo?.messages, supportsChatImageInput, currentKnownModelInfo]);
   const incomingPromptPending = !activeId && !!incomingPrompt && !incomingPromptHandledRef.current;
   const toolsUnavailable = hasBrowserPromptContext(messages) || incomingPromptPending;
+  const webSearchEnabled = useMcp && modeSupportsMcp && !toolsUnavailable
+    && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
+    && selectedMcpToolNameSet.has(WEB_SEARCH_TOOL_NAME);
   useEffect(() => {
     if (toolsUnavailable) setMcpPickerOpen(false);
   }, [toolsUnavailable]);
@@ -2422,15 +2636,27 @@ const ChatView: React.FC<ChatViewProps> = ({
     onModelSelect(model);
   }, [onModelSelect]);
 
+  // A video job would keep the GPU busy for a conversation that no longer exists,
+  // and so would one the chat lost track of, which only its Resume control still
+  // reaches. The conversation is going away, so a failed cancel is not kept.
+  const cancelConversationVideos = useCallback((id: string) => {
+    videoAbortRef.current.get(id)?.abort();
+    const retainedJobs = conversations.find(c => c.id === id)?.messages.flatMap(m => (m.videoJob ? [m.videoJob] : [])) || [];
+    if (retainedJobs.length > 0) {
+      void getApiClient().then(api => Promise.allSettled(retainedJobs.map(job => api.cancelVideoJob(job))));
+    }
+  }, [conversations]);
+
   const handleDeleteConversation = useCallback((id: string) => {
     streaming.stop(id);
+    cancelConversationVideos(id);
     delete streamModelsRef.current[id];
     imageRegistry.clearConversation(id);
     setConversations(prev => prev.filter(c => c.id !== id));
     const wasActive = activeId === id;
     if (wasActive) setActiveId(null);
     setFallbackModelOverride(prev => releaseConversationModel(prev, wasActive));
-  }, [activeId, streaming.stop]);
+  }, [activeId, cancelConversationVideos, streaming.stop]);
 
 
   const handleRailToggle = useCallback(() => {
@@ -2522,6 +2748,11 @@ const ChatView: React.FC<ChatViewProps> = ({
 
   const handleStop = useCallback(() => {
     if (!activeId) return;
+    const videoController = videoAbortRef.current.get(activeId);
+    if (videoController) {
+      videoController.abort();
+      return;
+    }
     const model = streamModelsRef.current[activeId] || currentModelSnapshot;
     const partial = streaming.stop(activeId);
     delete streamModelsRef.current[activeId];
@@ -2665,7 +2896,7 @@ ${finalText}`
           // A failed primary socket may still close while the legacy port connects.
           if (!isCurrent() || !realtimeRef.current) return;
           setIsLiveConnected(false);
-          if (dictating && liveFinalizeTimerRef.current === null) setLiveError('Realtime microphone disconnected.');
+          if (dictating && liveFinalizeTimerRef.current === null) setLiveError(t('Realtime microphone disconnected.'));
           failDictation();
         },
         onError: message => { if (isCurrent()) { setLiveError(message); failDictation(); } },
@@ -2673,12 +2904,12 @@ ${finalText}`
         onTranscription: (text, final) => { if (isCurrent()) handleLiveTranscription(text, final); },
       });
       if (!isCurrent()) { handle.close(); return; }
-      if (!handle.isConnected()) throw new Error('Realtime microphone disconnected.');
+      if (!handle.isConnected()) throw new Error(t('Realtime microphone disconnected.'));
       realtimeRef.current = handle;
       isLiveRecordingRef.current = true;
       await startRecording();
       if (!isCurrent()) { stopRecording(); return; }
-      if (!handle.isConnected()) throw new Error('Realtime microphone disconnected.');
+      if (!handle.isConnected()) throw new Error(t('Realtime microphone disconnected.'));
       setIsLiveRecording(true);
     } catch (err) {
       if (!isCurrent()) return;
@@ -2755,6 +2986,82 @@ ${finalText}`
       micSessionRef.current = null;
     };
   }, [onDictationEnd, stopRecording]);
+
+  // A new clip and a resumed one share Stop, the status line, the result and
+  // the handling of a job the chat loses track of.
+  const followVideoJob = useCallback(async (
+    convoId: string,
+    model: ModelSnapshot,
+    start: (control: VideoGenerationControl) => Promise<VideoGenerationResult>,
+    knownJob?: VideoJobRef,
+  ) => {
+    const controller = new AbortController();
+    videoAbortRef.current.set(convoId, controller);
+    // Taken before the job starts so that a model picked while the clip runs
+    // or while Stop is pending is not overwritten by the reload below.
+    const selectionEpoch = modelSelectionEpochRef.current;
+    let job = knownJob;
+    try {
+      const video = await start({
+        signal: controller.signal,
+        onStatus: record => setVideoJobStatus(prev => ({ ...prev, [convoId]: record.status })),
+        onJob: created => { job = created; },
+      });
+      const seconds = Number(video.record.duration);
+      appendAssistantMessage(convoId, {
+        content: Number.isFinite(seconds) && seconds > 0
+          ? t('Generated a {seconds} s video from your prompt.', { seconds: seconds.toFixed(1) })
+          : t('Generated a video from your prompt.'),
+        videoUrl: trackGeneratedMediaUrl(video.url),
+        videoName: video.filename,
+        model,
+      });
+    } catch (err) {
+      if (recoverableVideoJobId(err) && job) {
+        // Reloading now could race a backend that is still generating, so the
+        // job is kept on the message for the user to resume instead.
+        appendAssistantMessage(convoId, {
+          content: isVideoJobStopUnconfirmed(err)
+            ? t('The server did not confirm that the video stopped. It may still be generating; try again in a moment.')
+            : err instanceof VideoJobDownloadError
+              ? t('The video finished but could not be downloaded.')
+              : t('Lost contact with the video job. It may still be running on the server.'),
+          videoJob: job,
+          model,
+        });
+        return;
+      }
+      if (!isVideoJobCanceled(err)) throw err;
+      // Stopping a clip stops its backend, which unloads the model. Bring it
+      // back so the next prompt stays in video mode instead of falling back
+      // to whatever chat model is still loaded, unless the user has moved to
+      // another conversation or model since.
+      // The reload goes to the selected server, which is not the job's after a
+      // connection change, and loading there could evict an unrelated model.
+      const api = await getApiClient();
+      const stillHere = () => activeIdRef.current === convoId
+        && modelSelectionEpochRef.current === selectionEpoch
+        && (!job || api.baseUrl === job.baseUrl);
+      try {
+        if (stillHere()) {
+          await loadModelForChat(model.name, findModelInfoByName(knownModelInfos, model.name) || null, undefined, job?.baseUrl);
+          await Promise.resolve(onRefresh());
+          if (stillHere()) onModelSelect(model.name, { navigate: false });
+        }
+      } catch {
+        // The stop itself succeeded; a failed reload only leaves the model unloaded.
+      }
+      appendAssistantMessage(convoId, { content: t('Video generation stopped.'), model });
+    } finally {
+      if (videoAbortRef.current.get(convoId) === controller) videoAbortRef.current.delete(convoId);
+      setVideoJobStatus(prev => {
+        if (!(convoId in prev)) return prev;
+        const next = { ...prev };
+        delete next[convoId];
+        return next;
+      });
+    }
+  }, [appendAssistantMessage, knownModelInfos, loadModelForChat, onModelSelect, onRefresh, trackGeneratedMediaUrl]);
 
   const runCapabilityRequest = useCallback(async (
     convoId: string,
@@ -2833,6 +3140,16 @@ ${finalText}`
         } else {
           audioOptions.cfg = audioGenerationSettings.cfg;
         }
+        const isOpenMossSfxModel = String(model.recipe || '').toLowerCase().includes('openmoss')
+          || /moss[-_ ]?soundeffect/i.test(String(model.name || ''));
+        if (isOpenMossSfxModel) {
+          audioOptions.sigma_shift = audioGenerationSettings.sigmaShift;
+          const negativePrompt = audioGenerationSettings.negativePrompt.trim();
+          if (negativePrompt) audioOptions.negative_prompt = negativePrompt;
+          if (typeof audioOptions.seed !== 'number' || audioOptions.seed < 0) {
+            audioOptions.seed = Math.floor(Math.random() * OPENMOSS_SFX_SEED_LIMIT);
+          }
+        }
         const audio = await api.audioGeneration(model.name, text, audioOptions);
         appendAssistantMessage(convoId, {
           content: isAceStepModel
@@ -2865,9 +3182,14 @@ ${finalText}`
         } else if (!referenceImage) {
           throw new Error(t('Image-to-3D needs one reference image.'));
         }
+        const isTheNoiseMesh = String(model.recipe || findModelInfoByName(knownModelInfos, model.name)?.recipe || '').toLowerCase() === 'thenoise';
         const result = await api.model3dGeneration(model.name, referenceImage, {
-          resolution: model3dSettings.resolution,
-          bg_removal: model3dSettings.backgroundRemoval,
+          ...(isTheNoiseMesh
+            ? {
+                ...(model3dSettings.octreeResolution === '' ? {} : { octree_resolution: model3dSettings.octreeResolution }),
+                ...(model3dSettings.triangles === '' ? {} : { triangles: model3dSettings.triangles }),
+              }
+            : { resolution: model3dSettings.resolution, bg_removal: model3dSettings.backgroundRemoval }),
           seed: model3dSettings.seed === '' ? -1 : model3dSettings.seed,
         });
         if (generatedReference?.length) {
@@ -2878,8 +3200,8 @@ ${finalText}`
         }
         appendAssistantMessage(convoId, {
           content: model3dSettings.sourceMode === 'text'
-            ? t('Rendered a reference image and reconstructed it as a textured 3D model.')
-            : t('Reconstructed the reference image as a textured 3D model.'),
+            ? t('Rendered a reference image and reconstructed it as a 3D model.')
+            : t('Reconstructed the reference image as a 3D model.'),
           generatedImages: generatedReference,
           generatedImageNames: generatedReference ? [`${model3dSettings.imageModel}-3d-reference.png`] : undefined,
           model3dUrl: trackGeneratedMediaUrl(result.url),
@@ -2888,69 +3210,53 @@ ${finalText}`
         });
       } else if (model.capability === 'tts') {
         if (!text) throw new Error(t('TTS mode needs text to speak.'));
-        let targetModel = model.name;
         const directOptions = (await api.getModelOptions(model.name)).effective || {};
         let voice = ttsVoiceFromRecipeOptions(directOptions);
-        let speechOptions: Record<string, unknown> = {};
+        const speechOptions: Record<string, unknown> = {};
         let content = 'Generated speech audio from your text.';
-        let reloadTargetAfterVoiceDesign = false;
 
         if (isOpenMossTts) {
+          Object.assign(speechOptions, openMossSpeechParams);
           voice = openMossSettings.voiceDescription.trim();
-          if (openMossSettings.mode === 'describe') {
-            if (!openMossVoiceDesignModel) {
-              throw new Error(t('Install MOSS-VoiceGen to design a voice from a description.'));
-            }
-            targetModel = openMossVoiceDesignModel;
-            if (openMossCloneModel) {
-              if (!loadedModels.some(item => item.model_name.toLowerCase() === openMossVoiceDesignModel.toLowerCase())) {
-                await loadModelForChat(
-                  openMossVoiceDesignModel,
-                  findModelInfoByName(knownModelInfos, openMossVoiceDesignModel) || null,
-                );
-              }
-              const designedSample = await api.textToSpeech(
-                openMossVoiceDesignModel,
-                OPENMOSS_VOICE_DESIGN_PHRASE,
-                voice,
-              );
-              try {
-                speechOptions.reference_wav_b64 = await fileToBase64(designedSample.blob);
-              } finally {
-                URL.revokeObjectURL(designedSample.url);
-              }
-              targetModel = openMossCloneModel;
+          if (openMossMode === 'describe') {
+            if (!voice) throw new Error(t('Describe the voice you want before generating speech.'));
+            const requestLabels = (findModelInfoByName(knownModelInfos, model.name)?.labels || [])
+              .map(label => String(label).toLowerCase());
+            const isVoiceDesignModel = requestLabels.includes('voice-design') || /voicegen/i.test(model.name);
+            if (!isVoiceDesignModel) {
+              speechOptions.voice_design_description = voice;
               voice = '';
-              reloadTargetAfterVoiceDesign = true;
-              content = t('Designed a voice from your description and generated speech with it.');
-            } else {
-              content = t('Generated speech with the described voice.');
             }
-          } else if (openMossSettings.mode === 'clone') {
+            content = t('Designed a voice from your description and generated speech with it.');
+          } else if (openMossMode === 'clone') {
             const sample = audioFiles[0];
             if (!sample) throw new Error(t('Attach a WAV voice sample to clone.'));
-            if (!openMossCloneModel) throw new Error(t('Install OpenMOSS-TTS to clone a voice sample.'));
-            targetModel = openMossCloneModel;
             speechOptions.reference_wav_b64 = await wavVoiceSampleToBase64(sample);
             content = t('Generated speech using the attached voice sample.');
           }
-
-          if (reloadTargetAfterVoiceDesign || !loadedModels.some(item => item.model_name.toLowerCase() === targetModel.toLowerCase())) {
-            await loadModelForChat(targetModel, findModelInfoByName(knownModelInfos, targetModel) || null);
-          }
         }
 
-        const audio = await api.textToSpeech(targetModel, text, voice, speechOptions);
-        const targetInfo = findModelInfoByName(knownModelInfos, targetModel);
-        const outputModel = targetModel === model.name
-          ? model
-          : (snapshotFromModelInfo(targetInfo) || { ...model, name: targetModel });
+        const audio = await api.textToSpeech(model.name, text, voice, speechOptions);
         appendAssistantMessage(convoId, {
           content,
           audioUrl: trackGeneratedMediaUrl(audio.url),
-          audioName: `${targetModel}.wav`,
-          model: outputModel,
+          audioName: `${model.name}.wav`,
+          model,
         });
+      } else if (model.capability === 'video') {
+        if (!text) throw new Error(t('Video mode needs a text prompt.'));
+        // A field the user did not edit is left out so the server applies the
+        // model's own default (Wan Turbo 4 steps, LTX 8) instead of the GUI's.
+        const edited = videoSettingsEditedRef.current;
+        const sent = (key: keyof VideoSettings) => edited.model === model.name && edited.fields.has(key);
+        await followVideoJob(convoId, model, control => api.videoGeneration(model.name, text, {
+          ...(sent('frames') ? { video_frames: videoSettings.frames } : {}),
+          ...(sent('width') ? { width: videoSettings.width } : {}),
+          ...(sent('height') ? { height: videoSettings.height } : {}),
+          ...(sent('steps') ? { steps: videoSettings.steps } : {}),
+          // -1 asks the server for a random seed; leaving it out gives a fixed one.
+          seed: videoSettings.seed === '' ? -1 : videoSettings.seed,
+        }, control));
       } else if (model.capability === 'audio') {
         const file = audioFiles[0];
         if (!file) throw new Error(t('Audio mode needs an audio file to transcribe.'));
@@ -2979,11 +3285,38 @@ ${finalText}`
       });
     }
   }, [
-    appendAssistantMessage, audioGenerationSettings, imageMode, imageSettings,
+    appendAssistantMessage, audioGenerationSettings, followVideoJob, imageMode, imageSettings, videoSettings,
     isOpenMossTts, knownModelInfos, loadedModels, model3dSettings, onRefresh,
-    loadModelForChat, openMossCloneModel, openMossSettings, openMossVoiceDesignModel,
+    loadModelForChat, openMossMode, openMossSettings, openMossSpeechParams,
     speakWithPinnedTts, trackGeneratedMediaUrl,
   ]);
+
+  const handleResumeVideoJob = useCallback(async (convoId: string, job: VideoJobRef, model: ModelSnapshot) => {
+    if (videoAbortRef.current.has(convoId)) return;
+    updateConversation(convoId, c => ({
+      ...c,
+      messages: c.messages.map(m => (m.videoJob?.id === job.id ? { ...m, videoJob: undefined } : m)),
+    }));
+    setCapabilityBusyConvoIds(prev => new Set(prev).add(convoId));
+    try {
+      const api = await getApiClient();
+      await followVideoJob(convoId, model, control => api.resumeVideoGeneration(job, control), job);
+      onRefresh();
+    } catch (err) {
+      appendAssistantMessage(convoId, {
+        content: friendlyChatError(friendlyErrorMessage(err)),
+        model,
+        isError: true,
+      });
+    } finally {
+      setCapabilityBusyConvoIds(prev => {
+        if (!prev.has(convoId)) return prev;
+        const next = new Set(prev);
+        next.delete(convoId);
+        return next;
+      });
+    }
+  }, [appendAssistantMessage, followVideoJob, onRefresh, updateConversation]);
 
   const startAssistantResponse = useCallback(async (
     convoId: string,
@@ -3123,7 +3456,7 @@ ${finalText}`
             chatVisionModel,
             directInputImageIds: requestImages?.length ? userMessage.imageIds : [],
           },
-          selectedMcpToolNames || undefined,
+          selectedMcpToolNames ?? undefined,
         );
       } catch (err) {
         // MCP availability must never dead-end the chat composer. Surface the
@@ -3187,7 +3520,7 @@ ${index}`;
 
     const historyMessages = priorMessages.filter(m => {
       if (m.role === 'assistant' && !isPersistableAssistantMessage(m)) return false;
-      if (m.generatedImages?.length || m.audioUrl || m.model3dUrl) return false;
+      if (m.generatedImages?.length || m.audioUrl || m.model3dUrl || m.videoUrl) return false;
       return true;
     });
 
@@ -3256,7 +3589,7 @@ ${index}`;
       ? audioFiles.length > 0
       : currentCapability === 'image'
         ? (imageMode === 'edit' ? (!!text && hasImages) : !!text)
-        : currentCapability === 'audio-generation'
+        : currentCapability === 'audio-generation' || currentCapability === 'video'
           ? !!text
           : currentCapability === 'model3d'
             ? (model3dSettings.sourceMode === 'image' ? hasImages : (!!text && !!model3dSettings.imageModel))
@@ -3381,6 +3714,8 @@ ${index}`;
     while (userIndex >= 0 && convo.messages[userIndex].role !== 'user') userIndex--;
     if (userIndex < 0) return;
 
+    if (holdsVideoJob(convo.messages, userIndex + 1)) return;
+
     const originalUserMessage = convo.messages[userIndex];
     if (originalUserMessage.audioName) {
       appendAssistantMessage(activeId, {
@@ -3425,6 +3760,7 @@ ${index}`;
     if (connectionStatus !== 'connected' || !currentModel || !currentModelSnapshot) return;
     const convo = conversations.find(c => c.id === activeId);
     if (!convo || convo.messages[messageIndex]?.role !== 'user') return;
+    if (holdsVideoJob(convo.messages, messageIndex)) return;
 
     threadFollowBottomRef.current = true;
     const originalMessage = convo.messages[messageIndex];
@@ -3486,10 +3822,10 @@ ${index}`;
     || (currentCapability === 'image' && imageMode === 'edit')
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'image');
   const acceptsAudioAttachments = canUseAudioInput
-    || (isOpenMossTts && openMossSettings.mode === 'clone');
+    || (isOpenMossTts && openMossMode === 'clone');
 
   const addAttachments = useCallback(async (files: File[]) => {
-    if (isOpenMossTts && openMossSettings.mode === 'clone') {
+    if (isOpenMossTts && openMossMode === 'clone') {
       const wav = files.find(file => file.type.toLowerCase().includes('wav') || file.name.toLowerCase().endsWith('.wav'));
       if (wav) setPendingAudioFiles([wav]);
       return;
@@ -3549,7 +3885,7 @@ ${index}`;
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
     modeSupportsChatCompletions, model3dSettings.sourceMode,
-    openMossSettings.mode, pendingImages.length, t, createImageEditPreview,
+    openMossMode, pendingImages.length, t, createImageEditPreview,
   ]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
@@ -3690,7 +4026,7 @@ ${index}`;
   }, []);
 
   const hasMessages = messages.length > 0 || isStreaming || capabilityBusy || modelPreparation !== null;
-  const isOpenMossCloneMode = isOpenMossTts && openMossSettings.mode === 'clone';
+  const isOpenMossCloneMode = isOpenMossTts && openMossMode === 'clone';
   const canAttach = acceptsImageAttachments || acceptsAudioAttachments;
   const imageAttachmentLimitReached = acceptsImageAttachments
     && !acceptsAudioAttachments
@@ -3712,7 +4048,7 @@ ${index}`;
     ? pendingAudioFiles.length > 0
     : currentCapability === 'image'
       ? (imageMode === 'edit' ? (!!inputValue.trim() && pendingImages.length > 0) : !!inputValue.trim())
-      : currentCapability === 'audio-generation'
+      : currentCapability === 'audio-generation' || currentCapability === 'video'
         ? !!inputValue.trim()
         : currentCapability === 'model3d'
           ? (model3dSettings.sourceMode === 'image' ? pendingImages.length > 0 : (!!inputValue.trim() && !!model3dSettings.imageModel))
@@ -3735,6 +4071,8 @@ ${index}`;
           ? t('Attach audio or use the mic with {model}…', { model: currentModel })
         : currentCapability === 'audio-generation'
             ? (isAceStepAudio ? t('Describe the music style, mood, tempo, instruments, and voice…') : t('Describe the sound effect to generate…'))
+        : currentCapability === 'video'
+            ? t('Describe a video for {model}…', { model: currentModel })
           : currentCapability === 'model3d'
               ? (model3dSettings.sourceMode === 'image' ? t('Attach a reference image for 3D reconstruction…') : t('Describe the object to render and reconstruct in 3D…'))
             : currentCapability === 'tts'
@@ -3791,6 +4129,7 @@ ${index}`;
 
   const hasComposerSettings = currentCapability === 'image'
     || currentCapability === 'audio-generation'
+    || currentCapability === 'video'
     || currentCapability === 'model3d'
     || (currentCapability === 'tts' && isOpenMossTts);
 
@@ -3806,13 +4145,17 @@ ${index}`;
       ? 'Transcription mode · attach a file for /audio/transcriptions or use live mic via /v1/realtime'
       : currentCapability === 'audio-generation'
         ? (isAceStepAudio ? 'Music mode · instrumental or optional structured lyrics via /audio/generations' : 'Sound mode · prompt becomes /audio/generations')
+      : currentCapability === 'video'
+        ? 'Video mode · prompt becomes a /videos job · a clip takes minutes, Stop cancels it'
         : currentCapability === 'model3d'
           ? (model3dSettings.sourceMode === 'image' ? '3D mode · image becomes /3d/generations · export GLB or geometry-only STL' : '3D mode · image model renders a reference, then TRELLIS reconstructs it')
           : currentCapability === 'tts'
             ? (isOpenMossTts
-              ? openMossSettings.mode === 'describe'
-                ? 'OpenMOSS · describe a voice; MOSS-VoiceGen creates a reference for speech synthesis'
-                : openMossSettings.mode === 'clone'
+              ? openMossMode === 'describe'
+                ? (currentIsVoiceDesign
+                  ? 'OpenMOSS · the description becomes the voice via /audio/speech'
+                  : 'OpenMOSS · the server designs a reference voice from your description, then speaks with it')
+                : openMossMode === 'clone'
                   ? 'OpenMOSS · attach one WAV sample to clone its voice'
                   : 'OpenMOSS · optional voice style instruction via /audio/speech'
               : 'TTS mode · text becomes /audio/speech')
@@ -4006,9 +4349,12 @@ ${index}`;
                   userLabel="You"
                   defaultThinkingOpen={!globalModelSettings.collapseThinkingByDefault}
                   onOptionSelect={handleOptionSelect}
-                  onRetry={msg.role === 'assistant' ? () => handleRetryAssistant(i) : undefined}
+                  onRetry={msg.role === 'assistant' && i > lastVideoJobIndex ? () => handleRetryAssistant(i) : undefined}
                   onSpeak={canReadAssistantMessages && msg.role === 'assistant' && !msg.isError && msg.content ? () => handleSpeakAssistantMessage(msg.content) : undefined}
-                  onEditUser={msg.role === 'user' ? (text) => handleEditUserMessage(i, text) : undefined}
+                  onEditUser={msg.role === 'user' && i > lastVideoJobIndex ? (text) => handleEditUserMessage(i, text) : undefined}
+                  onResumeVideo={msg.videoJob && msg.model && activeId && !isBusy
+                    ? () => { void handleResumeVideoJob(activeId, msg.videoJob!, msg.model!); }
+                    : undefined}
                 />
               ))}
 
@@ -4063,7 +4409,17 @@ ${index}`;
                     </div>
                     <div className="message__content message__content--pending">
                       <span className="streaming-cursor streaming-cursor--leading" aria-hidden="true" />
-                      Working in {capabilityLabel(snapshotIdentity(currentModelSnapshot))} mode…
+                      {activeVideoStatus === 'queued'
+                        ? t('Video queued…')
+                        : activeVideoStatus === 'canceling'
+                          ? t('Stopping video…')
+                        : activeVideoStatus === 'completed' || activeVideoStatus === 'downloading'
+                          ? t('Downloading the video…')
+                        : activeVideoStatus === 'reconnecting'
+                          ? t('Lost contact with the server, still checking on the video…')
+                        : activeVideoStatus !== undefined
+                          ? t('Generating video… this takes a few minutes.')
+                          : <>Working in {capabilityLabel(snapshotIdentity(currentModelSnapshot))} mode…</>}
                     </div>
                   </div>
                 </article>
@@ -4220,6 +4576,19 @@ ${index}`;
                 </div>
               )}
             </div>
+          )}
+          {modeSupportsChatCompletions && (
+            <ContextMeter
+              model={currentLoadedModel}
+              modelInfo={currentEffectiveSettingsModelInfo}
+              usage={displayedContextUsage}
+              history={contextHistory}
+              previousUsage={contextUsage}
+              pendingImageCount={supportsChatImageInput && !isCollectionModel(currentKnownModelInfo) ? pendingImages.length : 0}
+              mcpEnabled={useMcp && !toolsUnavailable}
+              mcpServerIds={selectedMcpServerIds}
+              mcpToolNames={selectedMcpToolNames}
+            />
           )}
           {canShowEffectiveSettings && (
             <button
@@ -4404,7 +4773,7 @@ ${index}`;
                 min={1}
                 max={600}
                 value={audioGenerationSettings.duration}
-                onChange={e => setAudioGenerationSettings(prev => ({ ...prev, duration: Math.max(1, Math.min(600, parseInt(e.target.value, 10) || 1)) }))}
+                onChange={e => editAudioGenerationSetting('duration', Math.max(1, Math.min(600, parseInt(e.target.value, 10) || 1)))}
                 disabled={isBusy}
               />
               <small>s</small>
@@ -4416,7 +4785,7 @@ ${index}`;
                 min={1}
                 max={200}
                 value={audioGenerationSettings.steps}
-                onChange={e => setAudioGenerationSettings(prev => ({ ...prev, steps: Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1)) }))}
+                onChange={e => editAudioGenerationSetting('steps', Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1)))}
                 disabled={isBusy}
               />
             </label>
@@ -4429,7 +4798,7 @@ ${index}`;
                   max={30}
                   step={0.5}
                   value={audioGenerationSettings.cfg}
-                  onChange={e => setAudioGenerationSettings(prev => ({ ...prev, cfg: Math.max(0, Math.min(30, parseFloat(e.target.value) || 0)) }))}
+                  onChange={e => editAudioGenerationSetting('cfg', Math.max(0, Math.min(30, parseFloat(e.target.value) || 0)))}
                   disabled={isBusy}
                 />
               </label>
@@ -4441,10 +4810,36 @@ ${index}`;
                 min={-1}
                 value={audioGenerationSettings.seed}
                 placeholder="-1"
-                onChange={e => setAudioGenerationSettings(prev => ({ ...prev, seed: seedFromInput(e.target.value) }))}
+                onChange={e => editAudioGenerationSetting('seed', seedFromInput(e.target.value))}
                 disabled={isBusy}
               />
             </label>
+            {isOpenMossSfx && (
+              <label className="composer__image-setting">
+                <span>{t('Sigma shift')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  step={0.5}
+                  value={audioGenerationSettings.sigmaShift}
+                  onChange={e => editAudioGenerationSetting('sigmaShift', Math.max(0, Math.min(20, parseFloat(e.target.value) || 0)))}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
+            {isOpenMossSfx && (
+              <label className="composer__openmoss-description composer__audio-negative-prompt">
+                <span>{t('Negative prompt')} <small>{t('optional')}</small></span>
+                <input
+                  type="text"
+                  value={audioGenerationSettings.negativePrompt}
+                  onChange={e => editAudioGenerationSetting('negativePrompt', e.target.value)}
+                  placeholder={t('Sounds to steer away from…')}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
             {isAceStepAudio && (
               <label className="composer__image-setting composer__image-setting--language">
                 <span>{t('Lyrics language')}</span>
@@ -4452,7 +4847,7 @@ ${index}`;
                   type="text"
                   maxLength={12}
                   value={audioGenerationSettings.vocalLanguage}
-                  onChange={e => setAudioGenerationSettings(prev => ({ ...prev, vocalLanguage: e.target.value }))}
+                  onChange={e => editAudioGenerationSetting('vocalLanguage', e.target.value)}
                   placeholder="en"
                   disabled={isBusy}
                 />
@@ -4463,7 +4858,7 @@ ${index}`;
                 <span>{t('Lyrics')} <small>{t('optional · leave empty for instrumental')}</small></span>
                 <textarea
                   value={audioGenerationSettings.lyrics}
-                  onChange={e => setAudioGenerationSettings(prev => ({ ...prev, lyrics: e.target.value }))}
+                  onChange={e => editAudioGenerationSetting('lyrics', e.target.value)}
                   placeholder={'[verse]\nMoonlight spills across the floor…\n\n[chorus]\nWe sing until the morning light…'}
                   rows={3}
                   disabled={isBusy}
@@ -4472,12 +4867,73 @@ ${index}`;
             )}
           </div>
         )}
+        {currentCapability === 'video' && (
+          <div className="composer__capability-settings composer__video-settings" aria-label={t('Video settings')}>
+            <label className="composer__image-setting">
+              <span>{t('Frames')}</span>
+              <input
+                type="number"
+                min={1}
+                max={241}
+                value={videoSettings.frames}
+                onChange={e => editVideoSetting({ frames: Math.max(1, Math.min(241, parseInt(e.target.value, 10) || 1)) })}
+                disabled={isBusy}
+              />
+            </label>
+            <label className="composer__image-setting">
+              <span>{t('Width')}</span>
+              <input
+                type="number"
+                min={64}
+                max={2048}
+                step={16}
+                value={videoSettings.width}
+                onChange={e => editVideoSetting({ width: Math.max(64, Math.min(2048, parseInt(e.target.value, 10) || 64)) })}
+                disabled={isBusy}
+              />
+            </label>
+            <label className="composer__image-setting">
+              <span>{t('Height')}</span>
+              <input
+                type="number"
+                min={64}
+                max={2048}
+                step={16}
+                value={videoSettings.height}
+                onChange={e => editVideoSetting({ height: Math.max(64, Math.min(2048, parseInt(e.target.value, 10) || 64)) })}
+                disabled={isBusy}
+              />
+            </label>
+            <label className="composer__image-setting">
+              <span>{t('Steps')}</span>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={videoSettings.steps}
+                onChange={e => editVideoSetting({ steps: Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1)) })}
+                disabled={isBusy}
+              />
+            </label>
+            <label className="composer__image-setting">
+              <span>{t('Seed')}</span>
+              <input
+                type="number"
+                min={-1}
+                value={videoSettings.seed}
+                placeholder="-1"
+                onChange={e => editVideoSetting({ seed: seedFromInput(e.target.value) })}
+                disabled={isBusy}
+              />
+            </label>
+          </div>
+        )}
         {currentCapability === 'tts' && isOpenMossTts && (
           <div className="composer__capability-settings composer__openmoss-settings" aria-label={t('OpenMOSS voice settings')}>
             <label className="composer__image-setting composer__image-setting--mode">
               <span>{t('Voice mode')}</span>
               <select
-                value={openMossSettings.mode}
+                value={openMossMode}
                 onChange={event => {
                   const mode = event.target.value as OpenMossMode;
                   setOpenMossSettings(previous => ({ ...previous, mode }));
@@ -4485,49 +4941,76 @@ ${index}`;
                 }}
                 disabled={isBusy}
               >
-                <option value="plain">{t('Plain')}</option>
-                <option value="describe">{t('Describe voice')}</option>
-                <option value="clone">{t('Clone WAV sample')}</option>
+                {openMossModes.includes('plain') && <option value="plain">{t('Plain')}</option>}
+                {openMossModes.includes('describe') && <option value="describe">{t('Describe voice')}</option>}
+                {openMossModes.includes('clone') && <option value="clone">{t('Clone WAV sample')}</option>}
               </select>
             </label>
             <label className="composer__openmoss-description">
               <span>
-                {openMossSettings.mode === 'describe'
+                {openMossMode === 'describe'
                   ? t('Voice description')
-                  : openMossSettings.mode === 'clone'
+                  : openMossMode === 'clone'
                     ? t('Style note')
                     : t('Voice style')}
-                <small>{openMossSettings.mode === 'clone' ? t('optional') : t('optional instruction')}</small>
+                <small>{openMossMode === 'describe' ? t('required') : openMossMode === 'clone' ? t('optional') : t('optional instruction')}</small>
               </span>
               <input
                 type="text"
                 value={openMossSettings.voiceDescription}
-                onChange={event => setOpenMossSettings(previous => ({ ...previous, voiceDescription: event.target.value }))}
-                placeholder={openMossSettings.mode === 'describe'
+                onChange={event => editOpenMossDescription(event.target.value)}
+                placeholder={openMossMode === 'describe'
                   ? 'Warm low female voice, British accent…'
-                  : openMossSettings.mode === 'clone'
+                  : openMossMode === 'clone'
                     ? 'Calm, conversational delivery…'
                     : 'Cheerful, whispering, dramatic…'}
                 disabled={isBusy}
               />
             </label>
+            <details className="composer__openmoss-params">
+              <summary>{t('Generation parameters')}</summary>
+              <div className="composer__openmoss-params-grid">
+                {OPENMOSS_SPEECH_PARAMS.map(param => (
+                  <label key={param.key} className="composer__image-setting">
+                    <span>{t(param.label)}</span>
+                    <input
+                      type="number"
+                      min={param.min}
+                      max={param.max}
+                      step={param.step}
+                      value={openMossSpeechParams[param.key] ?? ''}
+                      placeholder={t('Auto')}
+                      onChange={event => {
+                        const raw = event.target.value;
+                        const value = Number(raw);
+                        setOpenMossSpeechParams(previous => {
+                          const next = { ...previous };
+                          if (raw === '' || !Number.isFinite(value)) delete next[param.key];
+                          else next[param.key] = value;
+                          return next;
+                        });
+                      }}
+                      disabled={isBusy}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
             <div
-              className={`composer__openmoss-status${openMossDescribeUnavailable || (openMossSettings.mode === 'clone' && !openMossCloneModel) ? ' composer__openmoss-status--error' : ''}`}
+              className={`composer__openmoss-status${openMossDescribeUnavailable || openMossCloneUnavailable ? ' composer__openmoss-status--error' : ''}`}
               role="status"
               aria-live="polite"
             >
-              {openMossSettings.mode === 'describe'
+              {openMossMode === 'describe'
                 ? openMossDescribeUnavailable
-                  ? t('Install MOSS-VoiceGen to enable described voices.')
-                  : openMossCloneModel
-                    ? t('Voice design: {design} → speech: {speech}', { design: openMossVoiceDesignModel, speech: openMossCloneModel })
-                    : t('Using {model} directly for described speech.', { model: openMossVoiceDesignModel })
-                : openMossSettings.mode === 'clone'
-                  ? !openMossCloneModel
-                    ? t('Install OpenMOSS-TTS to clone a WAV voice sample.')
-                    : pendingAudioFiles.length > 0
-                      ? t('Voice sample ready: {name}', { name: pendingAudioFiles[0].name })
-                      : t('Attach one WAV voice sample with the paperclip below.')
+                  ? t('Describe the voice you want: pitch, accent, age, delivery.')
+                  : currentIsVoiceDesign
+                    ? t('{model} speaks your text in the described voice.', { model: currentModel || '' })
+                    : t('{model} designs a reference voice from your description, then speaks your text with it.', { model: currentModel || '' })
+                : openMossMode === 'clone'
+                  ? pendingAudioFiles.length > 0
+                    ? t('Voice sample ready: {name}', { name: pendingAudioFiles[0].name })
+                    : t('Attach one WAV voice sample with the paperclip below.')
                   : t('The selected OpenMOSS model receives the optional voice style directly.')}
             </div>
           </div>
@@ -4562,29 +5045,60 @@ ${index}`;
                 </select>
               </label>
             )}
-            <label className="composer__image-setting">
-              <span>{t('Resolution')}</span>
-              <select
-                value={model3dSettings.resolution}
-                onChange={e => setModel3dSettings(prev => ({ ...prev, resolution: Number(e.target.value) as 512 | 1024 | 1536 }))}
-                disabled={isBusy}
-              >
-                <option value={512}>512 · fast</option>
-                <option value={1024}>1024 · sharp</option>
-                <option value={1536}>1536 · heavy</option>
-              </select>
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('Background')}</span>
-              <select
-                value={model3dSettings.backgroundRemoval}
-                onChange={e => setModel3dSettings(prev => ({ ...prev, backgroundRemoval: e.target.value as 'birefnet' | 'threshold' }))}
-                disabled={isBusy}
-              >
-                <option value="birefnet">{t('Auto matte')}</option>
-                <option value="threshold">{t('Plain background')}</option>
-              </select>
-            </label>
+            {currentRecipe === 'thenoise' ? (
+              <>
+                <label className="composer__image-setting">
+                  <span>{t('Octree resolution')}</span>
+                  <select
+                    value={model3dSettings.octreeResolution}
+                    onChange={e => setModel3dSettings(prev => ({ ...prev, octreeResolution: e.target.value === '' ? '' : Number(e.target.value) as Model3DSettings['octreeResolution'] }))}
+                    disabled={isBusy}
+                  >
+                    <option value="">{t('Default')}</option>
+                    {[96, 192, 384, 768].map(value => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                </label>
+                <label className="composer__image-setting">
+                  <span>{t('Triangles to retain')}</span>
+                  <select
+                    value={model3dSettings.triangles}
+                    onChange={e => setModel3dSettings(prev => ({ ...prev, triangles: e.target.value === '' ? '' : Number(e.target.value) }))}
+                    disabled={isBusy}
+                  >
+                    <option value="">{t('Default')}</option>
+                    {[1, 5, 10, 25, 50, 100].map(percent => (
+                      <option key={percent} value={percent / 100}>{percent}%</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="composer__image-setting">
+                  <span>{t('Resolution')}</span>
+                  <select
+                    value={model3dSettings.resolution}
+                    onChange={e => setModel3dSettings(prev => ({ ...prev, resolution: Number(e.target.value) as 512 | 1024 | 1536 }))}
+                    disabled={isBusy}
+                  >
+                    <option value={512}>512 · fast</option>
+                    <option value={1024}>1024 · sharp</option>
+                    <option value={1536}>1536 · heavy</option>
+                  </select>
+                </label>
+                <label className="composer__image-setting">
+                  <span>{t('Background')}</span>
+                  <select
+                    value={model3dSettings.backgroundRemoval}
+                    onChange={e => setModel3dSettings(prev => ({ ...prev, backgroundRemoval: e.target.value as 'birefnet' | 'threshold' }))}
+                    disabled={isBusy}
+                  >
+                    <option value="birefnet">{t('Auto matte')}</option>
+                    <option value="threshold">{t('Plain background')}</option>
+                  </select>
+                </label>
+              </>
+            )}
             <label className="composer__image-setting">
               <span>{t('Seed')}</span>
               <input
@@ -4690,24 +5204,59 @@ ${index}`;
                 </button>
                 <button
                   type="button"
-                  className={`composer__add-row${mcpPickerOpen ? ' is-active' : ''}`}
-                  role="menuitem"
-                  data-mcp-entry="tools"
-                  onClick={openMcpPicker}
-                  disabled={!modeSupportsMcp || toolsUnavailable}
-                  aria-label={t('Tools')}
-                  aria-haspopup="dialog"
+                  className={`composer__add-row composer__add-row--web-search${webSearchEnabled ? ' is-active' : ''}`}
+                  role="menuitemcheckbox"
+                  aria-checked={webSearchEnabled}
+                  onClick={() => { void handleWebSearchToggle(); }}
+                  disabled={!modeSupportsMcp || toolsUnavailable || webSearchToggleBusy ||
+                    (!selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID) && selectedMcpServerIds.length >= MAX_MCP_SERVER_SELECTION)}
                 >
-                  <span className="composer__add-icon"><Icon name="tools" size={16} /></span>
+                  <span className="composer__add-icon"><Icon name="globe" size={16} /></span>
                   <span className="composer__add-text">
-                    <strong>{t('Tools')}</strong>
-                    <small>{toolsUnavailable
-                      ? 'Unavailable for imported webpage context'
-                      : useMcp
-                        ? `${selectedMcpToolCount} selected · Lemonade and external MCP`
-                        : 'Lemonade tools and external MCP servers'}</small>
+                    <strong>{t('Web search tool')}</strong>
+                    <small>{webSearchEnabled ? t('On · Sends queries to the web') : t('Off · Enable external web search')}</small>
+                  </span>
+                  <span className={`composer__web-search-switch${webSearchEnabled ? ' is-on' : ''}`} aria-hidden="true">
+                    <span />
                   </span>
                 </button>
+                {webSearchToggleError && <div className="composer__add-error" role="alert">{webSearchToggleError}</div>}
+                <div className="composer__add-tools-row" role="group" aria-label={t('Tools')}>
+                  <button
+                    type="button"
+                    className={`composer__add-row composer__add-tools-open${mcpPickerOpen ? ' is-active' : ''}`}
+                    role="menuitem"
+                    data-mcp-entry="tools"
+                    onClick={openMcpPicker}
+                    disabled={!modeSupportsMcp || toolsUnavailable}
+                    aria-label={t('Tools')}
+                    aria-haspopup="dialog"
+                  >
+                    <span className="composer__add-icon"><Icon name="tools" size={16} /></span>
+                    <span className="composer__add-text">
+                      <strong>{t('Tools')}</strong>
+                      <small>{toolsUnavailable
+                        ? 'Unavailable for imported webpage context'
+                        : useMcp
+                          ? `${selectedMcpToolCount} selected · Lemonade and external MCP`
+                          : 'Lemonade tools and external MCP servers'}</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="composer__add-tools-toggle"
+                    role="menuitemcheckbox"
+                    aria-checked={useMcp && modeSupportsMcp}
+                    aria-label={t('Tools for this chat')}
+                    title={t('Tools for this chat')}
+                    onClick={() => persistMcpEnabled(!useMcp)}
+                    disabled={!modeSupportsMcp || toolsUnavailable}
+                  >
+                    <span className={`composer__web-search-switch${useMcp && modeSupportsMcp ? ' is-on' : ''}`} aria-hidden="true">
+                      <span />
+                    </span>
+                  </button>
+                </div>
               </div>
             )}
             {addMenuOpen && mcpPickerOpen && !toolsUnavailable && (
@@ -4734,18 +5283,12 @@ ${index}`;
                     <span>{t('Back')}</span>
                   </button>
                   <div className="composer__mcp-header">
-                    <label className="composer__mcp-master">
-                      <input
-                        type="checkbox"
-                        checked={useMcp && modeSupportsMcp}
-                        disabled={!modeSupportsMcp}
-                        onChange={event => persistMcpEnabled(event.target.checked)}
-                      />
+                    <div className="composer__mcp-master">
                       <span>
                         <strong id="composer-mcp-dialog-title">{t('Tools for this chat')}</strong>
                         <small>{selectedMcpServerIds.length} server{selectedMcpServerIds.length === 1 ? '' : 's'} · {selectedMcpToolCount} tool{selectedMcpToolCount === 1 ? '' : 's'}</small>
                       </span>
-                    </label>
+                    </div>
                     <button type="button" className="btn btn--ghost" onClick={resetMcpSelection}>{t('Built-in default')}</button>
                   </div>
                   <div className="composer__mcp-tabs" role="tablist" aria-label={t('Tool providers')}>
@@ -4802,7 +5345,7 @@ ${index}`;
                                 {server.toolOptions.length === 0 ? (
                                   <p className="composer__mcp-empty">{t('No tools discovered for this server.')}</p>
                                 ) : server.toolOptions.map(tool => {
-                                  const toolSelected = selectedMcpToolNameSet === null || selectedMcpToolNameSet.has(tool.runtimeName);
+                                  const toolSelected = selectedMcpToolNameSet.has(tool.runtimeName);
                                   return (
                                     <label key={tool.runtimeName} className="composer__mcp-tool" title={tool.description || tool.title || tool.name}>
                                       <input
@@ -4812,7 +5355,7 @@ ${index}`;
                                         onChange={() => handleMcpToolToggle(server, tool.runtimeName)}
                                       />
                                       <span>
-                                        <strong>{tool.title || tool.name}</strong>
+                                        <strong>{tool.runtimeName === WEB_SEARCH_TOOL_NAME ? t('Web search') : (tool.title || tool.name)}</strong>
                                         {tool.runtimeName !== tool.name && <small>{tool.runtimeName}</small>}
                                       </span>
                                     </label>
@@ -4826,12 +5369,17 @@ ${index}`;
                     </div>
                   )}
                   <div className="composer__mcp-footer">
-                    <button type="button" className="btn btn--ghost" onClick={() => persistMcpSelection(selectedMcpServerIds, null)} disabled={selectedMcpToolNames === null}>{t('Select all tools for selected servers')}</button>
+                    <button type="button" className="btn btn--ghost" onClick={() => persistMcpSelection(selectedMcpServerIds, null)} disabled={selectedMcpToolNames === null}>{t('Select default tools for selected servers')}</button>
                   </div>
                 </div>
               </div>
             )}
           </div>
+          {webSearchEnabled && (
+            <span className="composer__web-search-status" role="img" aria-label={t('Web search active')} title={t('Web search active')}>
+              <Icon name="globe" size={16} aria-hidden="true" />
+            </span>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -4930,7 +5478,7 @@ ${index}`;
               <Icon name={isLiveRecording ? 'stop' : supportsDictation ? 'mic' : 'audio'} size={16} />
             </button>
           )}
-          {isStreaming ? (
+          {isStreaming || videoStoppable ? (
             <button className="composer__stop" onClick={handleStop} aria-label={t('Stop generating')} title={t('Stop')}><Icon name="stop" size={16} /></button>
           ) : (
             <button
@@ -5319,7 +5867,7 @@ const CopyButton: React.FC<{ text: string; disabled?: boolean }> = ({ text, disa
   );
 };
 
-const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser }) => {
+const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onResumeVideo?: () => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onResumeVideo }) => {
   const { t } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(defaultThinkingOpen);
   const [isEditing, setIsEditing] = useState(false);
@@ -5449,6 +5997,18 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
             </a>
           </div>
         )}
+        {message.videoUrl && (
+          <div className="message__video">
+            <video controls loop playsInline src={message.videoUrl}>{t('Your browser does not support video playback.')}</video>
+            <a
+              href={message.videoUrl}
+              download={(message.videoName || `${displayModel?.name || 'lemonade-video'}.webm`).replace(/[^a-z0-9._-]+/gi, '-')}
+              className="message__action message__video-download"
+            >
+              <Icon name="download" size={13} /> {t('Download video')}
+            </a>
+          </div>
+        )}
         {message.model3dUrl && (
           <Suspense fallback={<div className="model3d-viewer model3d-viewer--loading" role="status">{t('Preparing 3D result…')}</div>}>
             <Model3DResult src={message.model3dUrl} name={message.model3dName || displayModel?.name} />
@@ -5471,6 +6031,11 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
           {onSpeak && (
             <button type="button" className="message__action" onClick={onSpeak}>
               <Icon name="tts" size={13} /> {t('Read aloud')}
+            </button>
+          )}
+          {onResumeVideo && (
+            <button type="button" className="message__action" onClick={onResumeVideo}>
+              <Icon name="play" size={13} /> {t('Resume video')}
             </button>
           )}
           {onRetry && (

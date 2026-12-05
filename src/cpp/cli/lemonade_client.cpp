@@ -103,6 +103,11 @@ std::string LemonadeClient::normalize_host(const std::string& host) const {
     return host;
 }
 
+static std::string server_url(const std::string& host, int port, bool is_ssl) {
+    return std::string(is_ssl ? "https" : "http") + "://" + lemon::utils::bracket_host_if_ipv6(host) + ":" +
+           std::to_string(port);
+}
+
 // Helper to create and configure httplib::Client (timeouts in milliseconds)
 static httplib::Client make_client(const std::string& host, int port, const std::string& api_key, bool is_ssl,
                                     time_t connection_timeout_ms = DEFAULT_CONNECTION_TIMEOUT_MS, time_t read_timeout_ms = DEFAULT_READ_TIMEOUT_MS) {
@@ -111,10 +116,7 @@ static httplib::Client make_client(const std::string& host, int port, const std:
         throw std::runtime_error("HTTPS support is not compiled in this client.");
     }
 #endif
-    std::string format_host = lemon::utils::bracket_host_if_ipv6(host);
-    std::string scheme = is_ssl ? "https" : "http";
-    std::string url = scheme + "://" + format_host + ":" + std::to_string(port);
-    httplib::Client cli(url);
+    httplib::Client cli(server_url(host, port, is_ssl));
     cli.set_connection_timeout(connection_timeout_ms / 1000, (connection_timeout_ms % 1000) * 1000);
     cli.set_read_timeout(read_timeout_ms / 1000, (read_timeout_ms % 1000) * 1000);
 
@@ -124,7 +126,7 @@ static httplib::Client make_client(const std::string& host, int port, const std:
     return cli;
 }
 
-static void assert_http_ok(const httplib::Result& res) {
+static void assert_http_ok(const httplib::Result& res, const std::string& url) {
     if (!res) {
         const std::string detail = " (" + httplib::to_string(res.error()) + ")";
         if (res.error() == httplib::Error::Read || res.error() == httplib::Error::Write) {
@@ -134,7 +136,7 @@ static void assert_http_ok(const httplib::Result& res) {
                 "backend. Wait a moment and try again.");
         }
         throw std::runtime_error(
-            "Could not connect to Lemonade server" + detail + ".\n"
+            "Could not connect to Lemonade server at " + url + detail + ".\n"
             "Make sure the server is running and try again.");
     } else if (res->status == 401) {
         throw std::runtime_error(
@@ -202,7 +204,7 @@ std::string LemonadeClient::make_request(const std::string& path, const std::str
         throw std::runtime_error("Unsupported HTTP method: " + method);
     }
 
-    assert_http_ok(res);
+    assert_http_ok(res, server_url(normalized_host, port_, is_ssl_));
     return res->body;
 
 }
@@ -285,7 +287,7 @@ bool LemonadeClient::make_request(const std::string& path, const std::string& me
         if (should_abort && should_abort()) {
             return false;
         }
-        assert_http_ok(res);
+        assert_http_ok(res, server_url(normalized_host, port_, is_ssl_));
 
         return true;
     }
@@ -1207,7 +1209,8 @@ int LemonadeClient::cleanup_cache(bool dry_run) const {
     }
 }
 
-int LemonadeClient::load_model(const std::string& model_name, const nlohmann::json& recipe_options, bool save_options, std::optional<bool> pinned) const {
+int LemonadeClient::load_model(const std::string& model_name, const nlohmann::json& recipe_options, bool save_options, std::optional<bool> pinned,
+                               const std::string& backend_source) const {
     std::cout << "Loading model: " << model_name << std::endl;
 
     try {
@@ -1216,6 +1219,9 @@ int LemonadeClient::load_model(const std::string& model_name, const nlohmann::js
         request_body["save_options"] = save_options;
         if (pinned.has_value()) {
             request_body["pinned"] = pinned.value();
+        }
+        if (!backend_source.empty()) {
+            request_body["backend_source"] = backend_source;
         }
 
         // since load can trigger a pull but doesn't send the related streaming events, we want long read timeouts.
@@ -1519,13 +1525,17 @@ int LemonadeClient::show_backend_info(const std::string& recipe, const std::stri
     }
 }
 
-int LemonadeClient::install_backend(const std::string& recipe, const std::string& backend, bool force) {
+int LemonadeClient::install_backend(const std::string& recipe, const std::string& backend, bool force,
+                                    const std::string& source) {
     std::cout << "Installing backend: " << recipe << ":" << backend << std::endl;
 
     try {
         json request_body = {{"recipe", recipe}, {"backend", backend}};
         request_body["stream"] = true;
         request_body["force"] = force;
+        if (!source.empty()) {
+            request_body["source"] = source;
+        }
         std::string body = request_body.dump();
 
         StreamingRequestState state;

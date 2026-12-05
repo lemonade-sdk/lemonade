@@ -184,8 +184,10 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
     if (row == nullptr) {
         return false;
     }
+    const backends::DownloadPolicy policy = artifacts.download_policy(*row);
     if (!row->downloaded ||
-        artifacts.download_policy(*row) == backends::DownloadPolicy::SelfManaged ||
+        policy == backends::DownloadPolicy::SelfManaged ||
+        policy == backends::DownloadPolicy::None ||
         artifacts.complete(*row)) {
         return row->downloaded;
     }
@@ -303,6 +305,9 @@ bool ModelStore::Build::commit(std::map<std::string, ModelInfo>&& composed,
 void ModelStore::publish_locked(std::map<std::string, ModelInfo> models,
                                 std::shared_ptr<const FilterReasons> reasons) {
     auto next = std::make_shared<StoreSnapshot>();
+    for (auto& [cache_key, info] : models) {
+        info.user_registered = is_user_model_name(cache_key);
+    }
     next->models = std::move(models);
     // Publishing derives the alias tables and the helper projection from the set
     // published beside them, so a name cannot outlive the model it points at.

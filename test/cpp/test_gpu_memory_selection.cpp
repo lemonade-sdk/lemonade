@@ -63,6 +63,69 @@ int main() {
     check(uuid_filtered_cuda0.total_gb == 24.0 && uuid_filtered_cuda0.used_gb == 4.0,
           "CUDA0 follows UUID CUDA_VISIBLE_DEVICES ordering");
 
+    // GUI selections store UUIDs rather than llama.cpp's runtime device names.
+    const std::string uuid_4090 = "GPU-40900000-1111-2222-3333-444444444444";
+    const std::string uuid_5090 = "GPU-a1111111-b222-c333-d444-e55555555555";
+    std::vector<GPUInfo> mixed_nvidia{gpu(32.0, 4.0, 1, uuid_5090),
+                                     gpu(24.0, 3.0, 0, uuid_4090)};
+    auto selected = resolve_cuda_uuid_selection(uuid_4090, mixed_nvidia);
+    check(selected.visible_devices == uuid_4090 && selected.llama_devices == "CUDA0" &&
+          selected.positions == std::vector<std::size_t>{1},
+          "UUID selects physical RTX 4090, then runtime CUDA0 regardless of NVML order");
+    auto multi = resolve_cuda_uuid_selection(uuid_4090 + "," + uuid_5090, mixed_nvidia);
+    check(multi.visible_devices == uuid_4090 + "," + uuid_5090 &&
+          multi.llama_devices == "CUDA0,CUDA1" &&
+          multi.positions == std::vector<std::size_t>{1, 0},
+          "UUID list preserves requested device order and maps to child ordinals");
+    auto reversed = resolve_cuda_uuid_selection(uuid_5090 + "," + uuid_4090, mixed_nvidia);
+    check(reversed.visible_devices == uuid_5090 + "," + uuid_4090 &&
+          reversed.llama_devices == "CUDA0,CUDA1",
+          "reversing UUIDs reverses the visibility mask");
+    auto sole = resolve_cuda_uuid_selection(cuda_uuid_ascii_lower(uuid_4090), {mixed_nvidia[1]});
+    check(sole.visible_devices == "0" && sole.llama_devices == "CUDA0",
+          "single GPU retains the ordinal-zero Blackwell mask workaround");
+    check(!has_cuda_uuid_selection("") && !has_cuda_uuid_selection("auto") &&
+          !has_cuda_uuid_selection("none") && !has_cuda_uuid_selection("CUDA0,CUDA1") &&
+          has_cuda_uuid_selection("CUDA0," + uuid_4090),
+          "legacy llama.cpp device names remain untouched; mixed lists are detected");
+    auto rejects = [&](const std::string& value, const std::vector<GPUInfo>& gpus) {
+        try { (void)resolve_cuda_uuid_selection(value, gpus); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    check(rejects("GPU-unknown", mixed_nvidia), "unknown UUID is rejected");
+    check(rejects(uuid_4090 + ",GPU-unknown", mixed_nvidia),
+          "partially invalid UUID list is rejected");
+    check(rejects(uuid_4090 + "," + uuid_4090, mixed_nvidia), "duplicate UUID is rejected");
+    check(rejects("CUDA0," + uuid_4090, mixed_nvidia) &&
+          rejects(uuid_4090 + ",CUDA1", mixed_nvidia), "mixed UUID and ordinal list is rejected");
+    check(rejects(uuid_4090 + ",", mixed_nvidia), "trailing comma is rejected");
+    auto unavailable_gpu = mixed_nvidia;
+    unavailable_gpu[1].available = false;
+    check(rejects(uuid_4090, unavailable_gpu), "unavailable UUID is rejected");
+    unavailable_gpu[1].available = true;
+    unavailable_gpu[1].driver_missing = true;
+    check(rejects(uuid_4090, unavailable_gpu), "UUID without a loaded driver is rejected");
+    auto ambiguous_gpu = mixed_nvidia;
+    ambiguous_gpu[0].uuid = uuid_4090;
+    check(rejects(uuid_4090, ambiguous_gpu), "ambiguous detected UUID is rejected");
+
+    auto uuid_pool = select_gpu_memory_pool(GpuMemoryVendor::Nvidia, unavailable, amd,
+        mixed_nvidia, unavailable, uuid_4090, uuid_5090);
+    check(uuid_pool.total_gb == 24.0 && uuid_pool.used_gb == 3.0,
+          "UUID context sizing follows explicit physical GPU rather than inherited mask");
+    auto uuid_multi_pool = select_gpu_memory_pool(GpuMemoryVendor::Nvidia, unavailable, amd,
+        mixed_nvidia, unavailable, uuid_5090 + "," + uuid_4090);
+    check(uuid_multi_pool.total_gb == 24.0 && uuid_multi_pool.used_gb == 3.0,
+          "UUID multi-GPU sizing retains the most-constrained-pool policy");
+    auto uuid_unknown_pool = select_gpu_memory_pool(GpuMemoryVendor::Nvidia, unavailable, amd,
+        mixed_nvidia, unavailable, "GPU-unknown");
+    check(uuid_unknown_pool.total_gb == 0.0, "unknown UUID does not size against another GPU");
+    auto uuid_auto_pool = select_gpu_memory_pool(GpuMemoryVendor::Any, unavailable, amd,
+        mixed_nvidia, unavailable, uuid_4090);
+    check(uuid_auto_pool.vendor == GpuMemoryVendor::Nvidia && uuid_auto_pool.total_gb == 24.0,
+          "known NVIDIA UUID also resolves during auto-backend context sizing");
+
     GPUInfo amd_igpu = gpu(2.0, 0.5);
     amd_igpu.virtual_gb = 6.0;
     amd_igpu.virtual_used_gb = 1.5;
@@ -77,7 +140,7 @@ int main() {
         GpuMemoryVendor::Amd, amd_igpu, two_amd, nvidia, unavailable, "ROCm0");
     check(rocm0.unified && rocm0.total_gb == 8.0 &&
           rocm0.physical_total_gb == 0.0,
-          "ROCm iGPU pool does not report its GTT window as physical RAM");
+          "ROCm iGPU pool does not mistake GPU aperture for physical RAM");
 
     auto cuda_list = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "CUDA0,CUDA1"), unavailable, amd, two_nvidia,
@@ -173,6 +236,16 @@ int main() {
     check(no_carveout_rocm0.unified && no_carveout_rocm0.total_gb == 16.0,
           "iGPU without a carve-out keeps ROCm0");
 
+    GPUInfo strix_halo = gpu(63.8, 18.4);
+    strix_halo.virtual_gb = 47.8;
+    strix_halo.virtual_used_gb = 0.2;
+    auto split_pool = select_gpu_memory_pool(GpuMemoryVendor::Any, strix_halo, {}, {}, unavailable);
+    check(split_pool.unified && split_pool.dedicated_gb == 63.8 &&
+          split_pool.dedicated_used_gb == 18.4 && split_pool.shared_used_gb == 0.2,
+          "iGPU pool carries its carve-out and shared usage separately");
+    check(rocm.dedicated_gb == 0.0 && rocm.dedicated_used_gb < 0.0,
+          "dGPU pool has no carve-out split");
+
     std::vector<GPUInfo> mixed_usage_nvidia{
         gpu(24.0, -1.0, 0), gpu(8.0, 1.0, 1)};
     auto unknown_constrained = select_gpu_memory_pool(
@@ -212,6 +285,31 @@ int main() {
     auto automatic = select_gpu_memory_pool(
         GpuMemoryVendor::Any, unavailable, amd, nvidia, unavailable);
     check(automatic.total_gb == 4.0, "ambiguous target preserves fallback order");
+
+    auto spans = [](const std::string& backend, const std::string& device) {
+        return gpu_memory_spans_amd_heaps(backend, device, {});
+    };
+    check(spans("vulkan", "") &&
+          spans("Vulkan", "Vulkan0") &&
+          spans("nathanw", ""),
+          "Vulkan builds use both AMD iGPU heaps");
+    check(!spans("rocm", "") &&
+          !spans("rocm-stable", "ROCm0") &&
+          !spans("halobox", "") &&
+          !spans("hrx", ""),
+          "ROCm and HRX runtimes do not combine the AMD iGPU heaps");
+    check(spans("system", "Vulkan0") &&
+          !spans("system", "ROCm0") &&
+          !spans("system", ""),
+          "system llama-server combines the heaps only for a named Vulkan device");
+    check(!spans("", "") &&
+          !spans("cuda", "CUDA0") &&
+          !spans("metal", ""),
+          "unknown and non-AMD targets do not combine the heaps");
+    check(!gpu_memory_spans_amd_heaps("vulkan", "", nvidia) &&
+          !gpu_memory_spans_amd_heaps("vulkan", "Vulkan0", nvidia) &&
+          gpu_memory_spans_amd_heaps("vulkan", "", {unavailable}),
+          "an NVIDIA GPU may be the Vulkan device, so the AMD heaps are not combined");
 
     return failures == 0 ? 0 : 1;
 }
