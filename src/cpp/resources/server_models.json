@@ -2147,6 +2147,30 @@
             "fps": 16
         }
     },
+    "Wan2.2-TI2V-5B-GGUF": {
+        "checkpoints": {
+            "main": "QuantStack/Wan2.2-TI2V-5B-GGUF:Wan2.2-TI2V-5B-Q8_0.gguf",
+            "t5xxl": "city96/umt5-xxl-encoder-gguf:umt5-xxl-encoder-Q8_0.gguf",
+            "vae": "Comfy-Org/Wan-2.2:split_files/vae/wan2.2_vae.safetensors"
+        },
+        "recipe": "sd-cpp",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video"
+        ],
+        "size": 12.9,
+        "recipe_options": {
+            "steps": 20,
+            "cfg_scale": 5.0,
+            "width": 1280,
+            "height": 704,
+            "sampling_method": "euler",
+            "flow_shift": 5.0,
+            "video_frames": 33,
+            "fps": 24
+        }
+    },
     "Wan2.2-TI2V-5B-TheNoise": {
         "checkpoints": {
             "main": "Comfy-Org/Wan-2.2:split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
