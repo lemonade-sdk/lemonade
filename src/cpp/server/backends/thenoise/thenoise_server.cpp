@@ -570,7 +570,8 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
                              const RequestCancelToken& cancel, json& status,
                              HttpResponse& content, long content_timeout,
                              std::chrono::milliseconds render_timeout,
-                             std::chrono::milliseconds poll_interval) {
+                             std::chrono::milliseconds poll_interval,
+                             const ProgressFn& progress) {
     constexpr long control_timeout = 5;
     constexpr int max_control_failures = 3;
     // Mesh decoding/finishing can temporarily block the backend's status API.
@@ -733,6 +734,18 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
                 throw std::runtime_error("unexpected " + kind + " job state: " + state);
             }
             poll_failures = 0;
+            if (progress && status.contains("progress") && status["progress"].is_object()) {
+                // TheNoise reports a stage it cannot count with `of` 0.
+                const json& reported = status["progress"];
+                auto counted = [&](const char* key) {
+                    return reported.contains(key) && reported[key].is_number_integer();
+                };
+                const bool named = reported.contains("stage") && reported["stage"].is_string();
+                const int64_t of = counted("of") ? reported["of"].get<int64_t>() : 0;
+                progress({{"stage", named ? reported["stage"].get<std::string>() : std::string()},
+                          {"completed", of > 0 && counted("step") ? reported["step"] : json(nullptr)},
+                          {"total", of > 0 ? json(of) : json(nullptr)}});
+            }
         } catch (const std::exception& e) {
             if (!is_backend_alive() || ++poll_failures >= max_poll_failures) {
                 return lost_job(e.what());
@@ -799,7 +812,8 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
     return {{"b64_json", JsonUtils::base64_encode(content.body)}};
 }
 
-json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* cancel) {
+json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* cancel,
+                                       const ProgressFn& progress) {
     auto token = current_request_cancel_context();
     if (cancel) token.flag = cancel;
     const auto error = [&](const std::string& message, int status = 0) {
@@ -881,7 +895,8 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
 
     json status;
     HttpResponse clip;
-    auto result = run_job("video", body, token, status, clip);
+    auto result = run_job("video", body, token, status, clip, 120, std::chrono::milliseconds::zero(),
+                          std::chrono::milliseconds(250), progress);
     if (!result.is_null()) return result;
     try {
         const auto& resolved = status.at("resolved");
