@@ -601,6 +601,7 @@ protected:
     void stop_server();
 
     bool load_cancelled() const { return load_cancel_ && load_cancel_->load(); }
+    std::atomic<bool>* load_cancel_flag() const { return load_cancel_; }
 
     // Choose an available port
     int choose_port();
@@ -612,6 +613,7 @@ protected:
     void start_backend_watchdog(const std::string& health_endpoint);
     void start_backend_watchdog(const BackendWatchdogPolicy& policy);
     void stop_backend_watchdog();
+    bool backend_watchdog_running() const { return watchdog_running_.load(std::memory_order_acquire); }
     void set_watchdog_health_endpoint(const std::string& endpoint);
 
     // Common method to forward requests to the wrapped server (non-streaming)
@@ -694,6 +696,8 @@ private:
     std::unique_ptr<ServerProcess> take_process();
     bool wait_for_ready(const std::string& endpoint, long timeout_seconds);
 
+    std::mutex stop_server_mutex_;
+    std::mutex process_stop_mutex_;
     mutable std::mutex watchdog_mutex_;
     std::condition_variable watchdog_cv_;
     std::thread watchdog_thread_;

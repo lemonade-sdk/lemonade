@@ -538,7 +538,7 @@ DISTINCT_ARGUMENTS = {
             ],
         ),
         (
-            "Audio's prompt is the style caption, with lyrics separate; images' is the image",
+            "Audio's prompt is the style caption, with lyrics separate; images' describes the image",
             [
                 "routes/lemonade/inference/audio_generations.cpp:kPrompt",
                 "routes/openai/images/images_generations.cpp:openai::images::kPrompt",
@@ -594,10 +594,19 @@ DISTINCT_ARGUMENTS = {
             ],
         ),
         (
-            "Ollama's generate applies it only to image models",
+            "Ollama's generate applies it only to image models; images default it to 7.0, "
+            "videos to the model's own",
             [
+                "routes/lemonade/videos/videos_create.cpp:kCfgScale",
                 "routes/ollama/generate.cpp:kCfgScale",
                 "routes/openai/images/images_generations.cpp:openai::images::kCfgScale",
+            ],
+        ),
+        (
+            "A video id is a job id, but one created by POST /v1/videos",
+            [
+                "routes/lemonade/videos/video_shared.cpp:video_routes::kId",
+                "routes/shared_args.cpp:job_routes::kId",
             ],
         ),
         (
@@ -624,8 +633,10 @@ DISTINCT_ARGUMENTS = {
             ],
         ),
         (
-            "Text to continue or an image to generate, versus text to route",
+            "Videos require a prompt without an image; Ollama continues text or generates an image; "
+            "routing validation takes text to route",
             [
+                "routes/lemonade/videos/videos_create.cpp:kPrompt",
                 "routes/ollama/generate.cpp:kPrompt",
                 "routes/router/routing_validate.cpp:kPrompt",
             ],
@@ -1941,7 +1952,8 @@ def render_route(spec: dict, entries: dict) -> str:
             in_example_order(example["args"], entries[example["name"]])
             for example in spec["examples"]
         ]
-        parts += ["", render_examples(spec, ordered)]
+        if ordered:
+            parts += ["", render_examples(spec, ordered)]
         fields = render_response_format(spec)
         if fields:
             parts += ["", fields]

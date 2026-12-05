@@ -8,7 +8,8 @@ Files: *
 Copyright: 2024-2025 Advanced Micro Devices, Inc. (AMD)
             2023 Groq Inc.
 License: Apache-2.0
-Comment: Portions derived from TurnkeyML/MLAgility
+Comment: Portions derived from TurnkeyML/MLAgility.
+ Links against OpenSSL 3.x (Apache-2.0) for TLS/HTTPS and digest verification.
 
 Files: .devcontainer/reinstall-cmake.sh
 Copyright: Microsoft Corporation
