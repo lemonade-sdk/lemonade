@@ -103,7 +103,8 @@ struct FakeHost {
             ++commands;
             runs.push_back(argv);
             lemon::utils::CommandResult result;
-            if (argv.size() > 1 && argv[0] == "podman" && argv[1] == "info") {
+            if (argv.size() > 1 && (argv[0] == "podman" || argv[0] == "podman-remote") &&
+                argv[1] == "info") {
                 result.exit_code = podman_info_exit;
                 result.output = podman_rootless + " " + network_backend + " " + oci_runtime + "\n";
             } else if (argv.size() > 1 && argv[1] == "network") {
@@ -454,6 +455,67 @@ void test_rootful_service() {
           !failure || failure->id != "subordinate_ids");
 }
 
+void test_remote_podman_client() {
+    FakeHost remote;
+    remote.account = "lemonade";
+    remote.tools = {"podman-remote", "getsubids"};
+    remote.env["XDG_RUNTIME_DIR"] = "/run/lemonade";
+
+    check("an unconfigured remote-only client is not a local engine",
+          !ContainerManager(remote.host()).tool());
+    const lemon::utils::SetupReport missing_endpoint{ContainerManager(remote.host()).check_host()};
+    check("the remote-only client asks for an endpoint instead of local Podman setup",
+          missing_endpoint.ids() == std::vector<std::string>({"container_tool"}) &&
+              missing_endpoint.action() == "Set CONTAINER_HOST to the host Podman socket");
+    remote.tools.insert("docker");
+    check("an unconfigured remote-only client does not shadow Docker",
+          ContainerManager(remote.host()).tool() == lemon::utils::ContainerTool::Docker);
+
+    remote.env["CONTAINER_HOST"] = "unix:///run/host-podman/podman.sock";
+    const ContainerManager manager(remote.host());
+    check("an explicit remote Podman endpoint takes precedence over Docker",
+          manager.tool() == lemon::utils::ContainerTool::Podman);
+    check("rootless remote Podman answers info without local subordinate IDs",
+          !manager.check_podman() && manager.rootless_podman() &&
+              remote.runs.size() == 1 && remote.runs.front().front() == "podman-remote");
+    check("cached rootless info does not introduce client-side GPU group checks",
+          manager.check_host().empty() && !manager.check_podman() &&
+              remote.runs.size() == 1);
+
+    const std::string command = join(manager.run_command(example_spec()));
+    check("remote client uses the existing rootless GPU annotation and loopback port",
+          command.rfind("podman-remote run ", 0) == 0 &&
+              command.find(" --annotation run.oci.keep_original_groups=1") != std::string::npos &&
+              command.find(" --group-add keep-groups") == std::string::npos &&
+              command.find(" -p 127.0.0.1:8001:8001") != std::string::npos);
+    check("remote image inspection uses the selected client",
+          !manager.has_image("missing-image") &&
+              remote.runs.back().front() == "podman-remote");
+
+    FakeHost unreachable = remote;
+    unreachable.podman_info_exit = 125;
+    const auto failure = ContainerManager(unreachable.host()).check_podman();
+    check("remote-only setup names the actual client and its endpoint",
+          failure && failure->id == "podman_info" &&
+              failure->message == "`podman-remote info` fails" &&
+              lemon::utils::SetupReport{{*failure}}.action() ==
+                  "Run `podman-remote info` with CONTAINER_HOST=unix:///run/host-podman/podman.sock"
+                  " and fix the error it prints");
+
+    FakeHost runc = remote;
+    runc.oci_runtime = "runc";
+    const auto runtime_failure = ContainerManager(runc.host()).check_podman();
+    check("remote rootless Podman requires crun on the daemon host",
+          runtime_failure && runtime_failure->id == "oci_runtime" &&
+              lemon::utils::SetupReport{{*runtime_failure}}.action() ==
+                  "Install crun on the Podman host and configure Podman to use it");
+
+    remote.tools.insert("podman");
+    check("the full Podman CLI still takes precedence when present",
+          join(ContainerManager(remote.host()).run_command(example_spec()))
+              .rfind("podman run ", 0) == 0);
+}
+
 void test_rootful_cni() {
     // Rootful lemond connects to the container's address, which an internal
     // network on Podman 4's CNI backend leaves unreachable. Either the port is
@@ -477,6 +539,25 @@ void test_rootful_cni() {
               lemon::utils::SetupReport{{*cni_failure}}.action() ==
                   "1. Remove CONTAINER_HOST from /etc/default/lemond to use rootless Podman\n"
                   "2. sudo systemctl restart lemond");
+    FakeHost remote_only = cni_service;
+    remote_only.tools = {"podman-remote"};
+    const auto remote_failure = ContainerManager(remote_only.host()).check_podman();
+    check("remote-only Podman on rootful CNI asks for a rootless endpoint and restart",
+          remote_failure && remote_failure->id == "rootful_cni" &&
+              lemon::utils::SetupReport{{*remote_failure}}.action() ==
+                  "1. Set CONTAINER_HOST to a rootless Podman socket on the host "
+                  "(in /etc/default/lemond for lemond.service)\n"
+                  "2. Restart lemond with the updated environment (sudo systemctl restart lemond "
+                  "for lemond.service, or recreate the Docker container if applicable)");
+    remote_only.account = "alice";
+    const auto user_failure = ContainerManager(remote_only.host()).check_podman();
+    check("a user-started remote-only client also needs a configured endpoint and restart",
+          user_failure && user_failure->id == "rootful_cni" &&
+              lemon::utils::SetupReport{{*user_failure}}.action() ==
+                  "1. Set CONTAINER_HOST to a rootless Podman socket on the host\n"
+                  "2. Restart lemond with the updated environment (sudo systemctl restart lemond "
+                  "for lemond.service, or recreate the Docker container if applicable)");
+
     FakeHost netavark = cni;
     netavark.network_backend = "netavark";
     check("rootful Podman on netavark passes the setup check",
@@ -894,6 +975,7 @@ int main() {
     test_system_service_setup();
     test_create_network();
     test_rootful_service();
+    test_remote_podman_client();
     test_rootful_cni();
     test_install_commands();
     test_oci_runtime();
