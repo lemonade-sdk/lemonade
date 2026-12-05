@@ -172,6 +172,83 @@ docker run -d \
 
 > This will run the server using the ROCm backend as the default for llama.cpp.
 
+### Container backends through host Podman (Linux)
+
+Use the host's rootless Podman service to run container backends from the Lemonade
+Docker image. The image includes `podman-remote`; no nested container engine or
+privileged Docker container is needed. This setup requires Docker and Podman
+on the same Linux host, without Docker UID remapping.
+
+On the host, follow the [rootless Podman setup](../configuration/container-backends.md#setup)
+(including crun). The host account running Podman must have access to every GPU
+device required by the backend, not just devices owned by `render`. For AMD,
+check the owning groups with `stat -c '%n %G' /dev/kfd /dev/dri/card* /dev/dri/renderD*`.
+After adding any missing groups, log out and back in and ensure the Podman user
+service runs with the updated groups (restart the user manager if necessary).
+Adjust the Docker `--group-add` values below if the device groups differ; these
+options do not change the host Podman service's groups.
+
+Enable the host user socket:
+
+```bash
+systemctl --user enable --now podman.socket
+podman info --format '{{.Host.Security.Rootless}} {{.Host.OCIRuntime.Name}}'
+```
+
+The expected result is `true crun`. Run the following as that same non-root
+host user. The example uses AMD GPU devices and a dedicated state directory:
+
+```bash
+state="$HOME/.local/share/lemonade-docker"
+mkdir -p "$state/run"
+chmod 700 "$state" "$state/run"
+state="$(realpath "$state")"
+socket_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman"
+port=13305
+
+test -S "$socket_dir/podman.sock" && \
+docker run -d --name lemonade-server \
+  --network host \
+  --health-cmd "curl -fsS http://127.0.0.1:$port/live || exit 1" \
+  --user "$(id -u):$(id -g)" \
+  --device=/dev/kfd --device=/dev/dri \
+  --group-add "$(getent group render | cut -d: -f3)" \
+  --group-add "$(getent group video | cut -d: -f3)" \
+  -e HOME="$state" \
+  -e XDG_RUNTIME_DIR="$state/run" \
+  -e CONTAINER_HOST=unix:///run/host-podman/podman.sock \
+  -v "$state:$state" \
+  --mount "type=bind,source=$socket_dir,target=/run/host-podman,readonly" \
+  ghcr.io/lemonade-sdk/lemonade-server:latest \
+  ./lemond --host 127.0.0.1 --port "$port"
+```
+
+- The matching UID allows access to the rootless socket and model files.
+- Host networking makes the backend's loopback ports reachable; do not use
+  `-p`. Set `port` to a free port if another server is running; the health
+  check uses the same port.
+- Model files, including resolved symlink targets, must have identical
+  absolute paths on the host and in the Lemonade container. Use the same
+  bind-mount rule for any additional model directories.
+
+If Docker enforces SELinux labels, add `--security-opt label=disable` to the
+outer `docker run`, as recommended by the
+[Podman socket documentation](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html#access-the-unix-socket-from-inside-a-container).
+This permits access to the state and socket mounts without relabeling them, but
+removes SELinux label separation for the Lemonade container. It does not disable
+SELinux on the host or change the backend containers' security options. Use
+this only for trusted deployments.
+
+If the socket check fails, verify that `podman.socket` is active on the host.
+
+Verify the connection with `docker exec lemonade-server podman-remote info`,
+then use the Backend Manager to install a container backend.
+
+> **Security note:** Access to the Podman socket permits arbitrary container
+> operations as the host user, even when mounted read-only. Only grant it to a
+> trusted Lemonade container; never expose the socket over unauthenticated TCP.
+> The server above binds to host loopback rather than every network interface.
+
 ### Other Docker Methods
 
 #### Docker Compose Setup
