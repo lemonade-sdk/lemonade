@@ -208,8 +208,12 @@ void check_device_targets() {
           loom::device_target("gfx1201", "120001", 15.9) == loom::kGfx120116gbTarget);
     check("A gfx1201 ISA with 14 GiB is the 16 GB class",
           loom::device_target("gfx1201", "120001", 14.0) == loom::kGfx120116gbTarget);
-    check("A gfx1201 ISA with 30 GiB is the 32 GB class",
-          loom::device_target("gfx1201", "120001", 30.0) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA with 29.9 GiB (R9700 usable VRAM) runs the radeon-r9700 build",
+          loom::device_target("gfx1201", "120001", 29.9) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA with 24 GiB is the 32 GB class",
+          loom::device_target("gfx1201", "120001", 24.0) == loom::kRadeonR9700Target);
+    check("A gfx1201 ISA below 24 GiB is the 16 GB class",
+          loom::device_target("gfx1201", "120001", 23.9) == loom::kGfx120116gbTarget);
     check("A gfx1201 ISA below 14 GiB has no build",
           loom::device_target("gfx1201", "120001", 8.0).empty());
     check("A Windows gfx120X family with 16 GB runs the gfx1201-16gb build",
