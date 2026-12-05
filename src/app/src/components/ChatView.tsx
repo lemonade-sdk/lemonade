@@ -10,7 +10,7 @@ import WorkspaceRailHeader from './WorkspaceRailHeader';
 import { WorkspaceList, WorkspaceListRow } from './WorkspacePanels';
 import { backendCompactLabel, capabilityColor } from '../modelPresentation';
 import { scheduleIdleWork } from '../startupScheduler';
-import { useI18n } from '../i18n';
+import { useI18n, type Translate } from '../i18n';
 import ChatReadinessProgress from './ChatReadinessProgress';
 import ContextMeter from './ContextMeter';
 
@@ -126,6 +126,7 @@ interface Conversation {
   messages: Message[];
   updatedAt: number;
   schemaVersion?: number;
+  branchedFrom?: string;
 }
 
 const STORAGE_KEY = 'conversations';
@@ -351,6 +352,7 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
     messages,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
     schemaVersion: STORAGE_VERSION,
+    branchedFrom: typeof obj.branchedFrom === 'string' && obj.branchedFrom ? obj.branchedFrom : undefined,
   };
 }
 
@@ -535,6 +537,40 @@ function deriveTitle(messages: Message[]): string {
   const first = messages.find(m => m.role === 'user');
   if (!first) return 'New conversation';
   return titleFromInput(first.content, !!first.images?.length);
+}
+
+function branchTitle(title: string, t: Translate): string {
+  return t('Branch: {title}', { title });
+}
+
+// A branch always ends on a successful assistant reply. Branching from a user
+// message keeps only the history before it so the caller can offer that prompt
+// for resending; a trailing user or error turn would otherwise be sent as
+// consecutive user messages, which many chat templates reject.
+function createConversationBranch(source: Conversation, messageIndex: number, t: Translate): Conversation | null {
+  const message = source.messages[messageIndex];
+  if (!message || message.isError) return null;
+  // A resumable video job stays with the source: deleting a conversation cancels
+  // the jobs it holds, so a shared job would be cancelled from under the other copy.
+  const messages = source.messages
+    .slice(0, message.role === 'user' ? messageIndex : messageIndex + 1)
+    .map(m => (m.videoJob ? { ...m, videoJob: undefined } : m));
+  while (messages.length > 0) {
+    const last = messages[messages.length - 1];
+    if (last.role === 'assistant' && isPersistableAssistantMessage(last)) break;
+    messages.pop();
+  }
+  return {
+    ...source,
+    id: generateId(),
+    // Stored titles keep the original text; message content may have been
+    // redacted when image prompts were persisted.
+    title: source.branchedFrom ? source.title : branchTitle(source.title || deriveTitle(source.messages), t),
+    model: message.model || source.model,
+    messages,
+    updatedAt: Date.now(),
+    branchedFrom: source.id,
+  };
 }
 
 function isPersistableAssistantMessage(m: Message): boolean {
@@ -1046,6 +1082,14 @@ const ChatView: React.FC<ChatViewProps> = ({
   const openMossSettingsModelRef = useRef<string | null>(null);
   const openMossDescriptionEditedRef = useRef(false);
   const [pendingImages, setPendingImages] = useState<Array<{ preview: string; original: File }>>([]);
+  const [draftFromBrowserPrompt, setDraftFromBrowserPrompt] = useState(false);
+  const [branchDraft, setBranchDraft] = useState<{
+    conversationId: string;
+    model?: string;
+    files: File[];
+    imageEdit: boolean;
+  } | null>(null);
+  const branchRestoreTokenRef = useRef<object | null>(null);
   const [imageAttachmentError, setImageAttachmentError] = useState('');
   const [imageRegistry] = useState(() => new ConversationImageRegistry());
   const imageSizeTouchedRef = useRef(false);
@@ -2388,7 +2432,7 @@ const ChatView: React.FC<ChatViewProps> = ({
         : message.content,
     })), [activeConvo?.messages, supportsChatImageInput, currentKnownModelInfo]);
   const incomingPromptPending = !activeId && !!incomingPrompt && !incomingPromptHandledRef.current;
-  const toolsUnavailable = hasBrowserPromptContext(messages) || incomingPromptPending;
+  const toolsUnavailable = hasBrowserPromptContext(messages) || incomingPromptPending || draftFromBrowserPrompt;
   const webSearchEnabled = useMcp && modeSupportsMcp && !toolsUnavailable
     && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
     && selectedMcpToolNameSet.has(WEB_SEARCH_TOOL_NAME);
@@ -2628,6 +2672,49 @@ const ChatView: React.FC<ChatViewProps> = ({
     setActiveId(id);
     applyConversationModel(conversations.find(c => c.id === id)?.model?.name);
   }, [applyConversationModel, conversations, dismissIncomingPrompt]);
+
+  const handleBranchConversation = useCallback((messageIndex: number) => {
+    if (!activeConvo || isBusy) return;
+    const branch = createConversationBranch(activeConvo, messageIndex, t);
+    if (!branch) return;
+
+    const source = activeConvo.messages[messageIndex];
+    let resendImages: File[] = [];
+    if (source.role === 'user' && source.imageIds?.length) {
+      try {
+        resendImages = imageRegistry.resolve(activeConvo.id, source.imageIds).map((image, index) =>
+          new File([image.original], `image-${index + 1}`, { type: image.mimeType || image.original.type }));
+      } catch {
+        // Uploads from an earlier page session are gone; the text can still be resent.
+      }
+    }
+
+    imageRegistry.forkConversation(
+      activeConvo.id,
+      branch.id,
+      branch.messages.flatMap(message => message.imageMessageId ? [message.imageMessageId] : []),
+    );
+    const dismissedIncomingPrompt = dismissIncomingPrompt();
+    if (source.role === 'user') {
+      const isAudioPlaceholder = !!source.audioName && source.content === `Audio file: ${source.audioName}`;
+      setInputValue(isAudioPlaceholder ? '' : source.content);
+      setPendingImages([]);
+      setPendingAudioFiles([]);
+      setDraftFromBrowserPrompt(!!source.fromBrowserPrompt);
+      setBranchDraft(resendImages.length > 0 ? {
+        conversationId: branch.id,
+        model: branch.model?.name,
+        files: resendImages,
+        imageEdit: source.model?.capability === 'image',
+      } : null);
+    } else if (dismissedIncomingPrompt) {
+      setInputValue('');
+    }
+    setConversations(prev => [branch, ...prev]);
+    setActiveId(branch.id);
+    applyConversationModel(branch.model?.name);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [activeConvo, applyConversationModel, dismissIncomingPrompt, imageRegistry, isBusy, t]);
 
   // An explicit pick outranks a conversation-restored override, which would
   // otherwise keep winning and make the click look like it did nothing.
@@ -3338,7 +3425,7 @@ ${finalText}`
         ...c,
         messages: [...c.messages, userMessage],
         model: modelSnapshot,
-        title: c.messages.length === 0 ? titleFromInput(text, hasImages, audioFiles) : c.title,
+        title: c.messages.length === 0 && !c.branchedFrom ? titleFromInput(text, hasImages, audioFiles) : c.title,
         updatedAt: Date.now(),
       }));
       void speakWithPinnedTts(text, 'user');
@@ -3596,9 +3683,9 @@ ${index}`;
             : currentCapability === 'tts'
               ? (!!text && !openMossDescribeUnavailable && !openMossCloneUnavailable)
               : (!!text || hasImages || (canUseAudioInput && audioFiles.length > 0));
-    if (!canSubmitContent || isBusy || !currentModelSnapshot) return;
+    if (!canSubmitContent || isBusy || !currentModelSnapshot || branchDraft) return;
     if (hasImages && currentCapability === 'chat' && !supportsChatImageInput
-      && (isExternalPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []))) {
+      && (isExternalPrompt || draftFromBrowserPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []))) {
       setImageAttachmentError(t('The selected text model does not support image input. Choose a vision-capable model to send images.'));
       return;
     }
@@ -3630,7 +3717,7 @@ ${index}`;
       imageMessageId,
       audioName: audioFiles[0]?.name,
       model: initialSnapshot,
-      fromBrowserPrompt: isExternalPrompt || undefined,
+      fromBrowserPrompt: isExternalPrompt || draftFromBrowserPrompt || undefined,
     };
 
     if (isNewConvo) {
@@ -3649,7 +3736,7 @@ ${index}`;
         ...conversation,
         messages: [...conversation.messages, userMessage],
         model: initialSnapshot,
-        title: conversation.messages.length === 0 ? titleFromInput(text, hasImages, audioFiles) : conversation.title,
+        title: conversation.messages.length === 0 && !conversation.branchedFrom ? titleFromInput(text, hasImages, audioFiles) : conversation.title,
         updatedAt: Date.now(),
       }));
     }
@@ -3726,11 +3813,17 @@ ${index}`;
       return;
     }
 
-    const trimmedMessages = convo.messages.slice(0, userIndex + 1);
+    // Restored history has no turn IDs; outputs of an untagged turn would be
+    // dropped by later restarts and branches.
+    const restartUserMessage: Message = {
+      ...originalUserMessage,
+      imageMessageId: originalUserMessage.imageMessageId ?? generateId(),
+    };
+    const trimmedMessages = [...convo.messages.slice(0, userIndex), restartUserMessage];
     imageRegistry.pruneForRestart(
       activeId,
       trimmedMessages.flatMap(message => message.imageMessageId ? [message.imageMessageId] : []),
-      originalUserMessage.imageMessageId,
+      restartUserMessage.imageMessageId,
     );
     setConversations(prev => prev.map(c => c.id === activeId ? {
       ...c,
@@ -3741,7 +3834,7 @@ ${index}`;
     await startAssistantResponse(
       activeId,
       currentModelSnapshot,
-      { ...originalUserMessage, model: currentModelSnapshot },
+      { ...restartUserMessage, model: currentModelSnapshot },
       trimmedMessages.slice(0, -1),
       [],
       false,
@@ -3767,6 +3860,7 @@ ${index}`;
     const priorMessages = convo.messages.slice(0, messageIndex);
     const editedUserMessage: Message = {
       ...originalMessage,
+      imageMessageId: originalMessage.imageMessageId ?? generateId(),
       content: text,
       model: currentModelSnapshot,
     };
@@ -3780,7 +3874,9 @@ ${index}`;
       ...c,
       messages: [...priorMessages, editedUserMessage],
       model: currentModelSnapshot,
-      title: messageIndex === 0 ? titleFromInput(text, !!editedUserMessage.images?.length) : c.title,
+      title: messageIndex !== 0 ? c.title
+        : c.branchedFrom ? branchTitle(titleFromInput(text, !!editedUserMessage.images?.length), t)
+          : titleFromInput(text, !!editedUserMessage.images?.length),
       updatedAt: Date.now(),
     } : c));
 
@@ -3792,7 +3888,7 @@ ${index}`;
       [],
       false,
     );
-  }, [activeId, connectionStatus, conversations, currentModel, currentModelSnapshot, isBusy, startAssistantResponse]);
+  }, [activeId, connectionStatus, conversations, currentModel, currentModelSnapshot, isBusy, startAssistantResponse, t]);
 
   // Keep option-button callbacks stable across unrelated Chat state updates. This
   // lets memoized completed Markdown messages retain their DOM and selection.
@@ -3817,14 +3913,14 @@ ${index}`;
   // ── Attachment handling ────────────────────────────────────
 
   const toolsDisabledByBrowserContext = Boolean(incomingPrompt && !incomingPromptHandledRef.current)
-    || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []);
+    || draftFromBrowserPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []);
   const acceptsImageAttachments = supportsChatImageInput || (hasImageTools && !toolsDisabledByBrowserContext)
     || (currentCapability === 'image' && imageMode === 'edit')
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'image');
   const acceptsAudioAttachments = canUseAudioInput
     || (isOpenMossTts && openMossMode === 'clone');
 
-  const addAttachments = useCallback(async (files: File[]) => {
+  const addAttachments = useCallback(async (files: File[], isCurrent: () => boolean = () => true) => {
     if (isOpenMossTts && openMossMode === 'clone') {
       const wav = files.find(file => file.type.toLowerCase().includes('wav') || file.name.toLowerCase().endsWith('.wav'));
       if (wav) setPendingAudioFiles([wav]);
@@ -3861,7 +3957,8 @@ ${index}`;
       // TRELLIS accepts these source formats directly. Preserve alpha and the
       // original pixels instead of routing the reference through the generic
       // chat attachment JPEG compressor.
-      setPendingImages([{ preview: await blobToDataUrl(source), original: source }]);
+      const preview = await blobToDataUrl(source);
+      if (isCurrent()) setPendingImages([{ preview, original: source }]);
       return;
     }
 
@@ -3870,6 +3967,7 @@ ${index}`;
     try {
       if (currentCapability === 'image' && imageMode === 'edit') {
         await imageRegistry.validateUploadBytes(toProcess);
+        if (!isCurrent()) return;
       }
       const encoded = await Promise.all(toProcess.map(async original => ({
         // JPEG thumbnails lose transparency and detail in image-edit previews.
@@ -3878,15 +3976,53 @@ ${index}`;
           : await imageToBase64(original),
         original,
       })));
-      setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
+      if (isCurrent()) setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
     } catch {
-      setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
+      if (isCurrent()) setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
     }
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
     modeSupportsChatCompletions, model3dSettings.sourceMode,
     openMossMode, pendingImages.length, t, createImageEditPreview,
   ]);
+
+  // Invalidate only when the draft or its conversation changes, not when
+  // addAttachments changes identity during the restore (e.g. pendingImages).
+  useEffect(() => () => { branchRestoreTokenRef.current = null; }, [activeId, branchDraft]);
+
+  // Declared after the model-switch effects so that, in the render where the
+  // branch's model becomes current, these attachments are applied after the
+  // reset that switch performs.
+  useEffect(() => {
+    if (!branchDraft) return;
+    if (activeId !== branchDraft.conversationId) {
+      setBranchDraft(current => current === branchDraft ? null : current);
+      return;
+    }
+    if (branchDraft.model && currentModel !== branchDraft.model) return;
+    if (branchRestoreTokenRef.current) return;
+    const token = {};
+    branchRestoreTokenRef.current = token;
+    const isCurrent = () => branchRestoreTokenRef.current === token
+      && activeIdRef.current === branchDraft.conversationId;
+    if (branchDraft.imageEdit) {
+      setBranchDraft(null);
+      if (!supportsImageEdit) return;
+      setImageMode('edit');
+      setPendingImages(branchDraft.files.slice(0, MAX_IMAGES)
+        .map(file => ({ preview: createImageEditPreview(file), original: file })));
+      return;
+    }
+    void addAttachments(branchDraft.files, isCurrent).catch(() => {
+      if (isCurrent()) setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
+    }).finally(() => {
+      if (isCurrent()) setBranchDraft(current => current === branchDraft ? null : current);
+    });
+  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel, supportsImageEdit, t]);
+
+  useEffect(() => {
+    if (!branchDraft && !inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);
+  }, [branchDraft, inputValue, pendingImages.length]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -4044,7 +4180,7 @@ ${index}`;
             : acceptsAudioAttachments
               ? 'audio/*'
               : '';
-  const canSubmit = !!currentModel && !isBusy && (currentCapability === 'audio' && !modeSupportsChatCompletions
+  const canSubmit = !!currentModel && !isBusy && !branchDraft && (currentCapability === 'audio' && !modeSupportsChatCompletions
     ? pendingAudioFiles.length > 0
     : currentCapability === 'image'
       ? (imageMode === 'edit' ? (!!inputValue.trim() && pendingImages.length > 0) : !!inputValue.trim())
@@ -4343,7 +4479,7 @@ ${index}`;
             <div className="thread">
               {messages.map((msg, i) => (
                 <MessageBubble
-                  key={i}
+                  key={`${activeId}:${i}`}
                   message={msg}
                   activeModel={currentModelSnapshot}
                   userLabel="You"
@@ -4355,6 +4491,7 @@ ${index}`;
                   onResumeVideo={msg.videoJob && msg.model && activeId && !isBusy
                     ? () => { void handleResumeVideoJob(activeId, msg.videoJob!, msg.model!); }
                     : undefined}
+                  onBranch={!isBusy && !msg.isError ? () => handleBranchConversation(i) : undefined}
                 />
               ))}
 
@@ -5867,7 +6004,7 @@ const CopyButton: React.FC<{ text: string; disabled?: boolean }> = ({ text, disa
   );
 };
 
-const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onResumeVideo?: () => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onResumeVideo }) => {
+const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onResumeVideo?: () => void; onBranch?: () => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onResumeVideo, onBranch }) => {
   const { t } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(defaultThinkingOpen);
   const [isEditing, setIsEditing] = useState(false);
@@ -5877,6 +6014,12 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
   useEffect(() => {
     if (!isEditing) setEditDraft(message.content || '');
   }, [isEditing, message.content]);
+
+  const branchAction = onBranch && (
+    <button type="button" className="message__action" onClick={onBranch}>
+      <Icon name="git-branch-plus" size={13} /> {t('Branch conversation')}
+    </button>
+  );
 
   if (message.role === 'user') {
     const saveEdit = () => {
@@ -5919,14 +6062,15 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
               <MarkdownMessage content={message.content} />
             </div>
           ) : null}
-          {!isEditing && message.content && (
+          {!isEditing && (message.content || onBranch) && (
             <div className="message__actions" aria-label={t('Message actions')}>
-              <CopyButton text={message.content} />
-              {onEditUser && (
+              {message.content && <CopyButton text={message.content} />}
+              {onEditUser && message.content && (
                 <button type="button" className="message__action" onClick={() => setIsEditing(true)}>
                   <Icon name="edit" size={13} /> {t('Edit & resend')}
                 </button>
               )}
+              {branchAction}
             </div>
           )}
         </div>
@@ -6043,6 +6187,7 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
               ↻ {t('Retry')}
             </button>
           )}
+          {branchAction}
         </div>
       </div>
     </article>
