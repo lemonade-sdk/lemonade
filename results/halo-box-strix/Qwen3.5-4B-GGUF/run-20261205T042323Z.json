@@ -1,0 +1,152 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b11580"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        "mmproj": "unsloth/Qwen3.5-4B-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Qwen3.5-4B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1802.960254,
+                "mean": 1798.0869613333334,
+                "min": 1794.923543,
+                "p50": 1796.377087,
+                "p95": 1802.3019373
+              },
+              "failed_runs": 0,
+              "input_tokens": 3210,
+              "memory_peak_gb": 8.0,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 2204.5060459606257,
+              "tps": {
+                "max": 57.75760652478561,
+                "mean": 57.231482570736176,
+                "min": 56.75029868578255,
+                "p50": 57.18654250164035,
+                "p95": 57.700500122471084
+              },
+              "ttft_ms": {
+                "max": 1458.632,
+                "mean": 1456.1109999999999,
+                "min": 1454.021,
+                "p50": 1455.68,
+                "p95": 1458.3368
+              },
+              "vram_peak_gb": 4.250827789306641
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 14970.981011,
+                "mean": 14930.863712333332,
+                "min": 14907.986088,
+                "p50": 14913.624038,
+                "p95": 14965.2453137
+              },
+              "failed_runs": 0,
+              "input_tokens": 24790,
+              "memory_peak_gb": 8.7,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 1711.5206476805195,
+              "tps": {
+                "max": 46.653587292545005,
+                "mean": 46.50341677922831,
+                "min": 46.29031825811969,
+                "p50": 46.56634478702025,
+                "p95": 46.64486304199253
+              },
+              "ttft_ms": {
+                "max": 14520.983,
+                "mean": 14484.243333333334,
+                "min": 14460.994,
+                "p50": 14470.753,
+                "p95": 14515.96
+              },
+              "vram_peak_gb": 5.152507781982422
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-05T04:29:14Z",
+      "accuracy": {
+        "passed": 43,
+        "total": 45,
+        "score": 0.9556,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "fmt-backwards",
+            "response": "ds, we read the letters from right to left:\n1.  The last letter is 'a'.\n2.  The second to last is 'n'.\n3.  The third to last is 'a'.\n4.  The middle letter is 'n'.\n5.  The second letter is 'a'.\n6.  The first letter is 'a'.\n\nPutting them together in reverse order gives us \"anananab\".\n\nAnswer: anananab",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    def normalize(s):\n        return ''.join(ch.lower() for ch in s if ch.isalpha())\n    \n    return normalize(a) == normalize(b)\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-05T04:29:14Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1082",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "47465697299",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47465697299",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d08-145501860559"
+}
