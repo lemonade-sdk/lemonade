@@ -1082,6 +1082,13 @@ const ChatView: React.FC<ChatViewProps> = ({
   const openMossSettingsModelRef = useRef<string | null>(null);
   const openMossDescriptionEditedRef = useRef(false);
   const [pendingImages, setPendingImages] = useState<Array<{ preview: string; original: File }>>([]);
+  const [draftFromBrowserPrompt, setDraftFromBrowserPrompt] = useState(false);
+  const [branchDraft, setBranchDraft] = useState<{
+    conversationId: string;
+    model?: string;
+    files: File[];
+    imageEdit: boolean;
+  } | null>(null);
   const [imageAttachmentError, setImageAttachmentError] = useState('');
   const [imageRegistry] = useState(() => new ConversationImageRegistry());
   const imageSizeTouchedRef = useRef(false);
@@ -2424,7 +2431,7 @@ const ChatView: React.FC<ChatViewProps> = ({
         : message.content,
     })), [activeConvo?.messages, supportsChatImageInput, currentKnownModelInfo]);
   const incomingPromptPending = !activeId && !!incomingPrompt && !incomingPromptHandledRef.current;
-  const toolsUnavailable = hasBrowserPromptContext(messages) || incomingPromptPending;
+  const toolsUnavailable = hasBrowserPromptContext(messages) || incomingPromptPending || draftFromBrowserPrompt;
   const webSearchEnabled = useMcp && modeSupportsMcp && !toolsUnavailable
     && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
     && selectedMcpToolNameSet.has(WEB_SEARCH_TOOL_NAME);
@@ -2690,8 +2697,15 @@ const ChatView: React.FC<ChatViewProps> = ({
     if (source.role === 'user') {
       const isAudioPlaceholder = !!source.audioName && source.content === `Audio file: ${source.audioName}`;
       setInputValue(isAudioPlaceholder ? '' : source.content);
-      setPendingImages(resendImages.map(file => ({ preview: createImageEditPreview(file), original: file })));
+      setPendingImages([]);
       setPendingAudioFiles([]);
+      setDraftFromBrowserPrompt(!!source.fromBrowserPrompt);
+      setBranchDraft(resendImages.length > 0 ? {
+        conversationId: branch.id,
+        model: branch.model?.name,
+        files: resendImages,
+        imageEdit: source.model?.capability === 'image',
+      } : null);
     } else if (dismissedIncomingPrompt) {
       setInputValue('');
     }
@@ -2699,7 +2713,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     setActiveId(branch.id);
     applyConversationModel(branch.model?.name);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [activeConvo, applyConversationModel, createImageEditPreview, dismissIncomingPrompt, imageRegistry, isBusy, t]);
+  }, [activeConvo, applyConversationModel, dismissIncomingPrompt, imageRegistry, isBusy, t]);
 
   // An explicit pick outranks a conversation-restored override, which would
   // otherwise keep winning and make the click look like it did nothing.
@@ -3670,7 +3684,7 @@ ${index}`;
               : (!!text || hasImages || (canUseAudioInput && audioFiles.length > 0));
     if (!canSubmitContent || isBusy || !currentModelSnapshot) return;
     if (hasImages && currentCapability === 'chat' && !supportsChatImageInput
-      && (isExternalPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []))) {
+      && (isExternalPrompt || draftFromBrowserPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []))) {
       setImageAttachmentError(t('The selected text model does not support image input. Choose a vision-capable model to send images.'));
       return;
     }
@@ -3702,7 +3716,7 @@ ${index}`;
       imageMessageId,
       audioName: audioFiles[0]?.name,
       model: initialSnapshot,
-      fromBrowserPrompt: isExternalPrompt || undefined,
+      fromBrowserPrompt: isExternalPrompt || draftFromBrowserPrompt || undefined,
     };
 
     if (isNewConvo) {
@@ -3898,7 +3912,7 @@ ${index}`;
   // ── Attachment handling ────────────────────────────────────
 
   const toolsDisabledByBrowserContext = Boolean(incomingPrompt && !incomingPromptHandledRef.current)
-    || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []);
+    || draftFromBrowserPrompt || hasBrowserPromptContext(conversations.find(c => c.id === activeId)?.messages || []);
   const acceptsImageAttachments = supportsChatImageInput || (hasImageTools && !toolsDisabledByBrowserContext)
     || (currentCapability === 'image' && imageMode === 'edit')
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'image');
@@ -3968,6 +3982,31 @@ ${index}`;
     modeSupportsChatCompletions, model3dSettings.sourceMode,
     openMossMode, pendingImages.length, t, createImageEditPreview,
   ]);
+
+  // Declared after the model-switch effects so that, in the render where the
+  // branch's model becomes current, these attachments are applied after the
+  // reset that switch performs.
+  useEffect(() => {
+    if (!branchDraft) return;
+    if (activeId !== branchDraft.conversationId) {
+      setBranchDraft(null);
+      return;
+    }
+    if (branchDraft.model && currentModel !== branchDraft.model) return;
+    setBranchDraft(null);
+    if (branchDraft.imageEdit) {
+      if (!supportsImageEdit) return;
+      setImageMode('edit');
+      setPendingImages(branchDraft.files.slice(0, MAX_IMAGES)
+        .map(file => ({ preview: createImageEditPreview(file), original: file })));
+      return;
+    }
+    void addAttachments(branchDraft.files);
+  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel, supportsImageEdit]);
+
+  useEffect(() => {
+    if (!inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);
+  }, [inputValue, pendingImages.length]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;

@@ -118,5 +118,13 @@ assert.match(chat, /branchedFrom: typeof obj\.branchedFrom === 'string'/, 'branc
 assert.match(chat, /c\.branchedFrom \? branchTitle\(titleFromInput\(text/, 'editing a branch keeps its label');
 assert.match(chat, /imageMessageId: originalUserMessage\.imageMessageId \?\? generateId\(\)/, 'retried turns are tagged');
 assert.match(chat, /imageMessageId: originalMessage\.imageMessageId \?\? generateId\(\)/, 'edited turns are tagged');
+assert.match(chat, /setDraftFromBrowserPrompt\(!!source\.fromBrowserPrompt\)/, 'a restored imported prompt keeps its provenance');
+assert.match(chat, /fromBrowserPrompt: isExternalPrompt \|\| draftFromBrowserPrompt \|\| undefined/, 'the resent imported prompt stays tool-restricted');
+const branchHandler = chat.slice(chat.indexOf('const handleBranchConversation'), chat.indexOf('const handleEmptyStateModelSelect'));
+assert.doesNotMatch(branchHandler, /createImageEditPreview/, 'branch attachments are not restored before the model switch settles');
+const branchDraftEffect = chat.slice(chat.indexOf('if (!branchDraft) return;'));
+assert.match(branchDraftEffect, /setImageMode\('edit'\)/, 'image-edit drafts return in edit mode');
+assert.match(branchDraftEffect, /void addAttachments\(branchDraft\.files\)/, 'chat drafts use the regular attachment encoding');
+assert.ok(chat.indexOf('if (!branchDraft) return;') > chat.indexOf('const addAttachments'), 'branch draft effect runs after the model-switch resets');
 
 console.log('Chat message actions regression checks passed.');
