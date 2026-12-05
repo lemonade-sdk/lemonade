@@ -32,6 +32,8 @@ inline const BackendDescriptor descriptor = {
     /*about*/ {
         {"rocm", {"vLLM, the high-throughput serving engine for batched requests, packaged with ROCm PyTorch.",
                   "vLLM project", "AMD", "Apache-2.0", "https://github.com/vllm-project/vllm"}},
+        {"omni-rocm", {"vLLM with the Omni extension for multimodal inference and speech, packaged with ROCm PyTorch.",
+                       "vLLM project", "Lemonade SDK", "Apache-2.0", "https://github.com/vllm-project/vllm-omni"}},
     },
     /*supported_modes*/ {"chat", "tts"},
     /*required_checkpoints*/ {"main"},

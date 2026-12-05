@@ -392,8 +392,9 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
   const fromServer = Object.entries(backendMapForRecipe(info, recipe) || {})
     .filter(([backend, backendInfo]) => backendIsSelectable(recipe, backend, backendInfo) && backendMatchesDetectedHardware(backend, info))
     .map(([backend]) => backend);
-  const rawCurrent = optionalDisplayValue(current);
-  const normalizedCurrent = recipe === 'vllm' && rawCurrent === 'omni-rocm' ? 'rocm' : rawCurrent;
+  // Preserve a saved explicit Omni override, even though new choices use the
+  // logical ROCm backend and the distribution is managed in Backends.
+  const normalizedCurrent = optionalDisplayValue(current);
   const base = fromServer.length ? ['auto', ...fromServer] : [normalizedCurrent || 'auto'];
   const options = normalizedCurrent && !base.includes(normalizedCurrent) ? [normalizedCurrent, ...base] : base;
   return Array.from(new Set(options.filter(Boolean)));
@@ -402,10 +403,7 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
 function activeBackendValue(key: keyof RecipeOptions, baseValue: unknown, model: ModelInfo, info: SystemInfoLike): string {
   const recipe = activeRecipeForModel(model);
   const fromModel = optionalDisplayValue(baseValue);
-  const resolved = fromModel || recipeDefaultBackend(info, recipe) || 'auto';
-  // A stored legacy omni-rocm value remains valid server-side, but the UI
-  // exposes one logical ROCm backend for both installed runtime variants.
-  return recipe === 'vllm' && resolved === 'omni-rocm' ? 'rocm' : resolved;
+  return fromModel || recipeDefaultBackend(info, recipe) || 'auto';
 }
 
 function availableDeviceCounts(info: SystemInfoLike): { nvidia: number; amd: number; metal: boolean; npu: boolean; cpu: boolean } {
@@ -1954,8 +1952,7 @@ const ModelConfigurationTab: React.FC<{
     if (recipeOptionIsBackend(systemInfo, activeRecipe, String(key))) {
       const activeBackend = activeBackendValue(key, baseValue, model, info);
       const options = backendOptionsForKey(key, draftValue || undefined, model, info).filter(opt => opt !== activeBackend);
-      const displayedDraft = activeRecipe === 'vllm'
-        && (draftValue === 'omni-rocm' || draftValue === activeBackend) ? '' : draftValue;
+      const displayedDraft = activeRecipe === 'vllm' && draftValue === activeBackend ? '' : draftValue;
       return (
         <label key={String(key)} className="detail-tuning__field detail-configuration__field" htmlFor={fieldId}>
           <span>{label}</span>

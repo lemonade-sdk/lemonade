@@ -82,6 +82,9 @@ const catalog = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../cpp/re
 assert.match(cppBackend, /vllm_backend == "rocm" && omni_installed/);
 assert.doesNotMatch(cppBackend, /install_backend\(vllm::spec\(\)->recipe, "rocm"\)/);
 assert.match(cppInstaller, /vllm:rocm-variant/);
+assert.match(cppInstaller, /sibling_guard = std::unique_lock<std::mutex>\(vllm_startup_mutex\([\s\S]*?std::try_to_lock\);[\s\S]*?!sibling_guard.owns_lock\(\)/);
+assert.match(cppInstaller, /if \(managed_vllm_switch\) \{\s*const std::string replaced[\s\S]*?fs::remove_all\(previous_dir, cleanup_ec\)/);
+assert.match(cppInstaller, /std::try_lock\(rocm_guard, omni_guard\) != -1/);
 assert.match(cppInstaller, /backend_committed = true;[\s\S]*?fs::remove_all\(previous_dir, cleanup_ec\)/);
 assert.match(cppUninstall, /Uninstalling vllm:rocm removes either physical variant/);
 assert.match(pinInfo.vllm.rocm, /^vllm-portable-rocm-device-all-/);

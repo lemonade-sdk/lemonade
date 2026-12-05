@@ -181,8 +181,12 @@ int main() {
         // checkable: a backend locked to a fixed non-chat modality must not
         // claim it.
         if (declared.count("chat") != 0) {
+            // vLLM serves chat and, with the Omni runtime, standalone TTS.
+            // Keep the exclusive-modality check for every other backend.
+            const uint32_t exclusive_modalities = recipe == "vllm"
+                ? kExclusiveModalities & ~lemon::CAP_TTS : kExclusiveModalities;
             check(recipe + ": declares 'chat' and implements no exclusive modality",
-                  (entry.capabilities & kExclusiveModalities) == 0);
+                  (entry.capabilities & exclusive_modalities) == 0);
         }
 
         // Every mode has a human-readable name, so a new one cannot reach the
@@ -249,6 +253,11 @@ int main() {
         {"flm + systemone", "flm", {"systemone"}, false, {}, {}},
         // The mirror image: a fixed-modality backend cannot be talked into chat.
         {"sd-cpp + chat", "sd-cpp", {"chat"}, false, {}, {}},
+        // vLLM supports either deployment mode; the catalog additionally
+        // requires runtime: vllm-omni for TTS models.
+        {"vllm bare", "vllm", {}, true, {"chat"}, ModelType::LLM},
+        {"vllm + tts", "vllm", {"tts"}, true, {"tts"}, ModelType::TTS},
+        {"vllm + chat + tts", "vllm", {"chat", "tts"}, false, {}, {}},
         // Two modes the backend does serve are still two modes. llama-server is
         // spawned with --embeddings for an embedding model only, so keeping both
         // would advertise /embeddings on a model loaded for chat.

@@ -4736,7 +4736,7 @@ ${index}`;
               history={contextHistory}
               previousUsage={contextUsage}
               pendingImageCount={supportsChatImageInput && !isCollectionModel(currentKnownModelInfo) ? pendingImages.length : 0}
-              mcpEnabled={useMcp && !toolsUnavailable}
+              mcpEnabled={useMcp && modeSupportsMcp && !toolsUnavailable}
               mcpServerIds={selectedMcpServerIds}
               mcpToolNames={selectedMcpToolNames}
             />
@@ -4769,7 +4769,7 @@ ${index}`;
               modelName={currentModel}
               modelInfo={currentEffectiveSettingsModelInfo || null}
               recipe={currentRecipe}
-              mcpEnabled={useMcp}
+              mcpEnabled={useMcp && modeSupportsMcp && !toolsUnavailable}
               mcpServerIds={selectedMcpServerIds}
               fallbackCtxSize={serverDefaultCtxSize}
               loadedModel={currentLoadedModel}

@@ -151,7 +151,10 @@ export function modelBackendReadiness(
     || (Array.isArray((model as any).labels)
       && (model as any).labels.some((label: unknown) => normalizedBackend(label) === 'omni'))
   );
-  if (recipe === 'vllm') {
+  const configuredBackend = omniModel ? 'omni-rocm'
+    : configuredBackendForModel(model, recipe, recipeInfo, systemInfo);
+  // A forced Omni distribution is not satisfied by a plain ROCm install.
+  if (recipe === 'vllm' && (omniModel || configuredBackend !== 'omni-rocm')) {
     const allowed = omniModel ? ['omni-rocm'] : ['omni-rocm', 'rocm'];
     const available = allowed.find(name =>
       normalizedBackend(asRecord(backends[name])?.state) === 'installed');
@@ -173,8 +176,6 @@ export function modelBackendReadiness(
       };
     }
   }
-  const configuredBackend = omniModel ? 'omni-rocm'
-    : configuredBackendForModel(model, recipe, recipeInfo, systemInfo);
   let backend = configuredBackend;
   let backendInfo: Record<string, any> | null = null;
 
