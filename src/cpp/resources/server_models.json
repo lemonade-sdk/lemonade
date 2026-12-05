@@ -1506,6 +1506,19 @@
         ],
         "size": 23.3
     },
+    "Qwen4-35B-A3B-GGUF": {
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+        "mmproj": "mmproj-F16.gguf",
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "hot"
+        ],
+        "size": 37.1
+    },
     "Qwen3.6-35B-A3B-MTP-GGUF": {
         "checkpoint": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
         "mmproj": "mmproj-F16.gguf",
@@ -3186,6 +3199,22 @@
         ],
         "size": 92.7
     },
+    "Qwen4-35B-A3B-Gufo": {
+        "checkpoints": {
+            "main": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+            "mmproj": "unsloth/Qwen4-35B-A3B-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp"
+        ],
+        "size": 37.1
+    },
     "Flint-Loom": {
         "checkpoint": "loom-fun/ggml-org-Flint-loom",
         "recipe": "loom",
@@ -3750,6 +3779,20 @@
             "mtp"
         ],
         "size": 116.4
+    },
+    "Qwen4-35B-A3B-Loom": {
+        "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp",
+            "hot"
+        ],
+        "size": 38.2
     },
     "Sage-A1.5-Loom": {
         "checkpoint": "loom-fun/InternScience-Sage-A1.5-loom",

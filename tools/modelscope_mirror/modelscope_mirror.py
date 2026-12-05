@@ -575,14 +575,15 @@ def checksums_for(
 def describe_drift(
     want: dict, have: dict, prefix: str = "checksums"
 ) -> list[tuple[bool, str]]:
-    """(fatal, line) per difference. Fatal: a changed hash, or a pinned release
-    without checksums. A single asset added or removed upstream only warns."""
+    """(fatal, line) per difference. Fatal: a changed hash, or a pinned file
+    without one, even an asset upstream added after pinning: lemond refuses it
+    from ModelScope. An entry nothing pins any more only warns."""
     lines = []
     for key in sorted(set(want) | set(have)):
         path = f"{prefix}.{key}"
         leaf = not isinstance(want.get(key, have.get(key)), dict)
         if key not in have:
-            lines.append((not leaf, f"  missing  {path}"))
+            lines.append((True, f"  missing  {path}"))
         elif key not in want:
             lines.append((False, f"  stale    {path}"))
         elif not leaf and isinstance(have[key], dict):
@@ -608,7 +609,7 @@ def update_checksums(path: Path, check: bool, refresh: bool, workdir: Path) -> i
         notes = [line for is_fatal, line in drift if not is_fatal]
         if notes:
             log(
-                f"{path}: upstream changed after pinning (not an error):\n"
+                f"{path}: entries nothing pins any more (not an error):\n"
                 + "\n".join(notes)
             )
         if fatal:

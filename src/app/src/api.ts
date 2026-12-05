@@ -269,6 +269,7 @@ export interface ModelInfo {
   name?: string;
   display_name?: string;
   labels?: string[];
+  user_registered?: boolean;
   size?: number;
   recipes?: Record<string, unknown>[];
   [key: string]: unknown;

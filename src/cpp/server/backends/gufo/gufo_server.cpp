@@ -8,11 +8,13 @@
 #include "lemon/gguf_reader.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
+#include "lemon/model_types.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
 
 #include <lemon/utils/aixlog.hpp>
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -36,8 +38,17 @@ const std::map<std::string, std::string>& draft_flags() {
 
 class GufoOps : public BackendOps {
 public:
+    // gufo drafts with a target's own MTP head only for the models it was written
+    // for, and other models with an MTP block in their GGUF (Flash-Next) refuse
+    // --speculative mtp without --mtp-model. So the mtp label that load() acts on
+    // comes from the registry, never from the GGUF.
     void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const override {
+        const bool declared_mtp = has_label(info.labels, "mtp");
         llamacpp::ops()->populate_metadata(info, ctx);
+        if (!declared_mtp) {
+            info.labels.erase(std::remove(info.labels.begin(), info.labels.end(), "mtp"),
+                              info.labels.end());
+        }
     }
 
     std::string resolve_checkpoint_path(const ModelInfo& info,
@@ -118,9 +129,11 @@ std::vector<std::string> build_server_argv(const std::string& model_name,
     if (!mmproj_path.empty()) {
         argv.insert(argv.end(), {"--mmproj", mmproj_path});
     }
+    if (!speculative.empty()) {
+        argv.insert(argv.end(), {"--speculative", speculative});
+    }
     if (!draft_path.empty()) {
-        argv.insert(argv.end(),
-                    {"--speculative", speculative, draft_flags().at(speculative), draft_path});
+        argv.insert(argv.end(), {draft_flags().at(speculative), draft_path});
     }
 
     if (!gufo_args.empty()) {
@@ -179,6 +192,9 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
         read_gguf_metadata(draft_metadata, draft_path);
         speculative = gufo::speculative_mode(draft_metadata.architecture,
                                              target_metadata.architecture);
+    } else if (has_label(model_info.labels, "mtp")) {
+        // gufo finds the MTP head in the target's own weights.
+        speculative = "mtp";
     }
 
     const int ctx_size = options.get_option("ctx_size");

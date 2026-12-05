@@ -191,7 +191,7 @@ class PinsTest(unittest.TestCase):
                 (True, "  missing  checksums.github.r.new"),
                 (False, "  stale    checksums.github.r.old"),
                 (True, "  differs  checksums.github.r.t.a: pinned 9, upstream 1"),
-                (False, "  missing  checksums.github.r.t.b"),
+                (True, "  missing  checksums.github.r.t.b"),
                 (False, "  stale    checksums.github.r.t.c"),
             ],
         )
