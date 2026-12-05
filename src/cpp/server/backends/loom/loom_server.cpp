@@ -142,16 +142,20 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
 bool place_bundle_file(const fs::path& source, const fs::path& target) {
     std::error_code ec;
     if (!fs::is_regular_file(source, ec)) return false;
-    const auto size = fs::file_size(source, ec);
+    // link(2) does not dereference a symlinked source, and the HF cache keeps
+    // files as blob symlinks, so resolve before measuring and linking.
+    const fs::path resolved = fs::canonical(source, ec);
+    if (ec || !fs::is_regular_file(resolved, ec)) return false;
+    const auto size = fs::file_size(resolved, ec);
     if (ec) return false;
     fs::remove(target, ec);
     ec.clear();
     fs::create_directories(target.parent_path(), ec);
     ec.clear();
-    fs::create_hard_link(source, target, ec);
+    fs::create_hard_link(resolved, target, ec);
     if (ec) {
         ec.clear();
-        fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(resolved, target, fs::copy_options::overwrite_existing, ec);
     }
     if (ec) return false;
     ec.clear();
