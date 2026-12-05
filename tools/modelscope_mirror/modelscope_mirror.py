@@ -93,7 +93,10 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
     "ryzenai-llm": {"*": ("lemonade-sdk/ryzenai-server", "npu")},
     "flm": {"*": ("ROCm/FastFlowLM", "npu")},
     "kokoro": {"*": ("lemonade-sdk/Kokoros", "small")},
-    "vllm": {"rocm": ("lemonade-sdk/vllm-rocm", "vllm")},
+    "vllm": {
+        "rocm": ("lemonade-sdk/vllm-rocm", "vllm"),
+        "omni-rocm": ("lemonade-sdk/vllm-omni", "vllm"),
+    },
     "thenoise": {"*": ("lemonade-sdk/thenoise", "thenoise")},
     "moonshine": {"*": ("lemonade-sdk/moonshine-server-rocm", "small")},
     "onnxruntime": {"*": ("lemonade-sdk/ort-server", "small")},
@@ -303,7 +306,7 @@ def pinned_releases(
             repo, group = src
             if group == "pwilkin" and not include_pwilkin:
                 continue
-            if recipe == "vllm":
+            if recipe == "vllm" and variant == "rocm":
                 for fam in VLLM_FAMILIES:
                     pins[(repo, f"{tag}-{fam}")] = group
             else:

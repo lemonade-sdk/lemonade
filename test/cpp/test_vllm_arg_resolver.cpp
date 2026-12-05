@@ -3,11 +3,15 @@
 // Run with: ctest --test-dir build -R vllm_arg_resolver --output-on-failure
 
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
+#include "lemon/backends/vllm/omni_uma_memory.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -387,6 +391,100 @@ int main() {
     failures += !expect_utilization(
         "the same free share on a large pool is still worth requesting",
         gib_of(32.0), gib_of(256.0), 0.07);
+
+    // gfx1151 Omni: host and device totals are different accounting domains.
+    {
+        constexpr uint64_t GB = 1ULL << 30;
+        using lemon::backends::calculate_omni_uma_budget;
+        auto large = calculate_omni_uma_budget(128 * GB, 110 * GB, 128 * GB);
+        auto small = calculate_omni_uma_budget(64 * GB, 43 * GB, 64 * GB);
+        auto restricted = calculate_omni_uma_budget(128 * GB, 110 * GB, 32 * GB);
+        auto limited = calculate_omni_uma_budget(128 * GB, 30 * GB, 32 * GB);
+        bool ok = large.max_gpu_bytes == 34359738368ULL
+            && std::fabs(large.gpu_fraction - 0.25) < 1e-9
+            && small.max_gpu_bytes == 24051816845ULL
+            && std::fabs(small.gpu_fraction - 0.3499) < 1e-9
+            && restricted.max_gpu_bytes == 30923764524ULL
+            && std::fabs(restricted.gpu_fraction - 0.8999) < 1e-9
+            && limited.max_gpu_bytes == 12004433545ULL
+            && std::fabs(limited.gpu_fraction - 0.3493) < 1e-9;
+        std::printf("[%s] Omni UMA host and HIP memory caps\n", ok ? "PASS" : "FAIL");
+        failures += !ok;
+        try {
+            (void)calculate_omni_uma_budget(128 * GB, 12 * GB, 32 * GB);
+            std::printf("[FAIL] Omni refuses insufficient available RAM\n");
+            ++failures;
+        } catch (const std::runtime_error&) {
+            std::printf("[PASS] Omni refuses insufficient available RAM\n");
+        }
+        try {
+            (void)calculate_omni_uma_budget(128 * GB, 110 * GB, 0);
+            std::printf("[FAIL] Omni refuses an unknown HIP total\n");
+            ++failures;
+        } catch (const std::runtime_error&) {
+            std::printf("[PASS] Omni refuses an unknown HIP total\n");
+        }
+    }
+
+#ifdef __linux__
+    // Exercise cgroup v2, v1, a subtree mount, a tighter parent and an
+    // unlimited hierarchy without relying on the machine running the test.
+    {
+        namespace fs = std::filesystem;
+        using lemon::backends::read_omni_cgroup_free;
+        const fs::path temp = fs::temp_directory_path() /
+            ("lemonade-omni-cgroup-" + std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+        const fs::path mount = temp / "mount space";
+        const fs::path parent = mount / "service";
+        const fs::path child = parent / "worker";
+        fs::create_directories(child);
+        auto write = [](const fs::path& path, const std::string& value) {
+            std::ofstream out(path);
+            out << value << '\n';
+            if (!out) throw std::runtime_error("Failed to write Omni cgroup test fixture");
+        };
+        const auto membership = temp / "cgroup";
+        const auto mountinfo = temp / "mountinfo";
+        // Spaces in TMPDIR must be escaped in the synthetic mountinfo too.
+        std::string mount_path;
+        for (char c : mount.generic_string()) {
+            if (c == ' ') mount_path += "\\040";
+            else if (c == '\\') mount_path += "\\134";
+            else mount_path += c;
+        }
+        write(membership, "0::/slice/service/worker");
+        write(mountinfo, "1 0 0:1 /slice " + mount_path + " rw - cgroup2 cgroup rw");
+        write(mount / "memory.max", "max");
+        write(parent / "memory.max", "20");
+        write(parent / "memory.current", "15");
+        write(child / "memory.max", "12");
+        write(child / "memory.current", "4");
+        bool ok = read_omni_cgroup_free(membership, mountinfo) == 5;
+        write(child / "memory.current", "13");
+        ok = ok && read_omni_cgroup_free(membership, mountinfo) == 0;
+        write(child / "memory.max", "max");
+        write(parent / "memory.max", "max");
+        ok = ok && read_omni_cgroup_free(membership, mountinfo) ==
+            std::numeric_limits<uint64_t>::max();
+        // In a cgroup namespace the same subtree is relative to the namespace root.
+        write(membership, "0::/service/worker");
+        write(parent / "memory.max", "20");
+        ok = ok && read_omni_cgroup_free(membership, mountinfo) == 5;
+        write(membership, "5:memory:/service/worker");
+        write(mountinfo, "1 0 0:1 / " + mount_path + " rw - cgroup cgroup rw,memory");
+        write(mount / "memory.limit_in_bytes", "9223372036854771712");
+        write(parent / "memory.limit_in_bytes", "20");
+        write(parent / "memory.usage_in_bytes", "12");
+        write(child / "memory.limit_in_bytes", "12");
+        write(child / "memory.usage_in_bytes", "9");
+        ok = ok && read_omni_cgroup_free(membership, mountinfo) == 3;
+        std::error_code ec;
+        fs::remove_all(temp, ec);
+        std::printf("[%s] Omni cgroup memory limits include ancestors\n", ok ? "PASS" : "FAIL");
+        failures += !ok;
+    }
+#endif
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;

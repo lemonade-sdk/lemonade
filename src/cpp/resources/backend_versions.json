@@ -3,6 +3,17 @@
   "checksums": {
     "comment": "Expected SHA-256 of downloaded backend artifacts, verified after download (see BackendUtils::lookup_expected_asset_hash). GitHub release assets are keyed by checksums.github.<owner/repo>.<tag>.<asset>, with the sha256:<hex> digests GitHub publishes. Artifacts published outside GitHub are keyed by checksums.<recipe>.<backend>.<version>.<file>, apply to every backend_source, and are required. Update alongside the matching version pin below.",
     "github": {
+      "lemonade-sdk/vllm-omni": {
+        "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1": {
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part01-of-06.tar.gz": "sha256:35df42c4451732e4240f97e5e02f41a98ba57559e554f58b71466ff90e1d0534",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part02-of-06.tar.gz": "sha256:9eb82ee0f652fe66ef79296bc93980700439e7a9bf03c74c2ad63c8ae6e03d8c",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part03-of-06.tar.gz": "sha256:8b1d242a098d164a20dc3d35178518227aed36f4acc2530d5691da681f068ad0",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part04-of-06.tar.gz": "sha256:d85cec076ea7c236f5199927127bf64a9ce942d3569b24fd90d1bb659045c0a7",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part05-of-06.tar.gz": "sha256:efd5cc68942da71de5ffbb2c0d9cec7f79f5a07236858c8afd6beed6dc17d033",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part06-of-06.tar.gz": "sha256:1f8a3cb9dc30cecff74708244c3fc6f00b4b611290c5416a461a5fbdf062481a",
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.partcount": "sha256:06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
+        }
+      },
       "lemonade-sdk/thenoise": {
         "thenoise-0.18.0-rocm10.1.0": {
           "qualification-report-thenoise-0.18.0-rocm10.1.0-linux.json": "sha256:c7ff3497e5a864036715b1bcffad63cf9b514fe8e4fee7b048ddc57b0a247f04",
@@ -401,6 +412,21 @@
             "thenoise-0.18.0-rocm10.1.0-gfx120X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
           }
         },
+        "lemonade-sdk/vllm-omni": {
+          "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1": {
+            "SHA256SUMS": "sha256:2215c8f9d30a437fa16eb3e36dd579f9c9462536df474d8d111eb75d7a692355",
+            "manifest.json": "sha256:7b311927af5fea5c7f76b30d5ae389a0cfabb9a8c03dd84e9d76cc8f745ae516",
+            "qualification-report.json": "sha256:37ee4dfed7988da9ac442f0d662c31ce13304085e319e37a22791c67649c8e82",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part01-of-06.tar.gz": "sha256:35df42c4451732e4240f97e5e02f41a98ba57559e554f58b71466ff90e1d0534",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part02-of-06.tar.gz": "sha256:9eb82ee0f652fe66ef79296bc93980700439e7a9bf03c74c2ad63c8ae6e03d8c",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part03-of-06.tar.gz": "sha256:8b1d242a098d164a20dc3d35178518227aed36f4acc2530d5691da681f068ad0",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part04-of-06.tar.gz": "sha256:d85cec076ea7c236f5199927127bf64a9ce942d3569b24fd90d1bb659045c0a7",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part05-of-06.tar.gz": "sha256:efd5cc68942da71de5ffbb2c0d9cec7f79f5a07236858c8afd6beed6dc17d033",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.part06-of-06.tar.gz": "sha256:1f8a3cb9dc30cecff74708244c3fc6f00b4b611290c5416a461a5fbdf062481a",
+            "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1-x64.partcount": "sha256:06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7",
+            "wheel-lock.json": "sha256:24f225aeec49e31996a179867b0ac3e0b6c1545e5c4c6bc6b8db621d46054c3a"
+          }
+        },
         "lemonade-sdk/whisper.cpp-rocm": {
           "v1.8.4": {
             "whisper-b4281-linux-musl-cpu-aarch64.tar.gz": "sha256:8cf426a09b2e9b66d2ba6e94b8589dadbcf7ef5cbd277295f16f35b8fe21b8d9",
@@ -605,7 +631,8 @@
   },
   "vllm": {
     "comment": "'rocm' is AMD's vLLM device-all bundle (every supported GPU in one file), from https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/. The pin is a dated file name without .tar.gz; never pin the -latest alias, which changes every night. validate_vllm.yml bumps it weekly together with checksums.vllm.rocm.",
-    "rocm": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64"
+    "rocm": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64",
+    "omni-rocm": "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64-r1"
   },
   "thenoise": {
     "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz; Linux CUDA uses <tag>-cuda-x64.tar.gz.",
