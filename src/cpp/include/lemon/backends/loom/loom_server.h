@@ -36,6 +36,8 @@ private:
     void wait_for_bundle(const std::string& model_name);
 
     std::string served_model_id_;
+    // "WIDTHxHEIGHT" the loaded preset fixes, empty for chat bundles.
+    std::string fixed_image_size_;
 };
 
 namespace loom {

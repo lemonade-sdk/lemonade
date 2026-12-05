@@ -173,6 +173,81 @@ void check_program_files() {
     escaping["programs"]["source"]["inputs"][0]["data"] = {"../weights.loom"};
     check("A program data file outside the card's folder is rejected",
           throws_exception([&] { (void)loom::program_files(escaping); }));
+
+    // loom-fun cards give each program entry both the runtime name (`path`) and the
+    // bundle file it ships at (`origin`); the bundle-relative one is what is present
+    // on disk, while an '@' origin is fetched and placed at `path`.
+    const json shipped = json::parse(R"({
+      "schema_version": 1,
+      "model": {"id": "SenseNova/U1"},
+      "programs": {"image-256": {
+        "inputs": [{"path": "service.loom",
+                    "data": [{"path": "weights.loom", "origin": "policies/image-weights.loom"}],
+                    "origin": "programs/image-256/service.loom"}],
+        "libraries": [{"path": "generate.loom", "origin": "programs/image-256/generate.loom"},
+                      {"path": "program/control.loom", "origin": "@checkpoint/control.loom"}]
+      }}
+    })");
+    check("Program entries list the bundle file their origin names",
+          loom::program_files(shipped) ==
+              std::vector<std::string>{"programs/image-256/service.loom",
+                                       "policies/image-weights.loom",
+                                       "programs/image-256/generate.loom",
+                                       "program/control.loom"});
+}
+
+void check_preset_files() {
+    json card = json::parse(R"({
+      "schema_version": 1,
+      "model": {"id": "org/Model"},
+      "programs": {
+        "image-256": {
+          "inputs": [{"path": "service.loom",
+                      "data": [{"path": "weights.loom", "origin": "policies/image-weights.loom"}],
+                      "origin": "programs/image-256/service.loom"}],
+          "libraries": [{"path": "generate.loom", "origin": "programs/image-256/generate.loom"},
+                        "shared.loom"]
+        },
+        "chat": {
+          "inputs": [{"path": "program/prepare.loom", "origin": "programs/chat/prepare.loom"}],
+          "libraries": []
+        }
+      },
+      "variants": {
+        "bf16": {"services": {"render": {
+          "tokenizers": {"prompt": {"path": "tokenizer.json", "origin": "tokenizers/generation.json"}},
+          "parameters": {"model": {"files": [
+            {"path": "parameter/model.safetensors", "origin": "@checkpoint/model.safetensors"},
+            {"path": "parameter/ffn.safetensors", "origin": "parameter/ffn.safetensors"}
+          ]}}
+        }}}
+      },
+      "presets": {"image-256": {"service": "render", "variant": "bf16", "programs": "image-256"}}
+    })");
+    const std::vector<loom::PresetFile> files = loom::preset_files(card, "image-256");
+    check("A preset's in-bundle origins are listed for materialization",
+          files == std::vector<loom::PresetFile>{
+              {"programs/image-256/service.loom", "service.loom"},
+              {"policies/image-weights.loom", "weights.loom"},
+              {"programs/image-256/generate.loom", "generate.loom"},
+              {"tokenizers/generation.json", "tokenizer.json"}});
+    check("'@' and self-origin parameter files are not materialized",
+          std::none_of(files.begin(), files.end(), [](const loom::PresetFile& file) {
+              return file.path.compare(0, 10, "parameter/") == 0;
+          }));
+    check("An unknown preset materializes nothing", loom::preset_files(card, "nope").empty());
+    check("Another preset's program set is not materialized",
+          std::none_of(files.begin(), files.end(), [](const loom::PresetFile& file) {
+              return file.origin.find("programs/chat/") == 0;
+          }));
+
+    card["presets"]["image-256"]["execution"] = {{"width", 1024}, {"height", 1024}};
+    card["presets"]["chat"] = {{"service", "chat"}, {"variant", "bf16"}, {"programs", "chat"},
+                               {"execution", {{"context_capacity", 1024}}}};
+    check("An image preset's fixed geometry is reported",
+          loom::preset_image_size(card, "image-256") == "1024x1024");
+    check("A chat preset records no image size", loom::preset_image_size(card, "chat").empty());
+    check("An unknown preset records no image size", loom::preset_image_size(card, "nope").empty());
 }
 
 void check_launch_contract() {
@@ -1575,6 +1650,7 @@ int main() {
         check_bundle_plan();
         check_paths();
         check_program_files();
+        check_preset_files();
         check_launch_contract();
         check_device_targets();
         check_request_contract();

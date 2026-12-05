@@ -137,6 +137,26 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
     return true;
 }
 
+// Link a preset file into the snapshot at its runtime path (see PresetFile).
+bool place_bundle_file(const fs::path& source, const fs::path& target) {
+    std::error_code ec;
+    if (!fs::is_regular_file(source, ec)) return false;
+    const auto size = fs::file_size(source, ec);
+    if (ec) return false;
+    fs::remove(target, ec);
+    ec.clear();
+    fs::create_directories(target.parent_path(), ec);
+    ec.clear();
+    fs::create_hard_link(source, target, ec);
+    if (ec) {
+        ec.clear();
+        fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+    }
+    if (ec) return false;
+    ec.clear();
+    return fs::is_regular_file(target, ec) && !ec && fs::file_size(target, ec) == size && !ec;
+}
+
 bool snapshot_ready(const fs::path& dir) {
     std::error_code ec;
     try {
@@ -558,6 +578,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
     const loom::QuickStart quick_start =
         loom::resolve_quick_start(info, card, loom::bundle_mode(card), target);
+    for (const auto& file : loom::preset_files(card, quick_start.preset)) {
+        if (!place_bundle_file(dir / utils::path_from_utf8(file.origin),
+                               dir / utils::path_from_utf8(file.path))) {
+            throw std::runtime_error(file.origin + " is missing from the Loom bundle for " +
+                                     model_name);
+        }
+    }
+    fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
     const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
     port_ = choose_port();
@@ -623,6 +651,24 @@ json LoomServer::chat_completion(const json& request) {
 }
 
 json LoomServer::image_generations(const json& request) {
+    // loom-serve rejects any size other than the one the preset was built with,
+    // so answer a conflicting one here with the size it does accept.
+    if (!fixed_image_size_.empty()) {
+        std::string requested;
+        const auto size = request.find("size");
+        if (size != request.end() && size->is_string()) {
+            requested = size->get<std::string>();
+        } else if (request.contains("width") && request.contains("height") &&
+                   request["width"].is_number_integer() && request["height"].is_number_integer()) {
+            requested = std::to_string(request["width"].get<int>()) + "x" +
+                        std::to_string(request["height"].get<int>());
+        }
+        if (!requested.empty() && requested != fixed_image_size_) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "model '" + get_model_name() + "' is served with the fixed preset image size " +
+                fixed_image_size_ + "; omit 'size' or send \"" + fixed_image_size_ + "\""));
+        }
+    }
     int count;
     try {
         count = loom::validate_image_batch(request);

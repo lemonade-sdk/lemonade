@@ -269,7 +269,13 @@ BundlePlan plan_bundle(const json& card, const json& lock) {
 std::vector<std::string> program_files(const json& card) {
     std::vector<std::string> files;
     const auto add = [&files](const json& entry) {
-        const std::string path = entry.is_string() ? entry.get<std::string>() : string_field(entry, "path");
+        // The origin/path split is defined on PresetFile; '@' origins are placed by
+        // the downloader, not read from the bundle.
+        std::string path = entry.is_string() ? entry.get<std::string>() : string_field(entry, "path");
+        if (entry.is_object()) {
+            const std::string origin = string_field(entry, "origin");
+            if (!origin.empty() && origin.front() != '@') path = origin;
+        }
         if (path.empty()) return;
         if (!is_contained_relative_path(path)) {
             throw std::runtime_error("Loom card names a program file outside its folder: " + path);
@@ -291,6 +297,85 @@ std::vector<std::string> program_files(const json& card) {
                 if (data == entry.end() || !data->is_array()) continue;
                 for (const auto& auxiliary : *data) add(auxiliary);
             }
+        }
+    }
+    return files;
+}
+
+std::vector<PresetFile> preset_files(const json& card, const std::string& preset_name) {
+    std::vector<PresetFile> files;
+    if (!card.is_object()) return files;
+    const auto add_entry = [&files](const json& entry) {
+        if (!entry.is_object()) return;
+        const std::string path = string_field(entry, "path");
+        const std::string origin = string_field(entry, "origin");
+        if (path.empty() || origin.empty() || origin.front() == '@' || origin == path) return;
+        if (!is_contained_relative_path(origin) || !is_contained_relative_path(path)) {
+            throw std::runtime_error("Loom card places a preset file outside its folder: " + path);
+        }
+        files.push_back(PresetFile{origin, path});
+    };
+
+    const auto presets = card.find("presets");
+    const json empty = json::object();
+    const json* preset = &empty;
+    if (presets != card.end() && presets->is_object()) {
+        const auto it = presets->find(preset_name);
+        if (it != presets->end() && it->is_object()) preset = &*it;
+    }
+
+    const std::string programs_name = string_field(*preset, "programs");
+    const auto programs = card.find("programs");
+    if (!programs_name.empty() && programs != card.end() && programs->is_object()) {
+        const auto set = programs->find(programs_name);
+        if (set != programs->end() && set->is_object()) {
+            for (const char* role : {"inputs", "libraries"}) {
+                const auto entries = set->find(role);
+                if (entries == set->end() || !entries->is_array()) continue;
+                for (const auto& entry : *entries) {
+                    add_entry(entry);
+                    if (!entry.is_object()) continue;
+                    const auto data = entry.find("data");
+                    if (data == entry.end() || !data->is_array()) continue;
+                    for (const auto& auxiliary : *data) add_entry(auxiliary);
+                }
+            }
+        }
+    }
+
+    const std::string variant_name = string_field(*preset, "variant");
+    const std::string service_name = string_field(*preset, "service");
+    const auto variants = card.find("variants");
+    if (variant_name.empty() || variants == card.end() || !variants->is_object()) return files;
+    const auto variant = variants->find(variant_name);
+    if (variant == variants->end() || !variant->is_object()) return files;
+    const auto services = variant->find("services");
+    if (services == variant->end() || !services->is_object()) return files;
+    const json* service = &empty;
+    if (!service_name.empty()) {
+        const auto it = services->find(service_name);
+        if (it != services->end() && it->is_object()) service = &*it;
+    } else if (services->size() == 1) {
+        service = &services->begin().value();
+    } else {
+        return files;
+    }
+    for (const char* key : {"tokenizers", "voices"}) {
+        const auto map = service->find(key);
+        if (map == service->end() || !map->is_object()) continue;
+        for (const auto& [scope, entry] : map->items()) {
+            (void)scope;
+            add_entry(entry);
+        }
+    }
+    const auto parameters = service->find("parameters");
+    if (parameters != service->end() && parameters->is_object()) {
+        for (const auto& [scope, parameter] : parameters->items()) {
+            (void)scope;
+            if (!parameter.is_object()) continue;
+            const auto entries = parameter.find("files");
+            if (entries == parameter.end() || !entries->is_array()) continue;
+            for (const auto& entry : *entries) add_entry(entry);
         }
     }
     return files;
@@ -337,6 +422,27 @@ PresetLimits preset_limits(const json& card, const std::string& preset) {
     }
     if (presets->size() == 1) return execution_limits(presets->begin().value());
     return {};
+}
+
+std::string preset_image_size(const json& card, const std::string& preset) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (!card.is_object() || presets == card.end() || !presets->is_object() ||
+        !presets->contains(preset)) {
+        return "";
+    }
+    const auto execution = (*presets)[preset].is_object()
+                               ? (*presets)[preset].find("execution")
+                               : (*presets)[preset].end();
+    if (execution == (*presets)[preset].end() || !execution->is_object()) return "";
+    const auto width = execution->find("width");
+    const auto height = execution->find("height");
+    if (width == execution->end() || height == execution->end() ||
+        !width->is_number_integer() || !height->is_number_integer() ||
+        width->get<std::int64_t>() <= 0 || height->get<std::int64_t>() <= 0) {
+        return "";
+    }
+    return std::to_string(width->get<std::int64_t>()) + "x" +
+           std::to_string(height->get<std::int64_t>());
 }
 
 bool records_quick_start(const json& info, const std::string& target) {
