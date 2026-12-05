@@ -23,7 +23,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/unload`](#post-v1unload) | Unload a model |
 | `POST` | [`/v1/audio/generations`](#post-v1audiogenerations) | Generate audio (music or sound effects) from a text prompt |
 | `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a 3D mesh from an image |
-| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text or an image |
+| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text, images or a source video |
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
@@ -1527,7 +1527,7 @@ Errors carry a JSON `error` object.
 ## `POST /v1/videos`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
+Starts generating a video from a text prompt, optionally conditioned on images or a source video, and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1539,6 +1539,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `negative_prompt` | No | Text describing what to avoid. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `image` | No | Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the `image-to-video` label. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `references` | No | Media the clip is conditioned on. Each item has `media`, a file as raw base64, and an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends on; needs the `image-to-video` label), `control` (a source video the clip follows frame by frame; needs the `video-edit` label) or `reference` (the default: what the clip should look like; on TheNoise, `frame` pins it to a frame, negative from the end, and a stable-diffusion.cpp `video-edit` model takes one, without a frame). Images are at most 8 MiB encoded, a control video at most 256 MiB once decoded. A model that cannot take an item answers 400. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `conditioning_strength` | No | How closely the clip follows the control video. stable-diffusion.cpp defaults to 1. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `duration` | No | Length of the clip in seconds. Approximate: it is converted to frames at `fps` and rounded to the nearest count the model takes, which is 4n+1 for Wan. `video_frames` wins when both are given. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `video_frames` | No | Number of frames to generate. Defaults to the model's `video_frames` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `fps` | No | Frames per second of the returned clip. Defaults to the model's `fps` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1554,6 +1556,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 The model loads when the job starts, not during this request.
 
 Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
+
+stable-diffusion.cpp reads a control video in AVI, animated WebP or WebM whose VP8 frames are all keyframes by itself. Other formats, such as a WebM recorded in a browser or an MP4, need FFmpeg on the server's `PATH` or in `SD_FFMPEG_PATH`; without it the video fails.
 
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 

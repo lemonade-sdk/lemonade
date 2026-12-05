@@ -690,6 +690,27 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
     if (request.contains("image") && !request["image"].is_null()) {
         body["init_image"] = request["image"];
     }
+    // VACE reads init_image as the image the clip should look like, not as its first frame.
+    if (request.contains("reference_media") && !request["reference_media"].is_null()) {
+        const auto& references = request["reference_media"];
+        if (!references.is_array() || references.size() != 1 || references[0].contains("frame") ||
+            body.contains("init_image")) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "stable-diffusion.cpp video takes one reference, without a frame or a first_frame"));
+        }
+        body["init_image"] = references[0].at("media");
+    }
+    if (request.contains("end_image") && !request["end_image"].is_null()) {
+        body["end_image"] = request["end_image"];
+    }
+    // sd-server decodes the file itself, sampled at fps, and keeps at most the frame
+    // count it generates.
+    if (request.contains("control_video") && !request["control_video"].is_null()) {
+        body["control_video"] = request["control_video"];
+    }
+    if (request.contains("conditioning_strength") && request["conditioning_strength"].is_number()) {
+        body["vace_strength"] = request["conditioning_strength"];
+    }
 
     // Prefer explicit request dimensions, then the model's recipe options.
     // Omitted entirely when neither supplies them, so sd-server keeps its own
@@ -788,8 +809,8 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
             BackendException(server_name_, "video generation canceled", 499));
     }
 
-    if (body.contains("init_image")) {
-        LOG(DEBUG, "SDServer") << "Forwarding image-conditioned video request to sd-server" << std::endl;
+    if (body.contains("init_image") || body.contains("end_image") || body.contains("control_video")) {
+        LOG(DEBUG, "SDServer") << "Forwarding conditioned video request to sd-server" << std::endl;
     } else {
         LOG(DEBUG, "SDServer") << "Forwarding video request to sd-server: "
                                << body.dump(2) << std::endl;

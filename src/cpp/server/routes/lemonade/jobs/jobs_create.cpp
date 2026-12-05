@@ -115,11 +115,20 @@ public:
             bool pruned = false;
             for (auto& step : steps) {
                 if (step.op != "generate_video") continue;
-                if (step.params.contains("image_file"))
-                    throw lemon::jobs::JobError(400, "'image_file' is reserved for the server");
+                if (const std::string error = video_store::reject_server_fields(step.params); !error.empty())
+                    throw lemon::jobs::JobError(400, error);
                 if (!pruned) {
                     prune_video_files(ctx_);
                     pruned = true;
+                }
+                if (step.params.contains("references")) {
+                    try {
+                        nlohmann::json references = step.params["references"];
+                        staged.stage_references(references);
+                        step.params["references"] = lemon::jobs::json::parse(references.dump());
+                    } catch (const std::invalid_argument& e) {
+                        throw lemon::jobs::JobError(400, e.what());
+                    }
                 }
                 const auto image = step.params.find("image");
                 if (image == step.params.end() || image->is_null()) continue;
