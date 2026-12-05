@@ -134,3 +134,33 @@ test('Retry sends one generation request for a text-only Loom prompt', async () 
   assert.deepEqual(generate.calls, [['generate', generate.model.name, 'A garden', { seed: -1 }]]);
   assert.equal(generate.replies[0].isError, undefined);
 });
+
+test('api.imageGeneration leaves size out unless the caller sets it', async () => {
+  const apiSource = fs.readFileSync(path.join(root, 'src/api.ts'), 'utf8');
+  const signature = apiSource.indexOf('async imageGeneration(');
+  assert.ok(signature > 0, 'api.imageGeneration exists');
+  const open = apiSource.indexOf('{', apiSource.indexOf(')', signature));
+  const close = apiSource.indexOf('\n  }', open);
+  assert.ok(close > open, 'api.imageGeneration body found');
+  const body = apiSource.slice(open + 1, close);
+  const compiled = ts.transpileModule(`async function imageGeneration(model, prompt, opts) {${body}}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+  });
+  assert.equal((compiled.diagnostics || []).length, 0);
+  const imageGeneration = new Function(`${compiled.outputText}\nreturn imageGeneration;`)();
+  const requests = [];
+  const client = {
+    _json: async (_path, init) => {
+      requests.push(init.body);
+      return { data: [{ b64_json: 'AA==' }] };
+    },
+  };
+  await imageGeneration.call(client, 'Beers-SFT-Loom', 'A garden', { seed: -1 });
+  assert.equal('size' in requests[0], false, 'a fixed-preset model must not receive a default size');
+  assert.equal(requests[0].model, 'Beers-SFT-Loom');
+  assert.equal(requests[0].response_format, 'b64_json');
+  await imageGeneration.call(client, 'z-image-turbo', 'A garden', { n: 1, size: '1024x1024' });
+  assert.equal(requests[1].size, '1024x1024', 'an explicit size is sent unchanged');
+  await imageGeneration.call(client, 'z-image-turbo', 'A garden', { size: '   ' });
+  assert.equal('size' in requests[2], false, 'a blank size is treated as omitted');
+});
