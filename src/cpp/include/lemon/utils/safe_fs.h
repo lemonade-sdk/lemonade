@@ -30,6 +30,11 @@ inline constexpr auto safe_dir_options = std::filesystem::directory_options::ski
 inline constexpr auto safe_dir_options = std::filesystem::directory_options::none;
 #endif
 
+// The path with Win32's \\?\ long-path prefix, made absolute and normalized as the prefix
+// requires; MSVC's std::filesystem never adds it, so its calls stop at MAX_PATH. Other
+// platforms get the path back unchanged.
+std::filesystem::path long_path(const std::filesystem::path& path);
+
 // Whether a path sits under a root, resolved first, so a symlink out of the tree
 // does not read as inside it.
 bool path_inside(const std::filesystem::path& path, const std::filesystem::path& root);
@@ -39,6 +44,15 @@ bool path_inside(const std::filesystem::path& path, const std::filesystem::path&
 // snapshot. Trusting a path wants path_inside, which resolves.
 bool path_inside_lexically(const std::filesystem::path& path,
                            const std::filesystem::path& root);
+
+// Reads a whole regular file that lies under `root`. The file is opened once and the
+// opened file's own location is checked, so a symlink swapped into the path after an
+// earlier check cannot redirect the read. A symlink as the last component and a file
+// with more than one hard link are refused. Fails with errc::file_too_large past
+// `max_bytes`, and with another error for every other refusal.
+std::error_code read_file_inside(const std::filesystem::path& path,
+                                 const std::filesystem::path& root, std::size_t max_bytes,
+                                 std::string& contents);
 
 // Whether a string can be exactly one path component: no separator, drive specifier,
 // `.` or `..`, or control character. Snapshot ids, directory names and file names reach
