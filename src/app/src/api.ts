@@ -14,6 +14,7 @@ import {
   type VideoJobRecord,
   type VideoJobTransport,
 } from './features/videoGeneration/videoJob';
+import { decodeTokensPerSecond, rememberTokensPerChunk, replyTokens, tokensPerChunk } from './features/chat/streamThroughput';
 import { buildChatContextUsage, collectChatTokenCounts, estimateChatContextUsage, newChatTokenCounts, withGeneratedContextUsage, type ChatContextUsage } from './features/chat/contextUsage';
 
 function detectDefaultBaseUrl(): string {
@@ -2819,8 +2820,10 @@ class LemonadeAPI {
     const { onToken, onReasoning, onStats, onDone, onToolCalls, onError, params, tools, signal, includeUsage } = callbacks;
     const t0 = performance.now();
     let firstTokenTime: number | null = null;
+    // Content and reasoning *chunks*; a chunk may carry several tokens.
     let tokenCount = 0;
     let reasoningTokenCount = 0;
+    const chunkRatio = tokensPerChunk(model);
     let reasoningStartTime: number | null = null;
     let reasoningEndTime: number | null = null;
     let reasoningClosed = false;
@@ -2860,16 +2863,19 @@ class LemonadeAPI {
         reasoningClosed = true;
       }
       const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
-      const totalTokens = tokenCount + reasoningTokenCount;
+      const exact = tokenCounts.usageCompletion ?? tokenCounts.timingCompletion;
+      rememberTokensPerChunk(model, tokenCount + reasoningTokenCount, exact);
+      const counted = replyTokens(tokenCount, reasoningTokenCount, exact, chunkRatio);
+      const tps = decodeTokensPerSecond(counted.tokens + counted.reasoningTokens, decodeTime);
       return {
         content: full,
         reasoning,
         finishReason,
         id: respId,
-        tps: totalTokens > 0 && decodeTime > 0 ? (totalTokens / decodeTime).toFixed(1) : '0',
+        tps: tps > 0 ? tps.toFixed(1) : '0',
         ttft: firstTokenTime ? (firstTokenTime - t0).toFixed(0) : null,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        tokens: counted.tokens,
+        reasoningTokens: counted.reasoningTokens,
         reasoningElapsedMs: reasoningElapsedMs(now),
         context: currentContext(),
         route: routeDecision,
@@ -2879,13 +2885,14 @@ class LemonadeAPI {
     const emitStats = () => {
       const now = performance.now();
       const elapsed = now - t0;
-      const total = tokenCount + reasoningTokenCount;
+      const counted = replyTokens(tokenCount, reasoningTokenCount,
+        tokenCounts.usageCompletion ?? tokenCounts.timingCompletion, chunkRatio);
       // TPS = decode rate from first token, not from request start
       const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
       onStats?.({
-        tps: total > 0 && decodeTime > 0 ? total / decodeTime : 0,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        tps: decodeTokensPerSecond(counted.tokens + counted.reasoningTokens, decodeTime),
+        tokens: counted.tokens,
+        reasoningTokens: counted.reasoningTokens,
         reasoningElapsedMs: reasoningElapsedMs(now),
         elapsed,
         ttft: firstTokenTime ? firstTokenTime - t0 : null,
