@@ -366,6 +366,7 @@ The following options apply to all model loads:
 | `--pinned` | Pin the model in memory to prevent auto-eviction under capacity limits. | `false` |
 | `--save-options` | Persist the supplied recipe options in `recipe_options.json` for future loads. | `false` |
 | `--merge-args` / `--no-merge-args` | Merge global and model arguments when loading the model (if `false`, per-model replaces global entirely). | `true` |
+| `--backend-source SOURCE` | If this load installs a backend, download it from `github` or `modelscope`. Not saved. | the server's `backend_source` |
 
 ### Recipe-Specific Options
 
@@ -387,6 +388,12 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--hrx-args ARGS` | Custom arguments to pass to the HRX llama-server | `""` |
+
+#### Loom (`loom` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
 
 #### Whisper.cpp (`whispercpp` recipe)
 
@@ -600,6 +607,9 @@ lemonade export Qwen3-0.6B-GGUF --output model.json && cat model.json
 The `update-models` command checks and updates downloaded models against upstream repositories. By default, model synchronization runs in the background.
 
 > [!NOTE]
+> **Loom models:** each Loom model runs on the Loom SDK release its card names. If an update moves a card to another SDK release, Lemonade downloads that release the next time it loads the model. If a card moves to a card format newer than your Lemonade reads, Lemonade keeps the newest revision it can read (from the card's SDK tags) until you update Lemonade.
+
+> [!NOTE]
 > Because model synchronization operates as an administrative control routing, executing `lemonade update-models` requires appropriate credentials when server-side API authentication is enabled. The client will automatically propagate the `LEMONADE_ADMIN_API_KEY` (or the standard `LEMONADE_API_KEY` if no distinct administrative key is configured) as a bearer token.
 
 ```bash
@@ -638,7 +648,7 @@ The `backends` command lists supported recipes and their backends. Use `--all` t
 lemonade backends
 lemonade backends --all
 lemonade backends info SPEC
-lemonade backends install SPEC [--force]
+lemonade backends install SPEC [--force] [--source SOURCE]
 lemonade backends uninstall SPEC
 ```
 
@@ -650,6 +660,7 @@ lemonade backends uninstall SPEC
 | `lemonade backends install SPEC` | Install a backend. Format: `recipe:backend` (e.g., `llamacpp:vulkan`) |
 | `lemonade backends uninstall SPEC` | Uninstall a backend. Format: `recipe:backend` (e.g., `llamacpp:cpu`) |
 | `lemonade backends install SPEC --force` | Bypass hardware filtering and attempt the install anyway |
+| `lemonade backends install SPEC --source SOURCE` | Download this install from `github` or `modelscope`, overriding the server's `backend_source` for this install only |
 
 **Notes:**
 - Supported backends depend on your system and the recipe
@@ -680,6 +691,9 @@ lemonade backends install flm:npu
 
 # Install an otherwise filtered backend
 lemonade backends install llamacpp:rocm --force
+
+# Install a backend from the ModelScope mirror without changing the config
+lemonade backends install llamacpp:vulkan --source modelscope
 ```
 
 ## Options for launch

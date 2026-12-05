@@ -139,7 +139,8 @@ public:
 
     // Device support detection
     static std::string get_rocm_arch();
-    static std::string get_cuda_arch();
+    static std::string get_cuda_arch(bool allow_mixed = false);
+    static std::string get_llamacpp_cuda_arch(const std::string& version);
 
     // Picks the ROCm compute target from an "amd_gpu" device array: a discrete GPU wins
     // over an integrated one on a hybrid host (e.g. Strix Halo APU + MI300X dGPU).
@@ -150,12 +151,6 @@ public:
     // rocm_asset_families map in backend_versions.json. ISAs absent from the map
     // (and values already in family form) are returned unchanged.
     static std::string rocm_asset_family(const std::string& arch);
-
-    // AMD ships CDNA-dcgpu (gfx942) vLLM wheels on a different cadence than RDNA, so no
-    // single tag covers both; returns vllm.rocm_arch_overrides[family], or empty for the
-    // default pin. Beware: vLLM release tags use the raw ISA (gfx942), unlike
-    // therock.url_mapping, which maps it to gfx94X-dcgpu.
-    static std::string vllm_rocm_version_override(const std::string& asset_family);
 
     // When set non-empty on the calling thread, get_rocm_arch() returns this
     // value instead of probing hardware, so backend asset URLs can be resolved
@@ -171,12 +166,12 @@ public:
                                       const std::string& backend,
                                       const std::string& arch);
 
-    // CUDA release assets are architecture-specific (sm_89, sm_120, etc.).
-    // Return the physical CUDA device indices whose compute capability matches
-    // the selected release architecture, so callers can hide incompatible GPUs
-    // with CUDA_VISIBLE_DEVICES while still using all GPUs of the same arch.
+    // CUDA assets target one architecture (sm_89, sm_120, etc.) or sm_all.
+    // Return compatible physical indices / a UUID mask only when needed, so
+    // unsupported GPUs can be hidden without excluding other supported SMs.
     static std::vector<int> get_cuda_device_indices_for_arch(const std::string& arch);
-    static std::string get_cuda_visible_devices_for_arch(const std::string& arch);
+    static std::string get_cuda_visible_devices_for_arch(const std::string& arch,
+                                                         bool require_safe_mask = false);
 
     // Detect if the device is an iGPU
     static bool get_has_igpu();

@@ -49,6 +49,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "auto_evict": false,
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
+  "backend_source": "github",
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -63,7 +64,8 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
   "global_timeout": 600,
   "gufo": {
@@ -95,6 +97,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "log_level": "info",
   "log_max_file_size_mb": 10,
   "log_max_files": 5,
+  "loom": {
+    "args": "",
+    "hrx_bin": "builtin"
+  },
   "max_loaded_models": 1,
   "model_catalogs": [],
   "models_dir": "auto",
@@ -165,7 +171,14 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
         "id": []
       }
     },
-    "trust_incoming_trace_context": false
+    "trust_incoming_trace_context": false,
+    "usage_log": {
+      "content": "none",
+      "enabled": false,
+      "max_days": 90,
+      "max_size_mb": 100,
+      "path": ""
+    }
   },
   "thenoise": {
     "backend": "auto",
@@ -217,7 +230,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `log_file` | string | "auto" | File logging mode: "auto" (console-only for direct server runs, lemonade-server.log for embedded tray app), "disabled", "enabled", or custom target file path |
 | `log_max_file_size_mb` | int | 10 | Max active log file size in MB before triggering rotation (steady-state footprint bounded to ~`log_max_file_size_mb * (log_max_files + 1)`) |
 | `log_max_files` | int | 5 | Max number of rotated log backup files to retain (.1 through .N); legacy oversized files are rotated into .1 and pruned over cycles |
-| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks |
+| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks. sd-cpp image generation, edit, and variation requests are exempt; connection timeouts and client disconnections can still stop them. |
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
@@ -225,7 +238,8 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `extra_models_dir` | string | "" | Secondary directory recursively scanned for GGUF model files. Empty disables extra discovery; existing paths must be readable by `lemond`. See [Imported models](./custom-models.md#imported-models-extra_models_dir) |
 | `models_dir` | string | "auto" | Directory for cached model files. `"auto"` follows `HF_HUB_CACHE` / `HF_HOME` / platform default |
 | `ctx_size` | int | -1 | Default context size for LLM models. Use `-1` for auto-resolution: the server computes the largest context that fits in available device memory using GGUF architecture metadata. Use a positive integer to set an explicit size. |
-| `default_model_source` | string | "huggingface" | Remote registry used to pull checkpoints when a request does not name one (`huggingface` or `modelscope`). Explicit `--source`, a `source`/`registry_source` field, or a provider URL always overrides it. |
+| `default_model_source` | string | "huggingface" | Remote registry policy for checkpoints without a source. Accepts `huggingface`, `modelscope`, or `auto`. |
+| `backend_source` | string | "github" | Where backend binaries are downloaded from: `github` (GitHub Releases) or `modelscope` (the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) mirror on ModelScope, for networks that cannot reach GitHub reliably). See [Downloading backends from ModelScope](#downloading-backends-from-modelscope). |
 | `download_rate_limit` | string | "" | Caps model/backend download speed. Byte rate with curl-style suffixes: `512`, `100K`, `10M`, etc. Use `""` for unlimited download speed. A non-empty value also serializes concurrent transfers. |
 | `offline` | bool | false | Skip model downloads |
 | `auto_check_model_updates` | bool | true | Check downloaded Hugging Face-backed models for updates during server startup. Set to `false` to check only with `lemonade check-updates` or `POST /v1/models/check-updates`. Manual downloads and updates remain enabled. |
@@ -237,7 +251,29 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". See [llama.cpp Backend](./llamacpp.md) for details |
 | `rocm_install_method` | string | "auto" | How to install the bundled ROCm runtime: "auto" (pip wheels, tarball fallback), "wheel" (wheels only), or "tarball" (no Python/pip). See [llama.cpp Backend](./llamacpp.md#choosing-the-rocm-install-method) for details |
 
-FLM manages its own model storage, so it does not persist a registry source with each model. An FLM pull follows the current `default_model_source` unless that request supplies an explicit `--source`; changing the default therefore changes the registry used by later FLM pulls and upgrades.
+Run `lemonade config set default_model_source=auto` to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with `auto` active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.
+
+Explicit `--source`, a `source`/`registry_source` field, and provider URLs take precedence. Custom models keep their recorded registry. FLM manages its own storage and follows the current policy for each pull or upgrade without an explicit source.
+
+### Downloading backends from ModelScope
+
+Where GitHub is slow or unreachable, such as in mainland China, set `backend_source` to `modelscope` to download backends and the ROCm runtime from the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) dataset instead of GitHub Releases. It mirrors the files `backend_versions.json` pins, with the same names. Pair it with `default_model_source` so models come from ModelScope too:
+
+```bash
+lemonade config set backend_source=modelscope
+lemonade config set default_model_source=modelscope
+```
+
+`LEMONADE_BACKEND_SOURCE` sets it for the process. For one request, pass `--source` to `lemonade backends install` (`"source"` on `POST /v1/install`), or `--backend-source` to `lemonade load` and `lemonade run` (`"backend_source"` on `POST /v1/load`). With `modelscope`:
+
+- Each file must match the SHA-256 pinned for it in `checksums.modelscope`; a file without one is refused. GitHub downloads do not use these hashes.
+- Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
+- `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
+- `vllm` is published by AMD rather than on GitHub, so it always downloads from AMD's server, still checked against its pinned SHA-256.
+- `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
+- `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
+
+A PR that changes a pin must add the new release's GitHub digests to `checksums.modelscope` (`python tools/modelscope_mirror/modelscope_mirror.py --write-checksums`); the `ModelScope checksums` check fails without them. Once it merges, a workflow uploads the new release to the mirror.
 
 Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 
@@ -280,6 +316,9 @@ Backend-specific settings are nested under their backend name:
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
 | `prefer_system` | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
+| `runtime` | "xrt" | Managed binary build: "xrt" or "hrx". A different installed build requires an update. |
+
+Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
 | Key | Default | Description |
@@ -343,6 +382,16 @@ Set the value with `POST /internal/set` — the model set rebuilds and every con
 | `send_batch_size` | int | 100 | Target maximum number of spans to group in a single batched OTLP request. Must be `>= 1`. |
 | `batch_timeout_s` | double | 1.0 | Maximum time to wait in seconds before exporting a partially filled batch of spans. Must be `> 0`. |
 
+**telemetry.usage_log** — Local token usage log (see [Telemetry Guide](../telemetry.md#local-usage-log)):
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | false | Append one JSON line per LLM request to a local file. Independent of `telemetry.enabled`. |
+| `path` | string | "" | Directory for the files. Empty means `<config dir>/usage/`. |
+| `content` | string | "none" | `"none"` logs counts only. `"full"` also logs prompts and responses. Prompts longer than `telemetry.max_attribute_length` bytes are truncated. |
+| `max_size_mb` | int | 100 | Total disk cap. Oldest days are deleted first. `-1` for unlimited. |
+| `max_days` | int | 90 | Days older than this are deleted. `-1` for unlimited. |
+
 #### Telemetry and Tracing Details
 
 Lemonade uses a unified telemetry subsystem to trace requests and capture critical execution spans. The following technical behaviors apply:
@@ -359,7 +408,7 @@ Lemonade uses a unified telemetry subsystem to trace requests and capture critic
   - For **OpenInference**: Token count is prefixed with `llm.token_count` across all span kinds (`llm.token_count.prompt`, `llm.token_count.completion`, `llm.token_count.total`) alongside legacy keys like `llm.usage.prompt_tokens`.
   - For **OpenTelemetry GenAI**: Token count uses standard fields like `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
 - **Calculated Performance Metrics**: In streaming mode, the server automatically computes and records throughput (`llm.performance.tokens_per_second` / `gen_ai.usage.tokens_per_second` depending on semantic conventions) and prefill latency (`llm.performance.time_to_first_token` / `gen_ai.performance.time_to_first_token`) if not natively returned by the backend (e.g., for vLLM and Cloud models).
-- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`, `llm.vllm.num_requests_swapped`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, `llm.vllm.cpu_cache_usage_factor`) directly to the trace spans.
+- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, from `vllm:kv_cache_usage_perc`) directly to the trace spans.
 - **Reasoning Model Support**: For reasoning models (e.g., DeepSeek models), the server extracts and records `reasoning_content` from the assistant's generation. Any variant thought-termination tags (e.g., `</think|>`) are automatically standardized to the canonical `</think>` tag.
 - **Exporter Retry Backoff**: When retries are enabled (i.e., `max_retries > 0`), the exporter uses an exponential backoff strategy combined with randomized jitter for failed posts. The base retry interval starts at `retry_backoff_base_s` seconds (defaulting to 5), doubling on each subsequent failure (e.g., 5s, 10s, 20s, 40s), up to a maximum cap of 60 seconds. A randomized jitter factor between `0.5` and `1.5` is applied to each calculated delay to prevent a "thundering herd" when the collector recovers. Permanent client errors (`4xx` HTTP status codes, excluding `429 Too Many Requests`) are classified as non-retryable and cause the batch to be dropped immediately to save resources.
 - **OTLP Trace Batching**: Spans are aggregated in an in-memory queue buffer and exported in batches to minimize network overhead and maximize compression efficiency. Batching operates on a dual-trigger system: a batch is immediately serialized and dispatched if it reaches `send_batch_size` (default: `100`), or if `batch_timeout_s` (default: `1.0` second) has elapsed since the oldest span in the batch arrived. All remaining traces are flushed cleanly to the OTel collector upon server shutdown. Users can also trigger a manual flush at any time via the [`POST /internal/telemetry/flush`](../../api/internal.md#post-internaltelemetryflush) endpoint.
@@ -515,6 +564,12 @@ When `LEMONADE_API_KEY` is set, the inference and model-management endpoints rej
 The `LEMONADE_ADMIN_API_KEY` environment variable provides elevated access to both regular API endpoints and internal endpoints (`/internal/*`). When set, it takes precedence over `LEMONADE_API_KEY` for client authentication.
 
 `LEMONADE_ADMIN_API_KEY` enables privilege separation between two classes of authenticated clients. Holders of `LEMONADE_API_KEY` can reach the regular API endpoints, while only holders of `LEMONADE_ADMIN_API_KEY` can reach the internal control endpoints (`/internal/*`, e.g. shutdown and configuration). A client presenting only `LEMONADE_API_KEY` cannot reach `/internal/*` if `LEMONADE_ADMIN_API_KEY` is set to a distinct value. If `LEMONADE_ADMIN_API_KEY` is not set, it defaults to the value of `LEMONADE_API_KEY`, so the regular key then also authenticates against `/internal/*` and no privilege separation exists.
+
+Supplying backend command-line arguments (`*_args`) or changing `merge_args` through model loading, background-job load steps, saved model options, registration, or import also requires admin authorization. This includes options inside `recipe_options`, legacy option blocks, and embedded collection model definitions. Clearing saved backend arguments also requires admin authorization. Requests with insufficient privileges return HTTP 403 before changing models or saved options. Regular clients can still load models with arguments already configured by the operator.
+
+Submitting a collection's manifest checkpoint or its registry source also requires admin authorization because the manifest can supply backend arguments, even when resending an unchanged value. Regular clients can still load or pull existing operator-configured collections without these fields; their configured manifest sources remain trusted.
+
+Set different regular and admin keys to separate these permissions. With only the regular key configured, that key authorizes argument overrides too; with neither key configured, no authentication is required. With only an admin key configured, ordinary API operations remain open, but argument overrides require the admin key.
 
 **Authentication Hierarchy:**
 

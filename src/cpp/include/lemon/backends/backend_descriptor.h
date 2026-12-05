@@ -47,6 +47,9 @@ struct ContainerPolicy {
     std::vector<std::string> devices;   // device nodes the container can open, e.g. "/dev/dri"
     std::vector<std::string> cap_add;   // capabilities given back after --cap-drop=all
     std::optional<utils::ContainerUser> user;  // nullopt when the image runs as root
+    // Repositories the image was published under before, whose images an
+    // older install may still hold.
+    std::vector<std::string> former_images;
 };
 
 // What one backend is and where it comes from, shown to people choosing among
@@ -162,6 +165,11 @@ struct BackendDescriptor {
     // CUDA/ROCm/Vulkan visibility environment for this native GGML recipe.
     // Engines with native selection (llama.cpp, sd.cpp) keep their own path.
     bool common_gpu_visibility = false;
+
+    // Re-exported backend metrics are named lemonade_<prefix>_<name>. Every backend scraped
+    // before this field existed was published as lemonade_llamacpp_*, and dashboards query
+    // those names, so the default keeps them.
+    std::string prometheus_metrics_prefix = "llamacpp";
 
     const ContainerPolicy* container_for(const std::string& backend) const {
         auto it = containers.find(backend);
