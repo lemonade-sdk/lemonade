@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
@@ -22,6 +23,13 @@ namespace lemon::backends {
         std::string repo;      // GitHub "org/repo"
         std::string filename;  // Release asset filename
         std::string version_override;  // If set, use this as the release tag instead of backend_versions.json value
+        // If set, only this directory of the extracted archive is installed, as
+        // the install root (e.g. a wheel's <name>.data/scripts).
+        std::string archive_subdir;
+        // Set instead of `repo` for an artifact published outside GitHub. It is
+        // fetched from this URL for every backend_source and must have a pinned SHA-256.
+        // Kept last so positional initializers of the fields above stay valid.
+        std::string url;
     };
 
     struct BackendSpec {
@@ -37,10 +45,13 @@ namespace lemon::backends {
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
 
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
+
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -117,7 +128,15 @@ namespace lemon::backends {
                                         const std::string& repo,
                                         const std::string& filename,
                                         const std::string& backend,
-                                        DownloadProgressCallback progress_cb = nullptr);
+                                        DownloadProgressCallback progress_cb = nullptr,
+                                        const std::string& archive_subdir = "",
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
+
+        /** Replace `staging_dir` with its `subdir`, so only that part of an
+         *  extracted archive is installed. Throws when `subdir` escapes the
+         *  tree or is not a directory in it. */
+        static void keep_archive_subdir(const std::string& staging_dir, const std::string& subdir);
 
         /** Get the latest version number for the given recipe/backend */
         static std::string get_backend_version(const std::string& recipe, const std::string& backend);
@@ -219,6 +238,15 @@ namespace lemon::backends {
                                             std::string& filename,
                                             size_t& bytes_total);
 
+        /** rocm_install_method for a new install. Under modelscope, "auto" means
+         *  "tarball": the mirror has no wheel index. */
+        static std::string effective_rocm_install_method();
+
+        /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
+        static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
+
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
@@ -261,8 +289,19 @@ namespace lemon::backends {
         /** The image get_backend_image() gave at install time, or "" when none is installed. */
         static std::string get_installed_backend_image(const std::string& recipe, const std::string& backend);
 
+        /** Every image the installed pin can name: its digest under the descriptor's image, then under each of its former_images. Empty when none is installed. */
+        static std::vector<std::string> get_installed_backend_images(const std::string& recipe, const std::string& backend);
+
+        /** The get_installed_backend_images() the manager's container tool holds. */
+        static std::vector<std::string> get_present_installed_images(const utils::ContainerManager& manager,
+                                                                     const std::string& recipe,
+                                                                     const std::string& backend);
+
         /** Get the path where the version indicator is installed. Does not check existence. */
         static std::string get_installed_version_file(const BackendSpec& spec, const std::string& backend);
+
+        // Managed llama.cpp CUDA archive's SM target, or "" for legacy/external binaries.
+        static std::string get_installed_llamacpp_cuda_asset_arch();
 
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
@@ -294,9 +333,9 @@ namespace lemon::backends {
         /**
          * Append shared CUDA environment variables to env_vars.
          *
-         * Sets CUDA_VISIBLE_DEVICES to device indices matching the installed CUDA arch
-         * (unless skip_visible_devices is true or the variable is already set in the
-         * environment). On Linux, always sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
+         * Restricts CUDA_VISIBLE_DEVICES to GPUs compatible with installed_cuda_arch
+         * (default: highest supported single SM) only when needed, unless skipped or
+         * overridden by the user. On Linux, sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
          * dGPU is activated on Optimus/PRIME systems in On-Demand mode.
          *
          * Call this for every CUDA backend subprocess launch. Pass
@@ -306,7 +345,8 @@ namespace lemon::backends {
         static void apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices = false);
+            bool skip_visible_devices = false,
+            const std::string& installed_cuda_arch = "");
 
         // Parse a single physical GPU selection like CUDA1 or ROCm0. Reject lists and
         // invalid indices: these backends run on a single selected device.

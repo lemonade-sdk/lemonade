@@ -38,6 +38,7 @@ import uuid
 
 from utils.server_base import _auth_headers, set_server_config, wait_for_server
 from utils.test_models import (
+    DELETE_TEST_MODEL,
     ENDPOINT_TEST_MODEL,
     ENDPOINT_TEST_MODEL_CTX_SIZE,
     MULTI_REPO_MODEL_A_CACHE_DIR,
@@ -2834,11 +2835,13 @@ sys.exit(0)
 
     def test_090_delete_model(self):
         """Test delete command with model name."""
+        pull = run_cli_pull_command_with_retry(["pull", DELETE_TEST_MODEL])
+        self.assertEqual(pull.returncode, 0, f"Pull failed: {pull.stderr}")
         result = run_cli_command(
-            ["delete", ENDPOINT_TEST_MODEL],
+            ["delete", DELETE_TEST_MODEL],
             timeout=TIMEOUT_DEFAULT,
         )
-        print(f"Delete model exit code: {result.returncode}")
+        self.assertEqual(result.returncode, 0, f"Delete failed: {result.stderr}")
 
     def test_090a_naming_spec_list_shows_canonical_shadowed_rows(self):
         """`list` prints API ids verbatim, so shadowed sources appear under their canonical IDs.
@@ -3406,8 +3409,11 @@ class CLIConnectionErrorMessageTests(unittest.TestCase):
 
     def test_server_not_running(self):
         """Nothing listening keeps the original 'server is running' hint."""
-        output = self._run_status(self._free_port())
-        self.assertIn("Could not connect to Lemonade server", output)
+        port = self._free_port()
+        output = self._run_status(port)
+        self.assertIn(
+            f"Could not connect to Lemonade server at http://127.0.0.1:{port}", output
+        )
         self.assertIn("Make sure the server is running", output)
         self.assertNotIn("closed the connection", output)
 

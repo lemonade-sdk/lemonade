@@ -438,7 +438,13 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
 }
 
 void WrappedServer::stop_server() {
+    // Concurrent recovery callers must wait for both the watchdog join and
+    // process termination, not merely for the process handle to be moved out.
+    std::lock_guard<std::mutex> stop_lock(stop_server_mutex_);
     stop_backend_watchdog();
+    // The watchdog may itself need process_stop_mutex_. Only acquire it after
+    // joining, and keep it until the detached process is fully stopped.
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     if (auto process = take_process()) {
         process->stop();
     }
@@ -454,6 +460,8 @@ void WrappedServer::request_backend_reset_from_watchdog(const std::string& reaso
         watchdog_reset_reason_ = reason;
     }
 
+    // Also serialize resets initiated by request threads with stop_server().
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     // take_process() moves the process out under process_mutex_, so a
     // concurrent unload() cannot stop it a second time, and /health stops
     // reporting its PID and port before the stop below finishes.
@@ -628,7 +636,6 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 }
 
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {
-    (void)timeout_seconds;
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -645,7 +652,7 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     std::map<std::string, std::string> headers;
 
     try {
-        auto response = utils::HttpClient::get(url, headers, 0,
+        auto response = utils::HttpClient::get(url, headers, timeout_seconds,
                                                utils::HttpSecurityPolicy::TrustedLoopback);
         note_backend_activity();
 

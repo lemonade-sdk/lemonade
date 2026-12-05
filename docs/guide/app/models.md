@@ -7,7 +7,7 @@
 Open **Models**. The left rail provides:
 
 - **All Models**, **Downloaded**, and client-local **Favorites**;
-- task filters for **Chat**, **Omni**, **Router**, **Image**, **Audio**, **Music & SFX**, **TTS**, **3D**, **Embed**, and **Classify**;
+- task filters for **Chat**, **Omni**, **Router**, **Image**, **Audio**, **Music & SFX**, **TTS**, **3D**, **Video**, **Embed**, and **Classify**;
 - backend and model-family tag filters;
 - **Hugging Face** and **ModelScope** switches for online search; and
 - a model-storage meter.
@@ -38,6 +38,12 @@ The values shown in the form are sent by **Load** or **Get & Load**, even if the
 - **Reset to defaults** fills the form with the defaults reported by `lemond`. It does not write or reload anything. **Load** or **Reload model** uses those defaults once; **Save** clears the corresponding saved overrides.
 
 These are persistent, pre-load model settings. They are not the same as the request-time controls in Chat.
+
+### Use a different inference engine
+
+The model catalog groups related custom registrations when their checkpoint, companion files, source, and capability match. Built-in models always retain their own entries. A group may include one built-in; if several built-ins match, the custom variants are grouped separately. Every registration remains individually selectable in the catalog, with its own status, actions, and load settings. The **Inference Engine** buttons in the model detail header switch between related registrations without loading or unloading a model or modifying its definition or saved options.
+
+In Configuration, **Add engine variant** next to Load settings opens the existing custom-model editor with the selected model's information filled in. Choose a unique name, engine and compatible artifacts before saving. Not every engine can use the same files, and engine-specific load options are not copied. Different checkpoints or quantizations remain separate entries. The original model and its files are not changed by registration. Load, unload, favorite, pin, and delete still act on the individual registered model; shared files follow the existing server cache rules.
 
 ### Register custom models, collections, and routers
 

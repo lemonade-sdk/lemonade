@@ -87,6 +87,10 @@ const RouteArg kStream{"stream", ArgIn::JsonBody, {{"type", "boolean"}}, false, 
 const RouteArg kKeepAlive{"keep_alive", ArgIn::JsonBody, json::object(), false, Support::Available,
                           "`0` with an empty input unloads the model, answering with `done_reason: "
                           "\"unload\"`. Other values are ignored."};
+const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
+                       Support::Available,
+                       "`json` constrains the reply to a JSON object; a JSON schema constrains it to "
+                       "that schema."};
 } // namespace ollama
 
 namespace ollama::embed {
@@ -110,6 +114,10 @@ const RouteArg kAllowInsecureHttp{"allow_insecure_http", ArgIn::JsonBody, {{"typ
                                   Support::Available,
                                   "Must be `true` to send an API key to a provider whose base URL is "
                                   "`http://`; the opt-in is saved with the provider. Defaults to `false`."};
+const RouteArg kSource{"source", ArgIn::JsonBody, {{"enum", json::array({"github", "modelscope"})}}, false,
+                       Support::Available,
+                       "Local backends: where the backend's files come from, `github` or the `modelscope` "
+                       "mirror, for this request only. Defaults to the server's `backend_source`."};
 } // namespace backend_routes
 
 namespace downloads {

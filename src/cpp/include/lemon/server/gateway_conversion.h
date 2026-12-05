@@ -54,6 +54,15 @@ nlohmann::json ollama_generate_chunk(const nlohmann::json& openai_chunk, const s
 void map_ollama_options(const nlohmann::json& options, const nlohmann::json& ollama_request,
                         nlohmann::json& openai_request);
 
+// OpenAI response_format for Ollama's format: "json" or a JSON schema. Null when format
+// constrains nothing.
+nlohmann::json ollama_response_format(const nlohmann::json& format);
+
+// OpenAI chat messages for an /api/generate request: an optional system message, then the
+// prompt as the user message with any media attached.
+nlohmann::json ollama_generate_messages(const std::string& system, const std::string& prompt,
+                                        const nlohmann::json& media);
+
 extern const RouteError kGatewayModelNotLoaded;
 
 // Inference gateway routes load their model on first use, with the request's
