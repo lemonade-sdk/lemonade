@@ -309,7 +309,7 @@ std::string device_target(const std::string& arch, const std::string& gpu_name, 
     const bool navi48 = arch == "gfx1201" ||
                         (arch == "gfx120X" && lower.find("9060") == std::string::npos);
     if (!navi48) return "";
-    if (vram_gb <= 0.0 || vram_gb >= 30.0) return kRadeonR9700Target;
+    if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
     return vram_gb >= 14.0 ? kGfx120116gbTarget : "";
 }
 
