@@ -28,7 +28,10 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 using lemon::utils::ContainerHost;
@@ -624,17 +627,25 @@ void test_model_mounts() {
     }
     check("a missing model file is refused", threw);
 
-    ::mkfifo((repo / "fifo").c_str(), 0600);
+    check("a FIFO is created", ::mkfifo((repo / "fifo").c_str(), 0600) == 0);
+    const int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", (repo / "podman.sock").c_str());
+    check("a socket is created",
+          sock >= 0 && ::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
     fs::create_symlink("fifo", repo / "model.gguf");
-    for (const char* name : {"fifo", "model.gguf"}) {
-        bool refused = false;
+    for (const char* name : {"fifo", "podman.sock", "model.gguf"}) {
+        std::string error;
         try {
             ContainerManager::model_mounts((repo / name).string(), "/mnt/models/x");
-        } catch (const std::exception&) {
-            refused = true;
+        } catch (const std::exception& e) {
+            error = e.what();
         }
-        check(std::string("a model file that is not a regular file is refused: ") + name, refused);
+        check(std::string("a model file that is not a regular file is refused: ") + name,
+              error.find("is not a regular file") != std::string::npos);
     }
+    if (sock >= 0) ::close(sock);
     fs::remove_all(repo);
 }
 #endif
