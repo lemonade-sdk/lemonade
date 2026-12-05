@@ -2507,6 +2507,15 @@ if(BUILD_TESTING AND EXISTS "${_BENCH_CONTEXT_TEST_SRC}")
     add_cpp_ci_test(BenchContextTest CI ON COMMAND test_bench_context)
 endif()
 
+if(BUILD_TESTING)
+    add_cpp_ci_test(BenchTimingTest CI ON
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_timing.py"
+            --cli-binary "$<TARGET_FILE:lemonade>"
+        DEPENDS lemonade
+    )
+endif()
+
 # Custom arg parsing helpers (header-only utility shared by all arg resolvers).
 set(_CUSTOM_ARGS_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_custom_args.cpp"

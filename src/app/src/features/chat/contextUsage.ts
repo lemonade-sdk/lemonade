@@ -16,7 +16,7 @@ export interface ChatContextUsage {
   promptEstimated?: boolean;
   /** Live output or missing backend usage: output is estimated from text length. */
   completionEstimated?: boolean;
-  /** Estimated split of generated tokens. Thinking is not sent again as chat history. */
+  /** Thinking tokens are not sent again as chat history. */
   thinkingTokens?: number;
   answerTokens?: number;
 }
@@ -228,15 +228,17 @@ export function withGeneratedContextUsage(
   answerLength: number,
   thinkingLength: number,
   reportedCompletion: number | null,
+  reportedReasoning: number | null = null,
 ): ChatContextUsage {
   const reported = tokenCount(reportedCompletion);
   const estimatedThinking = estimatedTextTokensFromLength(thinkingLength);
   const estimatedAnswer = estimatedTextTokensFromLength(answerLength);
   const estimatedTotal = estimatedThinking + estimatedAnswer;
   const completionTokens = reported ?? estimatedTotal;
-  const thinkingTokens = estimatedTotal > 0
+  const estimatedSplit = estimatedTotal > 0
     ? Math.min(completionTokens, Math.round(completionTokens * estimatedThinking / estimatedTotal))
     : 0;
+  const thinkingTokens = Math.min(completionTokens, tokenCount(reportedReasoning) ?? estimatedSplit);
   return {
     ...input,
     completionTokens,
@@ -251,15 +253,21 @@ export interface ChatTokenCounts {
   usagePrompt: number | null;
   usageCompletion: number | null;
   usageCache: number | null;
+  usageReasoning: number | null;
+  usageDecodeTps: number | null;
   timingPrompt: number | null;
   timingCompletion: number | null;
   timingCache: number | null;
+  timingDecodeTps: number | null;
+  timingDecodeMs: number | null;
 }
 
 export function newChatTokenCounts(): ChatTokenCounts {
   return {
     usagePrompt: null, usageCompletion: null, usageCache: null,
+    usageReasoning: null, usageDecodeTps: null,
     timingPrompt: null, timingCompletion: null, timingCache: null,
+    timingDecodeTps: null, timingDecodeMs: null,
   };
 }
 
@@ -268,7 +276,10 @@ function object(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
-/** Mutates only six tiny counters; no tokenized strings are retained. */
+function positiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
 export function collectChatTokenCounts(counts: ChatTokenCounts, rawChunk: unknown): void {
   const chunk = object(rawChunk);
   if (!chunk) return;
@@ -280,6 +291,8 @@ export function collectChatTokenCounts(counts: ChatTokenCounts, rawChunk: unknow
     if (processed !== null) counts.timingPrompt = processed + (cached ?? 0);
     counts.timingCompletion = tokenCount(timings.predicted_n) ?? counts.timingCompletion;
     counts.timingCache = cached ?? counts.timingCache;
+    counts.timingDecodeTps = positiveNumber(timings.predicted_per_second) ?? counts.timingDecodeTps;
+    counts.timingDecodeMs = positiveNumber(timings.predicted_ms) ?? counts.timingDecodeMs;
   }
   const usage = object(chunk.usage);
   if (usage) {
@@ -287,5 +300,8 @@ export function collectChatTokenCounts(counts: ChatTokenCounts, rawChunk: unknow
     counts.usageCompletion = tokenCount(usage.completion_tokens ?? usage.output_tokens) ?? counts.usageCompletion;
     const details = object(usage.prompt_tokens_details) || object(usage.input_tokens_details);
     if (details) counts.usageCache = tokenCount(details.cached_tokens) ?? counts.usageCache;
+    const completionDetails = object(usage.completion_tokens_details) || object(usage.output_tokens_details);
+    counts.usageReasoning = tokenCount(completionDetails?.reasoning_tokens) ?? counts.usageReasoning;
+    counts.usageDecodeTps = positiveNumber(usage.decoding_speed_tps) ?? counts.usageDecodeTps;
   }
 }

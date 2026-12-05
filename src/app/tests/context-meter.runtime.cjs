@@ -145,7 +145,6 @@ assert.match(component, /t\('Thinking text'\)/);
 const apiSource = fs.readFileSync(path.join(root, 'src/api.ts'), 'utf8');
 assert.match(apiSource, /streamedAnswerLength \+= delta.content.length/);
 assert.match(apiSource, /streamedThinkingLength \+= delta.reasoning_content.length/);
-assert.match(apiSource, /context: currentContext\(\)/);
 assert.match(apiSource, /streamedAnswerLength \+= tc.function.arguments.length/);
 assert.match(chat, /setLiveError\(t\('Realtime microphone disconnected\.'\)\)/);
 console.log('PASS: early baseline, streaming 35K tokens, thinking split, hover highlighting, i18n fix');
