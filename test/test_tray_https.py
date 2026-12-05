@@ -20,12 +20,18 @@ class MockHTTPSHandler(http.server.BaseHTTPRequestHandler):
         super().setup()
 
     def handle(self):
+        self.got_request = False
         try:
             super().handle()
-        except OSError:
-            pass
+        except OSError as e:
+            if not self.got_request:
+                self.server.tls_failures.append(f"{type(e).__name__}: {e}")
+            return
+        if not self.got_request:
+            self.server.tls_failures.append("ClientClosedBeforeRequest")
 
     def do_GET(self):
+        self.got_request = True
         if self.path == "/api/v1/health":
             self.server.health_checked = True
             self.send_response(200)
@@ -44,8 +50,9 @@ class RecordingHTTPServer(http.server.ThreadingHTTPServer):
     """Records failed TLS handshakes so the test can see the client reject the cert.
 
     The handshake runs in the handler thread so a stalled client cannot block
-    accepting. Platforms differ in how a rejection surfaces (certificate alert
-    vs. reset/EOF), so every OSError raised during the handshake is recorded.
+    accepting. With TLS 1.3 the server finishes its handshake before the client
+    verifies the certificate, so the rejection can surface while reading the
+    request instead; a connection that ends without a request is recorded too.
     """
 
     daemon_threads = True
@@ -197,6 +204,7 @@ def run_test():
                     "CONNECTIONABORTEDERROR",
                     "BROKENPIPEERROR",
                     "EOF OCCURRED",
+                    "CLIENTCLOSEDBEFOREREQUEST",
                 )
             )
             rejected = (not reached) and alert
