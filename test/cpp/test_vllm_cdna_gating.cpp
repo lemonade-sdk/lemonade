@@ -14,6 +14,7 @@
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
+#include "lemon/utils/path_utils.h"
 
 namespace fs = std::filesystem;
 
@@ -334,6 +335,35 @@ int main() {
         expect(read(root / "rocm" / "version.txt") == "old-pin",
                "a backend that is not a ROCm channel leaves the install alone");
 
+        for (const fs::path& configured : {root / "rocm" / "bin", root / "rocm",
+                                           root / "rocm" / "bin" / "vllm-server"}) {
+            reset();
+            write(root / "rocm" / "bin" / "vllm-server", "launcher");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         configured.string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server") &&
+                       !fs::exists(root / "rocm-stable"),
+                   "an unchanneled install that rocm_bin points into stays in place");
+
+            write(root / "rocm-stable" / "version.txt", "new-pin");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         configured.string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server"),
+                   "an unchanneled install that rocm_bin points into is not removed");
+        }
+
+        for (const std::string& configured :
+             {std::string("builtin"), std::string("latest"), std::string(""),
+              (root / "rocm-other" / "bin").string(), (root / "rocmx").string(),
+              (root.parent_path() / "elsewhere" / "bin").string()}) {
+            reset();
+            write(root / "rocm" / "bin" / "vllm-server", "launcher");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable", configured);
+            expect(!fs::exists(root / "rocm") &&
+                       fs::exists(root / "rocm-stable" / "bin" / "vllm-server"),
+                   "rocm_bin '" + configured + "' does not hold back the move");
+        }
+
         reset();
         write(root / "rocm", "a file, not an install");
         BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable");
@@ -341,6 +371,34 @@ int main() {
                "a file named rocm is not treated as an install");
 
         fs::remove_all(root);
+    }
+
+    // A load resolves its channel once and launches from that channel's install,
+    // whatever rocm_channel says by then.
+    {
+        const fs::path cache = fs::temp_directory_path() / "lemonade-vllm-channel-test";
+        fs::remove_all(cache);
+        const fs::path launcher = cache / "bin" / "vllm" / "rocm-nightly" / "bin" / "vllm-server";
+        fs::create_directories(launcher.parent_path());
+        std::ofstream(launcher) << "launcher";
+        lemon::utils::set_cache_dir(cache.string());
+        lemon::RuntimeConfig stable_config(nlohmann::json{{"rocm_channel", "stable"}});
+        lemon::RuntimeConfig::set_global(&stable_config);
+        const auto* spec = lemon::backends::try_get_spec_for_recipe("vllm");
+
+        expect(spec != nullptr &&
+                   fs::path(BackendUtils::get_backend_binary_path(*spec, "rocm-nightly")) == launcher,
+               "a channel-qualified name finds its own install after the channel changed");
+        bool missing = false;
+        try {
+            BackendUtils::get_backend_binary_path(*spec, "rocm");
+        } catch (const std::exception&) {
+            missing = true;
+        }
+        expect(missing, "the bare name follows the current channel, which has no install");
+
+        lemon::RuntimeConfig::set_global(nullptr);
+        fs::remove_all(cache);
     }
 
     if (failures != 0) {

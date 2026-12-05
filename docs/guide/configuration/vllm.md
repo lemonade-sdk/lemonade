@@ -55,7 +55,7 @@ Each channel's pin in [`backend_versions.json`](https://github.com/lemonade-sdk/
 
 - The bundles are not on GitHub, so they are downloaded from AMD for every `backend_source`, including `modelscope`, and are never installed without their pinned SHA-256.
 - `vllm.rocm_bin` applies to both channels. It accepts `builtin` or the absolute path of an extracted bundle's `bin` directory. `latest` uses the active channel's built-in pin, which is already AMD's best validated bundle. Another bundle file name is refused because its SHA-256 is not pinned.
-- **Upgrading from a release without ROCm channels:** those releases installed the nightly-ROCm bundle for everyone. That install is kept and moves to the active channel's folder. On the default `stable` channel, the next install or model load replaces it with the stable bundle (a ~10 GB download); without a connection it keeps running the old bundle until it can download. Set `rocm_channel=nightly` first to stay on the nightly bundle.
+- **Upgrading from a release without ROCm channels:** those releases installed the nightly-ROCm bundle for everyone. That install is kept and moves to the active channel's folder. On the default `stable` channel, the next install or model load replaces it with the stable bundle (a ~10 GB download); without a connection it keeps running the old bundle until it can download. Set `rocm_channel=nightly` first to stay on the nightly bundle. If `vllm.rocm_bin` points into that old install, it is left where it is.
 - **Upgrading from `lemonade-sdk/vllm-rocm` builds:** a `vllm.rocm_bin` pinned to one of those tags (e.g. `vllm0.20.1-rocm7.12.0`) fails with a message to switch it back to `builtin`.
 
 ### Deploying on MI300X (gfx942) and MI350 (gfx950)

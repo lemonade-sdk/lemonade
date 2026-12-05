@@ -479,7 +479,8 @@ void BackendManager::adopt_unchanneled_rocm_installs() {
             const fs::path recipe_dir =
                 utils::path_from_utf8(utils::get_cache_dir()) / "bin" / recipe;
             backends::BackendUtils::adopt_unchanneled_rocm_install(
-                utils::path_to_utf8(recipe_dir), normalize_backend_name(recipe, "rocm"));
+                utils::path_to_utf8(recipe_dir), normalize_backend_name(recipe, "rocm"),
+                backends::BackendUtils::get_bin_config_value(recipe, "rocm"));
         } catch (const std::exception& e) {
             LOG(WARNING, "BackendManager") << "Could not check " << recipe
                                            << " for an older ROCm install: " << e.what()

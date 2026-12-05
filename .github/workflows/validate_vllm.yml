@@ -440,14 +440,18 @@ jobs:
           lines.append("|-------|--------|-----|----------|--------------|---------------|---------------------|-------------------|")
 
           for channel in ("stable", "nightly"):
-              results_file = f"vllm_validation_rocm-{channel}.json"
-              if not os.path.isfile(results_file):
-                  lines.append(f"| _rocm-{channel}: no results_ | | | | | | | |")
+              # A leg that died mid-write leaves a truncated file; its channel is
+              # already rejected, and the other channel's PR must still open.
+              try:
+                  with open(f"vllm_validation_rocm-{channel}.json") as f:
+                      results = json.load(f)
+              except (OSError, ValueError):
+                  results = None
+              if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+                  lines.append(f"| _rocm-{channel}: no usable results_ | | | | | | | |")
                   continue
-              with open(results_file) as f:
-                  results = json.load(f)
               for r in results:
-                  status = "PASS" if r["pass"] else "FAIL"
+                  status = "PASS" if r.get("pass") is True else "FAIL"
                   gpu = r.get("gpu", "N/A")
                   resp = str(r.get("response", ""))[:80].replace("|", "\\|").replace("\n", " ")
                   ttft = r.get("time_to_first_token", "N/A")
@@ -457,7 +461,7 @@ jobs:
                   if isinstance(tps, float):
                       tps = f"{tps:.1f}"
                   lines.append(
-                      f"| {r['model']} (rocm-{channel}) | {status} | {gpu} | {resp} | "
+                      f"| {r.get('model', '?')} (rocm-{channel}) | {status} | {gpu} | {resp} | "
                       f"{r.get('input_tokens', 'N/A')} | {r.get('output_tokens', 'N/A')} | "
                       f"{ttft} | {tps} |"
                   )

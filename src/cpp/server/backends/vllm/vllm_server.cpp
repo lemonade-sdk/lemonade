@@ -373,7 +373,11 @@ void VLLMServer::load(const std::string& model_name,
 
     RuntimeConfig::validate_backend_choice("vllm", vllm_backend);
 
-    backend_manager_->install_backend(vllm::spec()->recipe, vllm_backend);
+    // Read rocm_channel once: a change during a long install must not make the
+    // launch look in the other channel's directory.
+    const std::string resolved_backend = resolve_vllm_rocm_backend(vllm_backend);
+
+    backend_manager_->install_backend(vllm::spec()->recipe, resolved_backend);
 
     std::string model_id = model_info.checkpoint();
     if (model_id.empty()) {
@@ -417,7 +421,7 @@ void VLLMServer::load(const std::string& model_name,
 
     port_ = choose_port();
 
-    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), vllm_backend);
+    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), resolved_backend);
 
     std::vector<std::string> args;
     args.push_back("--model");
