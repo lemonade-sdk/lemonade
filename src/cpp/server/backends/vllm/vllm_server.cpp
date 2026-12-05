@@ -313,33 +313,15 @@ InstallParams VLLMServer::get_install_params(const std::string& backend, const s
     InstallParams params;
 
     if (backend == "omni-rocm") {
-        params.repo = "lemonade-sdk/vllm-rocm";
-        const std::string arch = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
-        if (arch != "gfx1151") {
-            throw std::runtime_error("vLLM Omni extension is currently published only for gfx1151");
-        }
 #ifdef __linux__
-        // The GitHub 'latest' tag belongs to the whole repo and can be a
-        // plain vLLM release. Never install it as if it carried the Omni launcher.
-        if (version.rfind("vllm-omni", 0) != 0) {
-            throw std::runtime_error(
-                "Invalid vLLM Omni release '" + version +
-                "': pin an explicit vllm-omni* tag (latest is not Omni-specific)");
+        // Device-all packaging uses the exact release tag, not a GPU-family suffix.
+        // Hardware qualification is independent of the archive name.
+        if (version.rfind("vllm-omni", 0) != 0 ||
+            version.find("-rocm-device-all-") == std::string::npos) {
+            throw std::runtime_error("Invalid vLLM Omni device-all release: " + version);
         }
-        static const std::regex arch_suffix_re("-(gfx[0-9a-fA-FxX]+)$");
-        std::smatch arch_match;
-        std::string tag;
-        if (std::regex_search(version, arch_match, arch_suffix_re)) {
-            if (arch_match[1].str() != arch) {
-                throw std::runtime_error("vLLM Omni release '" + version +
-                    "' targets a different GPU architecture (expected " + arch + ")");
-            }
-            tag = version;
-        } else {
-            tag = version + "-" + arch;
-        }
-        params.version_override = tag;
-        params.filename = tag + "-x64.tar.gz";
+        params.repo = "lemonade-sdk/vllm-omni";
+        params.filename = version + "-x64.tar.gz";
 #else
         throw std::runtime_error("vLLM Omni extension requires Linux");
 #endif
@@ -361,7 +343,7 @@ InstallParams VLLMServer::get_install_params(const std::string& backend, const s
         throw std::runtime_error("vLLM ROCm is only supported on Linux");
 #endif
     } else {
-        throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm");
+        throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm, omni-rocm");
     }
 
     return params;
@@ -999,8 +981,44 @@ namespace lemon {
 namespace backends {
 namespace vllm {
 
+static bool has_omni_launcher(const std::string& normal_binary) {
+    if (normal_binary.empty()) return false;
+    std::error_code ec;
+    return fs::is_regular_file(utils::path_from_utf8(normal_binary).parent_path() / "vllm-omni-server", ec);
+}
+
+static bool vllm_build_matches(const fs::path& dir, const std::string& asset) {
+    if (asset.rfind("vllm-omni", 0) != 0) return true;
+    return has_omni_launcher(BackendUtils::find_executable_in_install_dir(
+        utils::path_to_utf8(dir), "vllm-server"));
+}
+
 class VLLMOps : public BackendOps {
   public:
+    InstallCheck check_install(const std::string& backend, bool binary_found) const override {
+        if (backend == "omni-rocm" && binary_found) {
+            auto binary = BackendUtils::find_external_backend_binary("vllm", backend);
+            if (binary.empty()) {
+                binary = BackendUtils::find_executable_in_install_dir(
+                    BackendUtils::get_install_directory("vllm", backend), "vllm-server");
+            }
+            if (!has_omni_launcher(binary)) {
+                return {false, "Installed vLLM Omni bundle is missing vllm-omni-server."};
+            }
+        }
+        return {binary_found, ""};
+    }
+
+    std::optional<UnavailableState> classify_unavailable(
+        const std::string& backend, const std::string& install_error,
+        const std::string& install_command) const override {
+        if (backend == "omni-rocm" &&
+            install_error == "Installed vLLM Omni bundle is missing vllm-omni-server.") {
+            return UnavailableState{"update_required", install_error, install_command, true};
+        }
+        return std::nullopt;
+    }
+
     bool resolves_download_protocol(const std::string& protocol) const override {
         return protocol == models::download_protocols::hf_hub;
     }
@@ -1011,7 +1029,11 @@ std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
 }
 
 
-const BackendSpec* spec() { return make_spec<VLLMServer>(descriptor); }
+const BackendSpec* spec() {
+    static const BackendSpec spec(descriptor.recipe, descriptor.binary,
+                                  VLLMServer::get_install_params, true, vllm_build_matches);
+    return &spec;
+}
 const BackendOps* ops() { return single_ops<VLLMOps>(); }
 }  // namespace vllm
 }  // namespace backends

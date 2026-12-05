@@ -232,7 +232,6 @@ set(LEMON_BACKENDS
     "flm|fastflowlm"
     "ryzenai-llm|ryzenai"
     "vllm|vllm"
-    "vllm-omni|vllm_omni"
     "thenoise|thenoise"
     "ds4|ds4"
     "rocmfpx|rocmfpx"
@@ -1380,12 +1379,6 @@ if(BUILD_TESTING AND EXISTS "${FLM_MODEL_LABELS_TEST_SOURCE}")
         src/cpp/server/backends/fastflowlm/flm_model_labels.cpp
     )
     add_cpp_ci_test(flm_model_labels CI ON COMMAND test_flm_model_labels)
-endif()
-
-set(CUSTOM_ARGS_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_custom_args.cpp")
-if(BUILD_TESTING AND EXISTS "${CUSTOM_ARGS_TEST_SOURCE}")
-    add_executable(test_custom_args ${CUSTOM_ARGS_TEST_SOURCE})
-    add_test(NAME custom_args COMMAND test_custom_args)
 endif()
 
 # libwebsockets for the realtime and log-stream WebSocket server

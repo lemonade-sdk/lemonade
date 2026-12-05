@@ -539,7 +539,7 @@ function cleanString(value: unknown): string {
 }
 
 function compactVllmVersion(raw: string): string {
-  const version = raw.match(/^vllm(?:-omni)?(\d+\.\d+\.\d+(?:(?:\.dev|rc)\d+)?)/);
+  const version = raw.match(/^vllm(?:-omni|-portable-rocm-device-all-)?(\d+\.\d+\.\d+(?:(?:\.dev|rc)\d+)?)/);
   if (!version) return raw.length > 40 ? `${raw.slice(0, 37)}…` : raw;
   const rocm = raw.match(/-rocm(\d+\.\d+(?:\.\d+)?)/);
   return `${version[1]}${rocm ? ` · ROCm ${rocm[1]}` : ''}`;
@@ -615,6 +615,16 @@ function installedVllmVariant(info: SystemInfoData | null): VllmVariant | null {
   if (backendIsInstalled(backends?.['omni-rocm'])) return 'omni-rocm';
   if (backendIsInstalled(backends?.rocm)) return 'rocm';
   return null;
+}
+
+function vllmVariantInfo(backends: Record<string, BackendInfo>, variant: VllmVariant,
+                         fallback: BackendInfo): BackendInfo {
+  const selected = backends[variant] || fallback;
+  const other = variant === 'rocm' ? 'omni-rocm' : 'rocm';
+  if (selected.state === 'installable' && backendIsInstalled(backends[other])) {
+    return { ...selected, state: 'update_required' };
+  }
+  return selected;
 }
 
 function releaseLink(info: BackendInfo): string {
@@ -1132,7 +1142,8 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       for (const [backend, bInfo] of Object.entries(recipeInfo.backends)) {
         if (recipe === 'vllm' && backend === 'omni-rocm') continue;
         const target = recipe === 'vllm' && backend === 'rocm' ? vllmVariant : backend;
-        const info = recipeInfo.backends[target] || bInfo;
+        const info = recipe === 'vllm' && backend === 'rocm'
+          ? vllmVariantInfo(recipeInfo.backends, vllmVariant, bInfo) : bInfo;
         if (info.state === 'update_required' || info.state === 'update_available') {
           updates.push({ recipe, backend: target });
         }
@@ -1185,7 +1196,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       for (const [backend, backendInfo] of Object.entries(recipeInfo.backends)) {
         if (recipe === 'vllm' && backend === 'omni-rocm') continue;
         const selected = recipe === 'vllm' && backend === 'rocm'
-          ? recipeInfo.backends[vllmVariant] || backendInfo : backendInfo;
+          ? vllmVariantInfo(recipeInfo.backends, vllmVariant, backendInfo) : backendInfo;
         const effectiveInfo: BackendInfo = {
           ...selected,
           experimental: isExperimentalBackend(recipe, recipeInfo, selected),
@@ -1212,7 +1223,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       for (const [backend, bInfo] of Object.entries(recipeInfo.backends)) {
         if (recipe === 'vllm' && backend === 'omni-rocm') continue;
         const selected = recipe === 'vllm' && backend === 'rocm'
-          ? recipeInfo.backends[vllmVariant] || bInfo : bInfo;
+          ? vllmVariantInfo(recipeInfo.backends, vllmVariant, bInfo) : bInfo;
         if (selected.state === 'update_required' || selected.state === 'update_available') count++;
       }
     }
@@ -1226,7 +1237,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       for (const [backend, backendInfo] of Object.entries(recipeInfo.backends)) {
         if (recipe === 'vllm' && backend === 'omni-rocm') continue;
         const selected = recipe === 'vllm' && backend === 'rocm'
-          ? recipeInfo.backends[vllmVariant] || backendInfo : backendInfo;
+          ? vllmVariantInfo(recipeInfo.backends, vllmVariant, backendInfo) : backendInfo;
         if (selected.state === 'unsupported' && !showUnsupported) continue;
         counts.all++;
         if (backendIsInstalled(selected) || (recipe === 'vllm' && backend === 'rocm' &&

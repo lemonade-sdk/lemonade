@@ -84,8 +84,20 @@ assert.doesNotMatch(cppBackend, /install_backend\(vllm::spec\(\)->recipe, "rocm"
 assert.match(cppInstaller, /vllm:rocm-variant/);
 assert.match(cppInstaller, /backend_committed = true;[\s\S]*?fs::remove_all\(previous_dir, cleanup_ec\)/);
 assert.match(cppUninstall, /Uninstalling vllm:rocm removes either physical variant/);
-assert.match(pinInfo.vllm.rocm, /^vllm0\.25\.2\.dev0.*rocm7\.15\.0/);
-assert.match(pinInfo.vllm['omni-rocm'], /^vllm-omni0\.25\.0rc1-rocm7\.15\.0/);
+assert.match(pinInfo.vllm.rocm, /^vllm-portable-rocm-device-all-/);
+assert.match(pinInfo.vllm['omni-rocm'], /^vllm-omni\d+\.\d+\.\d+-rocm-device-all-/);
+const omniTag = pinInfo.vllm['omni-rocm'];
+const omniHashes = pinInfo.checksums.github['lemonade-sdk/vllm-omni'][omniTag];
+for (const [asset, digest] of Object.entries(omniHashes)) {
+  assert.ok(asset.startsWith(`${omniTag}-x64.`));
+  assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+}
+assert.ok(omniHashes[`${omniTag}-x64.partcount`]);
+assert.equal(Object.keys(omniHashes).length, 7);
+assert.match(cppBackend, /params\.repo = "lemonade-sdk\/vllm-omni"/);
+assert.match(cppBackend, /params\.filename = version \+ "-x64\.tar\.gz"/);
+assert.match(cppBackend, /true, vllm_build_matches/);
+assert.match(cppBackend, /UnavailableState\{"update_required", install_error, install_command, true\}/);
 for (const name of ['Qwen2.5-Omni-7B-vLLM', 'Qwen2.5-Omni-3B-vLLM',
   'Qwen3-TTS-1.7B-VoiceDesign-vLLM',
   'Fish-Speech-S2-Pro-vLLM']) {
@@ -111,7 +123,8 @@ function runVllmVariantSelectionChecks() {
   const functions = [
     declarationText('backendIsInstalled', 'function'),
     declarationText('installedVllmVariant', 'function'),
-    'module.exports = { installedVllmVariant };',
+    declarationText('vllmVariantInfo', 'function'),
+    'module.exports = { installedVllmVariant, vllmVariantInfo };',
   ].join('\n\n');
   const compiled = ts.transpileModule(functions, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -126,6 +139,15 @@ function runVllmVariantSelectionChecks() {
   assert.equal(choose(info({ 'omni-rocm': { state: 'installed' } })), 'omni-rocm');
   assert.equal(choose(info({ rocm: { state: 'installed' },
     'omni-rocm': { state: 'update_available' } })), 'omni-rocm');
+  const effective = module.exports.vllmVariantInfo;
+  const installed = { state: 'installed' };
+  const installable = { state: 'installable' };
+  const unsupported = { state: 'unsupported' };
+  assert.equal(effective({ rocm: installed, 'omni-rocm': installable }, 'omni-rocm', installed).state, 'update_required');
+  assert.equal(effective({ rocm: installable, 'omni-rocm': installed }, 'rocm', installable).state, 'update_required');
+  assert.equal(effective({ rocm: installable, 'omni-rocm': installable }, 'omni-rocm', installable).state, 'installable');
+  assert.equal(effective({ rocm: installed, 'omni-rocm': unsupported }, 'omni-rocm', installed).state, 'unsupported');
+  assert.equal(installable.state, 'installable', 'displaying an update must not mutate the actual installation state');
 }
 
 function buildRuntimeHelpers(downloadStore) {

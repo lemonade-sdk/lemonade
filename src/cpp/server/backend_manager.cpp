@@ -730,7 +730,9 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
 
 std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::string& backend) {
     std::lock_guard<std::mutex> guard(install_locks_mutex_);
-    return install_locks_[recipe + ":" + backend];
+    const bool vllm_variant = recipe == "vllm" &&
+        (backend == "rocm" || backend == "omni-rocm");
+    return install_locks_[vllm_variant ? "vllm:rocm-variant" : recipe + ":" + backend];
 }
 
 std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,

@@ -46,6 +46,10 @@ int main() {
            "vllm:rocm does not support gfx906 (Instinct MI50, not in the bundle)");
     expect(!SystemInfo::backend_supports_arch("vllm", "rocm", "gfx1036"),
            "vllm:rocm does not support gfx1036 (Ryzen 7000 iGPU, not in the bundle)");
+    expect(SystemInfo::backend_supports_arch("vllm", "omni-rocm", "gfx1151"),
+           "vllm:omni-rocm supports qualified gfx1151 hardware");
+    expect(!SystemInfo::backend_supports_arch("vllm", "omni-rocm", "gfx942"),
+           "device-all packaging does not imply Omni qualification on gfx942");
 
     expect(is_discrete_hbm_arch("gfx942"), "gfx942 is discrete-HBM class");
     expect(is_discrete_hbm_arch("gfx950"), "gfx950 is discrete-HBM class");
@@ -194,6 +198,21 @@ int main() {
             rejected = std::string(e.what()).find("rocm_bin to 'builtin'") != std::string::npos;
         }
         expect(rejected, "an old lemonade-sdk/vllm-rocm tag is refused with a way to fix it");
+    }
+    {
+        const std::string tag = "vllm-omni0.32.0-rocm-device-all-0.32.1.dev0_test-rocm103-py314-x64-r1";
+        const auto params = lemon::backends::VLLMServer::get_install_params("omni-rocm", tag);
+        expect(params.repo == "lemonade-sdk/vllm-omni" && params.url.empty(),
+               "Omni uses its dedicated GitHub release repository");
+        expect(params.version_override.empty() && params.filename == tag + "-x64.tar.gz",
+               "Omni uses the exact device-all release without an architecture suffix");
+        bool rejected = false;
+        try {
+            (void)lemon::backends::VLLMServer::get_install_params("omni-rocm", "vllm-omni0.25.0rc1-rocm7.15.0");
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        expect(rejected, "obsolete per-arch Omni pin is rejected");
     }
 #endif
 
