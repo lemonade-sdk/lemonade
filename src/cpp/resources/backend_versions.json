@@ -54,6 +54,9 @@
       "lemonade-sdk/ryzenai-sd-server": {
         "v1.8.0": {
           "ryzenai-sd-server.zip": "sha256:0ac7580c0a8c8103c1e0504785c51b366bfd7e1b8988ad31fe2c5b2d95d05cfe"
+        },
+        "v1.9.0": {
+          "ryzenai-sd-server.zip": "sha256:94907479778141c02a6fe0afd8d6ccc1f8262acfa905b11f11e3ef0ecd949fca"
         }
       }
     }
@@ -149,7 +152,7 @@
     "npu": "v1.7.0"
   },
   "ryzenai-sd": {
-    "npu": "v1.8.0"
+    "npu": "v1.9.0"
   },
   "flm": {
     "npu": "v1.0.8"
