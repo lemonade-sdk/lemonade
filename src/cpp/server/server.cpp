@@ -219,6 +219,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
 
     backend_manager_ = std::make_unique<BackendManager>();
     BackendManager::set_global(backend_manager_.get());
+    BackendManager::adopt_unchanneled_rocm_installs();
 
     router_ = std::make_unique<Router>(config_.get(),
                                        model_manager_.get(),

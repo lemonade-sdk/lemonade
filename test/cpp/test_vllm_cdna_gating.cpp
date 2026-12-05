@@ -1,15 +1,25 @@
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
 #include <nlohmann/json.hpp>
 
+#include "lemon/backend_manager.h"
+#include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/backends/backend_utils.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/backends/vllm/vllm_server.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
+#include "lemon/utils/path_utils.h"
+
+namespace fs = std::filesystem;
 
 using lemon::SystemInfo;
+using lemon::backends::BackendUtils;
 using lemon::backends::device_class_launch_policy;
 using lemon::backends::is_discrete_hbm_arch;
 using lemon::backends::resolve_vllm_args;
@@ -169,33 +179,227 @@ int main() {
                "an unavailable discrete GPU falls back to the available iGPU");
     }
 
+    expect(lemon::backends::recipe_has_rocm_channels("vllm"),
+           "vllm publishes ROCm channels");
+    expect(!lemon::backends::recipe_uses_therock_runtime("vllm"),
+           "vllm bundles ROCm, so its stable channel does not install TheRock");
+    expect(lemon::backends::recipe_uses_therock_runtime("llamacpp") &&
+               lemon::backends::recipe_uses_therock_runtime("sd-cpp"),
+           "llamacpp and sd-cpp stable channels still install TheRock");
+    expect(!lemon::backends::recipe_uses_therock_runtime("whispercpp"),
+           "a recipe without ROCm channels never installs TheRock through a channel");
+
+    for (const char* channel_backend : {"rocm-stable", "rocm-nightly"}) {
+        expect(SystemInfo::backend_supports_arch("vllm", channel_backend, "gfx1151") &&
+                   SystemInfo::backend_supports_arch("vllm", channel_backend, "gfx942"),
+               std::string("vllm:") + channel_backend + " supports the same GPUs as vllm:rocm");
+        expect(!SystemInfo::backend_supports_arch("vllm", channel_backend, "gfx906"),
+               std::string("vllm:") + channel_backend + " does not support gfx906");
+    }
+
+    {
+        lemon::RuntimeConfig stable_config(nlohmann::json{{"rocm_channel", "stable"}});
+        lemon::RuntimeConfig::set_global(&stable_config);
+        expect(lemon::BackendManager::canonical_backend_name("vllm", "rocm") == "rocm-stable",
+               "vllm:rocm resolves to rocm-stable on the stable channel");
+        const std::string stable_pin = BackendUtils::get_backend_version("vllm", "rocm");
+        expect(stable_pin == BackendUtils::get_backend_version("vllm", "rocm-stable"),
+               "vllm:rocm reads the rocm-stable pin on the stable channel");
+
+        lemon::RuntimeConfig nightly_config(nlohmann::json{{"rocm_channel", "nightly"}});
+        lemon::RuntimeConfig::set_global(&nightly_config);
+        expect(lemon::BackendManager::canonical_backend_name("vllm", "rocm") == "rocm-nightly",
+               "vllm:rocm resolves to rocm-nightly on the nightly channel");
+        const std::string nightly_pin = BackendUtils::get_backend_version("vllm", "rocm");
+        expect(nightly_pin == BackendUtils::get_backend_version("vllm", "rocm-nightly"),
+               "vllm:rocm reads the rocm-nightly pin on the nightly channel");
+
+        const std::string config_dir = fs::temp_directory_path().string();
+        lemon::RuntimeConfig bin_config(nlohmann::json{
+            {"rocm_channel", "stable"}, {"vllm", {{"rocm_bin", config_dir}}}});
+        lemon::RuntimeConfig::set_global(&bin_config);
+        expect(BackendUtils::get_bin_config_value("vllm", "rocm-stable") == config_dir &&
+                   BackendUtils::get_bin_config_value("vllm", "rocm-nightly") == config_dir,
+               "vllm.rocm_bin applies to both channels");
+        lemon::RuntimeConfig::set_global(nullptr);
+    }
+
 #ifdef __linux__
-    // One device-all bundle serves every GPU, so the URL does not depend on the
-    // detected arch and the version recorded is the pin itself.
+    const std::string stem = "vllm-portable-rocm-device-all-0.1.0-py314-x64";
+    const std::string stable_host = "https://rocm.frameworks.amd.com/whl-multi-arch/vllm/tarball/";
+    const std::string nightly_host =
+        "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/";
+
+    // One device-all bundle serves every GPU, so the URL depends on the channel
+    // alone, and the version recorded is the pin itself.
     for (const char* arch : {"gfx1151", "gfx942"}) {
         SystemInfo::set_rocm_arch_override(arch);
-        const auto params = lemon::backends::VLLMServer::get_install_params(
-            "rocm", "vllm-portable-rocm-device-all-0.1.0-py314-x64");
+        const auto stable = lemon::backends::VLLMServer::get_install_params("rocm-stable", stem);
+        const auto nightly = lemon::backends::VLLMServer::get_install_params("rocm-nightly", stem);
         SystemInfo::set_rocm_arch_override("");
-        expect(params.repo.empty() && params.version_override.empty(),
-               std::string(arch) + ": vllm:rocm is not a GitHub release and keeps the pin as its version");
-        expect(params.filename == "vllm-portable-rocm-device-all-0.1.0-py314-x64.tar.gz",
-               std::string(arch) + ": vllm:rocm downloads the pinned bundle file");
-        expect(params.url ==
-                   "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/"
-                   "vllm-portable-rocm-device-all-0.1.0-py314-x64.tar.gz",
-               std::string(arch) + ": vllm:rocm downloads from AMD's tarball index");
+        for (const auto* params : {&stable, &nightly}) {
+            expect(params->repo.empty() && params->version_override.empty(),
+                   std::string(arch) + ": vllm is not a GitHub release and keeps the pin as its version");
+            expect(params->filename == stem + ".tar.gz",
+                   std::string(arch) + ": vllm downloads the pinned bundle file");
+        }
+        expect(stable.url == stable_host + stem + ".tar.gz",
+               std::string(arch) + ": rocm-stable downloads from AMD's stable host");
+        expect(nightly.url == nightly_host + stem + ".tar.gz",
+               std::string(arch) + ": rocm-nightly downloads from AMD's nightly host");
+        expect(stable.url.find("nightlies") == std::string::npos,
+               std::string(arch) + ": rocm-stable never resolves to the nightly host");
     }
     {
+        expect(lemon::backends::VLLMServer::get_install_params("rocm", stem).url ==
+                   stable_host + stem + ".tar.gz",
+               "vllm:rocm uses the stable host when no config is loaded");
+        lemon::RuntimeConfig nightly_config(nlohmann::json{{"rocm_channel", "nightly"}});
+        lemon::RuntimeConfig::set_global(&nightly_config);
+        expect(lemon::backends::VLLMServer::get_install_params("rocm", stem).url ==
+                   nightly_host + stem + ".tar.gz",
+               "vllm:rocm follows rocm_channel=nightly");
+        lemon::RuntimeConfig::set_global(nullptr);
+    }
+    for (const char* backend : {"rocm", "rocm-stable", "rocm-nightly"}) {
         bool rejected = false;
         try {
-            lemon::backends::VLLMServer::get_install_params("rocm", "vllm0.20.1-rocm7.12.0");
+            lemon::backends::VLLMServer::get_install_params(backend, "vllm0.20.1-rocm7.12.0");
         } catch (const std::runtime_error& e) {
             rejected = std::string(e.what()).find("rocm_bin to 'builtin'") != std::string::npos;
         }
-        expect(rejected, "an old lemonade-sdk/vllm-rocm tag is refused with a way to fix it");
+        expect(rejected, std::string(backend) +
+                             ": an old lemonade-sdk/vllm-rocm tag is refused with a way to fix it");
+    }
+    for (const char* backend : {"vulkan", "rocm-preview", ""}) {
+        bool rejected = false;
+        try {
+            lemon::backends::VLLMServer::get_install_params(backend, stem);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        expect(rejected, std::string("vllm backend '") + backend + "' is refused");
     }
 #endif
+
+    // An install made before vllm had ROCm channels lives in <recipe>/rocm.
+    {
+        const fs::path root = fs::temp_directory_path() / "lemonade-vllm-adopt-test";
+        auto reset = [&root] {
+            fs::remove_all(root);
+            fs::create_directories(root);
+        };
+        auto write = [](const fs::path& file, const std::string& text) {
+            fs::create_directories(file.parent_path());
+            std::ofstream(file) << text;
+        };
+        auto read = [](const fs::path& file) {
+            std::ifstream in(file);
+            std::string text;
+            std::getline(in, text);
+            return text;
+        };
+
+        reset();
+        write(root / "rocm" / "version.txt", "old-pin");
+        write(root / "rocm" / "bin" / "vllm-server", "launcher");
+        write(root / "rocm.staging" / "partial", "x");
+        write(root / "rocm.old" / "stale", "x");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable");
+        expect(!fs::exists(root / "rocm") &&
+                   read(root / "rocm-stable" / "version.txt") == "old-pin" &&
+                   fs::exists(root / "rocm-stable" / "bin" / "vllm-server"),
+               "an unchanneled install moves to the active channel with its version");
+        expect(!fs::exists(root / "rocm.staging") && !fs::exists(root / "rocm.old"),
+               "leftovers of an interrupted unchanneled install are removed");
+
+        reset();
+        write(root / "rocm" / "version.txt", "old-pin");
+        write(root / "rocm-nightly" / "version.txt", "new-pin");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-nightly");
+        expect(!fs::exists(root / "rocm") &&
+                   read(root / "rocm-nightly" / "version.txt") == "new-pin",
+               "an unchanneled install is removed when the channel already has one");
+
+        reset();
+        write(root / "rocm-stable" / "version.txt", "new-pin");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-nightly");
+        expect(!fs::exists(root / "rocm-nightly") &&
+                   read(root / "rocm-stable" / "version.txt") == "new-pin",
+               "nothing is created or touched when there is no unchanneled install");
+
+        reset();
+        write(root / "rocm" / "version.txt", "old-pin");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "");
+        expect(read(root / "rocm" / "version.txt") == "old-pin",
+               "a backend that is not a ROCm channel leaves the install alone");
+
+        for (const fs::path& configured : {root / "rocm" / "bin", root / "rocm",
+                                           root / "rocm" / "bin" / "vllm-server"}) {
+            reset();
+            write(root / "rocm" / "bin" / "vllm-server", "launcher");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         configured.string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server") &&
+                       !fs::exists(root / "rocm-stable"),
+                   "an unchanneled install that rocm_bin points into stays in place");
+
+            write(root / "rocm-stable" / "version.txt", "new-pin");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         configured.string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server"),
+                   "an unchanneled install that rocm_bin points into is not removed");
+        }
+
+        for (const std::string& configured :
+             {std::string("builtin"), std::string("latest"), std::string(""),
+              (root / "rocm-other" / "bin").string(), (root / "rocmx").string(),
+              (root.parent_path() / "elsewhere" / "bin").string()}) {
+            reset();
+            write(root / "rocm" / "bin" / "vllm-server", "launcher");
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable", configured);
+            expect(!fs::exists(root / "rocm") &&
+                       fs::exists(root / "rocm-stable" / "bin" / "vllm-server"),
+                   "rocm_bin '" + configured + "' does not hold back the move");
+        }
+
+        reset();
+        write(root / "rocm", "a file, not an install");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable");
+        expect(fs::is_regular_file(root / "rocm") && !fs::exists(root / "rocm-stable"),
+               "a file named rocm is not treated as an install");
+
+        fs::remove_all(root);
+    }
+
+    // A load resolves its channel once and launches from that channel's install,
+    // whatever rocm_channel says by then.
+    {
+        const fs::path cache = fs::temp_directory_path() / "lemonade-vllm-channel-test";
+        fs::remove_all(cache);
+        const fs::path launcher = cache / "bin" / "vllm" / "rocm-nightly" / "bin" / "vllm-server";
+        fs::create_directories(launcher.parent_path());
+        std::ofstream(launcher) << "launcher";
+        lemon::utils::set_cache_dir(cache.string());
+        lemon::RuntimeConfig stable_config(nlohmann::json{{"rocm_channel", "stable"}});
+        lemon::RuntimeConfig::set_global(&stable_config);
+        const auto* spec = lemon::backends::try_get_spec_for_recipe("vllm");
+
+        expect(spec != nullptr &&
+                   fs::path(BackendUtils::get_backend_binary_path(*spec, "rocm-nightly")) == launcher,
+               "a channel-qualified name finds its own install after the channel changed");
+        bool missing = false;
+        try {
+            BackendUtils::get_backend_binary_path(*spec, "rocm");
+        } catch (const std::exception&) {
+            missing = true;
+        }
+        expect(missing, "the bare name follows the current channel, which has no install");
+
+        lemon::RuntimeConfig::set_global(nullptr);
+        fs::remove_all(cache);
+    }
 
     if (failures != 0) {
         std::cout << failures << " assertion(s) failed" << std::endl;

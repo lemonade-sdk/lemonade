@@ -508,6 +508,57 @@ namespace lemon::backends {
         return ret.make_preferred().string();
     }
 
+    void BackendUtils::adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                      const std::string& channel_backend,
+                                                      const std::string& configured_bin) {
+        if (channel_backend.rfind("rocm-", 0) != 0) {
+            return;
+        }
+        const fs::path root = utils::path_from_utf8(recipe_dir);
+        const fs::path legacy = root / "rocm";
+        const fs::path target = root / channel_backend;
+        std::error_code ec;
+
+        // Leftovers of an interrupted install into the old directory.
+        fs::remove_all(root / "rocm.staging", ec);
+        fs::remove_all(root / "rocm.old", ec);
+
+        if (!fs::is_directory(legacy, ec)) {
+            return;
+        }
+        if (utils::looks_like_path(configured_bin)) {
+            const fs::path bin = fs::weakly_canonical(utils::path_from_utf8(configured_bin), ec);
+            const fs::path inside = bin.lexically_relative(fs::weakly_canonical(legacy, ec));
+            if (!inside.empty() && *inside.begin() != "..") {
+                LOG(INFO, "BackendUtils") << "Keeping " << utils::path_to_utf8(legacy)
+                                          << ": the configured rocm_bin points into it"
+                                          << std::endl;
+                return;
+            }
+        }
+        if (fs::exists(target, ec)) {
+            fs::remove_all(legacy, ec);
+            if (ec) {
+                LOG(WARNING, "BackendUtils") << "Could not remove the unused install at "
+                                             << utils::path_to_utf8(legacy) << ": " << ec.message()
+                                             << std::endl;
+            } else {
+                LOG(INFO, "BackendUtils") << "Removed the unused install at "
+                                          << utils::path_to_utf8(legacy) << std::endl;
+            }
+            return;
+        }
+        fs::rename(legacy, target, ec);
+        if (ec) {
+            LOG(WARNING, "BackendUtils") << "Could not move " << utils::path_to_utf8(legacy) << " to "
+                                         << utils::path_to_utf8(target) << ": " << ec.message()
+                                         << std::endl;
+        } else {
+            LOG(INFO, "BackendUtils") << "Moved " << utils::path_to_utf8(legacy) << " to "
+                                      << utils::path_to_utf8(target) << std::endl;
+        }
+    }
+
     void BackendUtils::build_bin_config_key(const std::string& recipe,
                                               const std::string& backend,
                                               std::string& out_section,
