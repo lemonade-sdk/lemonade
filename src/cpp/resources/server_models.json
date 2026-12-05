@@ -2241,6 +2241,31 @@
             "fps": 16
         }
     },
+    "Wan2.2-I2V-A14B-Turbo-INT8": {
+        "checkpoints": {
+            "main": "thenoise-ai/diffusion-models:wan2.2_i2v_high_noise_14B_4step_int8_convrot.safetensors",
+            "dit_low": "thenoise-ai/diffusion-models:wan2.2_i2v_low_noise_14B_4step_int8_convrot.safetensors",
+            "text_encoder": "thenoise-ai/diffusion-models:umt5_xxl_int8_convrot.safetensors",
+            "vae": "Comfy-Org/Wan-2.2:split_files/vae/wan_2.1_vae.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video"
+        ],
+        "size": 33.59,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1.0,
+            "width": 832,
+            "height": 480,
+            "sampler": "euler",
+            "flow_shift": 5.0,
+            "video_frames": 33,
+            "fps": 16
+        }
+    },
     "LTX-2.3-22B-Distilled-INT8-TheNoise": {
         "checkpoints": {
             "main": "milo01/ComfyUI-Native-INT8_ConvRot:checkpoints/ltx-2.3-22b-distilled-1.1-int8-ConvRot.safetensors",
@@ -2291,6 +2316,31 @@
             "sampler": "euler",
             "flow_shift": 1.0,
             "video_frames": 33,
+            "fps": 24
+        }
+    },
+    "H3-Video-Turbo-INT8": {
+        "checkpoints": {
+            "main": "Kijai/MiniMax-H3_comfy:diffusion_models/minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors",
+            "text_encoder": "Comfy-Org/MiniMax-H3:text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors",
+            "audio_vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_audio_vae_fp32.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video"
+        ],
+        "size": 50.22,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1.0,
+            "width": 832,
+            "height": 480,
+            "sampler": "euler",
+            "flow_shift": 12.0,
+            "video_frames": 124,
             "fps": 24
         }
     },
@@ -2676,6 +2726,26 @@
             "steps": 6,
             "width": 2048,
             "soft_pixel_cap": 20971520
+        }
+    },
+    "Fibo-2.0-Edit-Turbo-INT8": {
+        "checkpoints": {
+            "main": "Comfy-Org/Fibo-2.0:diffusion_models/fibo2_edit_turbo_int8_convrot.safetensors",
+            "text_encoder": "Comfy-Org/Fibo-2.0:text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+            "vae": "Comfy-Org/Fibo-2.0:vae/flux2-vae.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "image",
+            "edit"
+        ],
+        "size": 12.67,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1,
+            "width": 1024,
+            "height": 1024
         }
     },
     "Z-Image-Turbo-TheNoise": {

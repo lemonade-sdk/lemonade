@@ -490,6 +490,12 @@ json TheNoiseServer::build_request(const json& request) const {
         body[key] = value;
     }
 
+    // Disable upscale unless explicitly enabled by either of the available fields.
+    if (!body.contains("upscale") && !body.contains("refine_steps") &&
+        !body.contains("refine_denoise") && !body.contains("refine_sigmas")) {
+        body["upscale"] = false;
+    }
+
     return body;
 }
 
@@ -859,6 +865,14 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
         option("sampler", "sampler");
         if (body.contains("sampler") && body["sampler"] == "") body.erase("sampler");
     }
+
+    // Disable upscale unless explicitly enabled to ensure output size match the request
+    if (request.contains("upscale")) {
+        body["upscale"] = request["upscale"];
+    } else {
+        body["upscale"] = false;
+    }
+
     if (supplied("seed")) {
         // Lemonade accepts any negative seed to request random noise.
         body["seed"] = request["seed"] < 0 ? json(-1) : request["seed"];
