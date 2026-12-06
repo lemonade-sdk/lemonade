@@ -4,22 +4,27 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
+#include "lemon/backends/vllm/omni_uma_memory.h"
 #include "lemon/model_manager.h"
 #include <lemon/models/registry_types.h>
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
+#include "lemon/utils/custom_args.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/process_manager.h"
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <random>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -305,10 +310,80 @@ static bool host_c_toolchain_missing() {
 #endif
 }
 
+// Probe the same bundled PyTorch/HIP runtime and visible device as the Omni
+// launcher. Sysfs VRAM total/used is not the HIP-visible pool on UMA systems.
+static uint64_t omni_device_total(const fs::path& bin) {
+    const auto root = bin.parent_path();
+    const auto lib = root / "lib";
+    fs::path packages;
+    for (const auto& entry : fs::directory_iterator(lib)) {
+        const auto candidate = entry.path() / "site-packages";
+        if (!fs::is_directory(candidate / "torch")) continue;
+        if (!packages.empty()) {
+            throw std::runtime_error("Ambiguous bundled vLLM Omni Python environment");
+        }
+        packages = candidate;
+    }
+    const auto python = bin / "python3";
+    if (packages.empty() || !fs::is_regular_file(python)) {
+        throw std::runtime_error("Missing bundled vLLM Omni Python environment");
+    }
+    // Match the bundle launcher's library search path without a shell or the
+    // system Python. Inherit the GPU visibility settings used by the launcher.
+    std::string libraries = path_to_utf8(lib) + ":" + path_to_utf8(packages / "torch/lib") +
+        ":" + path_to_utf8(packages / "_rocm_sdk_core/lib/llvm/lib");
+    std::vector<std::string> rocm_libraries;
+    for (const auto& entry : fs::directory_iterator(packages)) {
+        if (entry.path().filename().string().rfind("_rocm_sdk_", 0) == 0 &&
+            fs::is_directory(entry.path() / "lib")) {
+            rocm_libraries.push_back(path_to_utf8(entry.path() / "lib"));
+        }
+    }
+    std::sort(rocm_libraries.begin(), rocm_libraries.end());
+    for (const auto& dir : rocm_libraries) libraries += ":" + dir;
+    if (const char* inherited = std::getenv("LD_LIBRARY_PATH"); inherited && *inherited) {
+        libraries += ":" + std::string(inherited);
+    }
+    uint64_t total = 0;
+    std::string diagnostic;
+    const std::string marker = "LEMONADE_OMNI_DEVICE_TOTAL=";
+    const int rc = ProcessManager::run_process_with_output(path_to_utf8(python),
+        {"-I", "-c", "import torch; "
+         "assert torch.version.hip and torch.cuda.get_device_properties(0).gcnArchName.split(':')[0] == 'gfx1151'; "
+         "print('LEMONADE_OMNI_DEVICE_TOTAL=' + str(torch.cuda.mem_get_info(0)[1]))"},
+        [&](const std::string& line) {
+            if (line.rfind(marker, 0) == 0) {
+                std::istringstream value(line.substr(marker.size()));
+                value >> total;
+            } else if (!line.empty()) {
+                diagnostic = line;
+            }
+            return true;
+        }, "", 120, true, {{"LD_LIBRARY_PATH", libraries}});
+    if (rc != 0 || total == 0) {
+        throw std::runtime_error("Cannot determine HIP device memory for vLLM Omni on gfx1151" +
+                                 (diagnostic.empty() ? std::string() : ": " + diagnostic));
+    }
+    return total;
+}
+
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
-    if (backend == "rocm") {
+    if (backend == "omni-rocm") {
+#ifdef __linux__
+        // Device-all packaging uses the exact release tag, not a GPU-family suffix.
+        // Hardware qualification is independent of the archive name.
+        if (version.rfind("vllm-omni", 0) != 0 ||
+            version.find("-rocm-device-all-") == std::string::npos) {
+            throw std::runtime_error("Invalid vLLM Omni device-all release: " + version);
+        }
+        params.repo = "lemonade-sdk/vllm-omni";
+        params.filename = version + "-x64.tar.gz";
+#else
+        throw std::runtime_error("vLLM Omni extension requires Linux");
+#endif
+    } else if (backend == "rocm") {
 #ifdef __linux__
         // AMD publishes one "device-all" bundle for every supported GPU, so the
         // pin is the bundle's file name without ".tar.gz".
@@ -326,7 +401,7 @@ InstallParams VLLMServer::get_install_params(const std::string& backend, const s
         throw std::runtime_error("vLLM ROCm is only supported on Linux");
 #endif
     } else {
-        throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm");
+        throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm, omni-rocm");
     }
 
     return params;
@@ -355,10 +430,33 @@ void VLLMServer::load(const std::string& model_name,
     std::string vllm_args = options.get_option("vllm_args");
     int ctx_size = options.get_option("ctx_size");
     max_model_len_ = ctx_size;
+    omni_runtime_ = model_info.extra<std::string>("runtime", "") == "vllm-omni";
+    omni_default_voice_ = model_info.extra<std::string>("omni_default_voice", "");
+    omni_tts_task_type_ = model_info.extra<std::string>("omni_tts_task_type", "");
 
     RuntimeConfig::validate_backend_choice("vllm", vllm_backend);
-
-    backend_manager_->install_backend(vllm::spec()->recipe, vllm_backend);
+    if (omni_runtime_ && vllm_backend != "rocm" && vllm_backend != "omni-rocm") {
+        throw std::runtime_error("vLLM Omni requires the ROCm backend on gfx1151");
+    }
+    // Refuse unsupported hardware before the parent can download a large archive.
+    if ((omni_runtime_ || vllm_backend == "omni-rocm") &&
+        SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch()) != "gfx1151") {
+        throw std::runtime_error("vLLM Omni is currently supported only on gfx1151");
+    }
+    // Omni bundles also contain the normal vllm-server. Prefer an installed
+    // Omni bundle for regular models; an Omni model always requires that bundle.
+    const bool omni_installed = !BackendUtils::find_executable_in_install_dir(
+        BackendUtils::get_install_directory(vllm::spec()->recipe, "omni-rocm"),
+        vllm::spec()->binary).empty();
+    const std::string rocm_bin = BackendUtils::get_bin_config_value("vllm", "rocm");
+    const bool builtin_rocm = rocm_bin.empty() || rocm_bin == "builtin";
+    const std::string runtime_backend =
+        (omni_runtime_ || vllm_backend == "omni-rocm" ||
+         (vllm_backend == "rocm" && omni_installed && builtin_rocm)) ? "omni-rocm" : vllm_backend;
+    // Protect the chosen distribution from sibling removal across the tracked
+    // install (which may run on another thread) and subprocess startup.
+    auto startup_guard = backend_manager_->lock_vllm_startup(runtime_backend);
+    backend_manager_->install_backend(vllm::spec()->recipe, runtime_backend);
 
     std::string model_id = model_info.checkpoint();
     if (model_id.empty()) {
@@ -393,6 +491,144 @@ void VLLMServer::load(const std::string& model_name,
 
     LOG(DEBUG, "vLLM") << "Using model target: " << model_target << std::endl;
 
+    // Omni is an optional vLLM runtime variant, NOT another Lemonade recipe.
+    // It needs its own launcher/argv; the ordinary vLLM launch path below is unchanged.
+    if (omni_runtime_) {
+        port_ = choose_port();
+        const fs::path normal_launcher = path_from_utf8(
+            BackendUtils::get_backend_binary_path(*vllm::spec(), runtime_backend));
+        const fs::path omni_launcher = normal_launcher.parent_path() / "vllm-omni-server";
+        if (!fs::exists(omni_launcher)) {
+            throw std::runtime_error("The vLLM Omni package has no vllm-omni-server launcher");
+        }
+        std::vector<std::string> omni_args = {
+            "serve", model_target, "--omni", "--host", "127.0.0.1",
+            "--port", std::to_string(port_), "--served-model-name", model_name,
+        };
+        // Multi-stage TTS deploys define different sequence limits per stage.
+        // A global --max-model-len from the generic 32k auto-context setting
+        // can override their codec/generator limits and break startup.
+        if (ctx_size > 0 && !model_info.extra<bool>("omni_preserve_stage_context", false)) {
+            omni_args.push_back("--max-model-len");
+            omni_args.push_back(std::to_string(ctx_size));
+        }
+        if (model_info.extra<bool>("omni_trust_remote_code", false)) {
+            omni_args.push_back("--trust-remote-code");
+        }
+        if (model_info.extra<bool>("omni_enforce_eager", false)) {
+            omni_args.push_back("--enforce-eager");
+        }
+        const std::string config_name =
+            model_info.extra<std::string>("omni_deploy_config", "");
+        if (!config_name.empty()) {
+            // Resolve a bundled vllm_omni/deploy filename, never an arbitrary user path.
+            if (config_name.find('/') != std::string::npos ||
+                config_name.find('\\') != std::string::npos ||
+                config_name == "." || config_name == "..") {
+                throw std::runtime_error("Invalid vLLM Omni deploy config filename");
+            }
+            fs::path deploy_path;
+            if (config_name == "qwen2_5_omni_1gpu.yaml") {
+                deploy_path = path_from_utf8(utils::get_resource_path(
+                    "resources/omni_deploy/qwen2_5_omni_1gpu.yaml"));
+                if (!fs::is_regular_file(deploy_path)) {
+                    throw std::runtime_error("Missing Lemonade single-GPU Omni deploy resource");
+                }
+            }
+            const fs::path lib_root = normal_launcher.parent_path().parent_path() / "lib";
+            if (deploy_path.empty() && fs::exists(lib_root)) {
+                for (const auto& entry : fs::directory_iterator(lib_root)) {
+                    const fs::path candidate = entry.path() / "site-packages" /
+                                               "vllm_omni" / "deploy" / config_name;
+                    if (fs::is_regular_file(candidate)) {
+                        deploy_path = candidate;
+                        break;
+                    }
+                }
+            }
+            if (deploy_path.empty()) {
+                throw std::runtime_error("Bundled vLLM Omni deploy config missing: " + config_name);
+            }
+            omni_args.push_back("--deploy-config");
+            omni_args.push_back(path_to_utf8(deploy_path));
+        }
+        // Integrated gfx1151 uses system RAM. The VRAM sysfs "used" reading
+        // can disagree with HIP's UMA pool, so never gate Omni on its free ratio.
+        // The bundled deploy YAMLs otherwise reserve most of a 128 GiB machine.
+        const auto device_total = omni_device_total(normal_launcher.parent_path());
+        const OmniUmaBudget memory = detect_omni_uma_budget(device_total);
+        std::vector<double> portions;
+        if (config_name == "qwen2_5_omni_1gpu.yaml") {
+            portions = {0.55, 0.28, 0.17};
+        } else if (config_name == "qwen3_tts.yaml") {
+            portions = {0.65, 0.35};
+        } else if (model_id == "mistralai/Voxtral-4B-TTS-2603") {
+            portions = {0.85, 0.15};
+        } else if (model_id == "fishaudio/s2-pro") {
+            portions = {0.85, 0.15};
+        } else {
+            throw std::runtime_error(
+                "Unknown gfx1151 Omni pipeline: an explicit stage memory profile is required");
+        }
+        json overrides = json::object();
+        for (size_t stage = 0; stage < portions.size(); ++stage) {
+            // Truncate so the sum of reservations cannot exceed the host cap.
+            const double share = std::floor(memory.gpu_fraction * portions[stage] * 10000.0) / 10000.0;
+            overrides[std::to_string(stage)] = {
+                {"gpu_memory_utilization", share},
+                {"max_num_seqs", portions.size() == 3 ? 1 : 2},
+            };
+            // Do not set kv_cache_memory_bytes: vLLM explicitly warns that an
+            // explicit KV-cache allocation bypasses gpu_memory_utilization.
+        }
+        LOG(INFO, "vLLM") << "gfx1151 Omni UMA budget "
+                          << (memory.max_gpu_bytes >> 20) << " MiB (host available "
+                          << (memory.available_ram >> 20) << " MiB, HIP device "
+                          << (device_total >> 20) << " MiB, "
+                          << portions.size() << " stages)" << std::endl;
+        omni_args.push_back("--stage-overrides");
+        omni_args.push_back(overrides.dump());
+        if (!vllm_args.empty()) {
+            static const std::set<std::string> reserved = {
+                "--host", "--port", "--model", "--served-model-name",
+                "--max-model-len", "--deploy-config", "--stage-overrides",
+                "--gpu-memory-utilization", "--kv-cache-memory-bytes",
+                "--omni", "--api-key"};
+            const std::string error = validate_custom_args(vllm_args, reserved);
+            if (!error.empty()) {
+                throw std::invalid_argument("Invalid Omni launch arguments: " + error);
+            }
+            const auto extra = parse_custom_args(vllm_args);
+            omni_args.insert(omni_args.end(), extra.begin(), extra.end());
+        }
+        std::vector<std::pair<std::string, std::string>> env_vars;
+        configure_vllm_rocm_env("rocm", env_vars, rocm_shim_dir_);
+        env_vars.push_back({"FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE"});
+        env_vars.push_back({"PYTHONNOUSERSITE", "1"});
+        // gfx1151 MIOpen Find benchmarking can reject valid convolution solvers
+        // when GPU event timings are non-positive. FAST avoids that search.
+        if (std::getenv("MIOPEN_FIND_MODE") == nullptr) {
+            env_vars.push_back({"MIOPEN_FIND_MODE", "FAST"});
+        }
+        ServerCommand command;
+        command.program = path_to_utf8(omni_launcher);
+        command.args = std::move(omni_args);
+        command.env = std::move(env_vars);
+        command.port = port_;
+        command.ready_endpoint = "/v1/models";
+        try {
+            // Surface the actual Omni stage failure, not only the wrapper's
+            // generic "process exited with code 1" message.
+            start_server(std::make_unique<NativeProcess>(ProcessOutput{true, true}),
+                         command, 1800);
+        } catch (...) {
+            cleanup_vllm_rocm_shim_dir(rocm_shim_dir_);
+            max_model_len_ = 0;
+            throw;
+        }
+        return;
+    }
+
     std::string vllm_model_config_path =
         utils::get_resource_path("resources/vllm_model_config.json");
     json vllm_model_config =
@@ -402,7 +638,7 @@ void VLLMServer::load(const std::string& model_name,
 
     port_ = choose_port();
 
-    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), vllm_backend);
+    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), runtime_backend);
 
     std::vector<std::string> args;
     args.push_back("--model");
@@ -510,7 +746,7 @@ void VLLMServer::load(const std::string& model_name,
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 
-    configure_vllm_rocm_env(vllm_backend, env_vars, rocm_shim_dir_);
+    configure_vllm_rocm_env("rocm", env_vars, rocm_shim_dir_);
 
     // Enable ROCm flash attention (the launcher script handles LD_LIBRARY_PATH).
     env_vars.push_back({"FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE"});
@@ -550,6 +786,9 @@ void VLLMServer::load(const std::string& model_name,
 void VLLMServer::unload() {
     stop_server();
     cleanup_vllm_rocm_shim_dir(rocm_shim_dir_);
+    omni_runtime_ = false;
+    omni_default_voice_.clear();
+    omni_tts_task_type_.clear();
 }
 
 json VLLMServer::chat_completion(const json& request) {
@@ -562,6 +801,29 @@ json VLLMServer::completion(const json& request) {
 
 json VLLMServer::responses(const json& request) {
     return forward_request("/v1/responses", request);
+}
+
+void VLLMServer::audio_speech(const json& request, httplib::DataSink& sink) {
+    if (!omni_runtime_) {
+        throw std::runtime_error("Speech generation requires the vLLM Omni extension");
+    }
+    json payload = request;
+    const std::string voice = payload.value("voice", "");
+    if (omni_tts_task_type_ == "VoiceDesign") {
+        payload["task_type"] = "VoiceDesign";
+        if (!payload.contains("instructions")) {
+            payload["instructions"] = voice.empty() || voice == "alloy"
+                ? "A clear, natural speaking voice" : voice;
+        }
+        payload.erase("voice");
+    } else if (voice.empty() || voice == "alloy") {
+        if (!omni_default_voice_.empty()) {
+            payload["voice"] = omni_default_voice_;
+        } else {
+            payload.erase("voice");
+        }
+    }
+    forward_streaming_request("/v1/audio/speech", payload.dump(), sink, false);
 }
 
 void VLLMServer::forward_streaming_request(const std::string& endpoint,
@@ -789,8 +1051,44 @@ namespace lemon {
 namespace backends {
 namespace vllm {
 
+static bool has_omni_launcher(const std::string& normal_binary) {
+    if (normal_binary.empty()) return false;
+    std::error_code ec;
+    return fs::is_regular_file(utils::path_from_utf8(normal_binary).parent_path() / "vllm-omni-server", ec);
+}
+
+static bool vllm_build_matches(const fs::path& dir, const std::string& asset) {
+    if (asset.rfind("vllm-omni", 0) != 0) return true;
+    return has_omni_launcher(BackendUtils::find_executable_in_install_dir(
+        utils::path_to_utf8(dir), "vllm-server"));
+}
+
 class VLLMOps : public BackendOps {
   public:
+    InstallCheck check_install(const std::string& backend, bool binary_found) const override {
+        if (backend == "omni-rocm" && binary_found) {
+            auto binary = BackendUtils::find_external_backend_binary("vllm", backend);
+            if (binary.empty()) {
+                binary = BackendUtils::find_executable_in_install_dir(
+                    BackendUtils::get_install_directory("vllm", backend), "vllm-server");
+            }
+            if (!has_omni_launcher(binary)) {
+                return {false, "Installed vLLM Omni bundle is missing vllm-omni-server."};
+            }
+        }
+        return {binary_found, ""};
+    }
+
+    std::optional<UnavailableState> classify_unavailable(
+        const std::string& backend, const std::string& install_error,
+        const std::string& install_command) const override {
+        if (backend == "omni-rocm" &&
+            install_error == "Installed vLLM Omni bundle is missing vllm-omni-server.") {
+            return UnavailableState{"update_required", install_error, install_command, true};
+        }
+        return std::nullopt;
+    }
+
     bool resolves_download_protocol(const std::string& protocol) const override {
         return protocol == models::download_protocols::hf_hub;
     }
@@ -801,7 +1099,11 @@ std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
 }
 
 
-const BackendSpec* spec() { return make_spec<VLLMServer>(descriptor); }
+const BackendSpec* spec() {
+    static const BackendSpec spec(descriptor.recipe, descriptor.binary,
+                                  VLLMServer::get_install_params, true, vllm_build_matches);
+    return &spec;
+}
 const BackendOps* ops() { return single_ops<VLLMOps>(); }
 }  // namespace vllm
 }  // namespace backends

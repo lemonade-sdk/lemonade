@@ -730,7 +730,18 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
 
 std::mutex& BackendManager::install_mutex(const std::string& recipe, const std::string& backend) {
     std::lock_guard<std::mutex> guard(install_locks_mutex_);
-    return install_locks_[recipe + ":" + backend];
+    const bool vllm_variant = recipe == "vllm" &&
+        (backend == "rocm" || backend == "omni-rocm");
+    return install_locks_[vllm_variant ? "vllm:rocm-variant" : recipe + ":" + backend];
+}
+
+std::mutex& BackendManager::vllm_startup_mutex(const std::string& backend) {
+    return backend == "omni-rocm" ? vllm_omni_startup_mutex_ : vllm_rocm_startup_mutex_;
+}
+
+std::unique_lock<std::mutex> BackendManager::lock_vllm_startup(const std::string& backend) {
+    if (backend != "rocm" && backend != "omni-rocm") return {};
+    return std::unique_lock<std::mutex>(vllm_startup_mutex(backend));
 }
 
 std::string BackendManager::ensure_loom_release(const backends::loom::SdkRelease& release,
@@ -807,7 +818,25 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
+    // The two vLLM ROCm variants replace each other, so serialize their
+    // installs even when one is triggered by an automatic model load.
+    const bool vllm_variant = recipe == "vllm" &&
+        (resolved_backend == "rocm" || resolved_backend == "omni-rocm");
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    // A managed switch retires the sibling directory after installation. Keep
+    // it reserved from before the download until cleanup is complete. Never
+    // wait for a starting sibling while holding the install mutex: its tracked
+    // install may itself be waiting for this mutex on a worker thread.
+    const bool managed_vllm_switch = vllm_variant &&
+        backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty();
+    std::unique_lock<std::mutex> sibling_guard;
+    if (managed_vllm_switch) {
+        sibling_guard = std::unique_lock<std::mutex>(vllm_startup_mutex(
+            resolved_backend == "rocm" ? "omni-rocm" : "rocm"), std::try_to_lock);
+        if (!sibling_guard.owns_lock()) {
+            throw std::runtime_error("Cannot switch vLLM distributions while the other distribution is starting");
+        }
+    }
 
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
@@ -1086,6 +1115,21 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             complete_progress.complete = true;
             progress_cb(complete_progress);
         }
+
+        // Only retire the other version after a successful, committed install.
+        // On download failure the previous working version remains untouched.
+        if (managed_vllm_switch) {
+            const std::string replaced = resolved_backend == "rocm" ? "omni-rocm" : "rocm";
+            const fs::path previous_dir =
+                backends::BackendUtils::get_install_directory(spec->recipe, replaced);
+            std::error_code cleanup_ec;
+            fs::remove_all(previous_dir, cleanup_ec);
+            if (cleanup_ec) {
+                LOG(WARNING, "BackendManager")
+                    << "Installed vLLM " << resolved_backend << " but could not remove "
+                    << replaced << ": " << cleanup_ec.message() << std::endl;
+            }
+        }
     } catch (const std::exception& e) {
         if (handle_install_failure(e.what())) return;
         throw;
@@ -1097,6 +1141,9 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
 
 void BackendManager::uninstall_backend(const std::string& recipe, const std::string& backend) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
+    if (recipe == "vllm" && resolved_backend == "omni-rocm") {
+        throw std::invalid_argument("The Omni extension is removed together with vllm:rocm");
+    }
     LOG(DEBUG, "BackendManager") << "Uninstalling " << recipe << ":" << resolved_backend << std::endl;
 
     if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
@@ -1110,6 +1157,12 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     }
 
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
+    std::unique_lock<std::mutex> rocm_guard(vllm_rocm_startup_mutex_, std::defer_lock);
+    std::unique_lock<std::mutex> omni_guard(vllm_omni_startup_mutex_, std::defer_lock);
+    if (recipe == "vllm" && resolved_backend == "rocm" &&
+        std::try_lock(rocm_guard, omni_guard) != -1) {
+        throw std::runtime_error("Cannot uninstall vLLM while a distribution is starting");
+    }
     const auto install_dir = backends::BackendUtils::get_install_directory(
         spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
@@ -1128,6 +1181,19 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
         LOG(DEBUG, "BackendManager") << "Removed: " << install_dir << std::endl;
     } else {
         LOG(DEBUG, "BackendManager") << "Nothing to uninstall at: " << install_dir << std::endl;
+    }
+    if (recipe == "vllm" && resolved_backend == "rocm") {
+        // Also remove installations from the old standalone PR recipe, if present.
+        for (const auto& extra : std::vector<std::pair<std::string, std::string>>{
+                 {"vllm", "omni-rocm"}, {"vllm-omni", "rocm"}}) {
+            const fs::path omni_dir = backends::BackendUtils::get_install_directory(
+                extra.first, extra.second);
+            std::error_code ec;
+            fs::remove_all(omni_dir, ec);
+            if (ec) {
+                throw std::runtime_error("Failed to remove vLLM Omni extension: " + ec.message());
+            }
+        }
     }
 }
 

@@ -376,6 +376,8 @@ function backendState(info: unknown): string {
 
 function backendIsSelectable(recipe: string, backend: string, info: unknown): boolean {
   if (!backend || backendState(info) === 'unsupported') return false;
+  // omni-rocm is a distribution of vLLM, not another model accelerator.
+  if (recipe === 'vllm' && backend === 'omni-rocm') return false;
   // llama.cpp has no NPU backend; FLM/RyzenAI own the NPU paths.
   if (recipe === 'llamacpp' && backend.toLowerCase().includes('npu')) return false;
   return true;
@@ -390,6 +392,8 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
   const fromServer = Object.entries(backendMapForRecipe(info, recipe) || {})
     .filter(([backend, backendInfo]) => backendIsSelectable(recipe, backend, backendInfo) && backendMatchesDetectedHardware(backend, info))
     .map(([backend]) => backend);
+  // Preserve a saved explicit Omni override, even though new choices use the
+  // logical ROCm backend and the distribution is managed in Backends.
   const normalizedCurrent = optionalDisplayValue(current);
   const base = fromServer.length ? ['auto', ...fromServer] : [normalizedCurrent || 'auto'];
   const options = normalizedCurrent && !base.includes(normalizedCurrent) ? [normalizedCurrent, ...base] : base;
@@ -397,10 +401,9 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
 }
 
 function activeBackendValue(key: keyof RecipeOptions, baseValue: unknown, model: ModelInfo, info: SystemInfoLike): string {
-  const fromModel = optionalDisplayValue(baseValue);
-  if (fromModel) return fromModel;
   const recipe = activeRecipeForModel(model);
-  return recipeDefaultBackend(info, recipe) || 'auto';
+  const fromModel = optionalDisplayValue(baseValue);
+  return fromModel || recipeDefaultBackend(info, recipe) || 'auto';
 }
 
 function availableDeviceCounts(info: SystemInfoLike): { nvidia: number; amd: number; metal: boolean; npu: boolean; cpu: boolean } {
@@ -1949,6 +1952,7 @@ const ModelConfigurationTab: React.FC<{
     if (recipeOptionIsBackend(systemInfo, activeRecipe, String(key))) {
       const activeBackend = activeBackendValue(key, baseValue, model, info);
       const options = backendOptionsForKey(key, draftValue || undefined, model, info).filter(opt => opt !== activeBackend);
+      const displayedDraft = activeRecipe === 'vllm' && draftValue === activeBackend ? '' : draftValue;
       return (
         <label key={String(key)} className="detail-tuning__field detail-configuration__field" htmlFor={fieldId}>
           <span>{label}</span>
@@ -1957,7 +1961,7 @@ const ModelConfigurationTab: React.FC<{
             className="select detail-configuration__select"
             title={hint || undefined}
             aria-description={hint || undefined}
-            value={draftValue}
+            value={displayedDraft}
             onChange={e => setRecipeDraft(prev => {
               const next = { ...prev, [String(key)]: e.target.value };
               if (SINGLE_GPU_RECIPES.includes(activeRecipe)) {
