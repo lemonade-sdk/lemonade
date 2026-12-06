@@ -3253,7 +3253,8 @@
             "tool-calling",
             "vision"
         ],
-        "size": 115.0
+        "size": 115.0,
+        "min_resident_gb": 84.0
     },
     "DeepSeek-V4-Flash-IQ2XXS-Gufo": {
         "checkpoints": {
@@ -3848,7 +3849,8 @@
             "reasoning",
             "mtp"
         ],
-        "size": 116.4
+        "size": 116.4,
+        "min_resident_gb": 96.0
     },
     "Qwen4-35B-A3B-Loom": {
         "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
