@@ -1,6 +1,7 @@
 #include "lemon/backends/gufo/gufo_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/gufo/gufo.h"
@@ -174,6 +175,7 @@ GufoServer::~GufoServer() {
 void GufoServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     (void)do_not_upgrade;  // install_backend() is a no-op once the pinned image or build is present
+    chat_context_capacity_ = 0;
     LOG(INFO, "Gufo") << "Loading model: " << model_name << std::endl;
 
     backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
@@ -234,6 +236,8 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
         process = std::make_unique<NativeProcess>(output);
     }
     start_server(std::move(process), command, utils::HttpClient::get_default_timeout());
+    chat_context_capacity_ = chat_context::model_capacity(
+        read_context_metadata("/v1/models"), model_name, "context_length");
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
 }
 

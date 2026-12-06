@@ -13,6 +13,7 @@
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/server_capabilities.h"
 #include "lemon/streaming_proxy.h"
+#include "lemon/chat_context.h"
 #include "lemon/error_types.h"
 #include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
@@ -2077,7 +2078,12 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 if (request.contains("max_tokens")) span->set_attribute("llm.config.max_tokens", request["max_tokens"]);
                 if (request.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request["max_completion_tokens"]);
             }
-            return server->chat_completion(request);
+            json body = request;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), false);
+            auto result = server->chat_completion(body);
+            context.observe(result);
+            context.attach(result);
+            return result;
         });
 
         if (span) {
@@ -3034,7 +3040,30 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                 if (request_json.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request_json["max_completion_tokens"]);
             }
 
-            server->forward_streaming_request("/v1/chat/completions", request_body, telemetry_sink, true, 0,
+            // The context belongs to this backend attempt, never to the model's
+            // global latest-request telemetry or to a subsequently reused slot.
+            json body = request_json;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), true);
+            chat_context::Stream stream(context, [&](const char* data, std::size_t length) {
+                return telemetry_sink.write(data, length);
+            });
+            httplib::DataSink context_sink;
+            context_sink.write = [&](const char* data, std::size_t length) {
+                return stream.write(data, length);
+            };
+            context_sink.is_writable = telemetry_sink.is_writable;
+            context_sink.done = [&]() {
+                stream.finish();
+                telemetry_sink.done();
+            };
+            context_sink.done_with_trailer = [&](const httplib::Headers& trailer) {
+                stream.finish();
+                telemetry_sink.done_with_trailer(trailer);
+            };
+            const std::string forwarded = context.hides_usage() || context.hides_verbose()
+                ? body.dump() : request_body;
+            server->forward_streaming_request("/v1/chat/completions", forwarded,
+                context.enabled() ? context_sink : telemetry_sink, true, 0,
                 [this, identity, span, accumulated_text, accumulated_reasoning, accumulated_tool_calls, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {

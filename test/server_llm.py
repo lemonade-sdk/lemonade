@@ -40,6 +40,7 @@ from utils.capabilities import (
     get_extra_body,
     get_test_model,
     get_capabilities,
+    get_current_config,
     supports,
 )
 from utils.test_models import (
@@ -164,6 +165,20 @@ class LLMTests(ServerTestBase):
             completion.usage.prompt_tokens + completion.usage.completion_tokens,
         )
 
+        if get_current_config()[0] in {
+            "llamacpp",
+            "llamacpp-hrx",
+            "gufo",
+            "loom",
+            "vllm",
+        }:
+            context = getattr(completion, "x_lemonade_context", None)
+            self.assertIsInstance(context, dict)
+            self.assertEqual(
+                context["last_prompt_tokens"], completion.usage.prompt_tokens
+            )
+            self.assertIsNone(getattr(completion, "__verbose", None))
+
     @skip_if_unsupported("chat_completions")
     def test_001b_chat_completions_concurrent_requests(self):
         """Test simultaneous non-streaming chat completion requests."""
@@ -258,7 +273,22 @@ class LLMTests(ServerTestBase):
 
         complete_response = ""
         chunk_count = 0
+        expect_context = get_current_config()[0] in {"llamacpp", "gufo", "loom", "vllm"}
+        final_context = None
         for chunk in stream:
+            context = getattr(chunk, "x_lemonade_context", None)
+            if expect_context:
+                self.assertIsNone(getattr(chunk, "__verbose", None))
+                if chunk.choices and chunk.choices[0].finish_reason is not None:
+                    self.assertIsInstance(context, dict)
+                    self.assertGreater(context["last_prompt_tokens"], 0)
+                    final_context = context
+                else:
+                    self.assertIsNone(context)
+                if chunk.usage is not None and final_context is not None:
+                    self.assertEqual(
+                        final_context["last_prompt_tokens"], chunk.usage.prompt_tokens
+                    )
             if (
                 chunk.choices
                 and chunk.choices[0].delta
@@ -267,6 +297,9 @@ class LLMTests(ServerTestBase):
                 complete_response += chunk.choices[0].delta.content
                 print(chunk.choices[0].delta.content, end="")
                 chunk_count += 1
+
+        if expect_context:
+            self.assertIsNotNone(final_context)
 
         print()  # newline after streaming output
         self.assertGreater(
