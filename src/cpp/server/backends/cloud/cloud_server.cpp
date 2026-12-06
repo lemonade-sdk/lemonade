@@ -207,18 +207,31 @@ std::vector<std::string> capability_labels(const json& m) {
     return labels;
 }
 
+} // namespace
+
 // Normalise a model's pricing to USD per 1,000,000 tokens. Returns
 // {input, output}; a component is -1 when the provider doesn't report it
 // (or reports 0, which is ambiguous across providers and not worth showing).
 //   OpenRouter: pricing.prompt / pricing.completion as USD-per-token strings.
 //   Together:   pricing.input / pricing.output as USD-per-million numbers.
 //   Fireworks:  no pricing field -> {-1, -1}.
-std::pair<double, double> parse_cloud_cost(const json& m) {
+// A price in another currency is dropped rather than shown or routed on as USD:
+// Lemonade has no exchange rates.
+std::pair<double, double> CloudServer::parse_cloud_cost(const json& m) {
     std::pair<double, double> cost{-1.0, -1.0};
     if (!m.contains("pricing") || !m["pricing"].is_object()) {
         return cost;
     }
     const auto& p = m["pricing"];
+    if (p.contains("currency")) {
+        const json& currency = p["currency"];
+        std::string code = currency.is_string() ? currency.get<std::string>() : std::string();
+        std::transform(code.begin(), code.end(), code.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (code != "USD") {
+            return cost;
+        }
+    }
     auto to_num = [](const json& v) -> double {
         if (v.is_number()) return v.get<double>();
         if (v.is_string()) {
@@ -242,6 +255,7 @@ std::pair<double, double> parse_cloud_cost(const json& m) {
     return cost;
 }
 
+namespace {
 
 // Build the user-facing model name "<provider>.<cleaned_upstream_id>" by
 // applying two content-pattern cleanup rules (no provider-specific code).
