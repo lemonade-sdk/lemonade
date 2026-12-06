@@ -6922,6 +6922,23 @@ optgroup {
   transition: width 0.3s var(--ease-out);
 }
 
+.download-item__progress--indeterminate .download-item__progress-fill {
+  width: 30%;
+  animation: download-progress-indeterminate 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes download-progress-indeterminate {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-item__progress--indeterminate .download-item__progress-fill {
+    animation: none;
+    transform: translateX(116%);
+  }
+}
+
 .download-item__progress span {
   color: var(--accent-fg);
   font-family: var(--font-mono);
@@ -6940,6 +6957,11 @@ optgroup {
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+}
+
+.download-item__details > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .download-manager__clear {
