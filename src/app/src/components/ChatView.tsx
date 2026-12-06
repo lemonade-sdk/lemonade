@@ -4159,9 +4159,9 @@ ${index}`;
                     {streamingContent && <span className="streaming-cursor" aria-hidden="true" />}
                     {currentLiveStats && (
                       <div className="message__live-stats">
-                        <span>{currentLiveStats.tps.toFixed(1)} tok/s</span>
+                        {currentLiveStats.tps > 0 && <span>{currentLiveStats.tpsEstimated ? '≈' : ''}{currentLiveStats.tps.toFixed(1)} tok/s</span>}
                         {currentLiveStats.ttft != null && <span>{(currentLiveStats.ttft / 1000).toFixed(2)}s TTFT</span>}
-                        <span>{currentLiveStats.tokens + currentLiveStats.reasoningTokens} tokens</span>
+                        <span>{currentLiveStats.context?.completionEstimated ? '≈' : ''}{currentLiveStats.tokens + currentLiveStats.reasoningTokens} tokens</span>
                         <span>{(currentLiveStats.elapsed / 1000).toFixed(1)}s</span>
                       </div>
                     )}
@@ -5702,9 +5702,9 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
         )}
         {message.stats && (
           <div className="message__metrics">
-            <span>{message.stats.tps} tok/s</span>
+            {Number(message.stats.tps) > 0 && <span>{message.stats.tpsEstimated ? '≈' : ''}{message.stats.tps} tok/s</span>}
             {message.stats.ttft && <span>{(Number(message.stats.ttft) / 1000).toFixed(2)}s TTFT</span>}
-            <span>{message.stats.tokens} tokens</span>
+            <span>{message.stats.context?.completionEstimated ? '≈' : ''}{message.stats.context?.completionTokens ?? message.stats.tokens} tokens</span>
             {message.stats.route && String((message.stats.route as any).route_to || '').trim() && (
               <span title={`Router route: ${String((message.stats.route as any).matched_rule || 'default')}`}>
                 Routed → {String((message.stats.route as any).route_to)}

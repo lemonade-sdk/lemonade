@@ -343,6 +343,7 @@ export interface ChatCompletionStats {
   finishReason?: string | null;
   id: string | null;
   tps: string;
+  tpsEstimated?: boolean;
   ttft: string | null;
   tokens: number;
   reasoningTokens: number;
@@ -354,6 +355,7 @@ export interface ChatCompletionStats {
 export interface LiveStreamStats {
   context?: ChatContextUsage;
   tps: number;
+  tpsEstimated?: boolean;
   tokens: number;
   reasoningTokens: number;
   reasoningElapsedMs: number | null;
@@ -366,7 +368,7 @@ export interface ChatCompletionCallbacks {
   onReasoning?: (token: string, fullReasoning: string) => void;
   onStats?: (stats: LiveStreamStats) => void;
   onDone?: (stats: ChatCompletionStats) => void;
-  /** Request backend token usage for the GUI composer only. */
+  /** Request backend token usage. */
   includeUsage?: boolean;
   onToolCalls?: (toolCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>) => void;
   onError?: (err: Error) => void;
@@ -2688,8 +2690,7 @@ class LemonadeAPI {
     const { onToken, onReasoning, onStats, onDone, onToolCalls, onError, params, tools, signal, includeUsage } = callbacks;
     const t0 = performance.now();
     let firstTokenTime: number | null = null;
-    let tokenCount = 0;
-    let reasoningTokenCount = 0;
+    let lastTokenTime: number | null = null;
     let reasoningStartTime: number | null = null;
     let reasoningEndTime: number | null = null;
     let reasoningClosed = false;
@@ -2699,11 +2700,21 @@ class LemonadeAPI {
     const initialContext = estimateChatContextUsage(messages, tools);
     let streamedAnswerLength = 0;
     let streamedThinkingLength = 0;
+    let firstReadLength = 0;
+    const completionCount = () => {
+      const { usageCompletion, timingCompletion } = tokenCounts;
+      if (usageCompletion !== null && usageCompletion > 0) return usageCompletion;
+      if (timingCompletion !== null && timingCompletion > 0) return timingCompletion;
+      return streamedAnswerLength + streamedThinkingLength > 0 ? null : usageCompletion ?? timingCompletion;
+    };
     let measuredContext: ChatContextUsage | null = null;
     let lastMeasuredPrompt: number | null = null;
     let lastMeasuredCache: number | null = null;
     const currentContext = (): ChatContextUsage => {
-      const prompt = tokenCounts.usagePrompt ?? tokenCounts.timingPrompt;
+      // llama.cpp prompt_n excludes cached tokens; usage.prompt_tokens does not.
+      const timingPrompt = tokenCounts.timingProcessed === null
+        ? null : tokenCounts.timingProcessed + (tokenCounts.timingCache ?? 0);
+      const prompt = tokenCounts.usagePrompt ?? timingPrompt;
       const cached = tokenCounts.usageCache ?? tokenCounts.timingCache;
       if (prompt !== null && (prompt !== lastMeasuredPrompt || cached !== lastMeasuredCache)) {
         measuredContext = buildChatContextUsage(messages, tools, prompt, null, cached);
@@ -2714,8 +2725,30 @@ class LemonadeAPI {
         measuredContext ?? initialContext,
         streamedAnswerLength,
         streamedThinkingLength,
-        tokenCounts.usageCompletion ?? tokenCounts.timingCompletion,
+        completionCount(),
+        tokenCounts.usageReasoning,
       );
+    };
+
+    const streamStats = () => {
+      const context = currentContext();
+      const reportedTps = tokenCounts.timingDecodeTps ?? tokenCounts.usageDecodeTps;
+      const timedTokens = tokenCounts.timingCompletion || completionCount() || 0;
+      const timedTps = tokenCounts.timingDecodeMs !== null && timedTokens > 0
+        ? timedTokens * 1000 / tokenCounts.timingDecodeMs : null;
+      const backendTps = reportedTps ?? timedTps;
+      const decodeMs = firstTokenTime !== null && lastTokenTime !== null ? lastTokenTime - firstTokenTime : 0;
+      const outputLength = streamedAnswerLength + streamedThinkingLength;
+      const tokensAfterFirst = outputLength > firstReadLength
+        ? (context.completionTokens ?? 0) * (outputLength - firstReadLength) / outputLength : 0;
+      return {
+        tps: backendTps ?? (decodeMs >= 1 ? tokensAfterFirst * 1000 / decodeMs : 0),
+        tpsEstimated: backendTps === null,
+        ttft: firstTokenTime !== null ? firstTokenTime - t0 : null,
+        tokens: context.answerTokens ?? 0,
+        reasoningTokens: context.thinkingTokens ?? 0,
+        context,
+      };
     };
 
     const reasoningElapsedMs = (now: number): number | null => {
@@ -2728,37 +2761,26 @@ class LemonadeAPI {
         reasoningEndTime = now;
         reasoningClosed = true;
       }
-      const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
-      const totalTokens = tokenCount + reasoningTokenCount;
+      const stats = streamStats();
       return {
+        ...stats,
         content: full,
         reasoning,
         finishReason,
         id: respId,
-        tps: totalTokens > 0 && decodeTime > 0 ? (totalTokens / decodeTime).toFixed(1) : '0',
-        ttft: firstTokenTime ? (firstTokenTime - t0).toFixed(0) : null,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        tps: stats.tps > 0 ? stats.tps.toFixed(1) : '0',
+        ttft: stats.ttft?.toFixed(0) ?? null,
         reasoningElapsedMs: reasoningElapsedMs(now),
-        context: currentContext(),
         route: routeDecision,
       };
     };
 
     const emitStats = () => {
       const now = performance.now();
-      const elapsed = now - t0;
-      const total = tokenCount + reasoningTokenCount;
-      // TPS = decode rate from first token, not from request start
-      const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
       onStats?.({
-        tps: total > 0 && decodeTime > 0 ? total / decodeTime : 0,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        ...streamStats(),
         reasoningElapsedMs: reasoningElapsedMs(now),
-        elapsed,
-        ttft: firstTokenTime ? firstTokenTime - t0 : null,
-        context: currentContext(),
+        elapsed: now - t0,
       });
     };
 
@@ -2772,7 +2794,7 @@ class LemonadeAPI {
       const requestModelInfo = this.allModels.find(candidate => modelInfoKey(candidate).toLowerCase() === model.trim().toLowerCase()) || null;
       const requestRecipe = String((requestModelInfo as any)?.recipe || '').trim().toLowerCase();
       const isRouterRequest = requestRecipe === 'collection.router' || requestRecipe.startsWith('collection.router.');
-      const body: Record<string, unknown> = { model, messages, stream: true, ...samplingForModel(model, requestModelInfo), ...(params || {}) };
+      const body: Record<string, unknown> = { model, messages, ...samplingForModel(model, requestModelInfo), ...(params || {}), stream: true };
       if (isRouterRequest && body.route_trace === undefined) body.route_trace = true;
       if (tools && tools.length > 0) body.tools = tools;
       if (includeUsage) {
@@ -2797,14 +2819,15 @@ class LemonadeAPI {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        const receivedAt = performance.now();
         buf += dec.decode(value, { stream: true });
         const lines = buf.split('\n');
         buf = lines.pop()!;
 
         for (const line of lines) {
           const t = line.trim();
-          if (!t || !t.startsWith('data: ')) continue;
-          const payload = t.slice(6);
+          if (!t.startsWith('data:')) continue;
+          const payload = t.slice(5).trimStart();
           if (payload === '[DONE]') {
             clearInterval(statsInterval);
             // A length-limited stream may contain an incomplete function call.
@@ -2833,26 +2856,21 @@ class LemonadeAPI {
             const choice = chunk.choices?.[0];
             if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
             const delta = choice?.delta;
+            const before = streamedAnswerLength + streamedThinkingLength;
             // Handle reasoning/thinking tokens (Qwen3.5, etc.)
             if (delta?.reasoning_content) {
-              const now = performance.now();
-              if (!firstTokenTime) firstTokenTime = now;
-              if (reasoningStartTime == null) reasoningStartTime = now;
-              reasoningEndTime = now;
+              reasoningStartTime ??= receivedAt;
+              reasoningEndTime = receivedAt;
               reasoningClosed = false;
-              reasoningTokenCount++;
               streamedThinkingLength += delta.reasoning_content.length;
               reasoning += delta.reasoning_content;
               onReasoning?.(delta.reasoning_content, reasoning);
             }
             if (delta?.content) {
-              const now = performance.now();
-              if (!firstTokenTime) firstTokenTime = now;
               if (reasoningStartTime != null && !reasoningClosed) {
-                reasoningEndTime = now;
+                reasoningEndTime = receivedAt;
                 reasoningClosed = true;
               }
-              tokenCount++;
               streamedAnswerLength += delta.content.length;
               full += delta.content;
               onToken?.(delta.content, full);
@@ -2865,23 +2883,33 @@ class LemonadeAPI {
                   pendingToolCalls.set(idx, {
                     id: tc.id || '',
                     type: 'function',
-                    function: { name: tc.function?.name || '', arguments: '' },
+                    function: { name: '', arguments: '' },
                   });
                 }
                 const entry = pendingToolCalls.get(idx)!;
                 if (tc.id) entry.id = tc.id;
-                if (tc.function?.name) entry.function.name = tc.function.name;
+                if (tc.function?.name) {
+                  streamedAnswerLength += tc.function.name.length - entry.function.name.length;
+                  entry.function.name = tc.function.name;
+                }
                 if (tc.function?.arguments) {
                   streamedAnswerLength += tc.function.arguments.length;
                   entry.function.arguments += tc.function.arguments;
                 }
               }
             }
+            const addedLength = streamedAnswerLength + streamedThinkingLength - before;
+            if (addedLength > 0) {
+              firstTokenTime ??= receivedAt;
+              if (firstTokenTime === receivedAt) firstReadLength += addedLength;
+              lastTokenTime = receivedAt;
+            }
+            if (onStats && (isObject(chunk.usage) || isObject(chunk.timings))) emitStats();
           } catch {}
         }
       }
       // Accept an explicit final [DONE] even without the usual trailing newline.
-      if (buf.trim() === 'data: [DONE]') {
+      if (/^data: *\[DONE\]$/.test(buf.trim())) {
         clearInterval(statsInterval);
         if (pendingToolCalls.size > 0 && finishReason !== 'length') {
           onToolCalls?.(Array.from(pendingToolCalls.values()));

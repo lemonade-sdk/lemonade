@@ -944,6 +944,7 @@ struct StreamCallbackData {
     CURL* curl = nullptr;
     std::function<void(int)>* on_status = nullptr;
     bool status_reported = false;
+    bool callback_stopped = false;
 };
 
 // Static C-style callback function
@@ -965,6 +966,7 @@ static size_t stream_write_callback(char* ptr, size_t size, size_t nmemb, void* 
         }
 
         if (!(*(data->callback))(ptr, total_size)) {
+            data->callback_stopped = true;
             return 0; // Signal error to stop transfer
         }
 
@@ -986,7 +988,8 @@ HttpResponse HttpClient::post_stream(const std::string& url,
                                      std::function<void(int)> on_status,
                                      HttpSecurityPolicy policy,
                                      std::function<bool()> should_cancel,
-                                     std::map<std::string, std::string>* out_response_headers) {
+                                     std::map<std::string, std::string>* out_response_headers,
+                                     const StreamRequestOptions& options) {
     CURL* curl = curl_easy_init();
     if (!curl) {
         throw std::runtime_error("Failed to initialize CURL");
@@ -1014,11 +1017,14 @@ HttpResponse HttpClient::post_stream(const std::string& url,
         curl_easy_cleanup(curl);
         throw std::runtime_error("Failed to apply HTTP security policy");
     }
-    // A total timeout would kill a long but healthy generation, so the timeout
-    // bounds upstream silence instead of duration.
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, effective_timeout(timeout_seconds));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    if (options.total_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.total_timeout_ms);
+    if (options.connection_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connection_timeout_ms);
+    if (options.direct_connection) curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
 
     if (should_cancel) {
@@ -1061,6 +1067,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     // to classify. CURLE_ABORTED_BY_CALLBACK is the expected result when the
     // downstream cancellation predicate fires before the backend emits data.
     if (res != CURLE_OK &&
+        !(res == CURLE_OPERATION_TIMEDOUT && options.total_timeout_ms > 0) &&
         res != CURLE_PARTIAL_FILE &&
         res != CURLE_RECV_ERROR &&
         res != CURLE_WRITE_ERROR &&
@@ -1074,7 +1081,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
 
     // Log if we got a non-OK CURL code but continue so the stream layer can make
     // the protocol-aware decision.
-    if (res != CURLE_OK) {
+    if (res != CURLE_OK && !(options.total_timeout_ms > 0 && callback_data.callback_stopped)) {
         LOG(WARNING, "HttpClient") << "Stream ended with: " << response.curl_error
                   << " (response code: " << response_code << ")" << std::endl;
     }
