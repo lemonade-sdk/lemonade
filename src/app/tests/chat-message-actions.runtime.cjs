@@ -143,6 +143,7 @@ const runRestore = Function('ctx', `
     acceptsImageAttachments, imageMode, model3dSettings, MAX_IMAGES, t,
     imageToBase64, createImageEditPreview, setImageAttachmentError,
     imageSelectionSeqRef, maxImageAttachments, releaseImagePreview,
+    fixedImagePreset, toLoomReference, setImageMode,
   } = ctx;
   ${restoreJs}
 `);
@@ -171,10 +172,13 @@ async function checkBranchRestore(cancel) {
     createImageEditPreview: () => assert.fail('chat restore must not create blob previews'),
     releaseImagePreview: () => assert.fail('chat restore must not release a preview'),
     imageSelectionSeqRef: { current: 0 }, maxImageAttachments: 4,
+    fixedImagePreset: false,
+    toLoomReference: () => assert.fail('chat restore must not convert a reference'),
     imageToBase64: () => { encodeCalls++; return encoding; },
     setBranchDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
     setPendingImages: update => { images = typeof update === 'function' ? update(images) : update; },
     setDraftFromBrowserPrompt: value => { provenance = value; },
+    setImageMode: () => assert.fail('a chat draft is not restored in edit mode'),
   };
   runRestore(ctx);
   // A render caused by unrelated state must not start a second conversion.
@@ -193,10 +197,39 @@ async function checkBranchRestore(cancel) {
   assert.equal(draft, cancel ? replacement : null, 'stale completion cannot clear a newer draft');
 }
 
+function checkBranchRestoreImageEdit() {
+  const files = [{ type: 'image/png', size: 1, name: 'a.png' },
+                 { type: 'image/png', size: 1, name: 'b.png' }];
+  let images = [];
+  let draft = { conversationId: 'branch', model: 'loom', files, imageEdit: true };
+  const ctx = {
+    useCallback: callback => callback,
+    useEffect: effect => { effect(); },
+    activeId: 'branch', activeIdRef: { current: 'branch' }, branchDraft: draft,
+    branchRestoreTokenRef: { current: null },
+    currentModel: 'loom', supportsImageEdit: true, inputValue: '',
+    pendingImages: images, isOpenMossTts: false, openMossMode: 'design',
+    canUseAudioInput: false, currentCapability: 'chat', modeSupportsChatCompletions: true,
+    acceptsImageAttachments: true, imageMode: 'generate', model3dSettings: { sourceMode: 'text' },
+    MAX_IMAGES: 4, t: text => text, setImageAttachmentError: () => {},
+    fixedImagePreset: true,
+    createImageEditPreview: file => `blob:${file.name}`,
+    imageToBase64: () => assert.fail('an image-edit draft restores previews directly'),
+    setImageMode: mode => { assert.equal(mode, 'edit'); },
+    setBranchDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    setPendingImages: update => { images = typeof update === 'function' ? update(images) : update; },
+    setDraftFromBrowserPrompt: () => {},
+  };
+  runRestore(ctx);
+  assert.deepEqual(images.map(image => image.original.name), ['a.png'],
+    'a fixed-preset edit restores one reference');
+}
+
 (async () => {
   await checkBranchRestore(null);
   await checkBranchRestore('navigate');
   await checkBranchRestore('cleanup');
+  checkBranchRestoreImageEdit();
   console.log('Chat message actions regression checks passed.');
 })().catch(error => {
   console.error(error);

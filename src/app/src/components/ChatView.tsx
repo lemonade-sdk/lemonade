@@ -924,6 +924,25 @@ async function imageToBase64(file: File | Blob): Promise<string> {
   });
 }
 
+const LOOM_REFERENCE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/bmp']);
+
+/** A Loom edit preset decodes PNG, JPEG, GIF and BMP, so anything else is re-encoded. */
+async function toLoomReference(file: File): Promise<File> {
+  if (LOOM_REFERENCE_TYPES.has(file.type.toLowerCase())) return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Cannot convert the reference image.');
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('Cannot convert the reference image.');
+  const name = file.name.replace(/\.[^.]+$/, '') || 'reference';
+  return new File([blob], `${name}.png`, { type: 'image/png' });
+}
+
 async function audioToInputAudio(file: File): Promise<{ type: 'input_audio'; input_audio: { data: string; format: string } }> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -3983,11 +4002,14 @@ ${index}`;
       ? 1
       : maxImageAttachments - pendingImages.length);
     try {
+      const sources = fixedImagePreset && currentCapability === 'image' && imageMode === 'edit'
+        ? await Promise.all(toProcess.map(toLoomReference))
+        : toProcess;
       if (currentCapability === 'image' && imageMode === 'edit') {
-        await imageRegistry.validateUploadBytes(toProcess);
+        await imageRegistry.validateUploadBytes(sources);
         if (!isCurrent()) return;
       }
-      const encoded = await Promise.all(toProcess.map(async original => ({
+      const encoded = await Promise.all(sources.map(async original => ({
         // JPEG thumbnails lose transparency and detail in image-edit previews.
         preview: currentCapability === 'image' && imageMode === 'edit'
           ? createImageEditPreview(original)
@@ -4039,7 +4061,7 @@ ${index}`;
       setBranchDraft(null);
       if (!supportsImageEdit) return;
       setImageMode('edit');
-      setPendingImages(branchDraft.files.slice(0, maxImageAttachments)
+      setPendingImages(branchDraft.files.slice(0, fixedImagePreset ? 1 : MAX_IMAGES)
         .map(file => ({ preview: createImageEditPreview(file), original: file })));
       return;
     }
@@ -4049,7 +4071,7 @@ ${index}`;
       if (isCurrent()) setBranchDraft(current => current === branchDraft ? null : current);
     });
   }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel,
-    maxImageAttachments, supportsImageEdit, t]);
+    fixedImagePreset, supportsImageEdit, t]);
 
   useEffect(() => {
     if (!branchDraft && !inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);

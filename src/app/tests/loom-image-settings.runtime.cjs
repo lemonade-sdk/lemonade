@@ -203,7 +203,8 @@ const compiledAttachments = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
 ).outputText;
 
-function attachHarness(maxImageAttachments = 1) {
+function attachHarness({ maxImageAttachments = 1, fixedImagePreset = false,
+  toLoomReference = async file => file } = {}) {
   const state = { pending: [], errors: [] };
   const validations = [];
   const previewUrls = new Set();
@@ -217,7 +218,7 @@ function attachHarness(maxImageAttachments = 1) {
     setPendingImages: updater => {
       state.pending = typeof updater === 'function' ? updater(state.pending) : updater;
     },
-    maxImageAttachments, imageSelectionSeqRef: { current: 0 },
+    maxImageAttachments, imageSelectionSeqRef: { current: 0 }, fixedImagePreset, toLoomReference,
     imageRegistry: {
       validateUploadBytes: files => new Promise(resolve => validations.push({ files, resolve })),
     },
@@ -272,4 +273,24 @@ test('A single reference selection completes normally', async () => {
   await pending;
   assert.deepEqual(harness.selected(), ['only.png']);
   assert.deepEqual(harness.errors.filter(Boolean), []);
+});
+
+test('A fixed-preset edit converts a WebP reference before it is uploaded', async () => {
+  const converted = [];
+  const harness = attachHarness({
+    fixedImagePreset: true,
+    toLoomReference: async file => {
+      converted.push(file.name);
+      return new File(['png'], 'reference.png', { type: 'image/png' });
+    },
+  });
+  const pending = harness.addAttachments([new File(['webp'], 'photo.webp', { type: 'image/webp' })]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.validations.length, 1);
+  assert.deepEqual(harness.validations[0].files.map(file => file.name), ['reference.png'],
+    'validation sees the converted reference');
+  harness.validations[0].resolve();
+  await pending;
+  assert.deepEqual(harness.selected(), ['reference.png']);
+  assert.deepEqual(converted, ['photo.webp']);
 });

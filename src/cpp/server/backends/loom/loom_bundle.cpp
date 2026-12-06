@@ -962,10 +962,17 @@ QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mo
         // A card that serves both text and image records one Quick start per GPU, and
         // it can be the other service's. This row is typed by `mode`, so it runs the
         // preset that mode serves instead.
+        // A preset name is its service's whether or not that service names this GPU: an
+        // unsuffixed `chat` belongs to Strix Halo alone, and a card that names no image
+        // preset for this GPU must not start one in image mode either.
         const auto other = preset_targets(
             card, preset_base(mode == BundleMode::Image ? BundleMode::Chat : BundleMode::Image));
-        const auto other_preset = other.find(target);
-        if (other_preset == other.end() || other_preset->second != recorded.preset) {
+        const bool recorded_is_other = std::any_of(
+            other.begin(), other.end(),
+            [&](const std::pair<const std::string, std::string>& entry) {
+                return entry.second == recorded.preset;
+            });
+        if (!recorded_is_other) {
             return recorded;
         }
         if (preset == presets.end()) {

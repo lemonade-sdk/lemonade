@@ -8,6 +8,7 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_catalog.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/error_types.h"
 #include "lemon/models/ingest.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/models/registry_id.h"
@@ -50,6 +51,17 @@ int failures = 0;
 void check(const std::string& what, bool ok) {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
     if (!ok) ++failures;
+}
+
+bool throws_invalid_request(const std::function<void()>& operation) {
+    try {
+        operation();
+    } catch (const lemon::InvalidRequestException&) {
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+    return false;
 }
 
 bool throws_exception(const std::function<void()>& operation) {
@@ -914,6 +926,12 @@ json info_for(const std::vector<std::string>& targets, const std::string& preset
 
 const json kChatServices = json::parse(R"({"chat": {"kind": "text", "version": 1}})");
 const json kImageServices = json::parse(R"({"image": {"kind": "image", "version": 1}})");
+
+json image_card(const json& services = kImageServices) {
+    json card = card_with(services);
+    card["presets"] = {{"image", {{"execution", {{"context_capacity", 4096}}}}}};
+    return card;
+}
 const json kVideoServices = json::parse(R"({"render": {"kind": "video", "version": 1}})");
 
 void check_bundle_modes() {
@@ -977,31 +995,43 @@ void check_listed_bundles() {
     check("A GPU without a recorded Quick start is not a target",
           partial && partial->targets == std::set<std::string>({"strix-halo"}));
 
-    json image_card = card_with(kImageServices);
     // The recorded Quick start names the preset the row launches; an image bundle
     // records its image preset.
-    image_card["presets"] = {{"image", {{"execution", {{"context_capacity", 4096}}}}}};
+    const json plain_image_card = image_card();
     const json image_info = info_for({"strix-halo"}, "image");
     const auto image = loom::listed_bundle("loom-fun/Tongyi-MAI-Z-Image-Turbo-loom",
-                                           image_card, kLock, image_info);
+                                           plain_image_card, kLock, image_info);
     check("An image bundle is listed as an image model",
           image && image->mode == loom::BundleMode::Image &&
               image->labels == std::vector<std::string>({"image"}));
     check("An image bundle launches the image preset its Quick start records",
-          loom::resolve_quick_start(image_info, image_card, loom::BundleMode::Image, "strix-halo")
+          loom::resolve_quick_start(image_info, plain_image_card, loom::BundleMode::Image,
+                                    "strix-halo")
                   .preset == "image");
     check("An image bundle without an edit preset lists no edit target",
           image && image->edit_targets.empty());
 
-    const auto unified = loom::listed_bundle(
-        "loom-fun/SenseNova-U1.6-MoT-R9700-loom",
-        card_with(json::parse(R"({"render": {"kind": "image"}, "chat": {"kind": "text"},
-                                  "vqa": {"kind": "text"}})")),
-        kLock, info_for({"radeon-r9700"}));
+    const json mixed_services = json::parse(
+        R"({"render": {"kind": "image"}, "chat": {"kind": "text"}, "vqa": {"kind": "text"}})");
+    json mixed_card = card_with(mixed_services);
+    mixed_card["presets"] = {{"image-r9700", {{"execution", {{"context_capacity", 4096}}}}},
+                             {"chat", {{"execution", {{"context_capacity", 4096}}}}}};
+    const json mixed_info = info_for({"radeon-r9700"});
+    const auto unified = loom::listed_bundle("loom-fun/SenseNova-U1.6-MoT-R9700-loom", mixed_card,
+                                             kLock, mixed_info);
     check("A bundle that generates images and also chats is listed as an image model",
           unified && unified->mode == loom::BundleMode::Image &&
               unified->labels == std::vector<std::string>({"image"}) &&
               unified->targets == std::set<std::string>({"radeon-r9700"}));
+    check("A mixed bundle runs its image preset, not the chat Quick start it records",
+          loom::resolve_quick_start(mixed_info, mixed_card, loom::BundleMode::Image, "radeon-r9700")
+                  .preset == "image-r9700");
+    check("A mixed card with no image preset for a GPU is not listed as an image model",
+          !loom::listed_bundle(
+              "loom-fun/SenseNova-U1.6-MoT-R9700-loom",
+              card_with(json::parse(R"({"render": {"kind": "image"},
+                                       "chat": {"kind": "text"}})")),
+              kLock, info_for({"radeon-r9700"})));
     check("A video bundle is not listed",
           !loom::listed_bundle(repo, card_with(kVideoServices), kLock, info_for({"strix-halo"})));
     const auto from_presets = loom::listed_bundle(repo, kCard, kLock, json());
@@ -1050,12 +1080,16 @@ void check_image_requests() {
           loom::prepare_image_request(
               json{{"prompt", "x"}, {"size", "64x64"}, {"width", 512}, {"height", 768}}, "m")["size"] ==
               "64x64");
-    check("A width above the 32-bit range is rejected before the batch starts", throws_exception([] {
-        (void)loom::validate_image_batch(json::parse(R"({"width": 4294967808, "height": 512})"));
-    }));
-    check("A height below the 32-bit range is rejected before the batch starts", throws_exception([] {
-        (void)loom::validate_image_batch(json::parse(R"({"width": 512, "height": -4294967296})"));
-    }));
+    check("A width above the 32-bit range is rejected before the batch starts",
+          throws_invalid_request([] {
+              (void)loom::validate_image_batch(
+                  json::parse(R"({"width": 4294967808, "height": 512})"));
+          }));
+    check("A height below the 32-bit range is rejected before the batch starts",
+          throws_invalid_request([] {
+              (void)loom::validate_image_batch(
+                  json::parse(R"({"width": 512, "height": -4294967296})"));
+          }));
     check("An explicit size skips the width and height it overrides",
           loom::validate_image_batch(json::parse(
               R"({"size": "64x64", "width": 4294967808, "height": -4294967296})")) == 1);
@@ -1084,17 +1118,20 @@ void check_image_requests() {
     check("A seed above INT64_MAX is rejected", throws_exception([&] {
         (void)loom::prepare_image_request(json{{"seed", oversized_seed}}, "m");
     }));
-    check("A batch whose last seed exceeds INT64_MAX is rejected", throws_exception([&] {
-        (void)loom::validate_image_batch(json{{"seed", max_seed}, {"n", 2}});
-    }));
+    check("A batch whose last seed exceeds INT64_MAX is rejected",
+          throws_invalid_request([&] {
+              (void)loom::validate_image_batch(json{{"seed", max_seed}, {"n", 2}});
+          }));
     const json last_seed_at_limit = {{"seed", max_seed - 1}, {"n", 2}};
     check("A batch can use INT64_MAX as its last seed",
           loom::validate_image_batch(last_seed_at_limit) == 2 &&
               loom::prepare_image_request(last_seed_at_limit, "m", 1)["seed"] == max_seed);
-    check("A float seed above INT64_MAX is rejected before the batch starts", throws_exception([] {
-        (void)loom::validate_image_batch(json::parse(R"({"seed": 9223372036854775808.0})"));
-    }));
-    check("A float seed below INT64_MIN is rejected", throws_exception([] {
+    check("A float seed above INT64_MAX is rejected before the batch starts",
+          throws_invalid_request([] {
+              (void)loom::validate_image_batch(
+                  json::parse(R"({"seed": 9223372036854775808.0})"));
+          }));
+    check("A float seed below INT64_MIN is rejected", throws_invalid_request([] {
         (void)loom::validate_image_batch(json{{"seed", -0x1.0000000000001p63}});
     }));
 
@@ -1103,18 +1140,18 @@ void check_image_requests() {
     check("n below one is one", loom::image_count(json{{"n", 0}}) == 1);
     check("A non-integer n is one", loom::image_count(json{{"n", "2"}}) == 1);
     check("A float n at the batch limit is accepted", loom::validate_image_batch(json{{"n", 10.0}}) == 10);
-    check("A fractional n is rejected", throws_exception([] {
+    check("A fractional n is rejected", throws_invalid_request([] {
         (void)loom::validate_image_batch(json{{"n", 2.5}});
     }));
-    check("A float n above the batch limit is rejected", throws_exception([] {
+    check("A float n above the batch limit is rejected", throws_invalid_request([] {
         (void)loom::validate_image_batch(json::parse(R"({"n": 11.0})"));
     }));
 
     const json first = json::parse(R"({"created": 1, "data": [{"b64_json": "AA"}]})");
     const json second = json::parse(R"({"created": 2, "data": [{"b64_json": "BB"}]})");
     const json merged = loom::merge_image_responses({first, second});
-    check("Responses merge into one data list",
-          merged["data"].size() == 2 && merged["data"][1]["b64_json"] == "BB" &&
+    check("Responses merge into one data list in order",
+          merged["data"] == json::parse(R"([{"b64_json": "AA"}, {"b64_json": "BB"}])") &&
               merged.contains("created"));
     const json failure = json::parse(R"({"error": {"message": "bad size"}})");
     check("An error response is returned as it is",
@@ -1224,21 +1261,25 @@ void check_bundle_catalog() {
         listing_entry("loom-fun/no-device-loom", "s5"),
         listing_entry("loom-fun/untagged-loom", "s6", {"loom"}),
         listing_entry("loom-fun/upscaler-loom", "s7", {"loom-serve", "super-resolution"}),
+        listing_entry("loom-fun/extra-loom", "s8"),
     }));
     hub.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
-    hub.add_bundle("loom-fun/image-loom", "s2", card_with(kImageServices), both);
+    hub.add_bundle("loom-fun/image-loom", "s2", image_card(),
+                   info_for({"strix-halo", "radeon-r9700"}, "image"));
     hub.add_bundle("loom-fun/video-loom", "s3", card_with(kVideoServices), both);
     json no_presets = card_with(kChatServices);
     no_presets.erase("presets");
     hub.add_bundle("loom-fun/no-device-loom", "s5", no_presets, json::object());
     hub.add_bundle("loom-fun/untagged-loom", "s6", card_with(kChatServices), both);
     hub.add_bundle("loom-fun/upscaler-loom", "s7", card_with(kImageServices), both);
+    hub.add_bundle("loom-fun/extra-loom", "s8", card_with(kChatServices), both);
 
     {
         loom::BundleCatalog catalog(cache, test_options());
         const auto bundles = catalog.refresh(hub.transport());
         check("The catalog lists the chat and image bundles only",
-              repo_ids(bundles) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+              repo_ids(bundles) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom",
+                                                         "loom-fun/extra-loom"}));
         check("An empty detected target matches no bundle when filtering",
               std::none_of(bundles.begin(), bundles.end(), [](const loom::ListedBundle& bundle) {
                   return loom::listed_bundle_runs_on(bundle, "");
@@ -1287,8 +1328,9 @@ void check_bundle_catalog() {
         });
         check("The moved bundle shows its new targets",
               chat != moved.end() && chat->targets.count("gfx1201-16gb") == 1);
-        check("A repository that left the listing leaves the catalog",
-              repo_ids(moved) == std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
+        check("A listed bundle that left the listing is pruned",
+              repo_ids(moved) ==
+                  std::set<std::string>({"loom-fun/chat-loom", "loom-fun/image-loom"}));
     }
 
     {
@@ -1373,7 +1415,8 @@ void check_bundle_catalog() {
         paged.put("https://hub.test/api/models?author=loom-fun&cursor=2",
                   json::array({listing_entry("loom-fun/image-loom", "s2")}));
         paged.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
-        paged.add_bundle("loom-fun/image-loom", "s2", card_with(kImageServices), both);
+        paged.add_bundle("loom-fun/image-loom", "s2", image_card(),
+                         info_for({"strix-halo", "radeon-r9700"}, "image"));
         loom::BundleCatalog catalog(dir / "paged.json", test_options());
         check("The catalog follows the listing's next page",
               repo_ids(catalog.refresh(paged.transport())) ==
@@ -1388,8 +1431,8 @@ void check_bundle_catalog() {
         }
         hostile.add_bundle("loom-fun/chat-loom", "s1", card_with(kChatServices), both);
         loom::BundleCatalog guarded(dir / "hostile.json", test_options());
-        check("A next page on another host is refused",
-              guarded.refresh(hostile.transport()).empty());
+        check("A next page on another host is refused before it is requested",
+              guarded.refresh(hostile.transport()).empty() && hostile.request_count() == 1);
     }
 
     {
@@ -1409,17 +1452,25 @@ void check_bundle_catalog() {
         tagged.put(refs_url, json::parse(R"({"tags": [null]})"));
         check("A malformed tag entry leaves the repository out",
               catalog.refresh(tagged.transport()).empty());
-        tagged.put(refs_url,
-                   json::parse(R"({"tags": [{"name": "v0.2.0"}, {"name": "v0.1.0"}, {"name": "latest"}]})"));
-        const std::string old_base = "https://hub.test/loom-fun/chat-loom/resolve/v0.1.0/";
-        tagged.put("https://hub.test/loom-fun/chat-loom/resolve/v0.2.0/model.json", newer);
-        tagged.put(old_base + "model.json", card_with(kChatServices));
-        tagged.put(old_base + "model.json.lock", kLock);
-        tagged.put(old_base + "info.json", both);
+        tagged.put(refs_url, json::parse(
+            R"({"tags": [{"name": "v0.3.0"}, {"name": "v0.2.0"}, {"name": "v0.1.0"},
+                          {"name": "latest"}]})"));
+        const std::string newest_base = "https://hub.test/loom-fun/chat-loom/resolve/v0.2.0/";
+        const std::string older_base = "https://hub.test/loom-fun/chat-loom/resolve/v0.1.0/";
+        tagged.put("https://hub.test/loom-fun/chat-loom/resolve/v0.3.0/model.json", newer);
+        tagged.put(newest_base + "model.json", card_with(kChatServices));
+        tagged.put(newest_base + "model.json.lock", kLock);
+        tagged.put(newest_base + "info.json", info_for({"strix-halo"}));
+        tagged.put(older_base + "model.json", card_with(kChatServices));
+        tagged.put(older_base + "model.json.lock", kLock);
+        tagged.put(older_base + "info.json", both);
+        const auto tagged_bundles = catalog.refresh(tagged.transport());
         check("The refs response is retried at the same SHA and uses the newest readable SDK tag",
-              catalog.refresh(tagged.transport()).size() == 1);
+              tagged_bundles.size() == 1 &&
+                  tagged_bundles.front().targets == std::set<std::string>({"strix-halo"}));
 
-        tagged.drop(old_base + "model.json");
+        tagged.drop(newest_base + "model.json");
+        tagged.drop(older_base + "model.json");
         loom::BundleCatalog none(dir / "tagged-none.json", test_options());
         check("A repository with no readable card or tag is not listed",
               none.refresh(tagged.transport()).empty());
@@ -1602,8 +1653,20 @@ void check_edit_presets() {
     const std::string wire = loom::pack_edit_prompt(png, 2, 2, "make it blue");
     check("An edit prompt is the hex-packed reference plus the instruction",
           wire == "ff0000ff0000ff0000ff0000make it blue");
-    check("Bicubic packing writes exactly the reference raster before the instruction",
-          loom::pack_edit_prompt(png, 1, 2, "make it blue", true) == "ff0000ff0000make it blue");
+    // A 4x4 image with one lit pixel per corner row and column, downsampled to 1x1:
+    // Catmull-Rom weights the corners differently from the default filter.
+    static const unsigned char kCornerPixelsPng[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26,
+        0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x12, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0x80, 0x06, 0x08, 0x08, 0xfc, 0xff, 0xff, 0x1f, 0x00, 0x6b, 0xc8, 0x05, 0xfb, 0xdc,
+        0x2f, 0x2e, 0xc6, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    const std::string corners(reinterpret_cast<const char*>(kCornerPixelsPng),
+                              sizeof(kCornerPixelsPng));
+    check("A bicubic reference downsamples with Catmull-Rom",
+          loom::pack_edit_prompt(corners, 1, 1, "x", true) == "222020x");
+    check("The default reference filter differs from Catmull-Rom on a downsample",
+          loom::pack_edit_prompt(corners, 1, 1, "x") == "292121x");
     bool threw = false;
     try {
         (void)loom::pack_edit_prompt("not an image", 2, 2, "x");
