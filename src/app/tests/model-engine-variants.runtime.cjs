@@ -51,6 +51,13 @@ assert.equal(engineVariantKey({ ...a, checkpoints: { main: 'different' } }), nul
 assert.equal(engineVariantKey({ ...a, source: 'modelscope' }), null);
 assert.equal(engineVariantKey({ ...a, source: '', registry_source: '' }), null);
 assert.equal(canAddEngineVariant(a), true);
+const visionLlama = { ...a, labels: ['chat', 'vision'], checkpoints: differentCompanion.checkpoints };
+const visionGufo = { ...visionLlama, id: 'user.Qwen-Q4-Gufo', recipe: 'gufo' };
+assert.equal(canAddEngineVariant(visionLlama), true);
+assert.equal(canAddEngineVariant(visionGufo), true);
+assert.equal(canAddEngineVariant({ ...visionGufo, recipe: 'vllm' }), false);
+assert.equal(engineVariantKey(visionGufo), engineVariantKey(visionLlama));
+assert.deepEqual(engineVariantGroups([visionLlama, visionGufo]).get(a.id), [visionLlama, visionGufo]);
 assert.equal(canAddEngineVariant(unfamiliarRole), false);
 assert.equal(canAddEngineVariant(onDemand), false);
 assert.equal(variantNameTaken('user.QWEN-Q4', all), true);
