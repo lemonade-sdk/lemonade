@@ -88,7 +88,7 @@ const RouteArg kWidth{"width", ArgIn::JsonBody, {{"type", json::array({"integer"
                       "`sd-cpp`: image width in pixels. Defaults to the model's own, else `512`."};
 const RouteArg kHeight{"height", ArgIn::JsonBody, {{"type", json::array({"integer", "null"})}}, false, Support::Available,
                        "`sd-cpp`: image height in pixels. Defaults to the model's own, else `512`."};
-const RouteArg kBackendSource{"backend_source", ArgIn::JsonBody, {{"enum", json::array({"github", "modelscope"})}},
+const RouteArg kBackendSource{"backend_source", ArgIn::JsonBody, {{"enum", json::array({"github", "modelscope", "auto"})}},
                               false, Support::Available,
                               "Where to download the model's backend from if this load installs it, `github` or "
                               "`modelscope`, for this load only. Defaults to the server's `backend_source`."};

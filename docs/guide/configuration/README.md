@@ -239,7 +239,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `models_dir` | string | "auto" | Directory for cached model files. `"auto"` follows `HF_HUB_CACHE` / `HF_HOME` / platform default |
 | `ctx_size` | int | -1 | Default context size for LLM models. Use `-1` for auto-resolution: the server computes the largest context that fits in available device memory using GGUF architecture metadata. Use a positive integer to set an explicit size. |
 | `default_model_source` | string | "huggingface" | Remote registry policy for checkpoints without a source. Accepts `huggingface`, `modelscope`, or `auto`. |
-| `backend_source` | string | "github" | Where backend binaries are downloaded from: `github` (GitHub Releases) or `modelscope` (the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) mirror on ModelScope, for networks that cannot reach GitHub reliably). See [Downloading backends from ModelScope](#downloading-backends-from-modelscope). |
+| `backend_source` | string | "github" | Where backend binaries are downloaded from: `github` (GitHub Releases), `modelscope` (the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) mirror, for networks where GitHub is slow or unreachable), or `auto` (probe GitHub at install time and fall back to ModelScope when it is unreachable). See [Downloading backends from ModelScope](#downloading-backends-from-modelscope). |
 | `download_rate_limit` | string | "" | Caps model/backend download speed. Byte rate with curl-style suffixes: `512`, `100K`, `10M`, etc. Use `""` for unlimited download speed. A non-empty value also serializes concurrent transfers. |
 | `offline` | bool | false | Skip model downloads |
 | `auto_check_model_updates` | bool | true | Check downloaded Hugging Face-backed models for updates during server startup. Set to `false` to check only with `lemonade check-updates` or `POST /v1/models/check-updates`. Manual downloads and updates remain enabled. |
@@ -257,7 +257,7 @@ Explicit `--source`, a `source`/`registry_source` field, and provider URLs take 
 
 ### Downloading backends from ModelScope
 
-Where GitHub is slow or unreachable, such as in mainland China, set `backend_source` to `modelscope` to download backends and the ROCm runtime from the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) dataset instead of GitHub Releases. It mirrors the files `backend_versions.json` pins, with the same names. Pair it with `default_model_source` so models come from ModelScope too:
+Where GitHub is slow or unreachable, such as in mainland China, set `backend_source` to `modelscope` (always use the mirror) or `auto` (probe GitHub at each install and fall back to the mirror when it is unreachable). The mirror holds the files `backend_versions.json` pins. Pair it with `default_model_source` so models come from ModelScope too:
 
 ```bash
 lemonade config set backend_source=modelscope
