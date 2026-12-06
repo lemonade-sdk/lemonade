@@ -175,7 +175,8 @@ public:
         })");
         s.examples = {example};
         s.errors = join_errors({{kFormNotMultipart, kArgMissing, kArgInvalid,
-                                 kImageBackendError, kImageBackendOverloaded},
+                                 kImageBackendError, kImageBackendOverloaded,
+                                 kImageBackendInvalidRequest},
                                 attach_form_image_errors(/*allow_multiple=*/true),
                                 image_route_exception_errors(), ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;
@@ -193,9 +194,12 @@ protected:
         }
 
         // The first uploaded image sets the output size unless explicitly provided.
-        if (!req.has(kSize)) {
+        // A loom bundle fixes its preset's geometry, so its size is never defaulted.
+        const auto edit_model = ctx_.router->try_get_model_info(req.model);
+        const bool loom_fixed_size = edit_model && edit_model->recipe == "loom";
+        if (!req.has(kSize) && !loom_fixed_size) {
             std::uint64_t soft_pixel_cap = kDefaultMaxEditPixels;
-            const auto model = ctx_.router->try_get_model_info(req.model);
+            const auto model = edit_model;
             if (model) {
                 const RecipeOptions no_request_options(model->recipe, json::object());
                 const json cap = ctx_.router->resolve_effective_options(*model, no_request_options)

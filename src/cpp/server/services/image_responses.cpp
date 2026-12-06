@@ -26,6 +26,9 @@ const RouteError kImageBackendError{
     "whose `type` is `unsupported_operation`"};
 const RouteError kImageBackendOverloaded{
     429, "", "The backend is overloaded and cannot accept the request"};
+const RouteError kImageBackendInvalidRequest{
+    400, "",
+    "The backend rejects the request's content, for example a reference image it cannot decode"};
 
 ordered_json image_response_schema() {
     return ordered_json::parse(R"({
@@ -73,8 +76,21 @@ void write_image_backend_response(const json& response, httplib::Response& res) 
     if (response.contains("error")) {
         LOG(ERROR, "Server") << "Image backend error: " << response.dump() << std::endl;
         const auto& error = response["error"];
-        res.status = error.is_object() && error.contains("status_code") && error["status_code"] == 429
-            ? kImageBackendOverloaded.status : kImageBackendError.status;
+        int status = kImageBackendError.status;
+        if (error.is_object()) {
+            // An overload stays an overload, even though WrappedServer types every
+            // non-2xx backend reply below 500 as a client error.
+            const int code = error.contains("status_code") && error["status_code"].is_number_integer()
+                                 ? error["status_code"].get<int>()
+                                 : 0;
+            const std::string type = error.value("type", "");
+            if (code == 429) {
+                status = kImageBackendOverloaded.status;
+            } else if (type == "invalid_request" || type == "invalid_request_error") {
+                status = kImageBackendInvalidRequest.status;
+            }
+        }
+        res.status = status;
     }
     res.set_content(response.dump(), "application/json");
 }

@@ -77,7 +77,8 @@ public:
         })");
         s.examples = {example};
         s.errors = join_errors({{kFormNotMultipart, kArgMissing, kArgInvalid,
-                                 kImageBackendError, kImageBackendOverloaded},
+                                 kImageBackendError, kImageBackendOverloaded,
+                                 kImageBackendInvalidRequest},
                                 attach_form_image_errors(), image_route_exception_errors(),
                                 ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;

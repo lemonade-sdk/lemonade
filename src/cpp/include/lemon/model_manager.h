@@ -27,6 +27,7 @@
 #include "models/registry_documents.h"
 #include "models/registry_id.h"
 #include "models/registry_types.h"
+#include "models/rebuild_relay.h"
 #include "models/recipe_options_store.h"
 #include "models/store.h"
 #include "models/sync_service.h"
@@ -97,9 +98,10 @@ public:
     // The paths-only shorthand.
     explicit ModelManager(const std::string& extra_models_dir = "");
 
-    // Joins the watcher thread: its callback locks the store, declared after
-    // directory_watcher_ and so freed first.
     ~ModelManager();
+
+    // Drain callbacks that can rebuild against the server-owned cloud registry.
+    void quiesce_background_work();
 
     CloudProviderRegistry* cloud_registry() const { return cloud_registry_; }
 
@@ -414,8 +416,11 @@ private:
     CloudProviderRegistry* cloud_registry_ = nullptr;  // Not owned
     std::function<std::string()> default_model_source_provider_;
     std::unique_ptr<DirectoryWatcher> directory_watcher_;
+    std::once_flag background_quiesced_;
 
     models::ModelChangeNotifier change_notifier_;
+
+    std::shared_ptr<models::RebuildRelay> rebuild_relay_ = std::make_shared<models::RebuildRelay>();
 
     // Serializes an options write end to end: store mutation plus the matching
     // cache patch. The store orders its own state; this keeps the two in step so
