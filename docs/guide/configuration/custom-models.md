@@ -381,7 +381,7 @@ lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 | A Hugging Face or ModelScope cache | `~/.cache/huggingface/hub` |
 | Your own folder of GGUFs | anywhere readable, absolute or relative |
 
-A Loom bundle is read the same way: a bundle you move out of `models_dir` into `extra_models_dir` stays downloaded and loads in place, and the `.gguf` files it carries are not listed as imported models of their own. Move it as it was fetched, weights beside the card — a bundle missing them reads as not downloaded and is fetched into `models_dir` as usual.
+A Loom bundle differs from that scan in both directions. `models_dir` is read first, so a bundle under `extra_models_dir` serves only while the managed copy is not complete. A bundle is not found recursively either: move it out of `models_dir` as it was fetched — its cache folder (such as `models--loom-fun--Qwen4-35B-A3B-loom`) directly under `extra_models_dir`, with the weights beside the card and lock. A bundle in a subfolder, or one missing those weights, is not read from there: with no complete managed copy it reads as not downloaded and `pull` fetches it into `models_dir`. The `.gguf` files a bundle carries are not listed as imported models of their own.
 
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >
