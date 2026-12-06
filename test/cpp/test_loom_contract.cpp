@@ -587,6 +587,9 @@ public:
     static constexpr const char* kGgufRevision = "2222222222222222222222222222222222222222";
     static constexpr const char* kGgufSha256 =
         "3333333333333333333333333333333333333333333333333333333333333333";
+    // sha256 of the four bytes "gguf" an origin file holds in these fixtures.
+    static constexpr const char* kGgufContentSha256 =
+        "1cb1b7e0f8b96cee3445e317b8064d8805bf35c7dc7de82cddcb9f78d4c95e0e";
 
     explicit FixtureHub(const std::string& name) : root_(lemon::test::make_scratch_dir(name)) {
         lemon::utils::set_models_dir(root_.string());
@@ -894,6 +897,27 @@ void check_cache_layout() {
         ExtraModelsDirScope scope(extra);
         check("An origin repository moved to extra_models_dir still completes a managed bundle",
               FixtureHub::downloaded());
+    }
+    {
+        // A moved origin repository's active snapshot is another revision's file
+        // until its digest says otherwise: it must not make a managed bundle read as
+        // downloaded and then fail to place it.
+        FixtureHub hub("loom_moved_origin_active");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        json lock = FixtureHub::lock();
+        lock["files"][0]["sha256"] = FixtureHub::kGgufContentSha256;
+        FixtureHub::write(hub.snapshot() / "model.json.lock", lock.dump());
+        const fs::path extra = lemon::test::make_scratch_dir("loom_moved_origin_active_models");
+        const fs::path origin = extra / hub.gguf_cache().filename();
+        const std::string revision(40, '4');
+        FixtureHub::write(origin / "refs" / "main", revision);
+        FixtureHub::write(origin / "snapshots" / revision / "model.gguf", "guff");
+        ExtraModelsDirScope scope(extra);
+        check("An unverified active snapshot does not complete a managed bundle",
+              !FixtureHub::downloaded());
+        FixtureHub::write(origin / "snapshots" / revision / "model.gguf", "gguf");
+        check("A matching active snapshot completes a managed bundle", FixtureHub::downloaded());
     }
     lemon::utils::set_models_dir("");
 }

@@ -112,36 +112,50 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
 }
 
 // An origin file in its own repository's cache, where `hf`, loom-fetch and the
-// other recipes leave it. The pinned revision and the content-addressed blob are
-// taken by size; the active snapshot holds another revision's file under the
-// same name, so `verify` hashes that one before it is used.
+// other recipes leave it. The pinned revision and the content-addressed blob name
+// their bytes, so size is enough; the active snapshot holds another revision's
+// file under the same name, so `verify` hashes that one before it is used.
 fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
                             const fs::path& previous_bundle = {}) {
     struct Candidate {
         fs::path path;
-        bool needs_digest;
+        // Hash this candidate even when nobody is placing it, because the root it
+        // came from is not one Lemonade writes.
+        bool digest_always;
+        // Hash it when the caller materializes the file.
+        bool digest_when_placing;
     };
     std::vector<Candidate> candidates;
     // Both roots: an origin repository an operator moved to extra_models_dir is a
     // copy to reuse, not weights to download again.
-    for (const auto& root : cache_roots()) {
-        const fs::path cache = repo_cache_in(root, file.repository);
+    const std::vector<fs::path> roots = cache_roots();
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const bool managed = index == 0;
+        const fs::path cache = repo_cache_in(roots[index], file.repository);
         if (utils::is_safe_path_component(file.revision)) {
-            candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file), false});
+            candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file),
+                                  false, false});
         }
-        candidates.push_back({cache / "blobs" / file.sha256, false});
+        candidates.push_back({cache / "blobs" / file.sha256, false, false});
         const fs::path active = hf_cache::active_snapshot_path(cache);
-        if (!active.empty()) candidates.push_back({active / utils::path_from_utf8(file.file), true});
+        if (!active.empty()) {
+            // Only the cache Lemonade fills is trusted by size: elsewhere the
+            // active snapshot may be another revision's file, and a bundle it
+            // counts for would load and then fail to place it.
+            candidates.push_back({active / utils::path_from_utf8(file.file),
+                                  !managed, managed});
+        }
     }
     if (!previous_bundle.empty()) {
-        candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), true});
+        candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), false, true});
     }
 
     for (const auto& candidate : candidates) {
         std::error_code ec;
         const fs::path resolved = fs::canonical(candidate.path, ec);
         if (ec) continue;
-        const bool hash = verify && candidate.needs_digest;
+        const bool hash =
+            candidate.digest_always || (verify && candidate.digest_when_placing);
         if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "")) return resolved;
     }
     return {};
