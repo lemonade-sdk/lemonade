@@ -14,6 +14,7 @@
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/runtime_config.h"
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
@@ -51,11 +52,38 @@ fs::path repo_cache(const std::string& repo_id) {
     return hf_cache_root() / registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
 }
 
-// Bundles download from Hugging Face only, into the cache `hf` and loom-fetch fill.
-fs::path bundle_cache(const std::string& checkpoint) {
+std::string bundle_repo_id(const std::string& checkpoint) {
     const std::string repo_id = models::repo_id_from_checkpoint(checkpoint);
     loom::validate_repo_id(repo_id);
-    return repo_cache(repo_id);
+    return repo_id;
+}
+
+// Bundles download from Hugging Face only, into the cache `hf` and loom-fetch fill.
+fs::path bundle_cache(const std::string& checkpoint) {
+    return repo_cache(bundle_repo_id(checkpoint));
+}
+
+// Where a bundle is read from: the cache Lemonade fills, then the directory an
+// operator pointed extra_models_dir at, which the other recipes adopt a moved
+// repository cache from. Downloads and removal stay on the first one.
+std::vector<fs::path> bundle_caches(const std::string& repo_id) {
+    const std::string name =
+        registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
+    std::vector<fs::path> caches{hf_cache_root() / name};
+    const RuntimeConfig* config = RuntimeConfig::global();
+    std::string extra;
+    try {
+        extra = config != nullptr ? config->extra_models_dir() : std::string();
+    } catch (const std::exception&) {
+        // A config without the key has no extra models directory.
+    }
+    if (!extra.empty()) {
+        fs::path dir = utils::path_from_utf8(extra).lexically_normal() / name;
+        if (dir.lexically_normal() != caches.front().lexically_normal()) {
+            caches.push_back(std::move(dir));
+        }
+    }
+    return caches;
 }
 
 json read_json_file(const fs::path& path) {
@@ -157,8 +185,7 @@ bool snapshot_ready(const fs::path& dir) {
 
 // refs/main's snapshot when it is ready, else the newest ready one: `hf` points
 // refs/main at whatever revision it last resolved, a card-only fetch included.
-fs::path bundle_dir(const std::string& checkpoint) {
-    const fs::path cache = bundle_cache(checkpoint);
+fs::path ready_snapshot(const fs::path& cache) {
     const fs::path active = hf_cache::active_snapshot_path(cache);
     if (!active.empty() && snapshot_ready(active)) return active;
     std::vector<std::pair<fs::file_time_type, fs::path>> snapshots;
@@ -173,6 +200,14 @@ fs::path bundle_dir(const std::string& checkpoint) {
               [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& snapshot : snapshots) {
         if (snapshot_ready(snapshot.second)) return snapshot.second;
+    }
+    return {};
+}
+
+fs::path bundle_dir(const std::string& checkpoint) {
+    for (const auto& cache : bundle_caches(bundle_repo_id(checkpoint))) {
+        const fs::path dir = ready_snapshot(cache);
+        if (!dir.empty()) return dir;
     }
     return {};
 }
@@ -604,6 +639,17 @@ public:
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {
+        // A bundle read from extra_models_dir is the operator's, as an imported
+        // model is, so the delete names it instead of removing it.
+        const std::vector<fs::path> caches =
+            bundle_caches(bundle_repo_id(info.checkpoint()));
+        const fs::path dir = bundle_dir(info.checkpoint());
+        if (caches.size() > 1 && !dir.empty() && utils::path_inside_lexically(dir, caches[1])) {
+            throw std::runtime_error(
+                "Cannot delete the Loom bundle for " + info.checkpoint() +
+                ": it is stored in extra_models_dir, whose files are user-managed. Delete " +
+                utils::path_to_utf8(dir) + " manually.");
+        }
         std::error_code ec;
         fs::remove_all(bundle_cache(info.checkpoint()), ec);
         if (ec) {

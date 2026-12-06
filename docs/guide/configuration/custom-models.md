@@ -381,6 +381,8 @@ lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 | A Hugging Face or ModelScope cache | `~/.cache/huggingface/hub` |
 | Your own folder of GGUFs | anywhere readable, absolute or relative |
 
+A Loom bundle is read the same way: a bundle you move out of `models_dir` into `extra_models_dir` stays downloaded and loads in place, and the `.gguf` files it carries are not listed as imported models of their own.
+
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >
 > ```bash
