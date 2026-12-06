@@ -219,7 +219,7 @@ std::unique_ptr<ArtifactSource> ArtifactSourceResolver::source_for(
     }
 
 // Before the repo-id heuristic: it cannot tell a path from an org/repo.
-    if (exists_on_disk(checkpoint)) {
+    if (names_local_path(checkpoint) && exists_on_disk(checkpoint)) {
         ArtifactRef ref = ref_for(info, checkpoint_type, required);
         ref.repo_id = checkpoint;
         return std::make_unique<LocalPathArtifactSource>(
