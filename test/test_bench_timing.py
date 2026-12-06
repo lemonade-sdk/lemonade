@@ -2,6 +2,7 @@ import argparse
 import http.server
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -229,6 +230,8 @@ def run(binary):
         )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+        env = os.environ.copy()
+        env.pop("LEMONADE_ADMIN_API_KEY", None)
 
         def bench(*options, model_name="test-model"):
             result = subprocess.run(
@@ -256,6 +259,7 @@ def run(binary):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                env=env,
                 timeout=30,
                 check=False,
             )
