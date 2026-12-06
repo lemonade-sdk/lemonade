@@ -1,11 +1,10 @@
 // Unit tests for BackendUtils::read_dll_version().
 //
 // GetFileVersionInfoW returns stale cached data for system32 paths (it
-// reported 6.2 for a file that actually contains 10.0). stage_therock_hip_runtime
-// works around this by staging System32's amdhip64_7.dll into the backend exe
-// directory first and reading the version from that plain path, where the API
-// is reliable. These tests verify read_dll_version returns the same value as
-// the direct API for a plain path, and that it degrades gracefully.
+// reported 6.2 for a file that actually contains 10.0), so versions are read
+// from plain paths, where the API is reliable. These tests verify
+// read_dll_version returns the same value as the direct API for a plain path,
+// and that it degrades gracefully.
 
 #include <cstdint>
 #include <filesystem>
@@ -69,8 +68,7 @@ int main() {
             return 1;
         }
 
-        // A plain-path copy is what stage_therock_hip_runtime reads versions
-        // from; the API must agree with read_dll_version there.
+        // The API must agree with read_dll_version on a plain-path copy.
         const fs::path copy = fs::temp_directory_path() / "lemonade_test_kernel32_copy.dll";
         std::error_code ec;
         fs::copy_file(sys32, copy, fs::copy_options::overwrite_existing, ec);
