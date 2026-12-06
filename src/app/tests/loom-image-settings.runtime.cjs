@@ -48,6 +48,20 @@ for (const label of ['Steps', 'CFG Scale', 'Width', 'Height']) {
   assert.ok(chatView.slice(Math.max(0, at - 220), at).includes('!fixedImagePreset'), `the ${label} control is hidden for a fixed preset`);
 }
 
+const referenceCallAt = chatView.indexOf('`${text.trim()} -- ${MODEL3D_REFERENCE_PROMPT}`');
+assert.ok(referenceCallAt > 0, 'the text-to-3D reference step exists');
+const referencePresetAt = chatView.indexOf('usesFixedImagePreset(referenceRecipe)');
+assert.ok(referencePresetAt > 0 && referencePresetAt < referenceCallAt,
+  'the text-to-3D reference step omits the size for a fixed preset');
+
+const attachStart = chatView.indexOf('  const addAttachments = useCallback(');
+assert.ok(attachStart > 0, 'the attachment callback exists');
+const attachBlock = chatView.slice(attachStart, chatView.indexOf('\n  }, [', attachStart));
+assert.ok(attachBlock.includes('++imageSelectionSeqRef.current'),
+  'each image selection takes a new sequence number');
+assert.ok(attachBlock.includes('if (selection !== imageSelectionSeqRef.current) return;'),
+  'a superseded single-reference decode does not replace a newer one');
+
 function chatCallback(name) {
   const prefix = `  const ${name} = useCallback(`;
   const start = chatView.indexOf(prefix);

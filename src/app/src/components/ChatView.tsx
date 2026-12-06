@@ -1022,6 +1022,8 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [model3dSettings, setModel3dSettings] = useState<Model3DSettings>(DEFAULT_MODEL3D_SETTINGS);
   const imageSettingsModelRef = useRef<string | null>(null);
   const imageSettingsTouchedRef = useRef(false);
+  // Bumped per selection so an older decode cannot replace a newer single reference.
+  const imageSelectionSeqRef = useRef(0);
   const imageSettingsCommittedRef = useRef(false);
   const audioGenerationSettingsModelRef = useRef<string | null>(null);
   const audioGenerationEditedRef = useRef<Set<string>>(new Set());
@@ -3173,10 +3175,15 @@ ${finalText}`
           if (!loadedModels.some(item => item.model_name.toLowerCase() === model3dSettings.imageModel.toLowerCase())) {
             await loadModelForChat(model3dSettings.imageModel, imageInfo);
           }
+          // A fixed-preset image model builds one shape and rejects any other size.
+          const referenceRecipe = String((imageInfo as any)?.recipe
+            || loadedModels.find(item => item.model_name.toLowerCase()
+              === model3dSettings.imageModel.toLowerCase())?.recipe || '');
+          const referenceSize = usesFixedImagePreset(referenceRecipe) ? {} : { size: '1024x1024' };
           const references = await api.imageGeneration(
             model3dSettings.imageModel,
             `${text.trim()} -- ${MODEL3D_REFERENCE_PROMPT}`,
-            { n: 1, size: '1024x1024' },
+            { n: 1, ...referenceSize },
           );
           referenceImage = references[0];
           generatedReference = [referenceImage];
@@ -3855,6 +3862,7 @@ ${index}`;
     if (currentCapability === 'image' && imageMode !== 'edit') return;
     if (currentCapability === 'model3d' && model3dSettings.sourceMode !== 'image') return;
 
+    const selection = ++imageSelectionSeqRef.current;
     if (currentCapability === 'model3d') {
       const source = imageFiles.find(file => {
         const mime = file.type.toLowerCase();
@@ -3884,9 +3892,12 @@ ${index}`;
           : await imageToBase64(original),
         original,
       })));
-      setPendingImages(prev => (maxImageAttachments === 1
-        ? encoded.slice(-1)
-        : [...prev, ...encoded].slice(0, maxImageAttachments)));
+      if (maxImageAttachments === 1) {
+        if (selection !== imageSelectionSeqRef.current) return;
+        setPendingImages(encoded.slice(0, 1));
+        return;
+      }
+      setPendingImages(prev => [...prev, ...encoded].slice(0, maxImageAttachments));
     } catch {
       setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
     }

@@ -1607,19 +1607,21 @@ void check_edit_presets() {
         threw = true;
     }
     check("An undecodable reference rejects", threw);
-    // IHDR claims 20000x20000; stb reads that header without checking the pixel data.
-    static const unsigned char kHugePng[] = {
+    // IHDR claims 16385x1, one pixel past the side limit, and the IDAT header lets the
+    // header read succeed, so only the reference budget can reject this image.
+    static const unsigned char kWidePng[] = {
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x4e, 0x20, 0x00, 0x00, 0x4e, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00};
-    threw = false;
+        0x52, 0x00, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0x44, 0x41, 0x54};
+    std::string oversize_reason;
     try {
         (void)loom::pack_edit_prompt(
-            std::string(reinterpret_cast<const char*>(kHugePng), sizeof(kHugePng)), 992, 992, "x");
-    } catch (const std::exception&) {
-        threw = true;
+            std::string(reinterpret_cast<const char*>(kWidePng), sizeof(kWidePng)), 992, 992, "x");
+    } catch (const std::exception& error) {
+        oversize_reason = error.what();
     }
-    check("An oversized reference rejects before it is decoded", threw);
+    check("An oversized reference rejects before it is decoded",
+          oversize_reason.find("too large") != std::string::npos);
 
     const auto listed = [](const json& card) {
         return loom::listed_bundle("loom-fun/example-loom", card, kLock, json());
