@@ -30,9 +30,12 @@ inline OmniUmaBudget calculate_omni_uma_budget(uint64_t total_ram,
     if (available_ram <= reserve + 6 * GiB) {
         throw std::runtime_error("Not enough available system RAM for gfx1151 Omni (including host reserve)");
     }
-    // Limit all colocated stages together by host/cgroup headroom and the
-    // actual HIP pool. Keep at least 10% of that pool outside the stage budget.
-    const uint64_t cap = std::min({32 * GiB, (total_ram / 100) * 35,
+    // Limit all colocated stages together by actual host/cgroup headroom and
+    // the HIP pool. A fixed percentage of total host RAM can starve the
+    // thinker even when enough RAM is available for all stages and the reserve.
+    // Keep the 32 GiB ceiling, 35% of post-reserve headroom, and at least 10%
+    // of the HIP pool outside the stage budget.
+    const uint64_t cap = std::min({32 * GiB,
                                    ((available_ram - reserve) / 100) * 65,
                                    (device_total / 10) * 9});
     if (cap < 6 * GiB) {

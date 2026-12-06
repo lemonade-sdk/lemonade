@@ -398,12 +398,17 @@ int main() {
         using lemon::backends::calculate_omni_uma_budget;
         auto large = calculate_omni_uma_budget(128 * GB, 110 * GB, 128 * GB);
         auto small = calculate_omni_uma_budget(64 * GB, 43 * GB, 64 * GB);
+        // Reproduce the Qwen2.5-Omni-3B startup failure's reported headroom
+        // on a representative 64 GiB host with a 64 GiB HIP pool.
+        auto retry = calculate_omni_uma_budget(64 * GB, 51889 * (GB >> 10), 64 * GB);
         auto restricted = calculate_omni_uma_budget(128 * GB, 110 * GB, 32 * GB);
         auto limited = calculate_omni_uma_budget(128 * GB, 30 * GB, 32 * GB);
         bool ok = large.max_gpu_bytes == 34359738368ULL
             && std::fabs(large.gpu_fraction - 0.25) < 1e-9
-            && small.max_gpu_bytes == 24051816845ULL
-            && std::fabs(small.gpu_fraction - 0.3499) < 1e-9
+            && small.max_gpu_bytes == 24427626470ULL
+            && std::fabs(small.gpu_fraction - 0.3554) < 1e-9
+            && retry.max_gpu_bytes == 29782756510ULL
+            && std::fabs(retry.gpu_fraction - 0.4333) < 1e-9
             && restricted.max_gpu_bytes == 30923764524ULL
             && std::fabs(restricted.gpu_fraction - 0.8999) < 1e-9
             && limited.max_gpu_bytes == 12004433545ULL

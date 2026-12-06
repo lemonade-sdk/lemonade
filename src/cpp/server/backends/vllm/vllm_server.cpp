@@ -605,6 +605,11 @@ void VLLMServer::load(const std::string& model_name,
         configure_vllm_rocm_env("rocm", env_vars, rocm_shim_dir_);
         env_vars.push_back({"FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE"});
         env_vars.push_back({"PYTHONNOUSERSITE", "1"});
+        // gfx1151 MIOpen Find benchmarking can reject valid convolution solvers
+        // when GPU event timings are non-positive. FAST avoids that search.
+        if (std::getenv("MIOPEN_FIND_MODE") == nullptr) {
+            env_vars.push_back({"MIOPEN_FIND_MODE", "FAST"});
+        }
         ServerCommand command;
         command.program = path_to_utf8(omni_launcher);
         command.args = std::move(omni_args);
