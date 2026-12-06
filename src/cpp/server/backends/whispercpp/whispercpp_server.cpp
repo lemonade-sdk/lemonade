@@ -18,6 +18,7 @@
 #include "lemon/utils/path_utils.h"
 #include "lemon/error_types.h"
 #include "whispercpp_multipart_fields.h"
+#include <algorithm>
 #include <iostream>
 #include <chrono>
 #include <filesystem>
@@ -184,10 +185,14 @@ void WhisperServer::load(const std::string& model_name,
 
     // Update device type based on the actual backend selected.
     // The descriptor defaults whispercpp to CPU; npu and GPU variants use different devices.
+    // whisper-server runs a GPU build on the CPU when given --no-gpu.
+    const std::vector<std::string> requested_args = parse_custom_args(whispercpp_args);
+    const bool no_gpu = std::any_of(requested_args.begin(), requested_args.end(),
+                                    [](const std::string& a) { return a == "-ng" || a == "--no-gpu"; });
     if (whispercpp_backend == "npu") {
         device_type_ = DEVICE_NPU;
-    } else if (whispercpp_backend == "vulkan" || whispercpp_backend == "rocm" ||
-               whispercpp_backend == "metal") {
+    } else if ((whispercpp_backend == "vulkan" || whispercpp_backend == "rocm" ||
+                whispercpp_backend == "metal") && !no_gpu) {
         device_type_ = DEVICE_GPU;
     } else {
         device_type_ = DEVICE_CPU;
