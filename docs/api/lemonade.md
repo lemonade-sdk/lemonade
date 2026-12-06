@@ -2017,6 +2017,7 @@ This endpoint does not take any parameters.
   - `watchdog_reset` - Always `false` for a listed model, since a model whose backend the watchdog reset is left out.
   - `watchdog_reset_reason` - Why the watchdog reset the backend; present after a reset.
   - `max_context_window` - Largest context the model supports, when known.
+  - `reasoning_effort_levels` - Native reasoning effort values available for this loaded model, when known.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.

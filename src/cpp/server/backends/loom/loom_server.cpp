@@ -7,6 +7,7 @@
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/model_manager.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/models/artifact_layout.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_resolver.h"
@@ -524,10 +525,12 @@ void LoomServer::wait_for_bundle(const std::string& model_name) {
             stop_server();
             throw std::runtime_error("loom-serve exited while preparing " + model_name);
         }
+        const json models = get_loopback_json(port_, "/v1/models");
         const loom::ReadinessState state = loom::parse_readiness(
-            get_loopback_json(port_, "/v1/models"), get_loopback_json(port_, "/v1/status"),
-            served_model_id_);
+            models, get_loopback_json(port_, "/v1/status"), served_model_id_);
         if (state.state == loom::Readiness::Ready) {
+            set_reasoning_effort_levels(reasoning::from_models(models, served_model_id_)
+                                            .value_or(std::vector<std::string>{}));
             LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
             return;
         }
