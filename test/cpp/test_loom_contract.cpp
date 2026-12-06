@@ -817,8 +817,10 @@ void check_cache_layout() {
         check("Deleting keeps the GGUF repository other tools share", fs::exists(hub.gguf_cache()));
     }
     {
+        // Moved as fetched: the bundle carries the weights its card places.
         FixtureHub hub("loom_extra_dir");
         hub.write_bundle();
+        FixtureHub::write(hub.snapshot() / "parameter" / "model.gguf", "gguf");
         hub.write_gguf_snapshot();
         hub.write_ref_main(FixtureHub::kSnapshot);
         const fs::path extra = lemon::test::make_scratch_dir("loom_extra_dir_models");
@@ -847,6 +849,51 @@ void check_cache_layout() {
         ExtraModelsDirScope scope(extra);
         check("An incomplete copy in extra_models_dir is not downloaded",
               !FixtureHub::downloaded());
+    }
+    {
+        FixtureHub hub("loom_extra_dir_relocated");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        FixtureHub::write(hub.snapshot() / "parameter" / "model.gguf", "gguf");
+        const fs::path extra = lemon::test::make_scratch_dir("loom_extra_dir_relocated_models");
+        const fs::path moved_bundle = relocate_bundle(hub, extra);
+        hub.write_gguf_snapshot();
+        fs::copy(hub.gguf_cache(), extra / hub.gguf_cache().filename(),
+                 fs::copy_options::recursive);
+        fs::remove_all(hub.gguf_cache());
+        ExtraModelsDirScope scope(extra);
+        check("A bundle and its origin repository both moved to extra_models_dir are downloaded",
+              FixtureHub::downloaded());
+        check("Both moved repositories resolve inside extra_models_dir",
+              same_path(FixtureHub::resolved(),
+                        moved_bundle / "snapshots" / FixtureHub::kSnapshot));
+    }
+    {
+        // An extra-directory bundle is not Lemonade's to finish: weights it does
+        // not carry stay unfetched, and the managed cache fetches the model.
+        FixtureHub hub("loom_extra_dir_missing_weights");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra =
+            lemon::test::make_scratch_dir("loom_extra_dir_missing_weights_models");
+        relocate_bundle(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        check("A moved bundle without its weights reads as not downloaded",
+              !FixtureHub::downloaded());
+    }
+    {
+        FixtureHub hub("loom_moved_origin_repo");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_moved_origin_repo_models");
+        hub.write_gguf_snapshot();
+        fs::copy(hub.gguf_cache(), extra / hub.gguf_cache().filename(),
+                 fs::copy_options::recursive);
+        fs::remove_all(hub.gguf_cache());
+        ExtraModelsDirScope scope(extra);
+        check("An origin repository moved to extra_models_dir still completes a managed bundle",
+              FixtureHub::downloaded());
     }
     lemon::utils::set_models_dir("");
 }

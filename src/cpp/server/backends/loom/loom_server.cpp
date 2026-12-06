@@ -48,8 +48,33 @@ fs::path hf_cache_root() {
     return utils::path_from_utf8(utils::get_hf_cache_dir());
 }
 
+fs::path repo_cache_in(const fs::path& root, const std::string& repo_id) {
+    return root / registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
+}
+
+// The roots a Loom repository is read from: the cache Lemonade fills, then the
+// directory an operator pointed extra_models_dir at, which the other recipes
+// adopt a moved repository cache from.
+std::vector<fs::path> cache_roots() {
+    std::vector<fs::path> roots{hf_cache_root()};
+    const RuntimeConfig* config = RuntimeConfig::global();
+    std::string extra;
+    try {
+        extra = config != nullptr ? config->extra_models_dir() : std::string();
+    } catch (const std::exception&) {
+        // A config without the key has no extra models directory.
+    }
+    if (!extra.empty()) {
+        fs::path dir = utils::path_from_utf8(extra).lexically_normal();
+        if (dir.lexically_normal() != roots.front().lexically_normal()) {
+            roots.push_back(std::move(dir));
+        }
+    }
+    return roots;
+}
+
 fs::path repo_cache(const std::string& repo_id) {
-    return hf_cache_root() / registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
+    return repo_cache_in(hf_cache_root(), repo_id);
 }
 
 std::string bundle_repo_id(const std::string& checkpoint) {
@@ -63,26 +88,11 @@ fs::path bundle_cache(const std::string& checkpoint) {
     return repo_cache(bundle_repo_id(checkpoint));
 }
 
-// Where a bundle is read from: the cache Lemonade fills, then the directory an
-// operator pointed extra_models_dir at, which the other recipes adopt a moved
-// repository cache from. Downloads and removal stay on the first one.
+// The bundle repository's cache under each root, in the order a bundle is read
+// from. Downloads and removal stay on the first one.
 std::vector<fs::path> bundle_caches(const std::string& repo_id) {
-    const std::string name =
-        registry_repo_cache_dir_name(repo_id, models::huggingface_descriptor().id);
-    std::vector<fs::path> caches{hf_cache_root() / name};
-    const RuntimeConfig* config = RuntimeConfig::global();
-    std::string extra;
-    try {
-        extra = config != nullptr ? config->extra_models_dir() : std::string();
-    } catch (const std::exception&) {
-        // A config without the key has no extra models directory.
-    }
-    if (!extra.empty()) {
-        fs::path dir = utils::path_from_utf8(extra).lexically_normal() / name;
-        if (dir.lexically_normal() != caches.front().lexically_normal()) {
-            caches.push_back(std::move(dir));
-        }
-    }
+    std::vector<fs::path> caches;
+    for (const auto& root : cache_roots()) caches.push_back(repo_cache_in(root, repo_id));
     return caches;
 }
 
@@ -107,18 +117,22 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
 // same name, so `verify` hashes that one before it is used.
 fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
                             const fs::path& previous_bundle = {}) {
-    const fs::path cache = repo_cache(file.repository);
     struct Candidate {
         fs::path path;
         bool needs_digest;
     };
     std::vector<Candidate> candidates;
-    if (utils::is_safe_path_component(file.revision)) {
-        candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file), false});
+    // Both roots: an origin repository an operator moved to extra_models_dir is a
+    // copy to reuse, not weights to download again.
+    for (const auto& root : cache_roots()) {
+        const fs::path cache = repo_cache_in(root, file.repository);
+        if (utils::is_safe_path_component(file.revision)) {
+            candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file), false});
+        }
+        candidates.push_back({cache / "blobs" / file.sha256, false});
+        const fs::path active = hf_cache::active_snapshot_path(cache);
+        if (!active.empty()) candidates.push_back({active / utils::path_from_utf8(file.file), true});
     }
-    candidates.push_back({cache / "blobs" / file.sha256, false});
-    const fs::path active = hf_cache::active_snapshot_path(cache);
-    if (!active.empty()) candidates.push_back({active / utils::path_from_utf8(file.file), true});
     if (!previous_bundle.empty()) {
         candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), true});
     }
@@ -156,7 +170,11 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
     return true;
 }
 
-bool snapshot_ready(const fs::path& dir) {
+// `may_materialize` is true for the cache Lemonade fills: an origin file the cache
+// holds elsewhere is linked beside the card there. A bundle under extra_models_dir
+// is read where its owner put it, so it is ready only with its own origin files —
+// anything missing is fetched into the managed cache instead.
+bool snapshot_ready(const fs::path& dir, bool may_materialize) {
     std::error_code ec;
     try {
         if (!fs::is_regular_file(dir / loom::kCardFile, ec)) return false;
@@ -172,10 +190,10 @@ bool snapshot_ready(const fs::path& dir) {
             }
         }
         for (const auto& file : plan.origin_files) {
-            if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "") &&
-                cached_origin_copy(file, false).empty()) {
-                return false;
+            if (file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "")) {
+                continue;
             }
+            if (!may_materialize || cached_origin_copy(file, false).empty()) return false;
         }
         return true;
     } catch (const std::exception&) {
@@ -185,9 +203,9 @@ bool snapshot_ready(const fs::path& dir) {
 
 // refs/main's snapshot when it is ready, else the newest ready one: `hf` points
 // refs/main at whatever revision it last resolved, a card-only fetch included.
-fs::path ready_snapshot(const fs::path& cache) {
+fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
     const fs::path active = hf_cache::active_snapshot_path(cache);
-    if (!active.empty() && snapshot_ready(active)) return active;
+    if (!active.empty() && snapshot_ready(active, may_materialize)) return active;
     std::vector<std::pair<fs::file_time_type, fs::path>> snapshots;
     std::error_code ec;
     for (fs::directory_iterator it(cache / "snapshots", hf_cache::dir_options(), ec), end;
@@ -199,14 +217,15 @@ fs::path ready_snapshot(const fs::path& cache) {
     std::sort(snapshots.begin(), snapshots.end(),
               [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& snapshot : snapshots) {
-        if (snapshot_ready(snapshot.second)) return snapshot.second;
+        if (snapshot_ready(snapshot.second, may_materialize)) return snapshot.second;
     }
     return {};
 }
 
 fs::path bundle_dir(const std::string& checkpoint) {
-    for (const auto& cache : bundle_caches(bundle_repo_id(checkpoint))) {
-        const fs::path dir = ready_snapshot(cache);
+    const std::vector<fs::path> caches = bundle_caches(bundle_repo_id(checkpoint));
+    for (std::size_t index = 0; index < caches.size(); ++index) {
+        const fs::path dir = ready_snapshot(caches[index], /*may_materialize=*/index == 0);
         if (!dir.empty()) return dir;
     }
     return {};
