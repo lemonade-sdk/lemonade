@@ -2507,6 +2507,31 @@ if(BUILD_TESTING AND EXISTS "${_BENCH_CONTEXT_TEST_SRC}")
     add_cpp_ci_test(BenchContextTest CI ON COMMAND test_bench_context)
 endif()
 
+set(_BENCH_STREAM_TIMING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_bench_stream_timing.cpp")
+if(BUILD_TESTING AND EXISTS "${_BENCH_STREAM_TIMING_TEST_SRC}")
+    add_executable(test_bench_stream_timing ${_BENCH_STREAM_TIMING_TEST_SRC})
+    target_include_directories(test_bench_stream_timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    add_cpp_ci_test(BenchStreamTimingTest CI ON COMMAND test_bench_stream_timing)
+endif()
+
+set(_BENCH_REGRESSION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_regression.py")
+if(BUILD_TESTING AND EXISTS "${_BENCH_REGRESSION_TEST_SRC}" AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.github/scripts/validate_backend_bench.py")
+    add_cpp_ci_test(BenchRegressionTest CI ON
+        COMMAND ${Python3_EXECUTABLE} "${_BENCH_REGRESSION_TEST_SRC}"
+        DEPENDS lemonade
+    )
+endif()
+
+set(_BENCH_TIMING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_timing.py")
+if(BUILD_TESTING AND EXISTS "${_BENCH_TIMING_TEST_SRC}")
+    add_cpp_ci_test(BenchTimingTest CI ON
+        COMMAND ${Python3_EXECUTABLE} "${_BENCH_TIMING_TEST_SRC}"
+            --cli-binary "$<TARGET_FILE:lemonade>"
+        DEPENDS lemonade
+    )
+endif()
+
 # Custom arg parsing helpers (header-only utility shared by all arg resolvers).
 set(_CUSTOM_ARGS_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_custom_args.cpp"
