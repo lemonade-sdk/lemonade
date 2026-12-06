@@ -54,14 +54,6 @@ const referencePresetAt = chatView.indexOf('usesFixedImagePreset(referenceRecipe
 assert.ok(referencePresetAt > 0 && referencePresetAt < referenceCallAt,
   'the text-to-3D reference step omits the size for a fixed preset');
 
-const attachStart = chatView.indexOf('  const addAttachments = useCallback(');
-assert.ok(attachStart > 0, 'the attachment callback exists');
-const attachBlock = chatView.slice(attachStart, chatView.indexOf('\n  }, [', attachStart));
-assert.ok(attachBlock.includes('++imageSelectionSeqRef.current'),
-  'each image selection takes a new sequence number');
-assert.ok(attachBlock.includes('if (selection !== imageSelectionSeqRef.current) return;'),
-  'a superseded single-reference decode does not replace a newer one');
-
 function chatCallback(name) {
   const prefix = `  const ${name} = useCallback(`;
   const start = chatView.indexOf(prefix);
@@ -204,4 +196,80 @@ test('api.imageGeneration leaves size out unless the caller sets it', async () =
   assert.equal(requests[1].size, '1024x1024', 'an explicit size is sent unchanged');
   await imageGeneration.call(client, 'z-image-turbo', 'A garden', { size: '   ' });
   assert.equal('size' in requests[2], false, 'a blank size is treated as omitted');
+});
+
+const compiledAttachments = ts.transpileModule(
+  [chatCallback('addAttachments'), chatCallback('releaseImagePreview')].join('\n'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText;
+
+function attachHarness(maxImageAttachments = 1) {
+  const state = { pending: [], errors: [] };
+  const validations = [];
+  const previewUrls = new Set();
+  const mediaUrls = new Set();
+  const context = {
+    isOpenMossTts: false, openMossMode: 'generate', canUseAudioInput: false,
+    currentCapability: 'image', imageMode: 'edit', modeSupportsChatCompletions: false,
+    model3dSettings: { sourceMode: 'text' },
+    acceptsImageAttachments: true, setPendingAudioFiles: () => {},
+    pendingImages: state.pending,
+    setPendingImages: updater => {
+      state.pending = typeof updater === 'function' ? updater(state.pending) : updater;
+    },
+    maxImageAttachments, imageSelectionSeqRef: { current: 0 },
+    imageRegistry: {
+      validateUploadBytes: files => new Promise(resolve => validations.push({ files, resolve })),
+    },
+    createImageEditPreview: file => `blob:${file.name}`,
+    imageToBase64: async file => `data:${file.name}`,
+    blobToDataUrl: async () => 'data:source',
+    setImageAttachmentError: message => state.errors.push(message),
+    t: text => text,
+    imagePreviewUrlsRef: { current: previewUrls },
+    generatedMediaUrlsRef: { current: mediaUrls },
+  };
+  const handlers = new Function(
+    ...Object.keys(context),
+    `${compiledAttachments}\nreturn { addAttachments, releaseImagePreview };`,
+  )(...Object.values(context));
+  return {
+    ...handlers, validations, previewUrls, mediaUrls, errors: state.errors,
+    selected: () => state.pending.map(image => image.original.name),
+  };
+}
+
+test('A superseded single reference keeps the newest selection', async () => {
+  const harness = attachHarness();
+  harness.previewUrls.add('blob:first.png');
+  harness.mediaUrls.add('blob:first.png');
+  const revoked = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = url => revoked.push(url);
+  try {
+    const older = harness.addAttachments([new File(['a'], 'first.png', { type: 'image/png' })]);
+    const newer = harness.addAttachments([new File(['b'], 'second.png', { type: 'image/png' })]);
+    assert.equal(harness.validations.length, 2, 'both selections validate');
+    harness.validations[1].resolve();
+    await newer;
+    assert.deepEqual(harness.selected(), ['second.png']);
+    harness.validations[0].resolve();
+    await older;
+    assert.deepEqual(harness.selected(), ['second.png'], 'the older selection must not win');
+    assert.deepEqual(revoked, ['blob:first.png'], 'the discarded preview is released');
+    assert.equal(harness.previewUrls.size, 0, 'the discarded preview stops being tracked');
+    assert.equal(harness.mediaUrls.size, 0, 'the discarded preview stops being tracked as media');
+    assert.deepEqual(harness.errors.filter(Boolean), []);
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
+
+test('A single reference selection completes normally', async () => {
+  const harness = attachHarness();
+  const pending = harness.addAttachments([new File(['a'], 'only.png', { type: 'image/png' })]);
+  harness.validations[0].resolve();
+  await pending;
+  assert.deepEqual(harness.selected(), ['only.png']);
+  assert.deepEqual(harness.errors.filter(Boolean), []);
 });

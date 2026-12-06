@@ -150,19 +150,24 @@ async function main() {
   assert.equal(accountedState.analysisBytes, 0, 'Branch pruning must release analysis cache accounting');
   const chat = fs.readFileSync(path.join(root, 'src/components/ChatView.tsx'), 'utf8');
   const effectStart = chat.indexOf('    const active = new Set([', chat.indexOf('const imagePreviewUrlsRef'));
-  const effectEnd = chat.indexOf('\n  }, [conversations, pendingImages]);', effectStart);
+  const effectEnd = chat.indexOf('\n  }, [conversations, pendingImages, releaseImagePreview]);', effectStart);
   assert.ok(effectStart > 0 && effectEnd > effectStart);
-  const releasePreviews = new Function('pendingImages', 'conversations', 'imagePreviewUrlsRef',
-    'generatedMediaUrlsRef', 'URL', chat.slice(effectStart, effectEnd));
   const previewUrl = 'blob:edit-preview';
   const previews = { current: new Set([previewUrl]) };
   const tracked = { current: new Set([previewUrl]) };
   const revoked = [];
   const urlMock = { revokeObjectURL(url) { revoked.push(url); } };
-  releasePreviews([{ preview: previewUrl }], [], previews, tracked, urlMock);
-  releasePreviews([], [{ messages: [{ images: [previewUrl] }] }], previews, tracked, urlMock);
+  const releaseImagePreview = url => {
+    urlMock.revokeObjectURL(url);
+    previews.current.delete(url);
+    tracked.current.delete(url);
+  };
+  const releasePreviews = new Function('pendingImages', 'conversations', 'imagePreviewUrlsRef',
+    'generatedMediaUrlsRef', 'releaseImagePreview', chat.slice(effectStart, effectEnd));
+  releasePreviews([{ preview: previewUrl }], [], previews, tracked, releaseImagePreview);
+  releasePreviews([], [{ messages: [{ images: [previewUrl] }] }], previews, tracked, releaseImagePreview);
   assert.deepEqual(revoked, [], 'Unsent and sent images must remain viewable');
-  releasePreviews([], [], previews, tracked, urlMock);
+  releasePreviews([], [], previews, tracked, releaseImagePreview);
   assert.deepEqual(revoked, [previewUrl], 'Discarded previews must be revoked');
   assert.equal(tracked.current.has(previewUrl), false, 'Revoked previews must leave the global URL set');
   assert.match(chat, /hasImageTools && !toolsDisabledByBrowserContext/);

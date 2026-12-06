@@ -1137,6 +1137,12 @@ const ChatView: React.FC<ChatViewProps> = ({
     return url;
   }, []);
   const imagePreviewUrlsRef = useRef<Set<string>>(new Set());
+  const releaseImagePreview = useCallback((url: string) => {
+    if (!url.startsWith('blob:')) return;
+    URL.revokeObjectURL(url);
+    imagePreviewUrlsRef.current.delete(url);
+    generatedMediaUrlsRef.current.delete(url);
+  }, []);
   const createImageEditPreview = useCallback((blob: Blob): string => {
     const url = trackGeneratedMediaUrl(URL.createObjectURL(blob));
     imagePreviewUrlsRef.current.add(url);
@@ -1150,11 +1156,9 @@ const ChatView: React.FC<ChatViewProps> = ({
     ]);
     for (const url of imagePreviewUrlsRef.current) {
       if (active.has(url)) continue;
-      URL.revokeObjectURL(url);
-      imagePreviewUrlsRef.current.delete(url);
-      generatedMediaUrlsRef.current.delete(url);
+      releaseImagePreview(url);
     }
-  }, [conversations, pendingImages]);
+  }, [conversations, pendingImages, releaseImagePreview]);
 
   useEffect(() => () => {
     generatedMediaUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
@@ -3893,7 +3897,11 @@ ${index}`;
         original,
       })));
       if (maxImageAttachments === 1) {
-        if (selection !== imageSelectionSeqRef.current) return;
+        if (selection !== imageSelectionSeqRef.current) {
+          // This selection lost the race, so release the previews it allocated.
+          for (const image of encoded) releaseImagePreview(image.preview);
+          return;
+        }
         setPendingImages(encoded.slice(0, 1));
         return;
       }
@@ -3904,7 +3912,8 @@ ${index}`;
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
     modeSupportsChatCompletions, model3dSettings.sourceMode,
-    openMossMode, pendingImages.length, t, createImageEditPreview, maxImageAttachments,
+    openMossMode, pendingImages.length, t, createImageEditPreview, releaseImagePreview,
+    maxImageAttachments,
   ]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
