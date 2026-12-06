@@ -183,10 +183,11 @@ void WhisperServer::load(const std::string& model_name,
     RuntimeConfig::validate_backend_choice("whispercpp", whispercpp_backend);
 
     // Update device type based on the actual backend selected.
-    // The descriptor defaults whispercpp to CPU; npu/vulkan variants use different devices.
+    // The descriptor defaults whispercpp to CPU; npu and GPU variants use different devices.
     if (whispercpp_backend == "npu") {
         device_type_ = DEVICE_NPU;
-    } else if (whispercpp_backend == "vulkan" || whispercpp_backend == "metal") {
+    } else if (whispercpp_backend == "vulkan" || whispercpp_backend == "rocm" ||
+               whispercpp_backend == "metal") {
         device_type_ = DEVICE_GPU;
     } else {
         device_type_ = DEVICE_CPU;
