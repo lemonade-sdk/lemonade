@@ -836,16 +836,21 @@ void test_installed_images() {
     const std::string former = "docker.io/kyuz0/amd-strix-halo-toolboxes@" + digest;
     std::ofstream(cache / "bin" / "gufo" / "rocm" / "version.txt") << "rocm-10.0-gufo@" << digest
                                                                     << "\n";
-    check("an install's digest is named under the current repository, then the former one",
-          BackendUtils::get_installed_backend_images("gufo", "rocm") ==
-              std::vector<std::string>{current, former});
+    const bool has_container_policy =
+        lemon::backends::gufo::descriptor.container_for("rocm") != nullptr;
+    const auto expected_images = has_container_policy ? std::vector<std::string>{current, former}
+                                                      : std::vector<std::string>{};
+    check("a version marker names the current and former images only for a container backend",
+          BackendUtils::get_installed_backend_images("gufo", "rocm") == expected_images);
 
     FakeHost host;
     host.tools = {"podman"};
     host.images = {former, "docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:other"};
-    check("a gufo:rocm install from kyuz0's image is found under that repository only",
+    const auto expected_present = has_container_policy ? std::vector<std::string>{former}
+                                                       : std::vector<std::string>{};
+    check("only a container install's matching former image is reported as present",
           BackendUtils::get_present_installed_images(ContainerManager(host.host()), "gufo",
-                                                     "rocm") == std::vector<std::string>{former});
+                                                     "rocm") == expected_present);
     host.images = {};
     check("an install whose image is gone has no present image",
           BackendUtils::get_present_installed_images(ContainerManager(host.host()), "gufo",
