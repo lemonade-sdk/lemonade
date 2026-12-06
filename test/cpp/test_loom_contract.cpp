@@ -248,6 +248,12 @@ void check_preset_files() {
           loom::preset_image_size(card, "image-256") == "1024x1024");
     check("A chat preset records no image size", loom::preset_image_size(card, "chat").empty());
     check("An unknown preset records no image size", loom::preset_image_size(card, "nope").empty());
+
+    card["programs"]["image-256"]["libraries"].push_back(
+        {{"path", "programs/image-256/service.loom"}, {"origin", "programs/image-256/shared.loom"}});
+    check("A preset file that overwrites another entry's origin is rejected", throws_exception([&] {
+        (void)loom::preset_files(card, "image-256");
+    }));
 }
 
 void check_launch_contract() {
@@ -959,9 +965,12 @@ void check_listed_bundles() {
     check("A GPU without a recorded Quick start is not a target",
           partial && partial->targets == std::set<std::string>({"strix-halo"}));
 
+    json image_card = card_with(kImageServices);
+    // The recorded Quick start is a chat preset, so the card needs its own image preset
+    // for the row to be an image model.
+    image_card["presets"] = {{"image", {{"execution", {{"context_capacity", 4096}}}}}};
     const auto image = loom::listed_bundle("loom-fun/Tongyi-MAI-Z-Image-Turbo-loom",
-                                           card_with(kImageServices), kLock,
-                                           info_for({"strix-halo"}));
+                                           image_card, kLock, info_for({"strix-halo"}));
     check("An image bundle is listed as an image model",
           image && image->mode == loom::BundleMode::Image &&
               image->labels == std::vector<std::string>({"image"}));
@@ -1023,6 +1032,12 @@ void check_image_requests() {
           loom::prepare_image_request(
               json{{"prompt", "x"}, {"size", "64x64"}, {"width", 512}, {"height", 768}}, "m")["size"] ==
               "64x64");
+    check("A width above the 32-bit range is rejected before the batch starts", throws_exception([] {
+        (void)loom::validate_image_batch(json::parse(R"({"width": 4294967808, "height": 512})"));
+    }));
+    check("A height below the 32-bit range is rejected before the batch starts", throws_exception([] {
+        (void)loom::validate_image_batch(json::parse(R"({"width": 512, "height": -4294967296})"));
+    }));
     check("Later images of one request take later seeds",
           loom::prepare_image_request(request, "m", 1)["seed"] == 8);
     const json unseeded = loom::prepare_image_request(json{{"prompt", "x"}}, "m");
@@ -1533,6 +1548,25 @@ void check_edit_presets() {
     check("A preset without geometry reports none",
           !loom::preset_geometry(card_with_presets({"edit"}, kImageServices), "edit", width, height));
 
+    auto edit_geometry = loom::edit_preset_geometry(sized, "edit-2mp-gfx1201-32gb");
+    check("Legacy edits use the output size for the reference",
+          edit_geometry && edit_geometry->reference_width == 2048 &&
+              edit_geometry->reference_height == 2048 && !edit_geometry->bicubic_reference);
+    auto& edit = sized["presets"]["edit-2mp-gfx1201-32gb"];
+    edit["x-reference-image"] = {{"width", 992}, {"height", 992}};
+    edit_geometry = loom::edit_preset_geometry(sized, "edit-2mp-gfx1201-32gb");
+    check("An edit preset can fix a different reference size without changing the output",
+          edit_geometry && edit_geometry->width == 2048 && edit_geometry->height == 2048 &&
+              edit_geometry->reference_width == 992 && edit_geometry->reference_height == 992 &&
+              edit_geometry->bicubic_reference &&
+              loom::preset_image_size(sized, "edit-2mp-gfx1201-32gb") == "2048x2048");
+    edit["x-reference-image"].erase("height");
+    check("An incomplete reference geometry does not silently use the output size",
+          !loom::edit_preset_geometry(sized, "edit-2mp-gfx1201-32gb"));
+    edit["x-reference-image"] = {{"width", -1}, {"height", 992}};
+    check("Negative reference dimensions reject",
+          !loom::edit_preset_geometry(sized, "edit-2mp-gfx1201-32gb"));
+
     check("Hex encoding is lowercase",
           loom::hex_encode(reinterpret_cast<const unsigned char*>("\x00\xab\xff\x5a"), 4) == "00abff5a");
 
@@ -1547,6 +1581,8 @@ void check_edit_presets() {
     const std::string wire = loom::pack_edit_prompt(png, 2, 2, "make it blue");
     check("An edit prompt is the hex-packed reference plus the instruction",
           wire == "ff0000ff0000ff0000ff0000make it blue");
+    check("Bicubic packing writes exactly the reference raster before the instruction",
+          loom::pack_edit_prompt(png, 1, 2, "make it blue", true) == "ff0000ff0000make it blue");
     bool threw = false;
     try {
         (void)loom::pack_edit_prompt("not an image", 2, 2, "x");
@@ -1652,6 +1688,19 @@ void check_preset_targets() {
     check("A preset becomes the Quick start of its GPU",
           from_preset.preset == "chat-r9700" && from_preset.device_query.empty() &&
               from_preset.args == std::vector<std::string>({loom::kPreloadFlag}));
+    const json both_services = json::parse(
+        R"({"render": {"kind": "image", "version": 1}, "chat": {"kind": "text", "version": 1}})");
+    json chat_recorded = recorded;
+    chat_recorded["devices"]["radeon-r9700"]["quick_start"]["preset"] = "chat-r9700";
+    check("A card that serves both runs its image preset, not the recorded chat Quick start",
+          loom::resolve_quick_start(chat_recorded, card_with_presets({"image-r9700", "chat-r9700"}, both_services),
+                                    BundleMode::Image, "radeon-r9700")
+                  .preset == "image-r9700");
+    check("A mixed card with no image preset for a GPU does not run as an image model",
+          throws_exception([&] {
+              (void)loom::resolve_quick_start(chat_recorded, card_with_presets({"chat-r9700"}, both_services),
+                                              BundleMode::Image, "radeon-r9700");
+          }));
     check("An image bundle starts on its image preset",
           loom::resolve_quick_start(json(), card_with_presets({"image", "lifecycle"}, kImageServices),
                                     BundleMode::Image, "strix-halo")

@@ -46,8 +46,9 @@ private:
     std::string edit_preset_;
     std::string edit_model_name_;
     std::string edit_image_size_;
-    int edit_width_ = 0;
-    int edit_height_ = 0;
+    int edit_reference_width_ = 0;
+    int edit_reference_height_ = 0;
+    bool edit_reference_bicubic_ = false;
 };
 
 namespace loom {

@@ -21,7 +21,7 @@ function loadTypeScriptModule(filename) {
   return module.exports;
 }
 
-const { capabilityFromModelInfo, modelSupportsImageEdit, usesFixedImagePreset } = loadTypeScriptModule(
+const { capabilityFromModelInfo, modelDeclaresImageEdit, modelSupportsImageEdit, usesFixedImagePreset } = loadTypeScriptModule(
   path.join(root, 'src/modelCapabilities.ts'),
 );
 
@@ -62,12 +62,12 @@ const compiledCallbacks = ts.transpileModule(callbacks.map(chatCallback).join('\
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-function imageChat(recipe, withAttachment, fixedImagePreset, labels = null) {
+function imageChat(recipe, withAttachment, fixedImagePreset, labels = null, modelName = null) {
   const calls = [];
   const replies = [];
   const image = new Blob(['image'], { type: 'image/png' });
   const imageSettingsCommittedRef = { current: false };
-  const model = { name: `${recipe}-image`, capability: 'image', recipe };
+  const model = { name: modelName || `${recipe}-image`, capability: 'image', recipe };
   const user = {
     role: 'user', content: 'A garden',
     ...(withAttachment ? { images: ['data:image/png;base64,AA=='], imageIds: ['image-1'] } : {}),
@@ -84,7 +84,8 @@ function imageChat(recipe, withAttachment, fixedImagePreset, labels = null) {
     conversations: [{ id: 'chat', messages: [user, { role: 'assistant' }] }],
     threadFollowBottomRef: { current: false }, thinkingSticky: { current: false },
     getApiClient: async () => api, modeSupportsChatCompletions: false,
-    fixedImagePreset, usesFixedImagePreset, modelSupportsImageEdit, imageMode: 'generate', imageSettingsCommittedRef,
+    fixedImagePreset, usesFixedImagePreset, modelSupportsImageEdit, modelDeclaresImageEdit,
+    imageMode: 'generate', imageSettingsCommittedRef,
     imageSettings: { width: 512, height: 512, steps: 4, cfgScale: 1, seed: '' },
     imageSizeTouchedRef: { current: false },
     blobFromDataUrl: () => image,
@@ -96,6 +97,7 @@ function imageChat(recipe, withAttachment, fixedImagePreset, labels = null) {
     appendAssistantMessage: (_id, reply) => replies.push(reply),
     setConversations: () => {}, setCapabilityBusyConvoIds: () => {}, onRefresh: () => {},
     hasBrowserPromptContext: () => false, holdsVideoJob: () => false, titleFromInput: text => text,
+    generateId: () => 'generated-id',
     t: text => text, friendlyErrorMessage: error => error.message, friendlyChatError: text => text,
   };
   const handlers = new Function(...Object.keys(context), `${compiledCallbacks}\nreturn { ${callbacks.join(', ')} };`)(
@@ -115,6 +117,19 @@ for (const [label, send] of [
     assert.deepEqual(chat.calls, [], 'Reject before resolving sources or calling the image API');
     assert.equal(chat.imageSettingsCommittedRef.current, false);
     assert.equal(chat.replies.length, 1);
+    assert.equal(chat.replies[0].isError, true);
+    assert.match(chat.replies[0].content, /Choose a model that supports image editing/);
+  });
+}
+
+for (const [label, send] of [
+  ['Retry', chat => chat.handleRetryAssistant(1)],
+  ['Save & resend', chat => chat.handleEditUserMessage(0, 'A sunny garden')],
+]) {
+  test(`${label} blocks edits for a fixed-preset model named like an editor`, async () => {
+    const chat = imageChat('loom', true, true, null, 'Qwen-Image-Edit-Loom');
+    await send(chat);
+    assert.deepEqual(chat.calls, [], 'A repository name is not a declaration of edit support');
     assert.equal(chat.replies[0].isError, true);
     assert.match(chat.replies[0].content, /Choose a model that supports image editing/);
   });

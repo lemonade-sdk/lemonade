@@ -113,9 +113,20 @@ export function usesFixedImagePreset(recipe?: string | null): boolean {
   return normalizeModelType(recipe) === 'loom';
 }
 
-export function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
+const IMAGE_EDIT_LABELS = ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'];
+
+/**
+ * A model that says it edits. Fixed-preset recipes (Loom) decide their edit support
+ * themselves, so for them only the declared label counts: a repository name is not a
+ * declaration.
+ */
+export function modelDeclaresImageEdit(modelInfo: ModelInfo | null): boolean {
   const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
-  if (labels.some(label => ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'].includes(label))) return true;
+  return labels.some(label => IMAGE_EDIT_LABELS.includes(label));
+}
+
+export function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
+  if (modelDeclaresImageEdit(modelInfo)) return true;
 
   const haystack = [
     modelName,

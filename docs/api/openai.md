@@ -1263,6 +1263,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `400` | `invalid_json` | The body is not a JSON object |
 | `400` | `missing_argument` | A required argument is missing |
 | `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
+| `400` |  | The backend rejects the request's content, for example a reference image it cannot decode |
 | `400` |  | The backend's reply does not parse, or a request field not listed above has the wrong JSON type |
 | `400` | `model_load_refused` | The backend refuses the requested model as it is registered, before it starts anything, such as a decision model whose GGUF type the bundled llama.cpp does not support |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |
@@ -1408,6 +1409,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `400` |  | The request is not `multipart/form-data` |
 | `400` | `missing_argument` | A required argument is missing |
 | `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
+| `400` |  | The backend rejects the request's content, for example a reference image it cannot decode |
 | `400` |  | The form has files under both `image` and `image[]` |
 | `400` |  | The backend's reply does not parse, or a request field not listed above has the wrong JSON type |
 | `400` | `model_load_refused` | The backend refuses the requested model as it is registered, before it starts anything, such as a decision model whose GGUF type the bundled llama.cpp does not support |
@@ -1544,6 +1546,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `400` |  | The request is not `multipart/form-data` |
 | `400` | `missing_argument` | A required argument is missing |
 | `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
+| `400` |  | The backend rejects the request's content, for example a reference image it cannot decode |
 | `400` |  | The backend's reply does not parse, or a request field not listed above has the wrong JSON type |
 | `400` | `model_load_refused` | The backend refuses the requested model as it is registered, before it starts anything, such as a decision model whose GGUF type the bundled llama.cpp does not support |
 | `404` | `model_not_supported` | The requested model is filtered out on this system, such as an NPU model without an NPU |

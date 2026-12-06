@@ -48,6 +48,7 @@ import {
   isOnDemandModelInfo,
   isRouterRecipe,
   modelStructure,
+  modelDeclaresImageEdit,
   modelSupportsImageEdit,
   usesFixedImagePreset,
 } from '../modelCapabilities';
@@ -1642,9 +1643,14 @@ const ChatView: React.FC<ChatViewProps> = ({
     [currentCapability, currentKnownModelInfo, currentLoadedModel],
   );
 
+  // A fixed preset edits only when the model declares it: its repository name says
+  // nothing about what the bundle can run.
   const supportsImageEdit = useMemo(
-    () => currentCapability === 'image' && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
-    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel],
+    () => currentCapability === 'image'
+      && (fixedImagePreset
+        ? modelDeclaresImageEdit(currentKnownModelInfo)
+        : modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel)),
+    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel, fixedImagePreset],
   );
 
   useEffect(() => {
@@ -3066,7 +3072,7 @@ ${finalText}`
         if (!text) throw new Error(t('Image mode needs a text prompt.'));
         const effectiveImageMode: ImageMode = images.length > 0 ? 'edit' : imageMode;
         if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)
-            && !modelSupportsImageEdit(model.name, currentKnownModelInfo, currentLoadedModel)) {
+            && !modelDeclaresImageEdit(currentKnownModelInfo)) {
           throw new Error('This model only generates images from text. Choose a model that supports image editing.');
         }
         imageSettingsCommittedRef.current = true;

@@ -309,7 +309,8 @@ std::vector<std::string> program_files(const json& card) {
     return files;
 }
 
-std::vector<PresetFile> preset_files(const json& card, const std::string& preset_name) {
+static std::vector<PresetFile> collect_preset_files(const json& card,
+                                                   const std::string& preset_name) {
     std::vector<PresetFile> files;
     if (!card.is_object()) return files;
     const auto add_entry = [&files](const json& entry) {
@@ -388,6 +389,22 @@ std::vector<PresetFile> preset_files(const json& card, const std::string& preset
     return files;
 }
 
+std::vector<PresetFile> preset_files(const json& card, const std::string& preset_name) {
+    std::vector<PresetFile> files = collect_preset_files(card, preset_name);
+    // Placement reads each origin from the bundle and writes each path into it, so an
+    // entry whose path is another entry's origin would read a file the earlier entry
+    // already replaced.
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        for (std::size_t j = 0; j < files.size(); ++j) {
+            if (i != j && files[i].path == files[j].origin) {
+                throw std::runtime_error("Loom card places " + files[i].origin + " over " +
+                                         files[j].path + ", which another entry reads");
+            }
+        }
+    }
+    return files;
+}
+
 void validate_repo_id(const std::string& repo_id) {
     const std::size_t slash = repo_id.find('/');
     if (slash == std::string::npos || slash == 0 || slash + 1 == repo_id.size() ||
@@ -452,26 +469,61 @@ std::string preset_image_size(const json& card, const std::string& preset) {
            std::to_string(height->get<std::int64_t>());
 }
 
-bool preset_geometry(const json& card, const std::string& preset, int& width, int& height) {
-    const auto presets = card.is_object() ? card.find("presets") : card.end();
-    if (!card.is_object() || presets == card.end() || !presets->is_object() ||
-        !presets->contains(preset)) {
+static bool read_geometry(const json& settings, int& width, int& height) {
+    if (!settings.is_object()) return false;
+    const auto w = settings.find("width");
+    const auto h = settings.find("height");
+    if (w == settings.end() || h == settings.end() || !w->is_number_integer() ||
+        !h->is_number_integer()) {
         return false;
     }
-    const auto execution = (*presets)[preset].is_object()
-                               ? (*presets)[preset].find("execution")
-                               : (*presets)[preset].end();
-    if (execution == (*presets)[preset].end() || !execution->is_object()) return false;
-    const auto w = execution->find("width");
-    const auto h = execution->find("height");
-    if (w == execution->end() || h == execution->end() || !w->is_number_integer() ||
-        !h->is_number_integer() || w->get<std::int64_t>() <= 0 || h->get<std::int64_t>() <= 0 ||
-        w->get<std::int64_t>() > 0x7fffffff || h->get<std::int64_t>() > 0x7fffffff) {
+    const auto columns = w->get<std::uint64_t>();
+    const auto rows = h->get<std::uint64_t>();
+    if (columns == 0 || rows == 0 || columns > std::numeric_limits<int>::max() ||
+        rows > std::numeric_limits<int>::max()) {
         return false;
     }
-    width = static_cast<int>(w->get<std::int64_t>());
-    height = static_cast<int>(h->get<std::int64_t>());
+    width = static_cast<int>(columns);
+    height = static_cast<int>(rows);
     return true;
+}
+
+static const json* find_preset(const json& card, const std::string& preset) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (presets == card.end() || !presets->is_object()) return nullptr;
+    const auto selected = presets->find(preset);
+    return selected != presets->end() && selected->is_object() ? &*selected : nullptr;
+}
+
+bool preset_geometry(const json& card, const std::string& preset, int& width, int& height) {
+    const auto selected = find_preset(card, preset);
+    if (!selected) return false;
+    const auto execution = selected->find("execution");
+    return execution != selected->end() && read_geometry(*execution, width, height);
+}
+
+std::optional<EditPresetGeometry> edit_preset_geometry(const json& card, const std::string& preset) {
+    const auto selected = find_preset(card, preset);
+    if (!selected) return std::nullopt;
+    const auto execution = selected->find("execution");
+    EditPresetGeometry geometry{};
+    if (execution == selected->end() || !read_geometry(*execution, geometry.width, geometry.height)) {
+        return std::nullopt;
+    }
+    geometry.reference_width = geometry.width;
+    geometry.reference_height = geometry.height;
+    const auto reference = selected->find("x-reference-image");
+    if (reference != selected->end()) {
+        if (!read_geometry(*reference, geometry.reference_width, geometry.reference_height)) {
+            return std::nullopt;
+        }
+        geometry.bicubic_reference = true;
+    }
+    if (static_cast<std::int64_t>(geometry.reference_width) * geometry.reference_height >
+        std::numeric_limits<int>::max() / 3) {
+        return std::nullopt;
+    }
+    return geometry;
 }
 
 std::string edit_preset_for_target(const json& card, const std::string& target) {
@@ -496,7 +548,7 @@ std::string hex_encode(const unsigned char* data, std::size_t size) {
 }
 
 std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
-                             const std::string& instruction) {
+                             const std::string& instruction, bool bicubic) {
     if (!utils::sniff_image(image_bytes).ok()) {
         throw std::runtime_error("The reference image must be a PNG, JPEG, GIF or BMP");
     }
@@ -515,8 +567,11 @@ std::string pack_edit_prompt(const std::string& image_bytes, int width, int heig
     const stbi_uc* rgb = pixels;
     if (src_width != width || src_height != height) {
         resized.resize(count);
-        const bool ok = stbir_resize_uint8(pixels, src_width, src_height, 0, resized.data(),
-                                           width, height, 0, 3) != 0;
+        const auto filter = bicubic ? STBIR_FILTER_CATMULLROM : STBIR_FILTER_DEFAULT;
+        const bool ok = stbir_resize_uint8_generic(
+            pixels, src_width, src_height, 0, resized.data(), width, height, 0, 3,
+            STBIR_ALPHA_CHANNEL_NONE, 0, STBIR_EDGE_CLAMP, filter, STBIR_COLORSPACE_LINEAR,
+            nullptr) != 0;
         stbi_image_free(pixels);
         if (!ok) throw std::runtime_error("Cannot resize the reference image");
         rgb = resized.data();
@@ -867,9 +922,24 @@ bool can_launch_on(const json& info, const json& card, BundleMode mode, const st
 
 QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
                                const std::string& target) {
-    if (records_quick_start(info, target)) return quick_start(info, target);
     const auto presets = preset_targets(card, preset_base(mode));
     const auto preset = presets.find(target);
+    if (records_quick_start(info, target)) {
+        QuickStart recorded = quick_start(info, target);
+        // A card that serves both text and image records one Quick start per GPU, and
+        // it can be the other service's. This row is typed by `mode`, so it runs the
+        // preset that mode serves instead.
+        const auto other = preset_targets(
+            card, preset_base(mode == BundleMode::Image ? BundleMode::Chat : BundleMode::Image));
+        const auto other_preset = other.find(target);
+        if (other_preset == other.end() || other_preset->second != recorded.preset) {
+            return recorded;
+        }
+        if (preset == presets.end()) {
+            throw std::runtime_error("Loom bundle records no Quick start of its own for " +
+                                     target);
+        }
+    }
     if (preset == presets.end()) {
         throw std::runtime_error("Loom bundle records no Quick start for " + target);
     }
@@ -956,6 +1026,26 @@ std::int64_t checked_image_seed(const json& request, int index) {
     return value;
 }
 
+int checked_image_dimension(const json& value, const char* field) {
+    const auto number = checked_image_integer(value, field);
+    if (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max()) {
+        throw InvalidRequestException(std::string("'") + field +
+                                      "' must fit in a 32-bit signed integer");
+    }
+    return static_cast<int>(number);
+}
+
+// The size string is built from width and height, which arrive as 64-bit JSON
+// integers: narrowing them would silently render a size nobody asked for.
+void validate_image_dimensions(const json& request) {
+    for (const char* field : {"width", "height"}) {
+        const auto value = request.find(field);
+        if (value != request.end() && value->is_number_integer()) {
+            (void)checked_image_dimension(*value, field);
+        }
+    }
+}
+
 }  // namespace
 
 json prepare_image_request(const json& request, const std::string& model_id, int index) {
@@ -966,8 +1056,8 @@ json prepare_image_request(const json& request, const std::string& model_id, int
     }
     if (!body.contains("size") && request.contains("width") && request.contains("height") &&
         request["width"].is_number_integer() && request["height"].is_number_integer()) {
-        body["size"] = std::to_string(request["width"].get<int>()) + "x" +
-                       std::to_string(request["height"].get<int>());
+        body["size"] = std::to_string(checked_image_dimension(request["width"], "width")) + "x" +
+                       std::to_string(checked_image_dimension(request["height"], "height"));
     }
     std::int64_t value = checked_image_seed(request, index);
     if (value < 0) {
@@ -993,6 +1083,7 @@ int image_count(const json& request) {
 int validate_image_batch(const json& request) {
     const int count = image_count(request);
     (void)checked_image_seed(request, count - 1);
+    validate_image_dimensions(request);
     return count;
 }
 

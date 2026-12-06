@@ -131,6 +131,16 @@ std::string preset_image_size(const json& card, const std::string& preset);
 // The preset's fixed output geometry; false when it records none.
 bool preset_geometry(const json& card, const std::string& preset, int& width, int& height);
 
+struct EditPresetGeometry {
+    int width;
+    int height;
+    int reference_width;
+    int reference_height;
+    bool bicubic_reference;
+};
+
+std::optional<EditPresetGeometry> edit_preset_geometry(const json& card, const std::string& preset);
+
 // The "edit-*" preset that serves `target`, or "" when the card declares none.
 std::string edit_preset_for_target(const json& card, const std::string& target);
 
@@ -141,11 +151,11 @@ bool card_has_edit_preset(const json& card);
 // start of an edit prompt.
 std::string hex_encode(const unsigned char* data, std::size_t size);
 
-// Decode an uploaded reference image (PNG/JPEG/GIF/BMP), resize it to the edit
-// preset's geometry as RGB, and pack the loom edit wire prompt: hex(RGB pixels)
+// Decode an uploaded reference image (PNG/JPEG/GIF/BMP), resize it to the
+// reference geometry as RGB, and pack the loom edit wire prompt: hex(RGB pixels)
 // followed by the instruction. Throws std::runtime_error on undecodable input.
 std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
-                             const std::string& instruction);
+                             const std::string& instruction, bool bicubic = false);
 
 struct QuickStart {
     std::string preset;

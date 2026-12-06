@@ -619,20 +619,21 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
     std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
-    // An edit preset ships its reference image as hex inside the prompt, so the
-    // wire prompt is width*height*6 characters; size loom-serve's body limit for it.
+    edit_preset_.clear();
     if (loom::bundle_mode(card) == loom::BundleMode::Image) {
-        edit_preset_ = loom::edit_preset_for_target(card, target);
-        if (!edit_preset_.empty() &&
-            !loom::preset_geometry(card, edit_preset_, edit_width_, edit_height_)) {
-            edit_preset_.clear();
+        const auto preset = loom::edit_preset_for_target(card, target);
+        if (const auto geometry = loom::edit_preset_geometry(card, preset)) {
+            edit_preset_ = preset;
+            edit_image_size_ =
+                std::to_string(geometry->width) + "x" + std::to_string(geometry->height);
+            edit_reference_width_ = geometry->reference_width;
+            edit_reference_height_ = geometry->reference_height;
+            edit_reference_bicubic_ = geometry->bicubic_reference;
+            const std::int64_t body_bytes =
+                static_cast<std::int64_t>(edit_reference_width_) * edit_reference_height_ * 6 +
+                8LL * 1024 * 1024;
+            serve_args.push_back("--request_body_bytes=" + std::to_string(body_bytes));
         }
-    }
-    if (!edit_preset_.empty()) {
-        edit_image_size_ = std::to_string(edit_width_) + "x" + std::to_string(edit_height_);
-        const std::int64_t body_bytes =
-            static_cast<std::int64_t>(edit_width_) * edit_height_ * 6 + 8LL * 1024 * 1024;
-        serve_args.push_back("--request_body_bytes=" + std::to_string(body_bytes));
     }
 
     port_ = choose_port();
@@ -802,7 +803,8 @@ json LoomServer::image_edits(const json& request) {
     }
     std::string wire_prompt;
     try {
-        wire_prompt = loom::pack_edit_prompt(reference, edit_width_, edit_height_, prompt);
+        wire_prompt = loom::pack_edit_prompt(
+            reference, edit_reference_width_, edit_reference_height_, prompt, edit_reference_bicubic_);
     } catch (const std::exception& error) {
         return ErrorResponse::from_exception(InvalidRequestException(error.what()));
     }

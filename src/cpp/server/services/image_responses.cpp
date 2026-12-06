@@ -26,6 +26,9 @@ const RouteError kImageBackendError{
     "whose `type` is `unsupported_operation`"};
 const RouteError kImageBackendOverloaded{
     429, "", "The backend is overloaded and cannot accept the request"};
+const RouteError kImageBackendInvalidRequest{
+    400, "",
+    "The backend rejects the request's content, for example a reference image it cannot decode"};
 
 ordered_json image_response_schema() {
     return ordered_json::parse(R"({
@@ -75,18 +78,17 @@ void write_image_backend_response(const json& response, httplib::Response& res) 
         const auto& error = response["error"];
         int status = kImageBackendError.status;
         if (error.is_object()) {
-            // A client error the backend (or Lemonade on its behalf) already
-            // classified keeps its status instead of surfacing as a 500.
-            if (error.contains("status_code") && error["status_code"].is_number_integer()) {
-                const int code = error["status_code"].get<int>();
-                if (code == 429) {
-                    status = kImageBackendOverloaded.status;
-                } else if (code >= 400 && code < 600) {
-                    status = code;
-                }
-            }
+            // An overload stays an overload, even though WrappedServer types every
+            // non-2xx backend reply below 500 as a client error.
+            const int code = error.contains("status_code") && error["status_code"].is_number_integer()
+                                 ? error["status_code"].get<int>()
+                                 : 0;
             const std::string type = error.value("type", "");
-            if (type == "invalid_request" || type == "invalid_request_error") status = 400;
+            if (code == 429) {
+                status = kImageBackendOverloaded.status;
+            } else if (type == "invalid_request" || type == "invalid_request_error") {
+                status = kImageBackendInvalidRequest.status;
+            }
         }
         res.status = status;
     }
