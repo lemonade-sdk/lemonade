@@ -1,6 +1,7 @@
 import argparse
 import http.server
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -46,6 +47,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/v1/models/test-model":
             self.reply({"id": "test-model", "recipe": "llamacpp", "downloaded": True})
+        elif self.path == "/api/v1/models/test-embed":
+            self.reply(
+                {
+                    "id": "test-embed",
+                    "recipe": "llamacpp",
+                    "downloaded": True,
+                    "labels": ["embeddings"],
+                }
+            )
         elif self.path == "/api/v1/system-info":
             self.reply(
                 {"recipes": {"llamacpp": {"backends": {"cpu": {"state": "installed"}}}}}
@@ -59,6 +69,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path in {"/api/v1/load", "/api/v1/unload"}:
             self.reply({})
+            return
+        if self.path == "/api/v1/embeddings":
+            body = {"data": [{"embedding": [0.25, 0.75]}]}
+            if request["input"] == ["with-usage"]:
+                body["usage"] = {"prompt_tokens": 30, "total_tokens": 40}
+            self.reply(body)
             return
         if self.path != "/api/v1/chat/completions":
             self.send_error(404)
@@ -203,6 +219,10 @@ def run(binary):
                         {"name": case, "messages": [{"role": "user", "content": case}]}
                         for case in CASES
                     ]
+                    + [
+                        {"name": case, "category": "embed", "input": [case]}
+                        for case in ("with-usage", "without-usage")
+                    ],
                 }
             ),
             encoding="utf-8",
@@ -210,7 +230,7 @@ def run(binary):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
-        def bench(*options):
+        def bench(*options, model_name="test-model"):
             result = subprocess.run(
                 [
                     binary,
@@ -221,7 +241,7 @@ def run(binary):
                     "--api-key",
                     "bench-test-key",
                     "bench",
-                    "test-model",
+                    model_name,
                     "--no-memory",
                     "--no-reload",
                     "--scenario-file",
@@ -333,6 +353,22 @@ def run(binary):
             )
             assert legacy_comparison["status"] == "different_metrics", legacy_comparison
             assert legacy_comparison["tps_pct_change"] is None, legacy_comparison
+
+            embed, _ = bench(
+                "--runs", "1", "--scenarios", "embed", model_name="test-embed"
+            )
+            embeddings = {
+                case["name"]: case
+                for case in embed["models"][0]["results"][0]["scenarios"]
+            }
+            measured = embeddings["with-usage"]
+            assert measured["output_tokens"] == 40, measured
+            assert measured["tps"]["method"] == "request_duration", measured
+            assert measured["tps"]["samples"] == 1, measured
+            assert math.isclose(
+                measured["tps"]["mean"], 40000 / measured["duration_ms"]["mean"]
+            ), measured
+            assert "tps" not in embeddings["without-usage"], embeddings
         finally:
             server.release_done_open.set()
             server.shutdown()

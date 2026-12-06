@@ -1103,6 +1103,10 @@ BenchRunResult run_single_bench_embed(lemonade::LemonadeClient& client,
         // Embedding benchmarks: ttft_ms is the total wall-clock time
         result.ttft_ms = result.total_time_ms;
         result.ttft_method = "request_duration";
+        if (result.output_tokens > 0 && result.total_time_ms > 0) {
+            result.tps = result.output_tokens * 1000.0 / result.total_time_ms;
+            result.tps_method = "request_duration";
+        }
     }
     return result;
 }

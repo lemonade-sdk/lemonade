@@ -2842,7 +2842,10 @@ class LemonadeAPI {
     let lastMeasuredPrompt: number | null = null;
     let lastMeasuredCache: number | null = null;
     const currentContext = (): ChatContextUsage => {
-      const prompt = tokenCounts.usagePrompt ?? tokenCounts.timingPrompt;
+      // llama.cpp prompt_n excludes cached tokens; usage.prompt_tokens does not.
+      const timingPrompt = tokenCounts.timingProcessed === null
+        ? null : tokenCounts.timingProcessed + (tokenCounts.timingCache ?? 0);
+      const prompt = tokenCounts.usagePrompt ?? timingPrompt;
       const cached = tokenCounts.usageCache ?? tokenCounts.timingCache;
       if (prompt !== null && (prompt !== lastMeasuredPrompt || cached !== lastMeasuredCache)) {
         measuredContext = buildChatContextUsage(messages, tools, prompt, null, cached);

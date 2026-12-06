@@ -1104,7 +1104,9 @@ chat-long-output    48.7     46.5     51.2     1330.5  142.6    138.4    147.8  
 code-short          46.1     44.3     47.8     1296.8  168.9    162.3    175.4    1.2
 ```
 
-For text generation, bench requests a stream with token usage and prefers the backend's phase rates. Without a backend prefill rate, `PP t/s` uses the number of uncached prompt tokens when known and the available prefill time or time to first output. Wall-clock time includes routing and network time. Without a backend decode rate or duration, bench estimates how many reported completion tokens arrived after the first read from the share of output bytes in later reads. It divides that estimate by the time from first to last output, excluding trailing metadata. Bench marks estimated rates with `~` and unavailable rates with `-`. Embedding and image generation do not report prefill or decode rates.
+For text generation, bench requests a stream with token usage and prefers the backend's phase rates. Without a backend prefill rate, `PP t/s` uses the number of uncached prompt tokens when known and the available prefill time or time to first output. Wall-clock time includes routing and network time. Without a backend decode rate or duration, bench estimates how many reported completion tokens arrived after the first read from the share of output bytes in later reads. It divides that estimate by the time from first to last output, excluding trailing metadata. Bench marks estimated rates with `~` and unavailable rates with `-`.
+
+Embedding TPS divides the reported total token count by the end-to-end request time (`request_duration`). Neither embedding nor image generation reports prefill or decode rates.
 
 For text streams, `--timeout` caps the request even if heartbeat messages keep arriving.
 

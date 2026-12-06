@@ -141,6 +141,31 @@ const text = [
   assert.equal(zeroUsage.stats.tps, '210.0');
   assert.equal(zeroUsage.stats.context.completionTokens, 21);
 
+  const lateZeroUsage = await run([
+    ...text,
+    [1200, { usage: { prompt_tokens: 41, completion_tokens: 21, prompt_tokens_details: { cached_tokens: 33 }, completion_tokens_details: { reasoning_tokens: 5 } } }],
+    [1400, { usage: { prompt_tokens: 0, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } } }],
+    [2200, '[DONE]'],
+  ]);
+  assert.equal(lateZeroUsage.stats.context.promptTokens, 41);
+  assert.equal(lateZeroUsage.stats.context.cachedTokens, 33);
+  assert.equal(lateZeroUsage.stats.context.completionTokens, 21);
+  assert.equal(lateZeroUsage.stats.reasoningTokens, 5);
+  assert.equal(lateZeroUsage.stats.tps, '28.9');
+  assert.equal(lateZeroUsage.samples.at(-1).context.completionEstimated, false);
+
+  const lateZeroTiming = await run([
+    ...text,
+    [1000, { timings: { prompt_n: 8, cache_n: 33, predicted_ms: 100, predicted_n: 21 } }],
+    [1200, { timings: { prompt_n: 9 } }],
+    [1400, { timings: { prompt_n: 0, cache_n: 0, predicted_n: 0 } }],
+    [2200, '[DONE]'],
+  ]);
+  assert.equal(lateZeroTiming.stats.context.promptTokens, 42);
+  assert.equal(lateZeroTiming.stats.context.cachedTokens, 33);
+  assert.equal(lateZeroTiming.stats.context.completionTokens, 21);
+  assert.equal(lateZeroTiming.stats.tps, '210.0');
+
   const toolOutput = await run([
     [200, delta({ tool_calls: [{ index: 0, id: 'tool', function: { name: 'lookup' } }] })],
     [400, delta({ tool_calls: [{ index: 0, function: { arguments: '{"key":"value"}' } }] })],

@@ -255,7 +255,7 @@ export interface ChatTokenCounts {
   usageCache: number | null;
   usageReasoning: number | null;
   usageDecodeTps: number | null;
-  timingPrompt: number | null;
+  timingProcessed: number | null;
   timingCompletion: number | null;
   timingCache: number | null;
   timingDecodeTps: number | null;
@@ -266,7 +266,7 @@ export function newChatTokenCounts(): ChatTokenCounts {
   return {
     usagePrompt: null, usageCompletion: null, usageCache: null,
     usageReasoning: null, usageDecodeTps: null,
-    timingPrompt: null, timingCompletion: null, timingCache: null,
+    timingProcessed: null, timingCompletion: null, timingCache: null,
     timingDecodeTps: null, timingDecodeMs: null,
   };
 }
@@ -280,28 +280,30 @@ function positiveNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function mergeTokenCount(previous: number | null, value: unknown): number | null {
+  const count = tokenCount(value);
+  return count !== null && (count > 0 || previous === null) ? count : previous;
+}
+
 export function collectChatTokenCounts(counts: ChatTokenCounts, rawChunk: unknown): void {
   const chunk = object(rawChunk);
   if (!chunk) return;
   const timings = object(chunk.timings);
   if (timings) {
-    const processed = tokenCount(timings.prompt_n);
-    const cached = tokenCount(timings.cache_n);
-    // llama.cpp prompt_n excludes cached tokens; usage.prompt_tokens does not.
-    if (processed !== null) counts.timingPrompt = processed + (cached ?? 0);
-    counts.timingCompletion = tokenCount(timings.predicted_n) ?? counts.timingCompletion;
-    counts.timingCache = cached ?? counts.timingCache;
+    counts.timingProcessed = mergeTokenCount(counts.timingProcessed, timings.prompt_n);
+    counts.timingCompletion = mergeTokenCount(counts.timingCompletion, timings.predicted_n);
+    counts.timingCache = mergeTokenCount(counts.timingCache, timings.cache_n);
     counts.timingDecodeTps = positiveNumber(timings.predicted_per_second) ?? counts.timingDecodeTps;
     counts.timingDecodeMs = positiveNumber(timings.predicted_ms) ?? counts.timingDecodeMs;
   }
   const usage = object(chunk.usage);
   if (usage) {
-    counts.usagePrompt = tokenCount(usage.prompt_tokens ?? usage.input_tokens) ?? counts.usagePrompt;
-    counts.usageCompletion = tokenCount(usage.completion_tokens ?? usage.output_tokens) ?? counts.usageCompletion;
+    counts.usagePrompt = mergeTokenCount(counts.usagePrompt, usage.prompt_tokens ?? usage.input_tokens);
+    counts.usageCompletion = mergeTokenCount(counts.usageCompletion, usage.completion_tokens ?? usage.output_tokens);
     const details = object(usage.prompt_tokens_details) || object(usage.input_tokens_details);
-    if (details) counts.usageCache = tokenCount(details.cached_tokens) ?? counts.usageCache;
+    counts.usageCache = mergeTokenCount(counts.usageCache, details?.cached_tokens);
     const completionDetails = object(usage.completion_tokens_details) || object(usage.output_tokens_details);
-    counts.usageReasoning = tokenCount(completionDetails?.reasoning_tokens) ?? counts.usageReasoning;
+    counts.usageReasoning = mergeTokenCount(counts.usageReasoning, completionDetails?.reasoning_tokens);
     counts.usageDecodeTps = positiveNumber(usage.decoding_speed_tps) ?? counts.usageDecodeTps;
   }
 }

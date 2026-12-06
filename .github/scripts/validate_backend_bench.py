@@ -499,10 +499,11 @@ def run_bench(
     annotate_pp(data)
     for br in backend_results(data, model):
         for sc in br.get("scenarios", []):
+            prefill = prefill_tps_mean(sc)
             print(
                 f"    [{model} / {sc.get('name')}] "
                 f"TG = {sc.get('tps', {}).get('mean', 'n/a')} tok/s  |  "
-                f"PP = {sc.get('pp_tps', 'n/a')} tok/s  "
+                f"PP = {prefill if prefill is not None else 'n/a'} tok/s  "
                 f"(best TTFT {round(sc.get('ttft_ms', {}).get('min', 0), 1)} ms, "
                 f"in={sc.get('input_tokens')} out={sc.get('output_tokens')})",
                 flush=True,
@@ -567,13 +568,22 @@ def backend_results(data: dict, model: str | None = None) -> list[dict]:
 
 
 def annotate_pp(data: dict) -> None:
-    """Derive pp_tps (input_tokens / fastest TTFT) for each scenario."""
-    for br in backend_results(data):
-        for sc in br.get("scenarios", []):
-            in_tok = sc.get("input_tokens")
-            best_ttft = sc.get("ttft_ms", {}).get("min", 0)
-            if in_tok and best_ttft > 0:
-                sc["pp_tps"] = round(in_tok * 1000.0 / best_ttft, 2)
+    """Fill in missing prefill throughput only for legacy benchmark results."""
+    for model in bench_models(data):
+        version = model.get("metrics_version")
+        if isinstance(version, int) and version >= 2:
+            continue
+        for br in model.get("results", []):
+            for sc in br.get("scenarios", []):
+                in_tok = sc.get("input_tokens")
+                best_ttft = (sc.get("ttft_ms") or {}).get("min")
+                if sc.get("pp_tps") is None and in_tok and best_ttft and best_ttft > 0:
+                    sc["pp_tps"] = round(in_tok * 1000.0 / best_ttft, 2)
+
+
+def prefill_tps_mean(scenario: dict) -> float | None:
+    metric = scenario.get("pp_tps")
+    return metric.get("mean") if isinstance(metric, dict) else metric
 
 
 def check_regression(
@@ -687,7 +697,7 @@ def update_leaderboard(
                 "tps_mean": round(tps_mean, 2),
                 "tps_p95": round(sc.get("tps", {}).get("p95", 0), 2),
                 "ttft_ms_mean": round(sc.get("ttft_ms", {}).get("mean", 0), 2),
-                "pp_tps": sc.get("pp_tps"),
+                "pp_tps": prefill_tps_mean(sc),
                 "vram_peak_gb": sc.get("vram_peak_gb"),
                 "timestamp": result.get("timestamp"),
             }

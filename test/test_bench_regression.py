@@ -1,12 +1,16 @@
+from copy import deepcopy
 import runpy
 from pathlib import Path
 
-check_regression = runpy.run_path(
+runner = runpy.run_path(
     str(
         Path(__file__).resolve().parents[1]
         / ".github/scripts/validate_backend_bench.py"
     )
-)["check_regression"]
+)
+annotate_pp = runner["annotate_pp"]
+check_regression = runner["check_regression"]
+prefill_tps_mean = runner["prefill_tps_mean"]
 
 
 def result(version, tps, ttft, *, context=4096):
@@ -38,7 +42,37 @@ def metrics(current, previous):
     }
 
 
+def test_prefill_annotations():
+    prefill = {"mean": 800, "min": 700, "samples": 2, "method": "backend"}
+    scenario = {"input_tokens": 1000, "ttft_ms": {"min": 50}}
+    v2 = {
+        "metrics_version": 2,
+        "results": [
+            {
+                "scenarios": [
+                    {**scenario, "pp_tps": prefill},
+                    scenario,
+                    {**scenario, "pp_tps": None},
+                ]
+            }
+        ],
+    }
+    expected = deepcopy(v2)
+    legacy = {"results": [{"scenarios": [dict(scenario)]}]}
+    annotate_pp({"models": [v2, legacy]})
+    assert v2 == expected, v2
+    assert [prefill_tps_mean(sc) for sc in v2["results"][0]["scenarios"]] == [
+        800,
+        None,
+        None,
+    ]
+    assert legacy["results"][0]["scenarios"][0]["pp_tps"] == 20000, legacy
+    annotate_pp(v2)
+    assert v2 == expected
+
+
 def main():
+    test_prefill_annotations()
     backend = {"method": "backend", "mean": 100}
     ttft = {"method": "backend_prefill", "mean": 100}
     slow_tps = {"method": "backend", "mean": 50}
