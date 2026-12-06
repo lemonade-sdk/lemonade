@@ -1,0 +1,147 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b1338"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "mmproj": "unsloth/Qwen3.6-35B-A3B-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Qwen3.6-35B-A3B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 2478.497489,
+                "mean": 2461.429172,
+                "min": 2442.795817,
+                "p50": 2462.99421,
+                "p95": 2476.9471611
+              },
+              "failed_runs": 0,
+              "input_tokens": 3210,
+              "memory_peak_gb": 26.0,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 1535.9642182562045,
+              "tps": {
+                "max": 53.266796562889866,
+                "mean": 52.528342404331624,
+                "min": 52.147517092034875,
+                "p50": 52.17071355807012,
+                "p95": 53.15718826240789
+              },
+              "ttft_ms": {
+                "max": 2113.972,
+                "mean": 2090.0453333333335,
+                "min": 2070.903,
+                "p50": 2085.261,
+                "p95": 2111.1009000000004
+              },
+              "vram_peak_gb": 22.09207534790039
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 19332.565828,
+                "mean": 19231.803860666663,
+                "min": 19140.7094,
+                "p50": 19222.136354,
+                "p95": 19321.5228806
+              },
+              "failed_runs": 0,
+              "input_tokens": 24790,
+              "memory_peak_gb": 26.5,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 1318.3038006178667,
+              "tps": {
+                "max": 47.96877485224355,
+                "mean": 47.42060532651838,
+                "min": 47.13786336470069,
+                "p50": 47.155177762610904,
+                "p95": 47.887415143280286
+              },
+              "ttft_ms": {
+                "max": 18902.007,
+                "mean": 18804.769,
+                "min": 18718.19,
+                "p50": 18794.11,
+                "p95": 18891.2173
+              },
+              "vram_peak_gb": 22.66583251953125
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-06T03:07:32Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "rothers and 1 sister. This means there are 4 girls in total in the family: Alice herself and her 1 sister.\n\nFrom the perspective of any one of Alice's brothers, his sisters are all the female siblings in the family. Since there are 4 girls (Alice + her sister), each brother has 4 sisters.\n\nAnswer: 4",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-06T03:03:32Z",
+  "fork_id": "llamacpp-rocm-nightly",
+  "fork_label": "llama.cpp ROCm Nightly (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llamacpp-rocm",
+  "fork_version": "b1399",
+  "rocm_version": "10.4.0a20261205",
+  "fork_backend": "rocm-nightly",
+  "experimental": false,
+  "run_id": "47596679489",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47596679489",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d06-145915231130"
+}

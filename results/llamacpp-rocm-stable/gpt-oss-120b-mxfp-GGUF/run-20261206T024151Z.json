@@ -1,0 +1,148 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b11580"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "ggml-org/gpt-oss-120b-GGUF:gpt-oss-120b-MXFP4.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "gpt-oss-120b-mxfp-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 3775.398223,
+                "mean": 3754.5087923333335,
+                "min": 3741.755393,
+                "p50": 3746.372761,
+                "p95": 3772.4956768
+              },
+              "failed_runs": 0,
+              "input_tokens": 3120,
+              "memory_peak_gb": 62.8,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 936.6704889828999,
+              "tps": {
+                "max": 46.906515314977256,
+                "mean": 46.843643808895884,
+                "min": 46.761863977121145,
+                "p50": 46.86255213458925,
+                "p95": 46.902118996938455
+              },
+              "ttft_ms": {
+                "max": 3351.761,
+                "mean": 3331.0123333333336,
+                "min": 3318.842,
+                "p50": 3322.434,
+                "p95": 3348.8283
+              },
+              "vram_peak_gb": 59.150394439697266
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 32028.426819,
+                "mean": 31788.509540999996,
+                "min": 31478.436282,
+                "p50": 31858.665522,
+                "p95": 32011.4506893
+              },
+              "failed_runs": 0,
+              "input_tokens": 23704,
+              "memory_peak_gb": 63.9,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 759.5597013966075,
+              "tps": {
+                "max": 36.68690238966897,
+                "mean": 36.59713371377921,
+                "min": 36.53270061259571,
+                "p50": 36.571798139072925,
+                "p95": 36.67539196460937
+              },
+              "ttft_ms": {
+                "max": 31446.417,
+                "mean": 31209.23933333333,
+                "min": 30899.669,
+                "p50": 31281.632,
+                "p95": 31429.9385
+              },
+              "vram_peak_gb": 60.16408920288086
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-06T02:47:47Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "tool-search",
+            "response": "We need to search products with query \"wireless headphones\", max_price 100, in_stock true. Use function.",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "arith-paren"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-06T02:47:47Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13023",
+  "rocm_version": "10.1.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "47596679489",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47596679489",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d05-145915231071"
+}
