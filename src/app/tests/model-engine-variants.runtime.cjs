@@ -51,6 +51,13 @@ assert.equal(engineVariantKey({ ...a, checkpoints: { main: 'different' } }), nul
 assert.equal(engineVariantKey({ ...a, source: 'modelscope' }), null);
 assert.equal(engineVariantKey({ ...a, source: '', registry_source: '' }), null);
 assert.equal(canAddEngineVariant(a), true);
+const visionLlama = { ...a, labels: ['chat', 'vision'], checkpoints: differentCompanion.checkpoints };
+const visionGufo = { ...visionLlama, id: 'user.Qwen-Q4-Gufo', recipe: 'gufo' };
+assert.equal(canAddEngineVariant(visionLlama), true);
+assert.equal(canAddEngineVariant(visionGufo), true);
+assert.equal(canAddEngineVariant({ ...visionGufo, recipe: 'vllm' }), false);
+assert.equal(engineVariantKey(visionGufo), engineVariantKey(visionLlama));
+assert.deepEqual(engineVariantGroups([visionLlama, visionGufo]).get(a.id), [visionLlama, visionGufo]);
 assert.equal(canAddEngineVariant(unfamiliarRole), false);
 assert.equal(canAddEngineVariant(onDemand), false);
 assert.equal(variantNameTaken('user.QWEN-Q4', all), true);
@@ -69,6 +76,17 @@ assert.equal(ambiguous.get(sameEngine.id), ambiguous.get(b.id));
 assert.equal(engineVariantGroups([sameEngine, b]).get(b.id).length, 2);
 assert.equal(engineVariantGroups([otherBuiltin, a, b]).size, 0);
 assert.equal(engineVariantGroups([a, { ...otherBuiltin, labels: ['chat', 'custom'] }]).size, 0);
+const bareCustom = { ...b, id: 'Qwen-Q4-variant', user_registered: true };
+const labelledBuiltin = { ...otherBuiltin, labels: ['chat', 'custom'], user_registered: false };
+const bareSameEngine = { ...sameEngine, id: 'Qwen-Q4-tuned', user_registered: true };
+assert.deepEqual(engineVariantGroups([a, bareCustom]).get(a.id), [a, bareCustom]);
+assert.equal(engineVariantGroups([a, labelledBuiltin]).size, 0);
+assert.equal(engineVariantGroups([a, labelledBuiltin, bareCustom]).size, 0);
+const bareAmbiguous = engineVariantGroups([a, labelledBuiltin, bareCustom, bareSameEngine]);
+assert.deepEqual(bareAmbiguous.get(bareCustom.id), [bareCustom, bareSameEngine]);
+assert.equal(bareAmbiguous.has(labelledBuiltin.id), false);
+assert.equal(engineVariantGroups([a, { ...b, user_registered: false }]).size, 0);
+assert.equal(engineVariantGroups([a, { ...bareCustom, user_registered: undefined }]).size, 0);
 
 const row = (model, status = 'downloaded', pinned = false) => ({ model, status, pinned });
 const ids = clusters => clusters.map(cluster => cluster.map(r => r.model.id));
@@ -127,4 +145,16 @@ for (const id of ['Z-Image-Turbo', 'Flux-2-Klein-4B']) {
   assert.deepEqual(withCustom.get(customSd.id), [customSd, customNoise]);
 }
 assert.notEqual(engineVariantKey(images[4]), engineVariantKey(images[5]), 'GGUF and safetensors must stay distinct');
+
+const krea = { ...catalog['Krea-2-Turbo'], id: 'Krea-2-Turbo',
+  source: 'huggingface', registry_source: 'huggingface', user_registered: false };
+const kreaVariant = { ...krea, id: 'Krea-2-Turbo-variant', recipe: 'sd-cpp',
+  labels: ['custom', 'edit', 'image'], user_registered: true };
+const kreaGroups = engineVariantGroups([krea, kreaVariant]);
+assert.ok(engineVariantKey(krea));
+assert.equal(engineVariantKey(krea), engineVariantKey(kreaVariant));
+assert.deepEqual(kreaGroups.get(krea.id), [krea, kreaVariant]);
+assert.equal(kreaGroups.get(kreaVariant.id), kreaGroups.get(krea.id));
+assert.deepEqual(ids(groupEngineVariantRows([row(krea), row(kreaVariant)], kreaGroups)),
+  [[krea.id, kreaVariant.id]]);
 console.log('Engine variant identity, independent catalog entries, groups, filters and row preservation passed.');

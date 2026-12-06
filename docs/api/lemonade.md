@@ -266,6 +266,7 @@ Requires `LEMONADE_API_KEY` when it is set.
     "downloaded": false,
     "update_available": false,
     "suggested": true,
+    "user_registered": true,
     "labels": ["chat", "custom"],
     "components": [],
     "checkpoints": {"main": "unsloth/Phi-4-mini-instruct-GGUF:Q3_K_M"},
@@ -299,6 +300,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1114,7 +1116,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `save_options` | No | If `true`, saves the options sent in this request as the model's `recipe_options.json` entry, replacing the stored one, so an option the request omits is no longer saved; one sent as `null` keeps its stored value. To save options without loading, or to change one option without resending the rest, use [`POST /v1/models/{id}/options`](openai.md#post-v1modelsidoptions). Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `llamacpp_backend` | No | `llamacpp`: the llama.cpp backend: `auto`, `vulkan`, `rocm`, `cuda`, `metal`, `cpu`, `nathanw`, `halobox`, or `system` for a `llama-server` already installed where supported. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. `--no-mmproj` is allowed: it loads a vision model without its projector, saving the projector's memory; load again without it to enable image input. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_backend` | No | `whispercpp`: the whisper.cpp backend, such as `cpu`, `npu`, `vulkan`, `rocm` or `metal`. [`/v1/system-info`](#get-v1system-info) lists the ones this system supports. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_args` | No | `whispercpp`: extra arguments for `whisper-server`, such as `--convert`. `-m`, `--model` and `--port` are rejected. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `steps` | No | `sd-cpp`: inference steps per image. Defaults to the model's own, else `20`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1672,6 +1674,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `frame_count` - Frames in the clip, present once completed.
 - `fps` - The clip's frame rate, present once completed.
 - `duration` - The clip's length in seconds, `frame_count` over `fps`, present once completed.
+- `progress` - How far a running video has got, present when its backend reports it. On stable-diffusion.cpp each sampling pass counts from zero, so a two-stage model such as Wan2.2 A14B counts its steps twice.
+  - `stage` - The backend's name for the current stage, such as `sampling`.
+  - `completed` - Units done in the current stage, or `null` when the stage is not counted.
+  - `total` - Units in the current stage, or `null` when the stage is not counted.
 
 ### Errors
 
@@ -1915,33 +1921,35 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.47.0~1769.72f32ebd",
+  "version": "2026.51.0~1892.baf2515c",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
-  "models_generation": 5,
+  "models_generation": 4,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 74815978,
+      "last_use": 1066013033,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
-      "backend_url": "http://127.0.0.1:8005/v1",
-      "pid": 1283552,
+      "backend_url": "http://127.0.0.1:8002/v1",
+      "pid": 7928,
       "launch_command": [
-        "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
+        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
-        "~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf",
+        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
         "--port",
-        "8005",
+        "8002",
         "--jinja",
         "--metrics",
+        "-lv",
+        "4",
         "--embeddings",
         "--parallel",
         "1"
@@ -1969,8 +1977,8 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9001,
-  "telemetry": {"enabled": false},
+  "websocket_port": 9000,
+  "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
 ```

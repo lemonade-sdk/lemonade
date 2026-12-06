@@ -11,6 +11,10 @@ export function variantRecipe(model: ModelInfo): string {
   return String(model.recipe ?? '').trim().toLowerCase();
 }
 
+export function recipeSupportsVisionProjector(recipe: string): boolean {
+  return recipe === 'llamacpp' || recipe === 'gufo';
+}
+
 // Only compare explicit, understood artifact origins. An upload or a model in
 // an extra models directory may have its own placement/ownership semantics.
 export function variantSource(model: ModelInfo): VariantSource | null {
@@ -62,7 +66,7 @@ export function canAddEngineVariant(model: ModelInfo): boolean {
   const recipe = variantRecipe(model);
   const capability = capabilityFromModelInfo(model);
   return Object.keys(roles).every(role => role === 'main'
-    || (role === 'mmproj' && recipe === 'llamacpp' && capability === 'chat')
+    || (role === 'mmproj' && recipeSupportsVisionProjector(recipe) && capability === 'chat')
     || (['text_encoder', 'vae'].includes(role) && ['sd-cpp', 'thenoise'].includes(recipe) && capability === 'image'));
 }
 
@@ -79,10 +83,10 @@ export function engineVariantGroups(models: readonly ModelInfo[]): EngineVariant
   }
   const result = new Map<string, readonly ModelInfo[]>();
   for (const bucket of buckets.values()) {
-    // Registration reserves user.* for custom models. Treat all other names
-    // conservatively as catalog entries, even if a legacy server omits or
-    // supplies ambiguous metadata. Never merge two catalog entries.
-    const custom = bucket.filter(model => variantModelId(model).toLowerCase().startsWith('user.'));
+    // Public IDs may omit user. for registered models. The custom label is
+    // not authoritative: catalog entries may carry it too.
+    const custom = bucket.filter(model => model.user_registered === true
+      || (model.user_registered === undefined && variantModelId(model).toLowerCase().startsWith('user.')));
     const catalogCount = bucket.length - custom.length;
     // A single catalog entry is an unambiguous relative of these customs.
     // With multiple catalog entries, there is no authoritative parent: keep

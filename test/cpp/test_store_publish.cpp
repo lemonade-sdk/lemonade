@@ -123,11 +123,22 @@ static void test_an_undrawn_store() {
 
     ModelStore::Build build(store);
     check("an undrawn store is out of date", !build.up_to_date());
-    build.commit({{"user.Alpha", model("user.Alpha", true)}, {"Beta", model("Beta")}}, nullptr,
+    auto builtin = model("Beta", true);
+    builtin.labels = {"custom"};
+    build.commit({{"user.Alpha", model("user.Alpha", true)}, {"Beta", builtin},
+                  {"extra.Gamma", model("extra.Gamma", true)}}, nullptr,
                  {std::make_shared<StubCatalog>("stub")});
 
     const auto published = store.read();
-    check("a build publishes the set it composed", published->valid && published->models.size() == 2);
+    check("a build publishes the set it composed", published->valid && published->models.size() == 3);
+    const auto listed = store.supported_models();
+    const auto downloaded = store.downloaded_models();
+    check("registration identity survives bare public names",
+          listed.at("Alpha").user_registered && downloaded.at("Alpha").user_registered &&
+              published->find("user.Alpha")->user_registered);
+    check("catalog labels and imported names do not establish user registration",
+          !listed.at("Beta").user_registered && !listed.at("Gamma").user_registered &&
+              !downloaded.at("Beta").user_registered && !downloaded.at("Gamma").user_registered);
     check("with the catalogs that produced it recorded beside it",
           published->catalogs.size() == 1 && published->catalogs[0].id == "stub");
     check("and the names derived beside it",

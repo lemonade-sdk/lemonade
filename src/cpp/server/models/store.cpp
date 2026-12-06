@@ -309,6 +309,9 @@ bool ModelStore::Build::commit(std::map<std::string, ModelInfo>&& composed,
 void ModelStore::publish_locked(std::map<std::string, ModelInfo> models,
                                 std::shared_ptr<const FilterReasons> reasons) {
     auto next = std::make_shared<StoreSnapshot>();
+    for (auto& [cache_key, info] : models) {
+        info.user_registered = is_user_model_name(cache_key);
+    }
     next->models = std::move(models);
     // Publishing derives the alias tables and the helper projection from the set
     // published beside them, so a name cannot outlive the model it points at.
