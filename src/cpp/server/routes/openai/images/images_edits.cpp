@@ -98,12 +98,15 @@ const RouteArg kImage{"image", ArgIn::Form, kFileSchema, true, Support::Availabl
 const RouteArg kPrompt{"prompt", ArgIn::Form, kStringSchema, true, Support::Available,
                        "A text description of the desired edit."};
 const RouteArg kMask{"mask", ArgIn::Form, kFileSchema, false, Support::Available,
-                     "A PNG mask: white areas are edited and black areas are kept."};
+                     "A PNG mask: white areas are edited and black areas are kept. A Loom model "
+                     "with an edit preset refuses a mask, because the preset rewrites the whole "
+                     "reference image."};
 const RouteArg kSize{"size", ArgIn::Form, kStringSchema, false, Support::Available,
                      "Output size as `WIDTHxHEIGHT`, such as `512x512`. Defaults to the first reference "
                      "image's size, scaled down to fit the model's `soft_pixel_cap` option "
                      "(2048x2048 pixels, about 4 MP, unless the model sets one). An explicit size skips "
-                     "that cap; backend limits still apply."};
+                     "that cap; backend limits still apply. Loom models with an edit preset always "
+                     "render that preset's fixed size, so omit `size` or repeat the fixed one."};
 const RouteArg kSteps{"steps", ArgIn::Form, kIntegerSchema, false, Support::Available,
                       "Number of inference steps. Defaults to the model's own."};
 const RouteArg kCfgScale{"cfg_scale", ArgIn::Form, {{"type", "number"}}, false, Support::Available,

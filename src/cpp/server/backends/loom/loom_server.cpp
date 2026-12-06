@@ -33,6 +33,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -164,7 +165,12 @@ bool place_bundle_file(const fs::path& source, const fs::path& target) {
 
 // A second deployment selects a different preset of the same card, whose program
 // files materialize at the same runtime paths — so it needs its own directory:
-// symlink the bundle's entries, then place the edit preset's files beside them.
+// mirror the bundle's entries, then place the edit preset's files beside them.
+//
+// Every directory on the way to a preset destination is a real directory here, so
+// placement can never write through a symlink into the bundle it mirrors. A link the
+// filesystem refuses is retried as a hard link or a copy, so one unlinkable entry
+// cannot abort the load.
 fs::path materialize_preset_dir(const fs::path& dir, const json& card, const std::string& preset) {
     fs::path edit_dir = dir;
     edit_dir += "-edit";
@@ -172,13 +178,52 @@ fs::path materialize_preset_dir(const fs::path& dir, const json& card, const std
     fs::remove_all(edit_dir, ec);
     fs::create_directories(edit_dir, ec);
     if (ec) throw std::runtime_error("Cannot create the edit preset directory: " + ec.message());
-    for (fs::directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
-        std::error_code link_ec;
-        const fs::path resolved = fs::canonical(it->path(), link_ec);
-        if (link_ec) continue;
-        fs::create_symlink(resolved, edit_dir / it->path().filename(), link_ec);
+
+    const std::vector<loom::PresetFile> files = loom::preset_files(card, preset);
+    std::set<fs::path> real_dirs;
+    for (const auto& file : files) {
+        for (fs::path parent = utils::path_from_utf8(file.path).parent_path();
+             !parent.empty(); parent = parent.parent_path()) {
+            real_dirs.insert(parent);
+        }
     }
-    for (const auto& file : loom::preset_files(card, preset)) {
+
+    const auto place = [](const fs::path& source, const fs::path& target) {
+        std::error_code place_ec;
+        const fs::path resolved = fs::canonical(source, place_ec);
+        if (!place_ec) {
+            fs::create_symlink(resolved, target, place_ec);
+            if (!place_ec) return;
+            place_ec.clear();
+            fs::create_hard_link(resolved, target, place_ec);
+            if (!place_ec) return;
+            place_ec.clear();
+        }
+        fs::copy_file(place_ec ? source : resolved, target, fs::copy_options::overwrite_existing,
+                      place_ec);
+    };
+
+    std::function<void(const fs::path&, const fs::path&)> mirror;
+    mirror = [&](const fs::path& source, const fs::path& relative) {
+        std::error_code iter_ec;
+        for (fs::directory_iterator it(source, iter_ec), end; !iter_ec && it != end;
+             it.increment(iter_ec)) {
+            const fs::path child = relative / it->path().filename();
+            const fs::path target = edit_dir / child;
+            std::error_code entry_ec;
+            if (!fs::is_directory(it->symlink_status(entry_ec)) || entry_ec ||
+                real_dirs.count(child) == 0) {
+                place(it->path(), target);
+                continue;
+            }
+            std::error_code make_ec;
+            fs::create_directories(target, make_ec);
+            if (!make_ec) mirror(it->path(), child);
+        }
+    };
+    mirror(dir, fs::path());
+
+    for (const auto& file : files) {
         if (!place_bundle_file(edit_dir / utils::path_from_utf8(file.origin),
                                edit_dir / utils::path_from_utf8(file.path))) {
             throw std::runtime_error(file.origin + " is missing from the Loom bundle for preset " +
@@ -780,14 +825,33 @@ json LoomServer::image_edits(const json& request) {
                 edit_image_size_ + "; omit 'size' or send \"" + edit_image_size_ + "\""));
         }
     }
+    // A mask would have no effect on a preset that rewrites the whole reference, so
+    // answering success for one would misreport what was rendered.
+    if (request.contains("mask_data") && !request["mask_data"].is_null()) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Loom image editing does not apply a mask"));
+    }
+    // Collections hand a single encoded image over as `image_data`; the HTTP route
+    // sends the uploaded files as `image_files`.
+    std::string encoded_image;
     const auto images = request.find("image_files");
-    if (images == request.end() || !images->is_array() || images->empty()) {
+    if (images != request.end() && images->is_array() && !images->empty()) {
+        if (images->size() > 1) {
+            return ErrorResponse::from_exception(
+                InvalidRequestException("Loom image editing takes a single reference image"));
+        }
+        const auto data = images->front().is_object() ? images->front().find("data")
+                                                      : images->front().end();
+        if (data == images->front().end() || !data->is_string()) {
+            return ErrorResponse::from_exception(
+                InvalidRequestException("Image editing requires a reference image ('image')"));
+        }
+        encoded_image = data->get<std::string>();
+    } else if (request.contains("image_data") && request["image_data"].is_string()) {
+        encoded_image = request["image_data"].get<std::string>();
+    } else {
         return ErrorResponse::from_exception(
             InvalidRequestException("Image editing requires a reference image ('image')"));
-    }
-    if (images->size() > 1) {
-        return ErrorResponse::from_exception(
-            InvalidRequestException("Loom image editing takes a single reference image"));
     }
     const std::string prompt = request.value("prompt", "");
     if (prompt.empty()) {
@@ -796,7 +860,7 @@ json LoomServer::image_edits(const json& request) {
     }
     std::string reference;
     try {
-        reference = utils::JsonUtils::base64_decode((*images)[0].at("data").get<std::string>());
+        reference = utils::JsonUtils::base64_decode(encoded_image);
     } catch (const std::exception&) {
         return ErrorResponse::from_exception(
             InvalidRequestException("The reference image is not valid base64"));
@@ -968,6 +1032,9 @@ public:
             info.recipe = descriptor.recipe;
             info.suggested = true;
             info.labels = bundle.labels;
+            if (unfiltered ? !bundle.edit_targets.empty() : bundle.edit_targets.count(target) > 0) {
+                add_label_once(info.labels, "edit");
+            }
             info.size = bundle.size_gb;
             info.type = get_model_type_from_labels(info.labels);
             info.device = descriptor.default_device;

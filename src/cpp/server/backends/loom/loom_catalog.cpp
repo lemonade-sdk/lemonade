@@ -19,7 +19,7 @@ namespace loom {
 
 namespace {
 
-constexpr int kCacheSchema = 4;
+constexpr int kCacheSchema = 5;
 constexpr std::size_t kMaxListingPages = 20;
 
 enum class Fetch { Found, Missing, Failed };
@@ -54,7 +54,8 @@ json to_json(const ListedBundle& bundle) {
                   {"labels", bundle.labels},
                   {"mode", mode_name(bundle.mode)},
                   {"size_gb", bundle.size_gb},
-                  {"targets", bundle.targets}};
+                  {"targets", bundle.targets},
+                  {"edit_targets", bundle.edit_targets}};
     if (bundle.targets_unverified) value["targets_unverified"] = true;
     return value;
 }
@@ -72,6 +73,9 @@ std::optional<ListedBundle> bundle_from_json(const json& value, bool legacy) {
         if (!bundle.targets_unverified) {
             bundle.targets = value.at("targets").get<std::set<std::string>>();
             if (bundle.targets.empty()) return std::nullopt;
+            if (value.contains("edit_targets")) {
+                bundle.edit_targets = value.at("edit_targets").get<std::set<std::string>>();
+            }
         }
         return bundle;
     } catch (const std::exception&) {

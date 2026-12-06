@@ -31,6 +31,15 @@ namespace loom {
 namespace {
 
 constexpr int kMaxImageBatchSize = 10;
+// A reference is resized to the preset's geometry, so a source beyond this buys
+// nothing but decoder memory.
+constexpr int kMaxReferenceSide = 16384;
+constexpr std::int64_t kMaxReferencePixels = 32LL * 1024 * 1024;
+
+std::string decode_failure_reason() {
+    const char* reason = stbi_failure_reason();
+    return reason != nullptr ? reason : "the decoder gave no reason";
+}
 
 struct Origin {
     std::string repository;
@@ -391,14 +400,24 @@ static std::vector<PresetFile> collect_preset_files(const json& card,
 
 std::vector<PresetFile> preset_files(const json& card, const std::string& preset_name) {
     std::vector<PresetFile> files = collect_preset_files(card, preset_name);
-    // Placement reads each origin from the bundle and writes each path into it, so an
-    // entry whose path is another entry's origin would read a file the earlier entry
-    // already replaced.
+
+    // Every bundle file these entries read: their own origins, and the program files
+    // the card links in place. Placement writes each destination into the bundle, so a
+    // destination on one of those sources replaces what a later entry reads.
+    std::set<std::string> sources;
+    for (const auto& path : program_files(card)) sources.insert(path);
+    for (const auto& file : files) sources.insert(file.origin);
+    for (const auto& file : files) {
+        if (sources.count(file.path) > 0) {
+            throw std::runtime_error("Loom card places " + file.origin + " over " + file.path +
+                                     ", which the bundle reads");
+        }
+    }
     for (std::size_t i = 0; i < files.size(); ++i) {
-        for (std::size_t j = 0; j < files.size(); ++j) {
-            if (i != j && files[i].path == files[j].origin) {
-                throw std::runtime_error("Loom card places " + files[i].origin + " over " +
-                                         files[j].path + ", which another entry reads");
+        for (std::size_t j = i + 1; j < files.size(); ++j) {
+            if (files[i].path == files[j].path && files[i].origin != files[j].origin) {
+                throw std::runtime_error("Loom card places " + files[i].origin + " and " +
+                                         files[j].origin + " at the same path " + files[i].path);
             }
         }
     }
@@ -555,12 +574,26 @@ std::string pack_edit_prompt(const std::string& image_bytes, int width, int heig
     int src_width = 0;
     int src_height = 0;
     int channels = 0;
+    // The decoded raster is the uploader's to choose, so the size is read from the
+    // header and refused before the decoder allocates it.
+    if (!stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(image_bytes.data()),
+                               static_cast<int>(image_bytes.size()), &src_width, &src_height,
+                               &channels)) {
+        throw std::runtime_error(std::string("Cannot read the reference image: ") +
+                                 decode_failure_reason());
+    }
+    if (src_width > kMaxReferenceSide || src_height > kMaxReferenceSide ||
+        static_cast<std::int64_t>(src_width) * src_height > kMaxReferencePixels) {
+        throw std::runtime_error(
+            "The reference image is too large: at most " + std::to_string(kMaxReferenceSide) +
+            " pixels on a side and " + std::to_string(kMaxReferencePixels) + " pixels in total");
+    }
     stbi_uc* pixels = stbi_load_from_memory(
         reinterpret_cast<const stbi_uc*>(image_bytes.data()),
         static_cast<int>(image_bytes.size()), &src_width, &src_height, &channels, 3);
     if (!pixels) {
         throw std::runtime_error(std::string("Cannot decode the reference image: ") +
-                                 stbi_failure_reason());
+                                 decode_failure_reason());
     }
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3;
     std::vector<stbi_uc> resized;
@@ -981,8 +1014,14 @@ std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json
         bundle.name = suggested_name(repo_id, card);
         bundle.labels = bundle.mode == BundleMode::Chat ? suggested_labels(info, bundle.name)
                                                         : std::vector<std::string>{"image"};
+        // Editing needs a preset that resolves for the GPU, so the catalog records
+        // which GPUs have one and the row is labelled where it is listed.
         if (bundle.mode == BundleMode::Image && card_has_edit_preset(card)) {
-            bundle.labels.push_back("edit");
+            for (const auto& target : bundle.targets) {
+                if (edit_preset_geometry(card, edit_preset_for_target(card, target))) {
+                    bundle.edit_targets.insert(target);
+                }
+            }
         }
         bundle.size_gb = static_cast<double>(locked_bytes(lock)) / 1e9;
         return bundle;
@@ -1036,13 +1075,21 @@ int checked_image_dimension(const json& value, const char* field) {
 }
 
 // The size string is built from width and height, which arrive as 64-bit JSON
-// integers: narrowing them would silently render a size nobody asked for.
+// integers: narrowing them would silently render a size nobody asked for. An
+// explicit size is used as it is, so the legacy pair is not read for it.
+bool legacy_size_selected(const json& request) {
+    const auto size = request.find("size");
+    if (size != request.end() && size->is_string()) return false;
+    const auto width = request.find("width");
+    const auto height = request.find("height");
+    return width != request.end() && height != request.end() &&
+           width->is_number_integer() && height->is_number_integer();
+}
+
 void validate_image_dimensions(const json& request) {
+    if (!legacy_size_selected(request)) return;
     for (const char* field : {"width", "height"}) {
-        const auto value = request.find(field);
-        if (value != request.end() && value->is_number_integer()) {
-            (void)checked_image_dimension(*value, field);
-        }
+        (void)checked_image_dimension(request[field], field);
     }
 }
 
@@ -1054,8 +1101,7 @@ json prepare_image_request(const json& request, const std::string& model_id, int
         const auto it = request.find(key);
         if (it != request.end() && it->is_string()) body[key] = *it;
     }
-    if (!body.contains("size") && request.contains("width") && request.contains("height") &&
-        request["width"].is_number_integer() && request["height"].is_number_integer()) {
+    if (legacy_size_selected(request)) {
         body["size"] = std::to_string(checked_image_dimension(request["width"], "width")) + "x" +
                        std::to_string(checked_image_dimension(request["height"], "height"));
     }

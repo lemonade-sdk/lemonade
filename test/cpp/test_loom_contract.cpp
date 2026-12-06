@@ -249,6 +249,14 @@ void check_preset_files() {
     check("A chat preset records no image size", loom::preset_image_size(card, "chat").empty());
     check("An unknown preset records no image size", loom::preset_image_size(card, "nope").empty());
 
+    card["programs"]["image-256"]["inputs"].push_back(
+        {{"path", "shared.loom"}, {"origin", "policies/linked.loom"}});
+    check("A preset file that overwrites a linked library file is rejected", throws_exception([&] {
+        (void)loom::preset_files(card, "image-256");
+    }));
+    card["programs"]["image-256"]["inputs"].erase(
+        card["programs"]["image-256"]["inputs"].end() - 1);
+
     card["programs"]["image-256"]["libraries"].push_back(
         {{"path", "programs/image-256/service.loom"}, {"origin", "programs/image-256/shared.loom"}});
     check("A preset file that overwrites another entry's origin is rejected", throws_exception([&] {
@@ -889,11 +897,11 @@ json card_with(const json& services) {
     return card;
 }
 
-json info_for(const std::vector<std::string>& targets) {
+json info_for(const std::vector<std::string>& targets, const std::string& preset = "chat") {
     json devices = json::object();
     for (const auto& target : targets) {
         devices[target] = {{"quick_start",
-                            {{"preset", "chat"},
+                            {{"preset", preset},
                              {"device", "amdgpu://"},
                              {"args", json::array({"--parameter_mode=preload"})}}}};
     }
@@ -966,14 +974,20 @@ void check_listed_bundles() {
           partial && partial->targets == std::set<std::string>({"strix-halo"}));
 
     json image_card = card_with(kImageServices);
-    // The recorded Quick start is a chat preset, so the card needs its own image preset
-    // for the row to be an image model.
+    // The recorded Quick start names the preset the row launches; an image bundle
+    // records its image preset.
     image_card["presets"] = {{"image", {{"execution", {{"context_capacity", 4096}}}}}};
+    const json image_info = info_for({"strix-halo"}, "image");
     const auto image = loom::listed_bundle("loom-fun/Tongyi-MAI-Z-Image-Turbo-loom",
-                                           image_card, kLock, info_for({"strix-halo"}));
+                                           image_card, kLock, image_info);
     check("An image bundle is listed as an image model",
           image && image->mode == loom::BundleMode::Image &&
               image->labels == std::vector<std::string>({"image"}));
+    check("An image bundle launches the image preset its Quick start records",
+          loom::resolve_quick_start(image_info, image_card, loom::BundleMode::Image, "strix-halo")
+                  .preset == "image");
+    check("An image bundle without an edit preset lists no edit target",
+          image && image->edit_targets.empty());
 
     const auto unified = loom::listed_bundle(
         "loom-fun/SenseNova-U1.6-MoT-R9700-loom",
@@ -1038,6 +1052,9 @@ void check_image_requests() {
     check("A height below the 32-bit range is rejected before the batch starts", throws_exception([] {
         (void)loom::validate_image_batch(json::parse(R"({"width": 512, "height": -4294967296})"));
     }));
+    check("An explicit size skips the width and height it overrides",
+          loom::validate_image_batch(json::parse(
+              R"({"size": "64x64", "width": 4294967808, "height": -4294967296})")) == 1);
     check("Later images of one request take later seeds",
           loom::prepare_image_request(request, "m", 1)["seed"] == 8);
     const json unseeded = loom::prepare_image_request(json{{"prompt", "x"}}, "m");
@@ -1590,20 +1607,37 @@ void check_edit_presets() {
         threw = true;
     }
     check("An undecodable reference rejects", threw);
+    // IHDR claims 20000x20000; stb reads that header without checking the pixel data.
+    static const unsigned char kHugePng[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x4e, 0x20, 0x00, 0x00, 0x4e, 0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00};
+    threw = false;
+    try {
+        (void)loom::pack_edit_prompt(
+            std::string(reinterpret_cast<const char*>(kHugePng), sizeof(kHugePng)), 992, 992, "x");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check("An oversized reference rejects before it is decoded", threw);
 
-    const auto bundle = loom::listed_bundle("loom-fun/example-loom",
-                                            card_with_presets({"image-r9700", "edit-2mp-gfx1201-32gb"},
-                                                              kImageServices),
-                                            kLock, json());
-    check("A bundle with an edit preset carries the edit label",
-          bundle && std::find(bundle->labels.begin(), bundle->labels.end(), "edit") !=
-                        bundle->labels.end());
-    const auto plain = loom::listed_bundle("loom-fun/example-loom",
-                                           card_with_presets({"image-r9700"}, kImageServices),
-                                           kLock, json());
-    check("A bundle without one does not",
-          plain && std::find(plain->labels.begin(), plain->labels.end(), "edit") ==
-                       plain->labels.end());
+    const auto listed = [](const json& card) {
+        return loom::listed_bundle("loom-fun/example-loom", card, kLock, json());
+    };
+    json editable = card_with_presets({"image-r9700", "edit-2mp-gfx1201-32gb"}, kImageServices);
+    editable["presets"]["edit-2mp-gfx1201-32gb"]["execution"] = {{"width", 2048}, {"height", 2048}};
+    const auto bundle = listed(editable);
+    check("A bundle records the GPU its fixed-size edit preset serves",
+          bundle && bundle->edit_targets == std::set<std::string>({"radeon-r9700"}));
+    check("An edit preset does not add a label",
+          bundle && bundle->labels == std::vector<std::string>({"image"}));
+    const auto plain = listed(card_with_presets({"image-r9700"}, kImageServices));
+    check("A bundle without an edit preset records no edit target",
+          plain && plain->edit_targets.empty());
+    const auto unsized =
+        listed(card_with_presets({"image-r9700", "edit-2mp-gfx1201-32gb"}, kImageServices));
+    check("An edit preset with no fixed geometry records no edit target",
+          unsized && unsized->edit_targets.empty());
 }
 
 void check_preset_targets() {

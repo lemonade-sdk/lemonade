@@ -3085,9 +3085,12 @@ ${finalText}`
             cfg_scale: imageSettings.cfgScale,
             seed: imageSettings.seed === '' ? -1 : imageSettings.seed,
           };
-        const sources = imageIds.length > 0
+        const allSources = imageIds.length > 0
           ? imageRegistry.resolve(convoId, imageIds).map(image => image.original)
           : images.map(blobFromDataUrl);
+        const referenceLimit = fixedImagePreset && effectiveImageMode === 'edit' ? 1 : allSources.length;
+        const sources = allSources.slice(0, referenceLimit);
+        const referenceIds = imageIds.slice(0, referenceLimit);
         const resultImages = effectiveImageMode === 'edit'
           ? await api.imageEdit(model.name, text, sources, imageOptions)
           : await api.imageGeneration(model.name, text, imageOptions);
@@ -3105,7 +3108,7 @@ ${finalText}`
         }
         const registered = await imageRegistry.addOutputsBestEffort(
           convoId, resultImages, effectiveImageMode === 'edit' ? 'edited' : 'generated',
-          effectiveImageMode === 'edit' ? imageIds : [], text, undefined, messageId,
+          effectiveImageMode === 'edit' ? referenceIds : [], text, undefined, messageId,
         );
         const upscaledRegistration = generatedImages.length > resultImages.length
           ? await imageRegistry.addOutputsBestEffort(
@@ -3822,6 +3825,9 @@ ${index}`;
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'image');
   const acceptsAudioAttachments = canUseAudioInput
     || (isOpenMossTts && openMossMode === 'clone');
+  // A fixed-preset edit renders exactly one reference, so a second image would be
+  // dropped silently at the backend.
+  const maxImageAttachments = fixedImagePreset && imageMode === 'edit' ? 1 : MAX_IMAGES;
 
   const addAttachments = useCallback(async (files: File[]) => {
     if (isOpenMossTts && openMossMode === 'clone') {
@@ -3864,8 +3870,9 @@ ${index}`;
       return;
     }
 
-    const remaining = MAX_IMAGES - pendingImages.length;
-    const toProcess = imageFiles.slice(0, remaining);
+    const toProcess = imageFiles.slice(0, maxImageAttachments === 1
+      ? 1
+      : maxImageAttachments - pendingImages.length);
     try {
       if (currentCapability === 'image' && imageMode === 'edit') {
         await imageRegistry.validateUploadBytes(toProcess);
@@ -3877,14 +3884,16 @@ ${index}`;
           : await imageToBase64(original),
         original,
       })));
-      setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
+      setPendingImages(prev => (maxImageAttachments === 1
+        ? encoded.slice(-1)
+        : [...prev, ...encoded].slice(0, maxImageAttachments)));
     } catch {
       setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
     }
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
     modeSupportsChatCompletions, model3dSettings.sourceMode,
-    openMossMode, pendingImages.length, t, createImageEditPreview,
+    openMossMode, pendingImages.length, t, createImageEditPreview, maxImageAttachments,
   ]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
@@ -4029,7 +4038,7 @@ ${index}`;
   const canAttach = acceptsImageAttachments || acceptsAudioAttachments;
   const imageAttachmentLimitReached = acceptsImageAttachments
     && !acceptsAudioAttachments
-    && pendingImages.length >= MAX_IMAGES;
+    && pendingImages.length >= maxImageAttachments;
   const fileAccept = isOpenMossCloneMode
     ? 'audio/wav,audio/x-wav,.wav'
     : currentCapability === 'model3d'

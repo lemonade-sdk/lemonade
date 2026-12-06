@@ -226,6 +226,9 @@ struct ListedBundle {
     BundleMode mode = BundleMode::Unsupported;
     double size_gb = 0.0;
     std::set<std::string> targets;
+    // The GPUs whose edit preset resolves, so a row advertises Edit only where the
+    // bundle can actually run one.
+    std::set<std::string> edit_targets;
     bool targets_unverified = false;
 };
 
