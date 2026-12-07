@@ -147,13 +147,9 @@ std::vector<FilesystemRequirement> plan_filesystem_requirements(const DownloadPl
             // Cap credit to the manifest size: a partial cannot save more than
             // the file costs, and a manifest can carry size=0 entries while
             // partials exist.
-            std::error_code ec;
-            std::uintmax_t partial_size = fs::file_size(partial_path_fs, ec);
-            if (!ec) {
-                const std::uint64_t credited =
-                    (std::min)(static_cast<std::uint64_t>(partial_size), file.size);
-                bytes_needed = file.size > credited ? file.size - credited : 0;
-            }
+            const std::uint64_t credited = (std::min)(
+                static_cast<std::uint64_t>(partial_bytes_on_disk(output_path)), file.size);
+            bytes_needed = file.size - credited;
         }
 
         if (bytes_needed > 0) {
@@ -218,6 +214,9 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         require_final_link_owns_its_target(placed, target);
         placed += ".partial";
         require_no_staged_link(placed);
+        const std::string journal = part_journal_path(path_to_utf8(placed));
+        require_no_staged_link(path_from_utf8(journal));
+        require_no_staged_link(path_from_utf8(journal + ".tmp"));
 
         const FileTransfer* match = nullptr;
         for (const auto& transfer : transfers_) {
@@ -321,7 +320,7 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         if (fs::exists(output_path) && !fs::exists(partial_path)) {
             bytes_on_disk = file.size;  // File already complete
         } else if (fs::exists(partial_path)) {
-            bytes_on_disk = static_cast<std::uint64_t>(fs::file_size(partial_path));
+            bytes_on_disk = static_cast<std::uint64_t>(partial_bytes_on_disk(output_path));
         }
 
         ByteProgress byte_progress;
@@ -405,6 +404,7 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;
                 std::error_code ec;
                 fs::remove(partial_path, ec);
+                fs::remove(path_from_utf8(part_journal_path(partial_path)), ec);
             } else {
                 all_valid = false;
                 LOG(ERROR, "ModelManager") << "Incomplete file found: " << file.name << ".partial"
@@ -474,6 +474,8 @@ std::uint64_t HttpFileTransfer::transfer(const DownloadFile& file,
     options.connect_timeout = 60;
     options.expected_hash_algorithm = file.expected_hash_algorithm;
     options.expected_hash = file.expected_hash;
+    options.expected_total_bytes = static_cast<std::size_t>(file.size);
+    options.parallel_parts = utils::kDefaultParallelParts;
 
     // The tick always exists — it is where the transport learns to abort on
     // the token, inside the HTTP client — even when nobody is watching bytes.

@@ -115,6 +115,10 @@ struct DownloadOptions {
     int parallel_parts = 1;
     size_t parallel_min_bytes_per_part = 32ull * 1024 * 1024;
 
+    // Bytes fetched over one connection before trying several, which are kept only
+    // if they turn out faster. 0 opens several from the start.
+    size_t parallel_probe_bytes = 8ull * 1024 * 1024;
+
     // Skips the HEAD probe when non-zero.
     size_t expected_total_bytes = 0;
 };
@@ -233,13 +237,14 @@ private:
 
     // Downloads one file over concurrent ranged connections.
     static DownloadResult download_parallel(const std::string& url,
-                                            const std::string& output_path,
+                                            const std::string& partial_path,
                                             size_t total_size,
                                             int parts,
                                             ProgressCallback callback,
                                             const std::map<std::string, std::string>& headers,
                                             const DownloadOptions& options,
-                                            HttpSecurityPolicy policy);
+                                            HttpSecurityPolicy policy,
+                                            const CancelToken& cancel);
 
     // Single download attempt, may resume from offset
     static DownloadResult download_attempt(const std::string& url,
@@ -295,9 +300,12 @@ inline ProgressCallback create_throttled_progress_callback(size_t resume_offset 
     };
 }
 
-// Actual bytes received for a partial download (reads the part journal when present).
+// Bytes of an unfinished download that have actually arrived, given the path the file
+// will have once it is finished. A parallel download pre-sizes its file, so the size on
+// disk does not answer this.
 size_t partial_bytes_on_disk(const std::string& output_path);
-// Path of the per-part progress journal for a .partial file.
+
+// Where the progress of an unfinished parallel download is recorded.
 std::string part_journal_path(const std::string& partial_path);
 
 // Global flag: set from signal handler to cancel in-progress model downloads.
