@@ -1563,24 +1563,6 @@ namespace lemon::backends {
             }
             return dirs;
         }
-
-        void cleanup_stale_version_dirs(const fs::path& base,
-                                        const std::string& keep) {
-            std::error_code ec;
-            if (!fs::exists(base, ec)) {
-                return;
-            }
-            for (fs::directory_iterator it(base, ec), end; it != end && !ec; it.increment(ec)) {
-                if (!it->is_directory(ec)) {
-                    continue;
-                }
-                if (it->path().filename().string() != keep) {
-                    LOG(DEBUG, "BackendUtils")
-                        << "Cleaning up old ROCm install: " << it->path().filename().string() << std::endl;
-                    fs::remove_all(it->path(), ec);
-                }
-            }
-        }
     }  // namespace
 
     namespace {
@@ -1685,17 +1667,20 @@ namespace lemon::backends {
         };
 
         // Versions recorded by installed engines (see record_engine_runtime).
-        std::set<std::string> engine_runtime_versions() {
+        // nullopt when the engine directories could not be fully read, in which
+        // case nothing may be deleted: an unread engine might still use a runtime.
+        std::optional<std::set<std::string>> engine_runtime_versions() {
             std::set<std::string> versions;
             std::error_code ec;
             const fs::path bin = utils::get_downloaded_bin_dir();
-            for (const auto& recipe_dir : fs::directory_iterator(bin, ec)) {
-                if (!recipe_dir.is_directory(ec)) {
+            for (fs::directory_iterator recipes(bin, ec), end; !ec && recipes != end; recipes.increment(ec)) {
+                if (!recipes->is_directory(ec)) {
+                    ec.clear();
                     continue;
                 }
-                std::error_code inner;
-                for (const auto& backend_dir : fs::directory_iterator(recipe_dir.path(), inner)) {
-                    std::ifstream in(backend_dir.path() / kRuntimeMarkerFile);
+                for (fs::directory_iterator backends(recipes->path(), ec); !ec && backends != end;
+                     backends.increment(ec)) {
+                    std::ifstream in(backends->path() / kRuntimeMarkerFile);
                     std::string line;
                     if (in && std::getline(in, line)) {
                         const auto last = line.find_last_not_of(" \t\r\n");
@@ -1704,6 +1689,12 @@ namespace lemon::backends {
                         }
                     }
                 }
+                if (ec) {
+                    return std::nullopt;
+                }
+            }
+            if (ec) {
+                return std::nullopt;
             }
             return versions;
         }
@@ -1713,6 +1704,23 @@ namespace lemon::backends {
                                              const std::string& version) {
         std::ofstream out(fs::path(get_install_directory(recipe, backend)) / kRuntimeMarkerFile);
         out << version;
+    }
+
+    bool BackendUtils::ensure_runtime_pin() {
+        static std::mutex pin_mutex;
+        static std::unique_ptr<RuntimeLock> pin_lock;
+        std::lock_guard<std::mutex> guard(pin_mutex);
+        if (pin_lock) {
+            return true;
+        }
+
+        const json& config = backend_versions_config();
+        if (!config.contains("therock") || !config["therock"].is_object() ||
+            !config["therock"].contains("version") || !config["therock"]["version"].is_string()) {
+            return true;
+        }
+        pin_lock = RuntimeLock::try_acquire(config["therock"]["version"].get<std::string>(), false);
+        return pin_lock != nullptr;
     }
 
     void BackendUtils::cleanup_old_therock_versions() {
@@ -1725,15 +1733,12 @@ namespace lemon::backends {
 
         std::string version = config["therock"]["version"].get<std::string>();
 
-        static const std::unique_ptr<RuntimeLock> pin_lock = RuntimeLock::try_acquire(version, false);
-        if (!pin_lock) {
+        if (!ensure_runtime_pin()) {
             LOG(WARNING, "BackendUtils")
                 << "Could not lock TheRock " << version
                 << "; skipping cleanup of old runtimes" << std::endl;
             return;
         }
-
-        const std::set<std::string> engine_versions = engine_runtime_versions();
 
         for (const char* subdir : {"therock", "therock-wheels"}) {
             fs::path base = fs::path(utils::get_downloaded_bin_dir()) / subdir;
@@ -1766,15 +1771,23 @@ namespace lemon::backends {
                     std::unique_ptr<RuntimeLock> delete_lock;
                     if (!leftover) {
                         const std::string old_version = dir_name.substr(dir_name.find('-') + 1);
-                        if (engine_versions.count(old_version) > 0) {
-                            LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
-                                                       << ": an installed engine still uses it" << std::endl;
-                            continue;
-                        }
                         delete_lock = RuntimeLock::try_acquire(old_version, true);
                         if (!delete_lock) {
                             LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
                                                        << ": in use by a running server" << std::endl;
+                            continue;
+                        }
+                        // Read engine markers only after taking the exclusive lock so a
+                        // marker written by a build that just exited is not missed.
+                        const auto engine_versions = engine_runtime_versions();
+                        if (!engine_versions) {
+                            LOG(WARNING, "BackendUtils")
+                                << "Could not read installed engines; skipping TheRock cleanup" << std::endl;
+                            return;
+                        }
+                        if (engine_versions->count(old_version) > 0) {
+                            LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
+                                                       << ": an installed engine still uses it" << std::endl;
                             continue;
                         }
                     }
@@ -2102,6 +2115,11 @@ namespace lemon::backends {
         //   tarball - TheRock tarball only (no Python/pip)
         // method.txt records "wheel" or "tarball" at install time; when methods
         // disagree (e.g. user switched knobs), backend_manager triggers reinstall.
+        if (!ensure_runtime_pin()) {
+            throw std::runtime_error("TheRock runtime " + version +
+                                     " is being removed by another Lemonade process; retry shortly");
+        }
+
         const std::string method = effective_rocm_install_method();
 
         reset_therock_wheels_cancelled();
@@ -2484,11 +2502,6 @@ namespace lemon::backends {
             vf << version;
         }
 
-        // Drop other wheel versions for this base dir to bound disk usage.
-        cleanup_stale_version_dirs(
-            fs::path(utils::get_downloaded_bin_dir()) / "therock-wheels",
-            fs::path(wheel_dir).filename().string());
-        // Also drop leftover tarball installs from older pinned versions.
         cleanup_old_therock_versions();
 
         if (progress_cb) {

@@ -255,6 +255,10 @@ namespace lemon::backends {
          *  lemond, nor recorded by an installed engine. */
         static void cleanup_old_therock_versions();
 
+        /** Take (once per process) the shared lock on the pinned TheRock version so no other
+         *  Lemonade process can delete it. Retries on each call after a failure. */
+        static bool ensure_runtime_pin();
+
         /** Record the TheRock version an installed engine was set up against, so cleanup
          *  keeps that runtime until the engine is updated or removed. */
         static void record_engine_runtime(const std::string& recipe, const std::string& backend,

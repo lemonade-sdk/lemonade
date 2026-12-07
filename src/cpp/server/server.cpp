@@ -332,6 +332,14 @@ void Server::start_model_cache_warmup() {
         return;
     }
 
+    try {
+        if (!backends::BackendUtils::ensure_runtime_pin()) {
+            LOG(WARNING, "Server") << "Could not lock the pinned TheRock runtime" << std::endl;
+        }
+    } catch (const std::exception& e) {
+        LOG(WARNING, "Server") << "Could not lock the pinned TheRock runtime: " << e.what() << std::endl;
+    }
+
     model_cache_warmup_thread_ = std::thread([this]() {
         try {
             backends::BackendUtils::cleanup_old_therock_versions();
