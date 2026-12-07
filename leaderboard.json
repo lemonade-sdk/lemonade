@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-07T20:32:55.725110+00:00",
-  "run_id": "47912451330",
-  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47912451330",
+  "generated_at": "2026-12-07T21:04:25.556144+00:00",
+  "run_id": "47917651121",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47917651121",
   "repo": "lemonade-sdk/lemonade",
   "repo_url": "https://github.com/lemonade-sdk/lemonade",
   "actions_url": "https://github.com/lemonade-sdk/lemonade/actions/workflows/benchmark-regression.yml",
-  "commit": "b7d9245524bd3dee57b7c78d5ea1bfad1f472685",
+  "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a",
   "lemonade_version": "v2026.44.1",
   "lemonade_versions_seen": [
     "v11.5.2",
@@ -20,7 +20,8 @@
     "v2026.42.1",
     "v2026.43.3",
     "v2026.44.1",
-    "v2026.47.1"
+    "v2026.47.1",
+    "v2026.50.7"
   ],
   "systems": [
     {
@@ -55,7 +56,7 @@
       "vram_gb": 0.5,
       "ram_gb": 124.95,
       "os": "linux",
-      "lemonade_version": "v2026.44.1"
+      "lemonade_version": "v2026.50.7"
     }
   ],
   "experimental_forks": [
