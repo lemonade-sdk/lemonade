@@ -146,15 +146,11 @@
       "enabled": true,
       "experimental": true,
       "model_filter": [
-        "Qwen3.5-4B-Loom",
-        "Qwen3-Coder-30B-A3B-Instruct-Loom",
         "Qwen3.8-27B-Loom",
         "Qwen3.6-35B-A3B-Loom",
         "Muse-Glimmer-30B-Loom"
       ],
       "model_aliases": {
-        "Qwen3.5-4B-Loom": "Qwen3.5-4B-GGUF",
-        "Qwen3-Coder-30B-A3B-Instruct-Loom": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
         "Qwen3.8-27B-Loom": "Qwen3.8-27B-GGUF",
         "Qwen3.6-35B-A3B-Loom": "Qwen3.6-35B-A3B-GGUF",
         "Muse-Glimmer-30B-Loom": "Muse-Glimmer-30B-GGUF"
