@@ -478,7 +478,7 @@ static const std::vector<RecipeBackendDef>& recipe_defs() {
         for (const auto* desc : lemon::backends::all_descriptors()) {
             for (const auto& row : desc->support) {
                 v.push_back({desc->recipe, row.backend, row.tier, row.format, row.supported_os,
-                             row.devices, row.device_summary, row.arch_gates});
+                             row.devices, row.device_summary, row.arch_gates, row.excluded_families});
             }
         }
         return v;
@@ -1505,6 +1505,11 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     device_type_found = true;
                     const auto family = backends::ops_for(def.recipe)->device_family(
                         detected.family, detected.name);
+                    auto excluded = def.excluded_families.find(detected.type);
+                    if (excluded != def.excluded_families.end() &&
+                        device_matches_constraint(family, excluded->second)) {
+                        continue;
+                    }
                     if (device_matches_constraint(family, required_families) &&
                         arch_gate_allows(def.arch_gates, family, current_os, row_channel)) {
                         matching_devices.push_back(detected.type);

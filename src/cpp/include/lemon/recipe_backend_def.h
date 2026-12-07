@@ -72,6 +72,8 @@ struct RecipeBackendDef {
     // May contain footnote markers (e.g. "*") whose text lives as prose in the doc.
     std::string device_summary = "";
     ArchInstallGates arch_gates;
+    // device_type -> families this row does not run on; same wildcard as `devices`
+    DeviceConstraints excluded_families;
 };
 
 // A backend descriptor's support row, without the recipe (it's always the
@@ -85,6 +87,7 @@ struct BackendSupport {
     DeviceConstraints devices;
     std::string device_summary = "";
     ArchInstallGates arch_gates;
+    DeviceConstraints excluded_families;
 };
 
 } // namespace lemon
