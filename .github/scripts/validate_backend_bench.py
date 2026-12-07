@@ -405,6 +405,16 @@ def merge_bench_outputs(base: dict | None, incoming: dict) -> dict:
     return base
 
 
+def lemond_native(fork: dict) -> bool:
+    return not fork.get("binary_url_linux") and not fork.get("binary_url_windows")
+
+
+def lemond_backend_version(lemonade_bin: str, fork: dict) -> str:
+    path = Path(lemonade_bin).resolve().parent / "resources" / "backend_versions.json"
+    versions = json.loads(path.read_text())
+    return versions[fork["recipe"]][fork.get("install_as", fork["backend"])]
+
+
 def runnable_models(fork: dict, models: list[str], all_forks: list[dict]) -> list[str]:
     aliases = fork.get("model_aliases")
     if aliases:
@@ -1163,6 +1173,9 @@ def main() -> int:
         failed = []
         for fork in forks:
             fork_id = fork["fork_id"]
+            if lemond_native(fork):
+                print(f"{fork_id}: lemond installs this backend itself")
+                continue
             print(f"Downloading binary for {fork_id}...")
             try:
                 tag_prefix = fork.get("version_tag_prefix", "")
@@ -1210,7 +1223,9 @@ def main() -> int:
         print(f"Repo: {fork['repo']}")
 
         try:
-            if args.use_installed:
+            if lemond_native(fork):
+                version = lemond_backend_version(lemonade_bin, fork)
+            elif args.use_installed:
                 version_file = binaries_dir / fork_id / "version.txt"
                 if not version_file.exists():
                     raise RuntimeError(
@@ -1241,20 +1256,21 @@ def main() -> int:
             print(f"  [ERROR] Could not resolve version: {e}")
             continue
 
-        try:
-            binary_path = install_fork_binary(
-                fork, version, binaries_dir, args.token, args.dry_run
+        binary_path = None
+        rocm_version = None
+        if not lemond_native(fork):
+            try:
+                binary_path = install_fork_binary(
+                    fork, version, binaries_dir, args.token, args.dry_run
+                )
+            except Exception as e:
+                print(f"  [ERROR] Binary install failed: {e}")
+                continue
+            if binary_path is None:
+                continue
+            rocm_version = resolve_rocm_version(
+                fork, version, binary_path, binaries_dir, args.token
             )
-        except Exception as e:
-            print(f"  [ERROR] Binary install failed: {e}")
-            continue
-
-        if binary_path is None:
-            continue
-
-        rocm_version = resolve_rocm_version(
-            fork, version, binary_path, binaries_dir, args.token
-        )
         print(f"ROCm: {rocm_version or 'n/a'}")
 
         # Install the fork backend before running any models

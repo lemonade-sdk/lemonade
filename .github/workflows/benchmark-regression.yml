@@ -238,6 +238,7 @@ jobs:
             sleep 2
             kill -9 "$LEMOND_PID" 2>/dev/null || true
             pkill -9 -f "bench-binaries/$FORK_ID" 2>/dev/null || true
+            pkill -9 -f "$CACHE_DIR/" 2>/dev/null || true
           }
 
           purge_fresh_results() {
@@ -328,7 +329,6 @@ jobs:
             fi
 
             find "ci/results/$FORK_ID" -name 'run-*.json' 2>/dev/null | sort > "$SNAP_DIR/pre-bench-files" || true
-            USE_INST=$( [ -z "$LEMOND_NATIVE" ] && echo "--use-installed" || true )
             LEMONADE_EXE="$LEMONADE" python3 .github/scripts/validate_backend_bench.py \
               --forks        src/cpp/resources/benchmark_forks.json \
               --output       ci/results \
@@ -336,7 +336,7 @@ jobs:
               --fork-filter  "$FORK_ID" \
               --model-filter "$GROUP_MODELS" \
               --port         "$PORT" \
-              ${USE_INST:+--use-installed} \
+              --use-installed \
               || { tail -n 80 "$LOGS_DIR/lemond.stderr.log" 2>/dev/null || true; }
             stop_lemond
 
