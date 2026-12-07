@@ -1,5 +1,9 @@
 #include "lemon_cli/lemonade_client.h"
+#include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/utils/http_client.h"
 #include "lemon/utils/url_utils.h"
+#include <curl/curl.h>
+#include <exception>
 #include <httplib.h>
 #include <iostream>
 #include <algorithm>
@@ -102,6 +106,11 @@ std::string LemonadeClient::normalize_host(const std::string& host) const {
     return host;
 }
 
+static std::string server_url(const std::string& host, int port, bool is_ssl) {
+    return std::string(is_ssl ? "https" : "http") + "://" + lemon::utils::bracket_host_if_ipv6(host) + ":" +
+           std::to_string(port);
+}
+
 // Helper to create and configure httplib::Client (timeouts in milliseconds)
 static httplib::Client make_client(const std::string& host, int port, const std::string& api_key, bool is_ssl,
                                     time_t connection_timeout_ms = DEFAULT_CONNECTION_TIMEOUT_MS, time_t read_timeout_ms = DEFAULT_READ_TIMEOUT_MS) {
@@ -110,10 +119,7 @@ static httplib::Client make_client(const std::string& host, int port, const std:
         throw std::runtime_error("HTTPS support is not compiled in this client.");
     }
 #endif
-    std::string format_host = lemon::utils::bracket_host_if_ipv6(host);
-    std::string scheme = is_ssl ? "https" : "http";
-    std::string url = scheme + "://" + format_host + ":" + std::to_string(port);
-    httplib::Client cli(url);
+    httplib::Client cli(server_url(host, port, is_ssl));
     cli.set_connection_timeout(connection_timeout_ms / 1000, (connection_timeout_ms % 1000) * 1000);
     cli.set_read_timeout(read_timeout_ms / 1000, (read_timeout_ms % 1000) * 1000);
 
@@ -123,18 +129,30 @@ static httplib::Client make_client(const std::string& host, int port, const std:
     return cli;
 }
 
-static void assert_http_ok(const httplib::Result& res) {
-    if (!res) {
+static void assert_http_status(int status, const std::string& body) {
+    if (status == 401) {
         throw std::runtime_error(
-            "Could not connect to Lemonade server (" + httplib::to_string(res.error()) + ").\n"
-            "Make sure the server is running and try again.");
-    } else if (res->status == 401) {
-        throw std::runtime_error("Forbidden by the server. Did you set the API key?");
-    } else if (res->status != 200) {
-        throw HttpError(res->status, res->body,
-                        "Request failed: " + std::to_string(res->status));
+            "Unauthorized (401): the server requires a valid API key.\n"
+            "Use --api-key KEY or LEMONADE_API_KEY.");
     }
+    if (status != 200)
+        throw HttpError(status, body, "Request failed: " + std::to_string(status));
+}
 
+static void assert_http_ok(const httplib::Result& res, const std::string& url) {
+    if (!res) {
+        const std::string detail = " (" + httplib::to_string(res.error()) + ")";
+        if (res.error() == httplib::Error::Read || res.error() == httplib::Error::Write) {
+            throw std::runtime_error(
+                "Lemonade server closed the connection or stopped responding" + detail + ".\n"
+                "The server may be busy with a change such as loading or removing a model or "
+                "backend. Wait a moment and try again.");
+        }
+        throw std::runtime_error(
+            "Could not connect to Lemonade server at " + url + detail + ".\n"
+            "Make sure the server is running and try again.");
+    }
+    assert_http_status(res->status, res->body);
 }
 
 std::string extract_server_error_message(const HttpError& error) {
@@ -192,95 +210,141 @@ std::string LemonadeClient::make_request(const std::string& path, const std::str
         throw std::runtime_error("Unsupported HTTP method: " + method);
     }
 
-    assert_http_ok(res);
+    assert_http_ok(res, server_url(normalized_host, port_, is_ssl_));
     return res->body;
 
 }
 
-// Helper function to handle SSE streaming response. If `should_abort` is
-// non-null and returns true, the content receiver returns `false`, which makes
-// httplib close the connection and return immediately — used to stop streaming
-// responses on Ctrl-C without waiting for the next chunk.
-static httplib::Result handle_sse_stream(httplib::Client& cli, const std::string& path, const std::string& body, const std::string& content_type,
-                              std::function<void(const std::string& event_type, const std::string& event_data)> callback,
-                              std::function<bool()> should_abort = nullptr) {
-    std::string buffer;
-    std::string raw_response_body;
-    bool saw_sse_event = false;
+bool LemonadeClient::post_event_stream(const std::string& path, const std::string& body,
+                                       const std::string& content_type, TimedStreamCallback callback,
+                                       time_t connection_timeout_ms, time_t read_timeout_ms,
+                                       std::function<bool()> should_abort, time_t total_timeout_ms) const {
+    const auto host = normalize_host(host_);
+    const auto url = server_url(host, port_, is_ssl_);
 
-    auto res = cli.Post(path, httplib::Headers(), body, content_type,
-        [&](const char* data, size_t len) {
-            if (should_abort && should_abort()) {
-                return false;
+    std::string line, event_type, event_data, error_body;
+    bool skip_lf = false;
+    bool has_data = false;
+    bool aborted = false;
+    bool timed_out = false;
+    int status = 0;
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto timeout = std::chrono::milliseconds(total_timeout_ms);
+    auto receive = [&](const char* data, size_t length) {
+        const auto received = std::chrono::steady_clock::now();
+        if (total_timeout_ms > 0 && received - start >= timeout) {
+            timed_out = true;
+            return false;
+        }
+        if (status != 200) {
+            error_body.append(data, length);
+            return true;
+        }
+        if (should_abort && should_abort()) {
+            aborted = true;
+            return false;
+        }
+        for (size_t i = 0; i < length; ++i) {
+            const char ch = data[i];
+            if (skip_lf) {
+                skip_lf = false;
+                if (ch == '\n') continue;
             }
-            raw_response_body.append(data, len);
-            buffer.append(data, len);
-
-            size_t pos;
-            while ((pos = buffer.find("\n\n")) != std::string::npos) {
-                std::string message = buffer.substr(0, pos);
-                buffer.erase(0, pos + 2);
-
-                std::string event_type;
-                std::string event_data;
-
-                std::istringstream stream(message);
-                std::string line;
-                while (std::getline(stream, line)) {
-                    if (line.substr(0, 6) == "event:") {
-                        event_type = line.substr(7);
-                        while (!event_type.empty() && event_type[0] == ' ') {
-                            event_type.erase(0, 1);
-                        }
-                    } else if (line.substr(0, 5) == "data:") {
-                        event_data = line.substr(6);
-                        while (!event_data.empty() && event_data[0] == ' ') {
-                            event_data.erase(0, 1);
-                        }
-                    }
-                }
-
-                if (!event_data.empty()) {
-                    saw_sse_event = true;
-                    callback(event_type, event_data);
+            if (ch != '\r' && ch != '\n') {
+                line += ch;
+                continue;
+            }
+            skip_lf = ch == '\r';
+            if (line.empty()) {
+                if (has_data) {
+                    callback(event_type, event_data, received);
                     if (should_abort && should_abort()) {
+                        aborted = true;
                         return false;
                     }
                 }
+                event_type.clear();
+                event_data.clear();
+                has_data = false;
+            } else {
+                const auto colon = line.find(':');
+                const auto field = line.substr(0, colon);
+                auto start = colon == std::string::npos ? line.size() : colon + 1;
+                if (start < line.size() && line[start] == ' ') ++start;
+                if (field == "data") {
+                    if (has_data) event_data += '\n';
+                    event_data.append(line, start, std::string::npos);
+                    has_data = true;
+                } else if (field == "event") {
+                    event_type.assign(line, start, std::string::npos);
+                }
             }
-
-            return true;
-        });
-
-    if (res && !saw_sse_event && !raw_response_body.empty()) {
-        res->body = raw_response_body;
-    }
-
-    return res;
-}
-
-// Overloaded make_request for streaming SSE responses (timeouts in milliseconds)
-bool LemonadeClient::make_request(const std::string& path, const std::string& method,
-                                   const std::string& body, const std::string& content_type,
-                                   std::function<void(const std::string& event_type, const std::string& event_data)> callback,
-                                   time_t connection_timeout_ms, time_t read_timeout_ms,
-                                   std::function<bool()> should_abort) const {
-    std::string normalized_host = normalize_host(host_);
-    httplib::Client cli = make_client(normalized_host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
-
-    if (method == "POST") {
-        auto res = handle_sse_stream(cli, path, body, content_type, callback, should_abort);
-        // If we deliberately aborted, suppress the "connection closed"-style
-        // error that httplib reports — the caller asked for this.
-        if (should_abort && should_abort()) {
-            return false;
+            line.clear();
         }
-        assert_http_ok(res);
-
+        return true;
+    };
+    if (total_timeout_ms > 0) {
+        using namespace lemon::utils;
+        std::map<std::string, std::string> headers{{"Content-Type", content_type}};
+        if (!api_key_.empty()) headers["Authorization"] = "Bearer " + api_key_;
+        std::exception_ptr callback_failure;
+        const auto res = HttpClient::post_stream(
+            url + path, body,
+            [&](const char* data, size_t length) {
+                try {
+                    return receive(data, length);
+                } catch (...) {
+                    callback_failure = std::current_exception();
+                    return false;
+                }
+            },
+            headers, std::chrono::ceil<std::chrono::seconds>(
+                std::chrono::milliseconds(read_timeout_ms)).count(),
+            [&](int response_status) { status = response_status; },
+            is_ssl_ ? HttpSecurityPolicy::ExternalHttpsOnly : HttpSecurityPolicy::AllowInsecureHttp,
+            nullptr, nullptr,
+            {static_cast<long>(total_timeout_ms), static_cast<long>(connection_timeout_ms), true});
+        if (callback_failure) std::rethrow_exception(callback_failure);
+        if (aborted) return false;
+        if (timed_out || res.curl_code == CURLE_OPERATION_TIMEDOUT ||
+            std::chrono::steady_clock::now() - start >= timeout)
+            throw std::runtime_error("Event stream exceeded its request timeout");
+        if (res.curl_code != CURLE_OK)
+            throw std::runtime_error("Event stream failed: " + res.curl_error);
+        assert_http_status(res.status_code, error_body);
         return true;
     }
 
-    throw std::runtime_error("Streaming only supports POST method");
+    auto cli = make_client(host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
+    httplib::Request request;
+    request.method = "POST";
+    request.path = path;
+    request.set_header("Content-Type", content_type);
+    request.body = body;
+    request.response_handler = [&](const httplib::Response& response) {
+        status = response.status;
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        return receive(data, length);
+    };
+    auto res = cli.send(request);
+    if (aborted || (should_abort && should_abort())) return false;
+    if (res && status != 200) res->body = std::move(error_body);
+    assert_http_ok(res, url);
+    return true;
+}
+
+bool LemonadeClient::make_request(const std::string& path, const std::string& method,
+                                  const std::string& body, const std::string& content_type,
+                                  std::function<void(const std::string&, const std::string&)> callback,
+                                  time_t connection_timeout_ms, time_t read_timeout_ms,
+                                  std::function<bool()> should_abort) const {
+    if (method != "POST") throw std::runtime_error("Streaming only supports POST method");
+    return post_event_stream(path, body, content_type,
+        [&](const std::string& event, const std::string& data, auto) { callback(event, data); },
+        connection_timeout_ms, read_timeout_ms, std::move(should_abort));
 }
 
 int LemonadeClient::check_model_updates() const {
@@ -1197,7 +1261,8 @@ int LemonadeClient::cleanup_cache(bool dry_run) const {
     }
 }
 
-int LemonadeClient::load_model(const std::string& model_name, const nlohmann::json& recipe_options, bool save_options, std::optional<bool> pinned) const {
+int LemonadeClient::load_model(const std::string& model_name, const nlohmann::json& recipe_options, bool save_options, std::optional<bool> pinned,
+                               const std::string& backend_source) const {
     std::cout << "Loading model: " << model_name << std::endl;
 
     try {
@@ -1206,6 +1271,9 @@ int LemonadeClient::load_model(const std::string& model_name, const nlohmann::js
         request_body["save_options"] = save_options;
         if (pinned.has_value()) {
             request_body["pinned"] = pinned.value();
+        }
+        if (!backend_source.empty()) {
+            request_body["backend_source"] = backend_source;
         }
 
         // since load can trigger a pull but doesn't send the related streaming events, we want long read timeouts.
@@ -1326,6 +1394,9 @@ int LemonadeClient::list_recipes(bool show_all) const {
                         backend.action = backend_data["action"].get<std::string>();
                     }
 
+                    backend.tier = backend_data.value("tier", "");
+                    backend.format = backend_data.value("format", "");
+
                     status.backends.push_back(backend);
                 }
             }
@@ -1335,10 +1406,12 @@ int LemonadeClient::list_recipes(bool show_all) const {
 
         std::cout << std::left << std::setw(20) << "Recipe"
                   << std::setw(12) << "Backend"
+                  << std::setw(14) << "Tier"
+                  << std::setw(11) << "Format"
                   << std::setw(16) << "Status"
                   << std::setw(46) << "Message/Version"
                   << "Action" << std::endl;
-        std::cout << std::string(148, '-') << std::endl;
+        std::cout << std::string(173, '-') << std::endl;
 
         for (const auto& recipe : recipes) {
             bool first_backend = true;
@@ -1347,6 +1420,8 @@ int LemonadeClient::list_recipes(bool show_all) const {
                 if (show_all) {
                     std::cout << std::left << std::setw(20) << recipe.name
                             << std::setw(12) << "-"
+                            << std::setw(14) << "-"
+                            << std::setw(11) << "-"
                             << std::setw(16) << "unsupported"
                             << std::setw(46) << "No backend definitions"
                             << "-" << std::endl;
@@ -1364,13 +1439,36 @@ int LemonadeClient::list_recipes(bool show_all) const {
                     } else {
                         info_col = "-";
                     }
-                    std::string action_col = backend.action.empty() ? "-" : backend.action;
                     if (show_all || status_str != "unsupported") {
-                        std::cout << std::left << std::setw(20) << recipe_col
-                                << std::setw(12) << backend.name
-                                << std::setw(16) << status_str
-                                << std::setw(46) << info_col
-                                << " " << action_col << std::endl;
+                        std::ostringstream lead;
+                        lead << std::left << std::setw(20) << recipe_col
+                             << std::setw(12) << backend.name
+                             << std::setw(14) << (backend.tier.empty() ? "-" : backend.tier)
+                             << std::setw(11) << (backend.format.empty() ? "-" : backend.format)
+                             << std::setw(16) << status_str;
+                        const auto split_lines = [](const std::string& text) {
+                            std::vector<std::string> lines;
+                            std::istringstream stream(text);
+                            for (std::string line; std::getline(stream, line);) {
+                                lines.push_back(line);
+                            }
+                            return lines;
+                        };
+                        // A multi-line message and action print side by side,
+                        // one problem and one step per line.
+                        const auto messages = split_lines(info_col);
+                        const auto actions =
+                            split_lines(backend.action.empty() ? "-" : backend.action);
+                        const std::string pad(lead.str().size(), ' ');
+                        for (size_t i = 0; i < std::max(messages.size(), actions.size()); ++i) {
+                            std::ostringstream line;
+                            line << std::left << (i == 0 ? lead.str() : pad) << std::setw(46)
+                                 << (i < messages.size() ? messages[i] : "") << " "
+                                 << (i < actions.size() ? actions[i] : "");
+                            std::string text = line.str();
+                            text.erase(text.find_last_not_of(' ') + 1);
+                            std::cout << text << std::endl;
+                        }
 
                         first_backend = false;
                     }
@@ -1378,7 +1476,9 @@ int LemonadeClient::list_recipes(bool show_all) const {
             }
         }
 
-        std::cout << std::string(148, '-') << std::endl;
+        std::cout << std::string(173, '-') << std::endl;
+        std::cout << "Use `lemonade backends info RECIPE:BACKEND` to see a backend's description, "
+                     "author and license." << std::endl;
         return 0;
 
     } catch (const HttpError& e) {
@@ -1390,13 +1490,104 @@ int LemonadeClient::list_recipes(bool show_all) const {
     }
 }
 
-int LemonadeClient::install_backend(const std::string& recipe, const std::string& backend, bool force) {
+int LemonadeClient::show_backend_info(const std::string& recipe, const std::string& backend) const {
+    try {
+        auto system_info = json::parse(make_request("/api/v1/system-info"));
+        json info = system_info.value("recipes", json::object())
+                        .value(recipe, json::object())
+                        .value("backends", json::object())
+                        .value(backend, json::object());
+        const bool on_server = !info.empty();
+
+        // /system-info omits backends that cannot run on the server's OS, such
+        // as the Linux-only container backends on a Windows server, so their
+        // description comes from this CLI's own copy of the descriptors.
+        const lemon::BackendSupport* row = nullptr;
+        if (const auto* desc = lemon::backends::descriptor_for(recipe)) {
+            for (const auto& support : desc->support) {
+                if (support.backend == backend) {
+                    row = &support;
+                    break;
+                }
+            }
+            auto about = desc->about.find(backend);
+            if (about != desc->about.end()) {
+                const auto fill = [&info](const char* key, const std::string& value) {
+                    if (!info.contains(key)) info[key] = value;
+                };
+                fill("description", about->second.description);
+                fill("author", about->second.author);
+                fill("publisher", about->second.publisher);
+                fill("license", about->second.license);
+                fill("project_url", about->second.project_url);
+            }
+        }
+        if (!on_server && !row) {
+            std::cerr << "Error: unknown backend '" << recipe << ":" << backend
+                      << "'. Run `lemonade backends --all` to list them." << std::endl;
+            return 1;
+        }
+        if (!on_server) {
+            info["tier"] = lemon::backend_tier_to_string(row->tier);
+            info["format"] = lemon::backend_format_to_string(row->format);
+            std::string os_list;
+            for (const auto& name : row->supported_os) os_list += (os_list.empty() ? "" : ", ") + name;
+            info["state"] = "not listed by this server (supported OS: " + os_list + ")";
+        }
+
+        std::cout << recipe << ":" << backend << std::endl;
+        const std::string description = info.value("description", "");
+        if (!description.empty()) {
+            std::cout << "  " << description << std::endl;
+        }
+        std::cout << std::endl;
+
+        const auto field = [](const std::string& label, const std::string& value) {
+            std::istringstream lines(value.empty() ? "-" : value);
+            std::string line;
+            bool first = true;
+            while (std::getline(lines, line)) {
+                std::cout << "  " << std::left << std::setw(11) << (first ? label : "")
+                          << line << std::endl;
+                first = false;
+            }
+        };
+        field("Author", info.value("author", ""));
+        field("Publisher", info.value("publisher", ""));
+        const std::string license = info.value("license", "");
+        field("License", license.empty() && info.contains("author") ? "Not declared" : license);
+        field("Project", info.value("project_url", ""));
+        field("Tier", info.value("tier", ""));
+        field("Format", info.value("format", ""));
+        const std::string state = info.value("state", "unsupported");
+        const std::string version = info.value("version", "");
+        field("Status", version.empty() ? state : state + " (" + version + ")");
+        field("Release", info.value("release_url", ""));
+        const std::string action = info.value("action", "");
+        if (!action.empty() && state != "installed") {
+            field("Action", action);
+        }
+        return 0;
+    } catch (const HttpError& e) {
+        std::cerr << "Error reading backend info: " << extract_server_error_message(e) << std::endl;
+        return 1;
+    } catch (const std::exception& e) {
+        std::cerr << "Error reading backend info: " << e.what() << std::endl;
+        return 1;
+    }
+}
+
+int LemonadeClient::install_backend(const std::string& recipe, const std::string& backend, bool force,
+                                    const std::string& source) {
     std::cout << "Installing backend: " << recipe << ":" << backend << std::endl;
 
     try {
         json request_body = {{"recipe", recipe}, {"backend", backend}};
         request_body["stream"] = true;
         request_body["force"] = force;
+        if (!source.empty()) {
+            request_body["source"] = source;
+        }
         std::string body = request_body.dump();
 
         StreamingRequestState state;

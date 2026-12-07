@@ -39,6 +39,7 @@ public:
     int log_max_files() const;
     void set_log_max_files_override(std::optional<int> override_val);
     std::string extra_models_dir() const;
+    json model_catalogs() const;
     bool broadcast() const;
     void set_broadcast_override(std::optional<bool> override_val);
     long global_timeout() const;
@@ -70,6 +71,11 @@ public:
     double telemetry_otlp_batch_timeout_s() const;
     std::vector<std::string> telemetry_session_headers_id() const;
     std::vector<std::string> telemetry_session_headers_client() const;
+    bool telemetry_usage_log_enabled() const;
+    std::string telemetry_usage_log_path() const;
+    std::string telemetry_usage_log_content() const;
+    int telemetry_usage_log_max_size_mb() const;
+    int telemetry_usage_log_max_days() const;
     // Feature flags
     bool offline() const;
     bool auto_check_model_updates() const;
@@ -78,6 +84,7 @@ public:
     bool disable_model_filtering() const;
     bool enable_dgpu_gtt() const;
     std::string default_model_source() const;
+    std::string backend_source() const;
     std::string rocm_channel() const;
     std::string rocm_channel_for_recipe(const std::string& recipe) const;
     std::string rocm_install_method() const;
@@ -110,7 +117,7 @@ public:
     static void set_global(RuntimeConfig* instance);
     static RuntimeConfig* global();
 
-    // Log format string — shared between main.cpp and apply_config_side_effects
+    // Log format string — shared between main.cpp and ConfigEffects
     static constexpr const char* LOG_FORMAT =
         "%Y-%m-%d %H:%M:%S.#ms [#severity] (#tag_func) #message";
 

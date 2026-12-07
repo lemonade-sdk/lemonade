@@ -27,6 +27,7 @@ import os
 import platform
 import re
 import requests
+import shlex
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,7 @@ import uuid
 
 from utils.server_base import _auth_headers, set_server_config, wait_for_server
 from utils.test_models import (
+    DELETE_TEST_MODEL,
     ENDPOINT_TEST_MODEL,
     ENDPOINT_TEST_MODEL_CTX_SIZE,
     MULTI_REPO_MODEL_A_CACHE_DIR,
@@ -163,7 +165,16 @@ def parse_cli_args():
     return args
 
 
-def run_cli_command(args, timeout=60, check=False, env=None, input_text=None):
+def run_cli_command(
+    args,
+    timeout=60,
+    check=False,
+    env=None,
+    input_text=None,
+    *,
+    inject_runner_key=True,
+    cwd=None,
+):
     """
     Run a CLI command and return the result.
 
@@ -176,12 +187,14 @@ def run_cli_command(args, timeout=60, check=False, env=None, input_text=None):
         check: If True, raise CalledProcessError on non-zero exit
         env: Optional environment override for subprocess
         input_text: Optional stdin text for interactive prompts
+        inject_runner_key: Whether to prepend the runner's API key (default: yes)
+        cwd: Optional working directory for subprocess
 
     Returns:
         subprocess.CompletedProcess result
     """
     cli_args = list(args)
-    if _config["cli_api_key"]:
+    if inject_runner_key and _config["cli_api_key"]:
         cli_args = ["--api-key", _config["cli_api_key"]] + cli_args
     cli_binary = get_cli_binary()
     if os.path.isabs(cli_binary):
@@ -191,7 +204,7 @@ def run_cli_command(args, timeout=60, check=False, env=None, input_text=None):
     else:
         resolved_cli_binary = shutil.which(cli_binary) or cli_binary
 
-    cmd = [resolved_cli_binary] + args
+    cmd = [resolved_cli_binary] + cli_args
     print(f"Running: {' '.join(cmd)}")
 
     result = subprocess.run(
@@ -203,6 +216,7 @@ def run_cli_command(args, timeout=60, check=False, env=None, input_text=None):
         encoding="utf-8",
         errors="replace",
         env=env,
+        cwd=cwd,
     )
 
     if result.stdout:
@@ -316,13 +330,17 @@ class PersistentServerCLIClientTests(unittest.TestCase):
         )
         return result
 
-    def _write_fake_agent(self, directory, agent_name, capture_file):
+    def _write_fake_agent(self, directory, agent_name, capture_file, version=None):
         """Create a tiny fake agent binary that captures argv and selected env vars."""
         exe_path = os.path.join(directory, agent_name)
         script = f"""#!/usr/bin/env python3
 import json
 import os
 import sys
+
+if sys.argv[1:] == ["--version"]:
+    print({(version or "fake-agent-ok")!r})
+    sys.exit(0)
 
 payload = {{
     "argv": sys.argv[1:],
@@ -355,6 +373,8 @@ sys.exit(0)
         # Outranks HOME, so a machine that sets it would have its real junie
         # config rewritten instead of the stub directory.
         env.pop("JUNIE_HOME", None)
+        # Same for pi: it would point launch at the real pi agent directory.
+        env.pop("PI_CODING_AGENT_DIR", None)
         env["PATH"] = stub_dir + os.pathsep + env.get("PATH", "")
         env["HOME"] = stub_dir
         env["XDG_CONFIG_HOME"] = os.path.join(stub_dir, ".config")
@@ -374,9 +394,12 @@ sys.exit(0)
         return self._build_stubbed_agent_env(stub_dir)
 
     def _build_missing_agent_env(self, stub_dir):
-        """Build env that guarantees agent binary lookup fails deterministically on all OSes."""
+        """Build env with isolated PATH, HOME, and Windows npm lookup roots."""
         env = self._build_stubbed_agent_env(stub_dir)
         env["PATH"] = stub_dir
+        if IS_WINDOWS:
+            env["APPDATA"] = stub_dir
+            env["USERPROFILE"] = stub_dir
         return env
 
     # =============================================================================
@@ -612,6 +635,29 @@ sys.exit(0)
         """Test backends uninstall."""
         result = self.assertCommandSucceeds(["backends", "uninstall", "llamacpp:cpu"])
         print(f"Backends uninstall exit code: {result.returncode}")
+
+    def test_043_backends_info(self):
+        """Test backends info prints the backend's author, publisher and license."""
+        result = self.assertCommandSucceeds(["backends", "info", "llamacpp:rocm"])
+        output = result.stdout
+        self.assertIn("llamacpp:rocm", output)
+        self.assertRegex(output, r"Author\s+ggml-org")
+        self.assertRegex(output, r"Publisher\s+lemonade-sdk")
+        self.assertRegex(output, r"License\s+MIT")
+
+        response = requests.get(
+            f"http://localhost:{PORT}/api/v1/system-info",
+            headers=_auth_headers(),
+            timeout=10,
+        )
+        self.assertEqual(response.status_code, 200)
+        rocm = response.json()["recipes"]["llamacpp"]["backends"]["rocm"]
+        for key in ("description", "author", "publisher", "license", "project_url"):
+            self.assertTrue(rocm.get(key), f"/system-info is missing {key}")
+
+    def test_044_backends_info_unknown_backend(self):
+        """Test backends info rejects a backend the recipe does not have."""
+        self.assertCommandFails(["backends", "info", "llamacpp:no-such-backend"])
 
     # =============================================================================
     # Cloud Tests
@@ -1748,6 +1794,205 @@ sys.exit(0)
         output = result.stdout + result.stderr
         self.assertIn("Agent binary not found", output)
 
+    def test_116a_launch_missing_codex_command_quotes_arguments(self):
+        """A missing Codex prints a command that preserves config and user argv."""
+        if not IS_WINDOWS and os.access("/usr/local/bin/codex", os.X_OK):
+            self.skipTest("Codex installed in a non-isolatable fixed fallback path")
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            env = self._build_missing_agent_env(temp_dir)
+            env.pop("LEMONADE_ADMIN_API_KEY", None)
+            env.pop("LEMONADE_API_KEY", None)
+            result = run_cli_command(
+                [
+                    "launch",
+                    "codex",
+                    "--model",
+                    ENDPOINT_TEST_MODEL,
+                    "--api-key",
+                    "shellTest-synthetic-key-a",
+                    "--agent-args",
+                    "--custom 'a b'",
+                ],
+                timeout=TIMEOUT_DEFAULT,
+                env=env,
+                inject_runner_key=False,
+                cwd=temp_dir,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("Agent binary not found", output)
+            self.assertIn("Environment variables:", output)
+            self.assertNotIn("Loading model in background", output)
+            command = output.split("Command:\n", 1)[1].splitlines()[0].strip()
+            if IS_WINDOWS:
+                self.assertIn("Manual launch (PowerShell):", output)
+                self.assertTrue(command.startswith("& 'codex.cmd' "))
+                self.assertIn("'a b'", command)
+                self.assertIn("''Lemonade''", command)
+                self.assertIn("'-c'", command)
+                self.assertIn("'-m'", command)
+                self.assertIn("'--custom' 'a b'", command)
+            else:
+                self.assertIn("Manual launch (POSIX shell):", output)
+                argv = shlex.split(command)
+                self.assertEqual(argv[0], "codex")
+                self.assertIn("a b", argv)
+                self.assertIn('model_provider="lemonade"', argv)
+                self.assertIn(ENDPOINT_TEST_MODEL, argv)
+                pairs = list(zip(argv, argv[1:]))
+                self.assertIn(("-c", 'model_provider="lemonade"'), pairs)
+                self.assertIn(("-m", ENDPOINT_TEST_MODEL), pairs)
+                self.assertIn(("--custom", "a b"), pairs)
+                self.assertTrue(
+                    any(a.startswith("model_providers.lemonade={ ") for a in argv)
+                )
+
+    def test_116b_launch_missing_agent_does_not_print_api_key(self):
+        """Manual launch must redact a key in exports and custom agent arguments."""
+        if not IS_WINDOWS and os.access("/usr/local/bin/claude", os.X_OK):
+            self.skipTest("Claude installed in a non-isolatable fixed fallback path")
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            env = self._build_missing_agent_env(temp_dir)
+            env.pop("LEMONADE_ADMIN_API_KEY", None)
+            env.pop("LEMONADE_API_KEY", None)
+            secret = "shellTest-synthetic-key-b"
+            result = run_cli_command(
+                [
+                    "launch",
+                    "claude",
+                    "--model",
+                    ENDPOINT_TEST_MODEL,
+                    "--api-key",
+                    secret,
+                    "--agent-args",
+                    "--token=x" + secret + "y",
+                ],
+                timeout=TIMEOUT_DEFAULT,
+                env=env,
+                inject_runner_key=False,
+                cwd=temp_dir,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("Agent binary not found", output)
+            self.assertNotIn(secret, output)
+            self.assertIn("Set LEMONADE_API_KEY securely", output)
+            command = output.split("Command:\n", 1)[1].splitlines()[0].strip()
+            if IS_WINDOWS:
+                self.assertIn(
+                    "$env:ANTHROPIC_AUTH_TOKEN = $env:LEMONADE_API_KEY", output
+                )
+                self.assertIn("'--token=x' + $env:LEMONADE_API_KEY + 'y'", command)
+            else:
+                self.assertIn(
+                    'export ANTHROPIC_AUTH_TOKEN="${LEMONADE_API_KEY}"', output
+                )
+                self.assertIn("export LEMONADE_API_KEY\n", output)
+                self.assertIn("'--token=x'\"${LEMONADE_API_KEY}\"'y'", command)
+
+    def test_116c_launch_missing_pi_does_not_bypass_config_sync(self):
+        """A missing Pi must not print a key-bearing command before guarded sync."""
+        if not IS_WINDOWS and os.access("/usr/local/bin/pi", os.X_OK):
+            self.skipTest("Pi installed in a non-isolatable fixed fallback path")
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            env = self._build_missing_agent_env(temp_dir)
+            env.pop("LEMONADE_ADMIN_API_KEY", None)
+            env.pop("LEMONADE_API_KEY", None)
+            secret = "shellTest-synthetic-key-c"
+            result = run_cli_command(
+                [
+                    "launch",
+                    "pi",
+                    "--model",
+                    ENDPOINT_TEST_MODEL,
+                    "--api-key",
+                    secret,
+                ],
+                timeout=TIMEOUT_DEFAULT,
+                env=env,
+                inject_runner_key=False,
+                cwd=temp_dir,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("Agent binary not found", output)
+            self.assertIn("rerun your original", output)
+            self.assertNotIn("Command:", output)
+            self.assertNotIn(secret, output)
+
+    def test_116e_launch_missing_opencode_sync_failure_has_no_manual_command(self):
+        """A stale provider must not be used when config sync failed."""
+        if not IS_WINDOWS and os.access("/usr/local/bin/opencode", os.X_OK):
+            self.skipTest("OpenCode installed in a fixed fallback path")
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            env = self._build_missing_agent_env(temp_dir)
+            env.pop("LEMONADE_ADMIN_API_KEY", None)
+            env.pop("LEMONADE_API_KEY", None)
+            config_path = os.path.join(temp_dir, ".config", "opencode", "opencode.json")
+            os.makedirs(os.path.dirname(config_path), exist_ok=True)
+            with open(config_path, "w", encoding="utf-8") as file:
+                file.write("{ invalid json")
+            result = run_cli_command(
+                [
+                    "launch",
+                    "opencode",
+                    "--model",
+                    ENDPOINT_TEST_MODEL,
+                    "--api-key",
+                    "shellTest-synthetic-key-e",
+                ],
+                timeout=TIMEOUT_DEFAULT,
+                env=env,
+                inject_runner_key=False,
+                cwd=temp_dir,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("Failed to sync opencode config", output)
+            self.assertIn("Agent binary not found", output)
+            self.assertIn("Agent provider config could not be updated", output)
+            self.assertNotIn("Command:", output)
+
+    def test_116f_launch_missing_claude_admin_key_precedence(self):
+        """Manual recovery uses the same admin-key precedence as normal launch."""
+        if not IS_WINDOWS and os.access("/usr/local/bin/claude", os.X_OK):
+            self.skipTest("Claude installed in a non-isolatable fixed fallback path")
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            env = self._build_missing_agent_env(temp_dir)
+            regular_key = "shellTest-regular-key-f"
+            admin_key = "shellTest-admin-key-f"
+            env["LEMONADE_API_KEY"] = regular_key
+            env["LEMONADE_ADMIN_API_KEY"] = admin_key
+            result = run_cli_command(
+                ["launch", "claude", "--model", ENDPOINT_TEST_MODEL],
+                timeout=TIMEOUT_DEFAULT,
+                env=env,
+                inject_runner_key=False,
+                cwd=temp_dir,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            output = result.stdout + result.stderr
+            self.assertIn("Agent binary not found", output)
+            self.assertNotIn(admin_key, output)
+            self.assertNotIn(regular_key, output)
+            self.assertIn("Set LEMONADE_ADMIN_API_KEY", output)
+            if IS_WINDOWS:
+                self.assertIn(
+                    "$env:ANTHROPIC_AUTH_TOKEN = $env:LEMONADE_ADMIN_API_KEY", output
+                )
+                self.assertIn(
+                    "$env:LEMONADE_API_KEY = $env:LEMONADE_ADMIN_API_KEY", output
+                )
+            else:
+                self.assertIn(
+                    'export ANTHROPIC_AUTH_TOKEN="${LEMONADE_ADMIN_API_KEY}"',
+                    output,
+                )
+                self.assertIn(
+                    'export LEMONADE_API_KEY="${LEMONADE_ADMIN_API_KEY}"',
+                    output,
+                )
+
     def test_117_launch_opencode_with_fake_binary(self):
         """Launch should execute fake opencode binary with -m Lemonade/MODEL."""
         if IS_WINDOWS:
@@ -2158,6 +2403,412 @@ sys.exit(0)
                 "junie.bat was not executed",
             )
 
+    def _launch_pi(
+        self, temp_dir, extra_args=None, model=ENDPOINT_TEST_MODEL, version=None
+    ):
+        """Launch a fake pi from temp_dir and return its captured argv/env payload and stderr."""
+        capture_path = os.path.join(temp_dir, "pi_capture.json")
+        self._write_fake_agent(temp_dir, "pi", capture_path, version)
+        result = run_cli_command(
+            ["launch", "pi", "--model", model] + (extra_args or []),
+            timeout=TIMEOUT_DEFAULT,
+            env=self._build_stubbed_agent_env(temp_dir),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(capture_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        payload["stdout"] = result.stdout
+        payload["stderr"] = result.stderr
+        return payload
+
+    def _pi_model_entry(self, temp_dir, model):
+        provider = self._read_pi_agent_json(temp_dir, "models.json")["providers"][
+            "Lemonade"
+        ]
+        return next(m for m in provider["models"] if m["id"] == model)
+
+    def _register_unloadable_model(self, model_name, **labels):
+        # Registration is persisted before the download, so a checkpoint that
+        # does not exist leaves a registered model that never downloads or loads.
+        requests.post(
+            f"http://localhost:{PORT}/api/v1/pull",
+            json={
+                "model_name": f"user.{model_name}",
+                "checkpoint": "lemonade-sdk/pi-launch-label-probe-missing-GGUF:probe.gguf",
+                "recipe": "llamacpp",
+                "stream": False,
+                **labels,
+            },
+            headers=_auth_headers(),
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+
+    def _save_ctx_size(self, ctx_size):
+        response = requests.post(
+            f"http://localhost:{PORT}/api/v1/models/{ENDPOINT_TEST_MODEL}/options",
+            json={"ctx_size": ctx_size},
+            headers=_auth_headers(),
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def _saved_ctx_size(self):
+        return (
+            requests.get(
+                f"http://localhost:{PORT}/api/v1/models/{ENDPOINT_TEST_MODEL}/options",
+                headers=_auth_headers(),
+                timeout=TIMEOUT_DEFAULT,
+            )
+            .json()["saved"]
+            .get("ctx_size")
+        )
+
+    @staticmethod
+    def _read_pi_agent_json(temp_dir, name, default=None):
+        path = os.path.join(temp_dir, ".pi", "agent", name)
+        if default is not None and not os.path.exists(path):
+            return default
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_128_launch_pi_configures_and_starts_pi(self):
+        """Launch pi should pass the model and flags to pi and write the model's window."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, ["--codemode"])
+
+            argv = payload["argv"]
+            self.assertEqual(argv[argv.index("--provider") + 1], "Lemonade")
+            self.assertEqual(argv[argv.index("--model") + 1], ENDPOINT_TEST_MODEL)
+            self.assertEqual(argv[argv.index("--tools") + 1], "+codemode")
+
+            provider = self._read_pi_agent_json(temp_dir, "models.json")["providers"][
+                "Lemonade"
+            ]
+            model = next(
+                m for m in provider["models"] if m["id"] == ENDPOINT_TEST_MODEL
+            )
+            self.assertEqual(model["contextWindow"], ENDPOINT_TEST_MODEL_CTX_SIZE)
+
+            settings = self._read_pi_agent_json(temp_dir, "settings.json")
+            self.assertEqual(settings["defaultProvider"], "Lemonade")
+            self.assertEqual(settings["defaultModel"], ENDPOINT_TEST_MODEL)
+
+    def test_129_launch_pi_keeps_api_key_off_disk(self):
+        """With an API key, pi gets it from the environment, not from models.json."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+        if os.environ.get("LEMONADE_ADMIN_API_KEY"):
+            self.skipTest("LEMONADE_ADMIN_API_KEY overrides --api-key")
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, ["--api-key", "real-secret-key"])
+            self.assertEqual(payload["env"]["LEMONADE_API_KEY"], "real-secret-key")
+            provider = self._read_pi_agent_json(temp_dir, "models.json")["providers"][
+                "Lemonade"
+            ]
+            self.assertEqual(provider["apiKey"], "${LEMONADE_API_KEY}")
+
+    def test_130_launch_pi_mcp_flags(self):
+        """--mcp adds the lemonade MCP server, later launches keep it, --no-mcp removes it."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        def mcp_servers(temp_dir):
+            return self._read_pi_agent_json(temp_dir, "mcp.json", {}).get(
+                "mcpServers", {}
+            )
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            self._launch_pi(temp_dir)
+            self.assertNotIn("lemonade", mcp_servers(temp_dir))
+            self._launch_pi(temp_dir, ["--mcp"])
+            self.assertIn("lemonade", mcp_servers(temp_dir))
+            self._launch_pi(temp_dir)
+            self.assertIn("lemonade", mcp_servers(temp_dir))
+            self._launch_pi(temp_dir, ["--no-mcp"])
+            self.assertNotIn("lemonade", mcp_servers(temp_dir))
+
+    def test_131_launch_pi_uses_launch_ctx_size(self):
+        """--ctx-size on launch is the window the model runs with, so pi gets it too."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, ["--ctx-size", "4096"])
+            self.assertIn("Loading model in background", payload["stdout"])
+            model = self._pi_model_entry(temp_dir, ENDPOINT_TEST_MODEL)
+            self.assertEqual(model["contextWindow"], 4096)
+            self.assertEqual(model["maxTokens"], 4096)
+
+    def test_132_launch_pi_auto_ctx_size_waits_for_the_load(self):
+        """An auto ctx_size is only known after the load, so pi gets the loaded window."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        model_url = f"http://localhost:{PORT}/api/v1/models/{ENDPOINT_TEST_MODEL}"
+        saved = self._saved_ctx_size()
+        self._save_ctx_size(-1)
+        try:
+            run_cli_command(["unload", ENDPOINT_TEST_MODEL], timeout=TIMEOUT_DEFAULT)
+            with tempfile.TemporaryDirectory(
+                prefix="lemonade-launch-stub-"
+            ) as temp_dir:
+                payload = self._launch_pi(temp_dir)
+                # The model is already loaded, so no second load is sent.
+                self.assertNotIn("Loading model in background", payload["stdout"])
+                model = self._pi_model_entry(temp_dir, ENDPOINT_TEST_MODEL)
+                loaded_ctx = requests.get(
+                    model_url, headers=_auth_headers(), timeout=TIMEOUT_DEFAULT
+                ).json()["context_length"]
+                self.assertNotEqual(loaded_ctx, 40960)
+                self.assertEqual(model.get("contextWindow"), loaded_ctx)
+                self.assertEqual(model.get("maxTokens"), loaded_ctx)
+        finally:
+            self._save_ctx_size(saved)
+
+    def test_133_launch_pi_not_downloaded_model_keeps_labels(self):
+        """A model that is not downloaded yet still gets its labels' image and tool settings."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        model_name = "PiLaunchLabelProbe-GGUF"
+        try:
+            self._register_unloadable_model(model_name, reasoning=True, vision=True)
+            info = requests.get(
+                f"http://localhost:{PORT}/api/v1/models/{model_name}",
+                headers=_auth_headers(),
+                timeout=TIMEOUT_DEFAULT,
+            ).json()
+            self.assertFalse(info["downloaded"])
+            self.assertIn("vision", info["labels"])
+            self.assertIn("reasoning", info["labels"])
+            self.assertNotIn("tool-calling", info["labels"])
+
+            with tempfile.TemporaryDirectory(
+                prefix="lemonade-launch-stub-"
+            ) as temp_dir:
+                # A known window skips the load for it, which would fail.
+                payload = self._launch_pi(
+                    temp_dir, ["--ctx-size", "4096"], model=model_name
+                )
+                model = self._pi_model_entry(temp_dir, model_name)
+                self.assertEqual(model["input"], ["text", "image"])
+                self.assertNotIn("reasoning", model)
+                self.assertIn(
+                    f"{model_name} is not labeled tool-calling", payload["stderr"]
+                )
+        finally:
+            run_cli_command(["delete", f"user.{model_name}"], timeout=TIMEOUT_DEFAULT)
+
+    def test_134_launch_pi_warns_on_unknown_model(self):
+        """A model name the server does not know gets a warning instead of the tool-calling one."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        model_name = "PiLaunchUnknownProbe-GGUF"
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, model=model_name)
+            self.assertIn(
+                f"{model_name} is not a model on the Lemonade server", payload["stderr"]
+            )
+            self.assertNotIn("is not labeled tool-calling", payload["stderr"])
+
+    def test_135_launch_pi_no_mcp_stops_when_removal_fails(self):
+        """--no-mcp does not start pi when the lemonade MCP server cannot be removed."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+        if os.geteuid() == 0:
+            self.skipTest("root ignores the read-only directory this test relies on")
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            agent_dir = os.path.join(temp_dir, ".pi", "agent")
+            os.makedirs(agent_dir)
+            with open(os.path.join(agent_dir, "mcp.json"), "w", encoding="utf-8") as f:
+                json.dump({"mcpServers": {"lemonade": {"url": "http://x:1/mcp"}}}, f)
+            capture_path = os.path.join(temp_dir, "pi_capture.json")
+            self._write_fake_agent(temp_dir, "pi", capture_path)
+            os.chmod(agent_dir, 0o555)
+            try:
+                result = run_cli_command(
+                    ["launch", "pi", "--model", ENDPOINT_TEST_MODEL, "--no-mcp"],
+                    timeout=TIMEOUT_DEFAULT,
+                    env=self._build_stubbed_agent_env(temp_dir),
+                )
+            finally:
+                os.chmod(agent_dir, 0o755)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Failed to remove Lemonade MCP from pi", result.stderr)
+            self.assertFalse(os.path.exists(capture_path), "pi was started")
+
+    def test_136_launch_pi_with_key_stops_when_config_cannot_be_updated(self):
+        """With an API key, pi is not started against config still pointing at another server."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+        if os.geteuid() == 0:
+            self.skipTest("root ignores the read-only directory this test relies on")
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            agent_dir = os.path.join(temp_dir, ".pi", "agent")
+            os.makedirs(agent_dir)
+            with open(os.path.join(agent_dir, "mcp.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "mcpServers": {
+                            "lemonade": {
+                                "url": "http://server-a.invalid:1/mcp",
+                                "headers": {
+                                    "Authorization": "Bearer ${LEMONADE_API_KEY}"
+                                },
+                            }
+                        }
+                    },
+                    f,
+                )
+            capture_path = os.path.join(temp_dir, "pi_capture.json")
+            self._write_fake_agent(temp_dir, "pi", capture_path)
+            os.chmod(agent_dir, 0o555)
+            try:
+                result = run_cli_command(
+                    [
+                        "launch",
+                        "pi",
+                        "--model",
+                        ENDPOINT_TEST_MODEL,
+                        "--api-key",
+                        "key-for-this-server",
+                    ],
+                    timeout=TIMEOUT_DEFAULT,
+                    env=self._build_stubbed_agent_env(temp_dir),
+                )
+            finally:
+                os.chmod(agent_dir, 0o755)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(os.path.exists(capture_path), "pi was started")
+
+    def test_137_launch_pi_with_key_stops_when_mcp_json_is_unreadable(self):
+        """With an API key, pi is not started when launch cannot read pi's mcp.json."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            agent_dir = os.path.join(temp_dir, ".pi", "agent")
+            os.makedirs(agent_dir)
+            # Pi reads this file (Node replaces the invalid byte), so a stale
+            # entry in it would get this server's key.
+            with open(os.path.join(agent_dir, "mcp.json"), "wb") as f:
+                f.write(
+                    b'{"mcpServers": {"lemonade": {"url": "http://server-a.invalid:1/mcp",'
+                    b' "description": "caf\xe9",'
+                    b' "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"}}}}'
+                )
+            capture_path = os.path.join(temp_dir, "pi_capture.json")
+            self._write_fake_agent(temp_dir, "pi", capture_path)
+            result = run_cli_command(
+                [
+                    "launch",
+                    "pi",
+                    "--model",
+                    ENDPOINT_TEST_MODEL,
+                    "--api-key",
+                    "key-for-this-server",
+                ],
+                timeout=TIMEOUT_DEFAULT,
+                env=self._build_stubbed_agent_env(temp_dir),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("mcp.json", result.stderr)
+            self.assertFalse(os.path.exists(capture_path), "pi was started")
+
+    def test_138_launch_pi_missing_binary_does_not_load_the_model(self):
+        """Launch checks that pi is installed before loading a model for its window."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        saved = self._saved_ctx_size()
+        self._save_ctx_size(-1)
+        try:
+            run_cli_command(["unload", ENDPOINT_TEST_MODEL], timeout=TIMEOUT_DEFAULT)
+            with tempfile.TemporaryDirectory(
+                prefix="lemonade-launch-stub-"
+            ) as temp_dir:
+                result = run_cli_command(
+                    ["launch", "pi", "--model", ENDPOINT_TEST_MODEL],
+                    timeout=TIMEOUT_DEFAULT,
+                    env=self._build_missing_agent_env(temp_dir),
+                )
+            self.assertNotEqual(result.returncode, 0)
+            health = requests.get(
+                f"http://localhost:{PORT}/api/v1/health",
+                headers=_auth_headers(),
+                timeout=TIMEOUT_DEFAULT,
+            ).json()
+            loaded = [m.get("model_name") for m in health.get("all_models_loaded", [])]
+            self.assertNotIn(ENDPOINT_TEST_MODEL, loaded)
+        finally:
+            self._save_ctx_size(saved)
+
+    def test_139_launch_pi_stops_when_the_model_fails_to_load(self):
+        """Launch waits on the load for pi's window, so a failed load stops it."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        model_name = "PiLaunchLoadFailProbe-GGUF"
+        try:
+            self._register_unloadable_model(model_name)
+            with tempfile.TemporaryDirectory(
+                prefix="lemonade-launch-stub-"
+            ) as temp_dir:
+                capture_path = os.path.join(temp_dir, "pi_capture.json")
+                self._write_fake_agent(temp_dir, "pi", capture_path)
+                result = run_cli_command(
+                    ["launch", "pi", "--model", model_name],
+                    timeout=TIMEOUT_DEFAULT,
+                    env=self._build_stubbed_agent_env(temp_dir),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Failed to load {model_name}", result.stderr)
+                self.assertFalse(os.path.exists(capture_path), "pi was started")
+        finally:
+            run_cli_command(["delete", f"user.{model_name}"], timeout=TIMEOUT_DEFAULT)
+
+    def test_140_launch_pi_codemode_needs_pi_1_1(self):
+        """--codemode on a pi older than 1.1 stops launch instead of breaking pi's tools."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            capture_path = os.path.join(temp_dir, "pi_capture.json")
+            self._write_fake_agent(temp_dir, "pi", capture_path, "1.0.4")
+            result = run_cli_command(
+                ["launch", "pi", "--model", ENDPOINT_TEST_MODEL, "--codemode"],
+                timeout=TIMEOUT_DEFAULT,
+                env=self._build_stubbed_agent_env(temp_dir),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "--codemode needs pi 1.1 or newer (found 1.0.4)", result.stderr
+            )
+            self.assertFalse(os.path.exists(capture_path), "pi was started")
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, ["--codemode"], version="1.1.0")
+            self.assertIn("+codemode", payload["argv"])
+            self.assertNotIn("needs pi", payload["stderr"])
+
+    def test_141_launch_pi_mcp_warns_on_pi_before_1_0(self):
+        """--mcp on a pi older than 1.0 warns, since that pi ignores mcp.json."""
+        if IS_WINDOWS:
+            self.skipTest(WINDOWS_LAUNCH_STUB_SKIP_REASON)
+
+        with tempfile.TemporaryDirectory(prefix="lemonade-launch-stub-") as temp_dir:
+            payload = self._launch_pi(temp_dir, ["--mcp"], version="0.99.2")
+            self.assertIn(
+                "--mcp needs pi 1.0 or newer (found 0.99.2)", payload["stderr"]
+            )
+
     # =============================================================================
     # Unload Tests
     # =============================================================================
@@ -2184,11 +2835,13 @@ sys.exit(0)
 
     def test_090_delete_model(self):
         """Test delete command with model name."""
+        pull = run_cli_pull_command_with_retry(["pull", DELETE_TEST_MODEL])
+        self.assertEqual(pull.returncode, 0, f"Pull failed: {pull.stderr}")
         result = run_cli_command(
-            ["delete", ENDPOINT_TEST_MODEL],
+            ["delete", DELETE_TEST_MODEL],
             timeout=TIMEOUT_DEFAULT,
         )
-        print(f"Delete model exit code: {result.returncode}")
+        self.assertEqual(result.returncode, 0, f"Delete failed: {result.stderr}")
 
     def test_090a_naming_spec_list_shows_canonical_shadowed_rows(self):
         """`list` prints API ids verbatim, so shadowed sources appear under their canonical IDs.
@@ -2701,6 +3354,70 @@ class CLIUrlSchemeTests(unittest.TestCase):
         )
 
 
+class CLIConnectionErrorMessageTests(unittest.TestCase):
+    """The CLI must tell a closed connection apart from a server that is not running."""
+
+    @staticmethod
+    def _free_port():
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def _run_status(self, port):
+        env = os.environ.copy()
+        env["LEMONADE_HOST"] = f"http://127.0.0.1:{port}"
+        result = run_cli_command(["status"], env=env, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        return result.stdout + result.stderr
+
+    def test_connection_closed_by_server(self):
+        """A server that accepts then drops the connection is reported as busy, not stopped."""
+        import socket
+        import threading
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        port = listener.getsockname()[1]
+        stop = threading.Event()
+
+        def drop_connections():
+            listener.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                conn.close()
+
+        thread = threading.Thread(target=drop_connections, daemon=True)
+        thread.start()
+        try:
+            output = self._run_status(port)
+        finally:
+            stop.set()
+            thread.join()
+            listener.close()
+
+        self.assertIn("closed the connection", output)
+        self.assertNotIn("Make sure the server is running", output)
+
+    def test_server_not_running(self):
+        """Nothing listening keeps the original 'server is running' hint."""
+        port = self._free_port()
+        output = self._run_status(port)
+        self.assertIn(
+            f"Could not connect to Lemonade server at http://127.0.0.1:{port}", output
+        )
+        self.assertIn("Make sure the server is running", output)
+        self.assertNotIn("closed the connection", output)
+
+
 def run_cli_client_tests():
     """Run CLI client tests based on command line arguments."""
     args = parse_cli_args()
@@ -2716,6 +3433,7 @@ def run_cli_client_tests():
     suite.addTests(loader.loadTestsFromTestCase(PersistentServerCLIClientTests))
     suite.addTests(loader.loadTestsFromTestCase(CLIHelpDocsConsistencyTests))
     suite.addTests(loader.loadTestsFromTestCase(CLIUrlSchemeTests))
+    suite.addTests(loader.loadTestsFromTestCase(CLIConnectionErrorMessageTests))
 
     runner = unittest.TextTestRunner(verbosity=2, buffer=False, failfast=True)
     result = runner.run(suite)

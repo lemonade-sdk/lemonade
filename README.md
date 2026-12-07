@@ -17,7 +17,7 @@
     <img src="https://img.shields.io/badge/Star%20History-View-brightgreen" alt="Star History Chart" /></a>
 </p>
 <p align="center">
-  <img src="https://github.com/lemonade-sdk/assets/blob/main/docs/banner_02.png?raw=true" alt="Lemonade Banner" />
+  <img src="https://github.com/lemonade-sdk/assets/blob/main/docs/banner_03.png?raw=true" alt="Lemonade Banner" />
 </p>
 <h3 align="center">
   <a href="./docs/guide/install/README.md">Download</a> |
@@ -120,7 +120,7 @@ For hybrid setups, Lemonade can also route to any OpenAI-compatible cloud provid
 
 ## Model Library
 
-<img align="right" src="https://github.com/lemonade-sdk/assets/blob/main/docs/model_manager_02.png?raw=true" alt="Model Manager" width="280" />
+<img align="right" src="https://github.com/lemonade-sdk/assets/blob/main/docs/model_manager_03.png?raw=true" alt="Model Manager" width="280" />
 
 Lemonade supports a wide variety of LLMs (**GGUF**, **FLM**, and **ONNX**), whisper, stable diffusion, etc. models across CPU, GPU, and NPU.
 
@@ -147,8 +147,8 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
   </thead>
   <tbody>
     <tr>
-      <td rowspan="11"><strong>Text generation</strong></td>
-      <td rowspan="6"><code>llamacpp</code></td>
+      <td rowspan="22"><strong>Text generation</strong></td>
+      <td rowspan="8"><code>llamacpp</code></td>
       <td><code>system</code></td>
       <td><code>x86_64</code>/ARM64 CPU, GPU</td>
       <td>Linux</td>
@@ -179,10 +179,52 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="1"><code>llamacpp-hrx</code> (experimental)</td>
-      <td><code>hrx</code></td>
+      <td><code>nathanw</code>‡</td>
+      <td>AMD Strix Halo (Vulkan performance fork)</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td><code>halobox</code>‡</td>
+      <td>AMD Strix Halo (Halo Box ROCm fork)</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="1"><code>llamacpp-hrx</code></td>
+      <td><code>hrx</code>†</td>
       <td>AMD GPUs (gfx1100, gfx1151)</td>
       <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="1"><code>loom</code></td>
+      <td><code>hrx</code>†</td>
+      <td>AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="5"><code>strata</code></td>
+      <td><code>cuda</code>†</td>
+      <td>NVIDIA Turing and newer</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td><code>rocm</code>†</td>
+      <td>AMD RX 6000/7000/9000, AI PRO R9700, Strix Halo</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td><code>sycl</code>†</td>
+      <td>Intel Arc A/B</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td><code>cuda</code>†</td>
+      <td>NVIDIA GB10</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td><code>metal</code>†</td>
+      <td>Apple Silicon</td>
+      <td>macOS</td>
     </tr>
     <tr>
       <td rowspan="1"><code>flm</code></td>
@@ -197,16 +239,34 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
       <td>Windows</td>
     </tr>
     <tr>
-      <td rowspan="1"><code>vllm</code> (experimental)</td>
-      <td><code>rocm</code></td>
-      <td>Strix Halo iGPU (gfx1151)</td>
+      <td rowspan="1"><code>vllm</code></td>
+      <td><code>rocm</code>†</td>
+      <td>AMD ROCm iGPU/dGPU and Instinct (gfx1150, gfx1151, gfx110X, gfx120X, gfx942, gfx950)</td>
       <td>Linux</td>
     </tr>
     <tr>
-      <td rowspan="1"><code>ds4</code> (experimental)</td>
-      <td><code>rocm</code></td>
+      <td rowspan="1"><code>ds4</code></td>
+      <td><code>rocm</code>‡</td>
       <td>Prebuilt ds4 for AMD Strix Halo</td>
       <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="1"><code>rocmfpx</code></td>
+      <td><code>rocm</code>‡</td>
+      <td>AMD Strix Halo</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="1"><code>halogen</code></td>
+      <td><code>rocm</code>‡</td>
+      <td>AMD Strix Halo</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="1"><code>gufo</code></td>
+      <td><code>rocm</code>‡</td>
+      <td>AMD Strix Halo</td>
+      <td>Windows, Linux</td>
     </tr>
     <tr>
       <td rowspan="6"><strong>Speech-to-text</strong></td>
@@ -254,51 +314,51 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="2"><code>openmoss</code> (experimental)</td>
-      <td><code>cuda</code></td>
+      <td rowspan="2"><code>openmoss</code></td>
+      <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>vulkan</code></td>
+      <td><code>vulkan</code>†</td>
       <td>Vulkan-capable GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
       <td rowspan="6"><strong>Audio generation</strong></td>
-      <td rowspan="3"><code>thinksound</code> (experimental)</td>
-      <td><code>cuda</code></td>
+      <td rowspan="3"><code>thinksound</code></td>
+      <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>vulkan</code></td>
+      <td><code>vulkan</code>†</td>
       <td>Vulkan-capable GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>rocm</code></td>
+      <td><code>rocm</code>†</td>
       <td>Supported AMD ROCm iGPU/dGPU families (ROCm via TheRock)</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="3"><code>acestep</code> (experimental)</td>
-      <td><code>cuda</code></td>
+      <td rowspan="3"><code>acestep</code></td>
+      <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>vulkan</code></td>
+      <td><code>vulkan</code>†</td>
       <td>Vulkan-capable GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>rocm</code></td>
+      <td><code>rocm</code>†</td>
       <td>Supported AMD ROCm iGPU/dGPU families (ROCm via TheRock)</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="6"><strong>Image generation</strong></td>
+      <td rowspan="7"><strong>Image generation</strong></td>
       <td rowspan="5"><code>sd-cpp</code></td>
       <td><code>metal</code></td>
       <td>Apple Silicon GPU</td>
@@ -317,7 +377,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td><code>rocm</code></td>
       <td>Supported AMD ROCm iGPU/dGPU families*</td>
-      <td>Linux</td>
+      <td>Windows, Linux</td>
     </tr>
     <tr>
       <td><code>cpu</code></td>
@@ -325,47 +385,59 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="1"><code>thenoise</code> (experimental)</td>
+      <td rowspan="2"><code>thenoise</code></td>
       <td><code>rocm</code></td>
       <td>Supported AMD ROCm families</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td rowspan="3"><strong>3D generation</strong></td>
-      <td rowspan="3"><code>trellis</code> (experimental)</td>
-      <td><code>cuda</code></td>
+      <td><code>cuda</code>†</td>
+      <td>NVIDIA GPUs</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="4"><strong>3D generation</strong></td>
+      <td rowspan="4"><code>trellis</code></td>
+      <td><code>cuda12</code>†</td>
+      <td>NVIDIA Pascal/Volta GPUs (CUDA 12)</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>vulkan</code></td>
+      <td><code>vulkan</code>†</td>
       <td>Vulkan-capable GPUs</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
-      <td><code>rocm</code></td>
+      <td><code>rocm</code>†</td>
       <td>Supported AMD ROCm iGPU/dGPU families (ROCm via TheRock)</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
       <td rowspan="3"><strong>Text classification</strong></td>
-      <td rowspan="3"><code>onnxruntime</code> (experimental)</td>
-      <td><code>cpu</code></td>
+      <td rowspan="3"><code>onnxruntime</code></td>
+      <td><code>cpu</code>†</td>
       <td><code>x86_64</code> CPU</td>
       <td>Windows</td>
     </tr>
     <tr>
-      <td><code>cpu</code></td>
+      <td><code>cpu</code>†</td>
       <td><code>x86_64</code>/<code>arm64</code> CPU</td>
       <td>Linux</td>
     </tr>
     <tr>
-      <td><code>cpu</code></td>
+      <td><code>cpu</code>†</td>
       <td><code>arm64</code> CPU</td>
       <td>macOS</td>
     </tr>
   </tbody>
 </table>
+
+† experimental backend, ‡ guest backend. See [Backend Tiers and Formats](./docs/api/lemonade.md#backend-tiers-and-formats).
 <!-- END GENERATED: backends-matrix -->
 
 To check exactly which recipes/backends are supported on your own machine, run:

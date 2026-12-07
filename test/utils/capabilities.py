@@ -46,6 +46,8 @@ CAPABILITIES = {
                 "metal",
                 "cpu",
                 "system",
+                "nathanw",
+                "halobox",
             ],
             "supports": {
                 "chat_completions": True,
@@ -76,6 +78,25 @@ CAPABILITIES = {
                 "reranking": "jina-reranker-v1-tiny-en-GGUF",
             },
         },
+        "strata": {
+            "backends": ["cuda", "rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.6-35B-A3B-Strata",
+                "tool_calling": "Qwen3.6-35B-A3B-Strata",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
         "llamacpp-hrx": {
             "backends": ["hrx"],
             "supports": {"chat_completions": True},
@@ -83,8 +104,120 @@ CAPABILITIES = {
                 "llm": "Meta-Llama-3.1-8B-Instruct-HRX",
             },
         },
+        # loom-serve exposes chat completions only; the bundle's preset fixes
+        # the context window, and its Qwen models reason unless told not to.
+        "loom": {
+            "backends": ["hrx"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.5-0.8B-Loom",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+        },
+        # The fork serves llama-server's surface for chat models only. Its models
+        # reason, so thinking is turned off for the run as for ds4 below.
+        "rocmfpx": {
+            "backends": ["rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "completions": True,
+                "completions_streaming": True,
+                "completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "multi_model": True,
+                "stop_parameter": True,
+                "slots": True,
+                "tokenize": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.8-27B-ROCmFP4-STRIX-MTP",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
+        "halogen": {
+            "backends": ["rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "completions": True,
+                "completions_streaming": True,
+                "completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "host_exclusive": True,
+                "stop_parameter": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.8-Flash-Next-Halogen",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
+        # gufo serves its own OpenAI-compatible surface: no slots or tokenize.
+        "gufo": {
+            "backends": ["rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "completions": True,
+                "completions_streaming": True,
+                "completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "multi_model": True,
+                "stop_parameter": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.8-27B-Gufo",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
+        # A reasoning model, with thinking turned off for the run: the tests'
+        # small token budgets would otherwise land entirely in reasoning.
+        "ds4": {
+            "backends": ["rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "completions": True,
+                "completions_streaming": True,
+                "completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "multi_model": True,
+                "stop_parameter": True,
+                "static_max_context_window": False,
+            },
+            "test_models": {
+                "llm": "DeepSeek-V4-Flash-Vision-IQ2XXS-DS4",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
         "ryzenai": {
-            "backends": ["cpu", "hybrid", "npu"],
+            "backends": ["npu"],
             "supports": {
                 "chat_completions": True,
                 "chat_completions_streaming": True,
@@ -107,9 +240,9 @@ CAPABILITIES = {
                 "static_max_context_window": False,
             },
             "test_models": {
-                "llm_cpu": "Qwen2.5-0.5B-Instruct-CPU",
-                "llm_hybrid": "Qwen-2.5-1.5B-Instruct-Hybrid",
-                "llm_npu": "Qwen2.5-3B-Instruct-NPU",
+                "llm": "Llama-3.2-1B-Instruct-NPU",
+                "llm_npu": "Llama-3.2-1B-Instruct-NPU",
+                "tool_calling": "Llama-3.2-1B-Instruct-NPU",
             },
         },
         "flm": {
@@ -193,7 +326,7 @@ CAPABILITIES = {
             },
         },
         "thenoise": {
-            "backends": ["rocm"],
+            "backends": ["rocm", "cuda"],
             "supports": {
                 "image_generation": True,
                 "image_generation_b64": True,
@@ -240,7 +373,27 @@ CAPABILITIES = {
             },
         },
     },
+    "video": {
+        "sdcpp": {
+            "backends": ["vulkan", "rocm", "cuda"],
+            "supports": {
+                "video_generation": True,
+            },
+            "test_models": {
+                "video": "Wan2.1-T2V-1.3B",
+            },
+        },
+    },
     "model3d": {
+        "thenoise": {
+            "backends": ["rocm", "cuda"],
+            "supports": {
+                "model_3d_generation": True,
+            },
+            "test_models": {
+                "model3d": "Hunyuan3D-2.1",
+            },
+        },
         "trellis": {
             "backends": ["vulkan", "rocm", "cuda"],
             "supports": {
@@ -259,6 +412,41 @@ CAPABILITIES = {
             },
             "test_models": {
                 "classification": "Phishing-Email-Detection-ONNX",
+                "zero_shot_classification": "LFM2.5-Encoder-350M-Prompt-Router-ONNX",
+            },
+        },
+    },
+    # SystemOne decision models: a model that deploys as classification and
+    # answers /v1/systemone (llama.cpp b11361 or later, or FLM's d3 models).
+    "systemone": {
+        "llamacpp": {
+            "backends": ["cpu", "vulkan", "rocm", "metal"],
+            "supports": {
+                "systemone": True,
+                "classify_labels": True,
+                "laya_decision_type": True,
+            },
+            "test_models": {
+                "systemone": "Laya-GGUF",
+                "systemone_router": "Laya-GGUF",
+                "llm": "Tiny-Test-Model-GGUF",
+                "llm_capable": "Qwen3-0.6B-GGUF",
+            },
+        },
+        # d3 decision models on the NPU (`flm serve --decision`, FLM 1.0.11 or
+        # later).
+        "flm": {
+            "backends": ["npu"],
+            "supports": {
+                "systemone": True,
+                "classify_labels": True,
+                "laya_decision_type": False,
+            },
+            "test_models": {
+                "systemone": "d3-lite-FLM",
+                "systemone_router": "d3-lite-FLM",
+                "llm": "llama3.2-1b-FLM",
+                "llm_capable": "qwen3-1.7b-FLM",
             },
         },
     },
@@ -393,7 +581,7 @@ def get_test_model(
     caps = get_capabilities(wrapped_server, modality)
     test_models = caps.get("test_models", {})
 
-    # Try backend-specific model first (e.g., llm_cpu, llm_hybrid)
+    # Try backend-specific model first (e.g., llm_npu)
     if backend:
         backend_specific_key = f"{model_type}_{backend}"
         if backend_specific_key in test_models:
@@ -409,6 +597,12 @@ def get_test_model(
     raise ValueError(
         f"No test model found for type '{model_type}' with wrapped_server='{wrapped_server}', backend='{backend}'"
     )
+
+
+def get_extra_body(api: str) -> dict:
+    """Request fields the current wrapped server needs on every `api` request
+    ("chat" or "responses")."""
+    return get_capabilities().get(f"{api}_extra_body", {})
 
 
 def skip_if_unsupported(feature: str):

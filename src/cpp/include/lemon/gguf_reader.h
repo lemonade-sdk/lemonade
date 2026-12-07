@@ -13,45 +13,27 @@
 #include <cstring>
 #include <fstream>
 #include <ios>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #include <lemon/gguf_capabilities.h>
+#include <lemon/models/model_info.h>
 #include <lemon/utils/path_utils.h>
 
 namespace lemon {
 
-/// Metadata extracted from a GGUF file's KV header.
-///
-/// Stored inside ModelInfo for llama.cpp models so that auto-tune and other
-/// subsystems can estimate KV-cache pressure and clamp context size.
-///
-/// Arrays that vary per-block (head_count_kv_per_layer, sliding_window_pattern)
-/// are stored as-is so that downstream code can perform precise per-layer
-/// computations (e.g. distinguishing SWA-layer head counts from full-layer
-/// head counts).  Scalar convenience fields (head_count_kv, swa_layer_count)
-/// are derived from the raw arrays after the header pass completes.
-struct GgufMetadata {
-    std::string architecture;
-    int64_t context_length = 0;
-    int64_t block_count = 0;
-    int64_t embedding_length = 0;
-    int64_t head_count_kv = 0;       // total across all blocks (derived)
-    int64_t key_length = 0;
-    int64_t key_length_swa = 0;      // SWA-reduced key length (Gemma4, etc.)
-    int64_t swa_layer_count = 0;     // layers with sliding-window attention (derived)
-    int64_t full_attention_interval = 0; // every Nth layer does full attention (Qwen SSM)
-    GgufCapabilities caps;
-
-    // ── Raw per-layer arrays (stored as read from GGUF) ───────────────
-    // Populated when the GGUF field is an array.  Empty when the field is
-    // a scalar (in which case the scalar is repeated for every block).
-    std::vector<int64_t> head_count_kv_per_layer;
-    std::vector<bool> sliding_window_pattern;
-
-    // Transient scalar held when head_count_kv GGUF field is a scalar.
-    // Converted to head_count_kv_per_layer in post-loop validation.
-    int64_t head_count_kv_scalar = 0;
-};
+// BERT encoders may omit KV-head dimensions in GGUF. Estimate full-width
+// F16 K/V storage from the hidden width and transformer layer count.
+inline double estimate_bert_encoder_kv_bytes_per_token(const GgufMetadata& gguf,
+                                                        bool encoder_model) {
+    if (!encoder_model || gguf.architecture.find("bert") == std::string::npos ||
+        gguf.block_count <= 0 || gguf.embedding_length <= 0) {
+        return 0.0;
+    }
+    return static_cast<double>(gguf.block_count) *
+           static_cast<double>(gguf.embedding_length) * 4.0;
+}
 
 // ── Low-level binary readers ──────────────────────────────────────────
 
@@ -123,10 +105,27 @@ static bool read_gguf_integer_value(std::istream& in, uint32_t type, int64_t& va
     }
 }
 
+// Advance past a string without building it. Same length limit as
+// read_gguf_string, so an oversized entry fails the read either way.
+static bool skip_gguf_string(std::istream& in) {
+    uint64_t len = 0;
+    if (!read_gguf_le(in, len)) return false;
+    if (len > 1024 * 1024) return false;
+    if (len == 0) return true;
+    in.ignore(static_cast<std::streamsize>(len));
+    return static_cast<bool>(in);
+}
+
+static bool skip_gguf_string_array(std::istream& in, uint64_t count) {
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!skip_gguf_string(in)) return false;
+    }
+    return true;
+}
+
 static bool skip_gguf_value(std::istream& in, uint32_t type) {
     if (type == 8) {  // STRING
-        std::string ignored;
-        return read_gguf_string(in, ignored);
+        return skip_gguf_string(in);
     }
 
     if (type == 9) {  // ARRAY
@@ -135,11 +134,7 @@ static bool skip_gguf_value(std::istream& in, uint32_t type) {
         if (!read_gguf_le(in, elem_type) || !read_gguf_le(in, count)) return false;
 
         if (elem_type == 8) {
-            for (uint64_t i = 0; i < count; ++i) {
-                std::string ignored;
-                if (!read_gguf_string(in, ignored)) return false;
-            }
-            return true;
+            return skip_gguf_string_array(in, count);
         }
 
         if (elem_type == 9) return false;
@@ -195,7 +190,7 @@ inline bool has_gguf_magic(const std::string& path) {
 ///
 /// Returns true on success (out is populated).  Returns false if the file
 /// cannot be opened or does not have a valid GGUF header.
-inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
+inline bool parse_gguf_metadata(GgufMetadata& out, const std::string& path) {
     std::ifstream in(lemon::utils::path_from_utf8(path), std::ios::binary);
     if (!in) return false;
 
@@ -214,6 +209,12 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
 
     int64_t pending_context_length = 0;
 
+    // SystemOne keys can come before general.architecture, so each is matched by
+    // suffix, kept per prefix, and used only if that prefix is the architecture.
+    std::map<std::string, bool> causal_by_arch;
+    std::map<std::string, std::string> decision_type_by_arch;
+    std::map<std::string, int64_t> max_head_by_arch;
+
     for (uint64_t i = 0; i < kv_count; ++i) {
         std::string key;
         uint32_t type = 0;
@@ -225,6 +226,44 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
                 out.context_length = pending_context_length;
             }
             continue;
+        }
+
+        auto arch_before = [&key](const std::string& suffix) {
+            if (key.size() <= suffix.size() ||
+                key.compare(key.size() - suffix.size(), suffix.size(), suffix) != 0) {
+                return std::string();
+            }
+            return key.substr(0, key.size() - suffix.size());
+        };
+        if (type == 7) {
+            std::string arch = arch_before(".attention.causal");
+            if (!arch.empty()) {
+                uint8_t value = 1;
+                if (!read_gguf_le(in, value)) return false;
+                causal_by_arch[std::move(arch)] = value != 0;
+                continue;
+            }
+        }
+        if (type == 8) {
+            std::string arch = arch_before(".decision.type");
+            if (!arch.empty()) {
+                std::string value;
+                if (!read_gguf_string(in, value)) return false;
+                decision_type_by_arch[std::move(arch)] = std::move(value);
+                continue;
+            }
+        }
+        {
+            std::string arch = arch_before(".decision.max_head_tokens");
+            if (!arch.empty()) {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value)) {
+                    max_head_by_arch[std::move(arch)] = value;
+                } else if (!in) {
+                    return false;
+                }
+                continue;
+            }
         }
 
         // Context length
@@ -264,12 +303,23 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
                     // Array of integers: one entry per block — store raw values
                     uint32_t elem_type = 0;
                     uint64_t count = 0;
-                    if (read_gguf_le(in, elem_type) && read_gguf_le(in, count)) {
-                        out.head_count_kv_per_layer.resize(static_cast<size_t>(count));
-                        for (uint64_t j = 0; j < count; ++j) {
-                            int64_t v = 0;
-                            if (read_gguf_integer_value(in, elem_type, v))
-                                out.head_count_kv_per_layer[j] = v;
+                    // GGUF is untrusted input: do not allocate an arbitrary
+                    // number of layer entries from a malformed metadata count.
+                    if (!read_gguf_le(in, elem_type) || !read_gguf_le(in, count) ||
+                        count > 8192) return false;
+                    out.head_count_kv_per_layer.resize(static_cast<size_t>(count));
+                    for (uint64_t j = 0; j < count; ++j) {
+                        int64_t v = 0;
+                        if (!read_gguf_integer_value(in, elem_type, v)) {
+                            if (!in) return false;
+                            out.bounded_swa_metadata_valid = false;
+                        } else if (v < 0 || v > INT32_MAX) {
+                            // Invalid for a cache model, but keep loading
+                            // the GGUF with conservative KV estimation.
+                            out.bounded_swa_metadata_valid = false;
+                        } else {
+                            // Zero heads are valid on non-attention layers.
+                            out.head_count_kv_per_layer[j] = v;
                         }
                     }
                 } else {
@@ -280,16 +330,60 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
                 }
                 continue;
             }
+            if (key == out.architecture + ".attention.sliding_window") {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value) && value > 0)
+                    out.sliding_window = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
+                continue;
+            }
+            if (key == out.architecture + ".attention.head_count") {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value) && value > 0)
+                    out.head_count = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
+                continue;
+            }
+            if (key == out.architecture + ".attention.shared_kv_layers") {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value) && value >= 0)
+                    out.shared_kv_layers = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
+                continue;
+            }
             if (key == out.architecture + ".attention.key_length") {
                 int64_t value = 0;
                 if (read_gguf_integer_value(in, type, value) && value > 0)
                     out.key_length = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
+                continue;
+            }
+            if (key == out.architecture + ".attention.value_length") {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value) && value > 0)
+                    out.value_length = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
                 continue;
             }
             if (key == out.architecture + ".attention.key_length_swa") {
                 int64_t value = 0;
                 if (read_gguf_integer_value(in, type, value) && value > 0)
                     out.key_length_swa = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
+                continue;
+            }
+            if (key == out.architecture + ".attention.value_length_swa") {
+                int64_t value = 0;
+                if (read_gguf_integer_value(in, type, value) && value > 0)
+                    out.value_length_swa = value;
+                else
+                    out.bounded_swa_metadata_valid = false;
                 continue;
             }
             if (key == out.architecture + ".full_attention_interval") {
@@ -300,32 +394,61 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
             }
         }
 
-        // sliding_window_pattern: bool array, one entry per layer.
-        // Store raw values so downstream code can correlate with per-layer
-        // head counts and key lengths.  Match by suffix so we don't need the
-        // architecture prefix (key shape: arch.attention.sliding_window_pattern).
-        if (key.size() > std::strlen(".sliding_window_pattern")
-             && gguf_reader_detail::ends_with_ignore_case(key, ".sliding_window_pattern") && type == 9) {
+        if (key.size() > std::strlen(".sliding_window_pattern") &&
+            gguf_reader_detail::ends_with_ignore_case(key, ".sliding_window_pattern")) {
+            if (out.sliding_window_pattern_present) {
+                // Duplicate definitions are contradictory, even if both parse.
+                out.sliding_window_pattern_valid = false;
+            }
+            out.sliding_window_pattern_present = true;
+            if (type != 9) {
+                int64_t period = -1;
+                if (read_gguf_integer_value(in, type, period) && period >= 0 &&
+                    period <= INT32_MAX) {
+                    out.sliding_window_pattern_scalar_present = true;
+                    out.sliding_window_pattern_period = period;
+                } else {
+                    out.sliding_window_pattern_valid = false;
+                }
+                continue;
+            }
             uint32_t elem_type = 0;
             uint64_t count = 0;
-            if (read_gguf_le(in, elem_type) && read_gguf_le(in, count)) {
-                if (elem_type == 7) {  // BOOL
-                    out.sliding_window_pattern.resize(static_cast<size_t>(count));
-                    for (uint64_t j = 0; j < count; ++j) {
-                        uint8_t v = 0;
-                        if (read_gguf_le(in, v))
-                            out.sliding_window_pattern[j] = (v != 0);
-                    }
-                } else if (elem_type != 9) {
-                    uint64_t elem_size = gguf_scalar_size(elem_type);
-                    if (elem_size > 0)
-                        skip_gguf_bytes(in, count * elem_size);
-                }
+            if (!read_gguf_le(in, elem_type) || !read_gguf_le(in, count) || count > 8192)
+                return false;
+            const bool numeric = elem_type == 7 || elem_type == 0 || elem_type == 1 ||
+                elem_type == 2 || elem_type == 3 || elem_type == 4 || elem_type == 5 ||
+                elem_type == 10 || elem_type == 11;
+            if (!numeric) {
+                out.sliding_window_pattern_valid = false;
+                if (elem_type == 8) {
+                    if (!skip_gguf_string_array(in, count)) return false;
+                } else if (gguf_scalar_size(elem_type) > 0) {
+                    if (!skip_gguf_bytes(in, count * gguf_scalar_size(elem_type))) return false;
+                } else return false;
+                continue;
+            }
+            out.sliding_window_pattern.reserve(static_cast<size_t>(count));
+            for (uint64_t j = 0; j < count; ++j) {
+                int64_t v = -1;
+                if (elem_type == 7) {
+                    uint8_t raw = 0;
+                    if (!read_gguf_le(in, raw)) return false;
+                    v = raw;
+                } else if (!read_gguf_integer_value(in, elem_type, v)) return false;
+                if (v != 0 && v != 1) out.sliding_window_pattern_valid = false;
+                out.sliding_window_pattern.push_back(v == 1);
             }
             continue;
         }
 
-        // Capability detection (vision, tool-calling, MTP)
+        // Capability detection (vision, tool-calling, MTP).  Only the keys
+        // named by the two predicates below can carry a hint (see
+        // inspect_gguf_string), so other strings are skipped rather than read:
+        // a tokenizer vocabulary is a string array of hundreds of thousands of
+        // entries, and lowercasing each one cost more than the rest of the
+        // header combined.
+        const bool carries_hint = is_stable_vision_key(key) || is_chat_template_key(key);
         if (type == 4) {
             uint32_t val = 0;
             if (read_gguf_le(in, val)) {
@@ -333,9 +456,13 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
                     out.caps.mtp = true;
             }
         } else if (type == 8) {
-            std::string value;
-            if (read_gguf_string(in, value)) {
-                inspect_gguf_string(key, value, out.caps);
+            if (carries_hint) {
+                std::string value;
+                if (read_gguf_string(in, value)) {
+                    inspect_gguf_string(key, value, out.caps);
+                }
+            } else if (!skip_gguf_string(in)) {
+                return false;
             }
         } else if (type == 9) {
             // Array — check string elements for capability hints
@@ -343,10 +470,14 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
             uint64_t count = 0;
             if (read_gguf_le(in, elem_type) && read_gguf_le(in, count)) {
                 if (elem_type == 8) {
-                    for (uint64_t j = 0; j < count; ++j) {
-                        std::string value;
-                        if (!read_gguf_string(in, value)) return false;
-                        inspect_gguf_string(key, value, out.caps);
+                    if (!carries_hint) {
+                        if (!skip_gguf_string_array(in, count)) return false;
+                    } else {
+                        for (uint64_t j = 0; j < count; ++j) {
+                            std::string value;
+                            if (!read_gguf_string(in, value)) return false;
+                            inspect_gguf_string(key, value, out.caps);
+                        }
                     }
                 } else if (elem_type != 9) {
                     uint64_t elem_size = gguf_scalar_size(elem_type);
@@ -366,6 +497,17 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
     if (out.context_length == 0 && pending_context_length > 0) {
         out.context_length = pending_context_length;
     }
+    if (const auto it = causal_by_arch.find(out.architecture); it != causal_by_arch.end()) {
+        out.causal_attention = it->second;
+    }
+    if (const auto it = decision_type_by_arch.find(out.architecture);
+        it != decision_type_by_arch.end()) {
+        out.decision_type = it->second;
+    }
+    if (const auto it = max_head_by_arch.find(out.architecture);
+        it != max_head_by_arch.end() && it->second > 0) {
+        out.decision_max_head_tokens = it->second;
+    }
 
     // ── Derive scalar convenience fields from raw arrays ──────────────
     // head_count_kv: total KV heads across all blocks
@@ -373,9 +515,13 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
         for (int64_t v : out.head_count_kv_per_layer)
             out.head_count_kv += v;
     } else if (out.head_count_kv_scalar > 0 && out.block_count > 0) {
+        // Do not multiply into overflow or reserve an unbounded block array.
+        if (out.block_count > 8192 ||
+            out.head_count_kv_scalar > INT64_MAX / out.block_count) return false;
         out.head_count_kv = out.head_count_kv_scalar * out.block_count;
         // Also populate the per-layer array for uniform scalar case
-        out.head_count_kv_per_layer.assign(out.block_count, out.head_count_kv_scalar);
+        out.head_count_kv_per_layer.assign(static_cast<size_t>(out.block_count),
+                                           out.head_count_kv_scalar);
     }
 
     // swa_layer_count: number of layers with sliding-window attention
@@ -384,6 +530,14 @@ inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
             if (v) out.swa_layer_count++;
     }
 
+    return true;
+}
+
+// Never expose partially parsed GGUF metadata to callers that ignore failure.
+inline bool read_gguf_metadata(GgufMetadata& out, const std::string& path) {
+    GgufMetadata parsed;
+    if (!parse_gguf_metadata(parsed, path)) return false;
+    out = std::move(parsed);
     return true;
 }
 

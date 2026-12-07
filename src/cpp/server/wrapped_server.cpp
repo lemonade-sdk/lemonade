@@ -1,5 +1,7 @@
 #include <lemon/wrapped_server.h>
+#include <lemon/backends/backend_utils.h>
 #include <lemon/utils/process_manager.h>
+#include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
 #include <lemon/streaming_proxy.h>
 #include <lemon/error_types.h>
@@ -173,7 +175,7 @@ json create_backend_error_response(const std::string& server_name, int status_co
 } // namespace
 
 WrappedServer::~WrappedServer() {
-    stop_backend_watchdog();
+    stop_server();
 }
 
 WrappedServer::BackendRequestScope::BackendRequestScope(WrappedServer& server, BackendRequestKind kind)
@@ -185,48 +187,22 @@ WrappedServer::BackendRequestScope::~BackendRequestScope() {
     server_.end_backend_request(kind_);
 }
 
-bool WrappedServer::has_process_handle(const ProcessHandle& handle) {
-#ifdef _WIN32
-    return handle.handle != nullptr;
-#else
-    return handle.pid > 0;
-#endif
-}
-
-ProcessHandle WrappedServer::get_process_handle_snapshot() const {
+int WrappedServer::get_process_id() const {
     std::lock_guard<std::mutex> lock(process_mutex_);
-    return process_handle_;
-}
-
-void WrappedServer::set_process_handle(ProcessHandle handle,
-                                       const std::string& executable,
-                                       const std::vector<std::string>& args) {
-    std::lock_guard<std::mutex> lock(process_mutex_);
-    process_handle_ = handle;
-    launch_command_.clear();
-    launch_command_.push_back(executable);
-    launch_command_.insert(launch_command_.end(), args.begin(), args.end());
-}
-
-void WrappedServer::set_process_state(ProcessHandle handle, int port,
-                                      const std::string& executable,
-                                      const std::vector<std::string>& args) {
-    std::lock_guard<std::mutex> lock(process_mutex_);
-    process_handle_ = handle;
-    port_ = port;
-    launch_command_.clear();
-    launch_command_.push_back(executable);
-    launch_command_.insert(launch_command_.end(), args.begin(), args.end());
+    return process_ ? process_->handle().pid : 0;
 }
 
 std::vector<std::string> WrappedServer::get_launch_command() const {
     std::lock_guard<std::mutex> lock(process_mutex_);
-    return launch_command_;
+    return process_ ? process_->command_line() : std::vector<std::string>{};
 }
 
 WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
     std::lock_guard<std::mutex> lock(process_mutex_);
-    return {process_handle_.pid, launch_command_};
+    if (!process_) {
+        return {};
+    }
+    return {process_->handle().pid, process_->command_line()};
 }
 
 int WrappedServer::get_backend_port() const {
@@ -234,33 +210,42 @@ int WrappedServer::get_backend_port() const {
     return port_;
 }
 
-ProcessHandle WrappedServer::consume_process_handle_for_cleanup() {
+std::string WrappedServer::get_base_url() const {
     std::lock_guard<std::mutex> lock(process_mutex_);
-    ProcessHandle handle = process_handle_;
-    process_handle_ = {nullptr, 0};
+    return "http://" + utils::bracket_host_if_ipv6(host_) + ":" + std::to_string(port_);
+}
+
+std::unique_ptr<ServerProcess> WrappedServer::take_process() {
+    std::lock_guard<std::mutex> lock(process_mutex_);
     port_ = 0;
-    launch_command_.clear();
-    return handle;
+    host_ = "127.0.0.1";
+    return std::move(process_);
+}
+
+bool WrappedServer::process_running() const {
+    std::lock_guard<std::mutex> lock(process_mutex_);
+    return process_ && process_->running();
 }
 
 bool WrappedServer::is_backend_alive() const {
     if (watchdog_triggered_.load(std::memory_order_acquire)) {
         return false;
     }
-    const ProcessHandle handle = get_process_handle_snapshot();
-    return has_process_handle(handle) && utils::ProcessManager::is_running(handle);
+    return process_running();
 }
 
 std::string WrappedServer::get_backend_health_state() const {
     if (watchdog_triggered_.load(std::memory_order_acquire)) {
         return "watchdog_reset";
     }
-    const ProcessHandle handle = get_process_handle_snapshot();
-    if (!has_process_handle(handle)) {
-        return "stopped";
-    }
-    if (!utils::ProcessManager::is_running(handle)) {
-        return "exited";
+    {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        if (!process_) {
+            return "stopped";
+        }
+        if (!process_->running()) {
+            return "exited";
+        }
     }
     if (active_backend_requests_.load(std::memory_order_acquire) > 0) {
         return "busy";
@@ -414,16 +399,55 @@ void WrappedServer::stop_backend_watchdog() {
 }
 
 bool WrappedServer::has_backend_process_exited() const {
-    const ProcessHandle handle = get_process_handle_snapshot();
-    if (!has_process_handle(handle)) {
-        return false;
+    // A process check rather than an HTTP probe, so it applies to idle,
+    // streaming and long-running non-streaming requests alike. It detects a
+    // crashed or zombie child without killing slow work such as image generation.
+    std::lock_guard<std::mutex> lock(process_mutex_);
+    return process_ && !process_->running();
+}
+
+void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
+                                 const ServerCommand& command, long timeout_seconds) {
+    ServerCommand launch = command;
+    if (descriptor_ && descriptor_->common_gpu_visibility) {
+        const std::string& recipe = descriptor_->recipe;
+        const std::string backend = recipe_options_.get_option(recipe + "_backend");
+        const std::string device = recipe_options_.get_option(recipe + "_device");
+        const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
+        backends::BackendUtils::apply_accelerator_device_env_vars(
+            launch.env, server_name_, runtime, device);
+    }
+    const std::string host = process->start(launch);
+    std::unique_ptr<ServerProcess> previous;
+    {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        previous = std::move(process_);
+        process_ = std::move(process);
+        port_ = command.port;
+        host_ = host;
+    }
+    if (previous) {
+        previous->stop();
     }
 
-    // Check the owned process handle/PID without probing the backend HTTP
-    // endpoint. This is intentionally cheap and applies to idle, streaming, and
-    // long-running non-streaming requests alike. It lets us detect a crashed or
-    // zombie child without killing legitimate slow work such as image generation.
-    return !utils::ProcessManager::is_running(handle);
+    if (!wait_for_ready(command.ready_endpoint, timeout_seconds)) {
+        stop_server();
+        throw std::runtime_error(server_name_ + " failed to start");
+    }
+    start_backend_watchdog(command.ready_endpoint);
+}
+
+void WrappedServer::stop_server() {
+    // Concurrent recovery callers must wait for both the watchdog join and
+    // process termination, not merely for the process handle to be moved out.
+    std::lock_guard<std::mutex> stop_lock(stop_server_mutex_);
+    stop_backend_watchdog();
+    // The watchdog may itself need process_stop_mutex_. Only acquire it after
+    // joining, and keep it until the detached process is fully stopped.
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
+    if (auto process = take_process()) {
+        process->stop();
+    }
 }
 
 void WrappedServer::request_backend_reset_from_watchdog(const std::string& reason) {
@@ -436,28 +460,19 @@ void WrappedServer::request_backend_reset_from_watchdog(const std::string& reaso
         watchdog_reset_reason_ = reason;
     }
 
-    // Consume the lifecycle handle exactly once. This prevents later status
-    // checks or backend-specific unload() from reaping/closing the same child
-    // again, and it immediately removes the stale PID/port from status output.
-    const ProcessHandle handle = consume_process_handle_for_cleanup();
-
-    if (has_process_handle(handle)) {
-        if (utils::ProcessManager::is_running(handle)) {
-            LOG(ERROR, "BackendWatchdog") << server_name_ << " backend marked unavailable: "
-                                          << reason << "; terminating and reaping backend process PID "
-                                          << handle.pid << std::endl;
-            utils::ProcessManager::stop_process(handle);
-        } else {
-            const int exit_code = utils::ProcessManager::reap_process(handle);
-            LOG(ERROR, "BackendWatchdog") << server_name_ << " backend marked unavailable: "
-                                          << reason << "; reaped exited backend process PID "
-                                          << handle.pid << " (exit_code=" << exit_code << ")"
-                                          << std::endl;
-        }
+    // Also serialize resets initiated by request threads with stop_server().
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
+    // take_process() moves the process out under process_mutex_, so a
+    // concurrent unload() cannot stop it a second time, and /health stops
+    // reporting its PID and port before the stop below finishes.
+    if (auto process = take_process()) {
+        LOG(ERROR, "BackendWatchdog") << server_name_ << " backend marked unavailable: "
+                                      << reason << "; stopping backend process PID "
+                                      << process->handle().pid << std::endl;
+        process->stop();
     } else {
         LOG(ERROR, "BackendWatchdog") << server_name_ << " backend marked unavailable: "
-                                      << reason << "; no process handle to reap"
-                                      << std::endl;
+                                      << reason << "; no process to stop" << std::endl;
     }
 
     watchdog_cv_.notify_all();
@@ -526,8 +541,7 @@ void WrappedServer::backend_watchdog_loop() {
         const std::string health_url = get_base_url() + policy.health_endpoint;
         lock.unlock();
 
-        const ProcessHandle handle = get_process_handle_snapshot();
-        if (!has_process_handle(handle) || !utils::ProcessManager::is_running(handle)) {
+        if (!process_running()) {
             request_backend_reset_from_watchdog("backend process exited during an active request");
             break;
         }
@@ -572,7 +586,8 @@ int WrappedServer::choose_port() {
     return chosen_port;
 }
 
-bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_seconds, long poll_interval_ms) {
+bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_seconds) {
+    constexpr long poll_interval_ms = 100;
     const std::string normalized_endpoint = normalize_endpoint(endpoint);
     std::string health_url = get_base_url() + normalized_endpoint;
 
@@ -584,27 +599,16 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     std::cout << "Waiting for " + server_name_ + " to be ready (timeout: " << timeout_seconds << "s)..." << std::endl;
     LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready..." << std::endl;
 
-    const int max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
+    const long max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
 
-    for (int i = 0; i < max_attempts; i++) {
+    for (long i = 0; i < max_attempts; i++) {
         if (load_cancel_ && load_cancel_->load()) {
-            const ProcessHandle h = consume_process_handle_for_cleanup();
-            if (has_process_handle(h)) utils::ProcessManager::stop_process(h);
             LOG(WARNING, "WrappedServer") << server_name_ << " load cancelled" << std::endl;
             return false;
         }
 
-        // Check if process is still running. If it already exited, consume and
-        // reap the owned handle here so the caller cannot later signal a stale
-        // PID while cleaning up a failed startup.
-        const ProcessHandle handle = get_process_handle_snapshot();
-        if (!has_process_handle(handle) || !utils::ProcessManager::is_running(handle)) {
-            const ProcessHandle exited_handle = consume_process_handle_for_cleanup();
-            int exit_code = has_process_handle(exited_handle)
-                ? utils::ProcessManager::reap_process(exited_handle)
-                : -1;
-            LOG(ERROR, "WrappedServer") << server_name_ << " process has terminated with exit code: "
-                     << exit_code << std::endl;
+        if (!process_running()) {
+            LOG(ERROR, "WrappedServer") << server_name_ << " process has terminated" << std::endl;
             LOG(ERROR, "WrappedServer") << "This usually means:" << std::endl;
             LOG(ERROR, "WrappedServer") << "  - Missing required drivers or dependencies" << std::endl;
             LOG(ERROR, "WrappedServer") << "  - Incompatible model file" << std::endl;
@@ -615,8 +619,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
         // Try health endpoint
         if (utils::HttpClient::is_reachable(
                 health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback)) {
-            LOG(INFO, "WrappedServer") << server_name_ + " is ready!" << std::endl;
-            start_backend_watchdog(normalized_endpoint);
+            LOG(INFO, "WrappedServer") << server_name_ << " is ready at " << get_base_url() << std::endl;
             return true;
         }
 
@@ -632,12 +635,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     return false;
 }
 
-bool WrappedServer::is_process_running() const {
-    return is_backend_alive();
-}
-
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {
-    (void)timeout_seconds;
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -654,7 +652,7 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     std::map<std::string, std::string> headers;
 
     try {
-        auto response = utils::HttpClient::get(url, headers, 0,
+        auto response = utils::HttpClient::get(url, headers, timeout_seconds,
                                                utils::HttpSecurityPolicy::TrustedLoopback);
         note_backend_activity();
 
@@ -684,9 +682,10 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     }
 }
 
-json WrappedServer::forward_request(const std::string& endpoint,
-                                     const json& request,
-                                     long timeout_seconds) {
+template <typename Json>
+Json WrappedServer::forward_body(const std::string& endpoint,
+                                 const std::string& body,
+                                 long timeout_seconds) {
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -711,7 +710,7 @@ json WrappedServer::forward_request(const std::string& endpoint,
     try {
         auto response = utils::HttpClient::post(
             url,
-            request.dump(),
+            body,
             headers,
             timeout_seconds,
             utils::HttpSecurityPolicy::TrustedLoopback,
@@ -719,7 +718,7 @@ json WrappedServer::forward_request(const std::string& endpoint,
         note_backend_activity();
 
         if (response.status_code == 200) {
-            return json::parse(response.body);
+            return Json::parse(response.body);
         } else {
             // Try to parse error response from backend
             json error_details;
@@ -750,6 +749,19 @@ json WrappedServer::forward_request(const std::string& endpoint,
         }
         return ErrorResponse::from_exception(NetworkException(e.what()));
     }
+}
+
+json WrappedServer::forward_request(const std::string& endpoint,
+                                     const json& request,
+                                     long timeout_seconds) {
+    return forward_body<json>(endpoint, request.dump(), timeout_seconds);
+}
+
+nlohmann::ordered_json WrappedServer::forward_ordered_request(
+    const std::string& endpoint,
+    const nlohmann::ordered_json& request,
+    long timeout_seconds) {
+    return forward_body<nlohmann::ordered_json>(endpoint, request.dump(), timeout_seconds);
 }
 
 json WrappedServer::forward_multipart_request(const std::string& endpoint,
@@ -855,6 +867,7 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
         note_backend_activity();
     };
 
+    const auto cancel = current_request_cancel_context();
     try {
         if (sse) {
             // Use StreamingProxy to forward the SSE stream with telemetry callback
@@ -866,11 +879,14 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
                     }
                 },
                 timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                1000,
+                cancel
             );
         } else {
             StreamingProxy::forward_byte_stream(url, request_body, sink, timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                cancel
             );
         }
     } catch (const std::exception& e) {

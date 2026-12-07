@@ -6,11 +6,20 @@
 #include <cstdlib>
 #include <iomanip>
 #include <optional>
+#include <system_error>
+#include <lemon/auto_context_budget.h>
+#include <lemon/backends/backend_descriptor_registry.h>
+#include <lemon/backends/backend_ops.h>
+#include <lemon/backends/backend_registry.h>
+#include <lemon/backends/llamacpp/llamacpp_rulehead.h>
+#include <lemon/gguf_reader.h>
 #include <lemon/gpu_memory_selection.h>
-#include <lemon/model_manager.h>
+#include <lemon/models/model_info.h>
+#include <lemon/swa_cache_profile.h>
 #include <lemon/system_info.h>
 #include <lemon/system_metrics_platform.h>
 #include <lemon/utils/aixlog.hpp>
+#include <lemon/utils/path_utils.h>
 
 namespace lemon {
 
@@ -23,9 +32,6 @@ constexpr int64_t AUTO_CTX_FALLBACK = 4096;
 // Hard cap on context size when the model's max context window is unknown.
 // No modern model supports less than this, and it prevents runaway allocation.
 constexpr int64_t AUTO_CTX_UNKNOWN_MAX = 32768;
-
-// Bytes per GiB (for unit conversion: GB → bytes)
-constexpr double BYTES_PER_GIB = 1024.0 * 1024.0 * 1024.0;
 
 /// Estimate KV cache bytes-per-token from model size when GGUF metadata is unavailable.
 /// Assumes F16 KV cache, 16 KV heads, 128 head-dim across all model sizes.
@@ -90,11 +96,17 @@ static double get_used_memory_gb(DeviceType device_type) {
 /// NPU  → system RAM minus currently-used RAM
 inline double get_available_memory_gb(DeviceType device_type,
                                       GpuMemoryVendor gpu_vendor = GpuMemoryVendor::Any,
-                                      const std::string& gpu_device = "") {
+                                      const std::string& gpu_device = "",
+                                      const std::string& gpu_backend = "",
+                                      bool* unified_gpu_out = nullptr,
+                                      bool* memory_known_out = nullptr,
+                                      double* physical_free_gb_out = nullptr,
+                                      double* carveout_free_gb_out = nullptr) {
+    if (unified_gpu_out) *unified_gpu_out = false;
+    if (memory_known_out) *memory_known_out = false;
+    if (physical_free_gb_out) *physical_free_gb_out = -1.0;
+    if (carveout_free_gb_out) *carveout_free_gb_out = 0.0;
     auto si = create_system_info();
-
-    // Subtract currently-used memory
-    double used_gb = get_used_memory_gb(device_type);
 
     // GPU recipes: use VRAM
     if (device_type & DEVICE_GPU) {
@@ -112,13 +124,73 @@ inline double get_available_memory_gb(DeviceType device_type,
                                            gpu_device,
                                            cuda_visible_devices);
         if (pool.total_gb > 0) {
-            if (pool.used_gb >= 0.0) used_gb = pool.used_gb;
-            double available = pool.vendor == GpuMemoryVendor::Metal
-                ? (std::min)(pool.total_gb, (std::max)(0.0, apple_gpu.virtual_gb - used_gb))
-                : (std::max)(0.0, pool.total_gb - used_gb);
+            if (unified_gpu_out) *unified_gpu_out = pool.unified;
+            double gpu_used_gb = pool.used_gb;
+            if (!pool.unified &&
+                (!std::isfinite(gpu_used_gb) || gpu_used_gb < 0.0)) {
+                auto metrics = create_metrics_platform();
+                if (metrics) gpu_used_gb = metrics->get_vram_usage_gb();
+            }
+            double physical_total_gb = pool.physical_total_gb;
+            const double ram_used_gb = pool.unified
+                ? get_used_memory_gb(DEVICE_CPU) : -1.0;
+            if (pool.unified &&
+                (pool.vendor == GpuMemoryVendor::Amd || physical_total_gb <= 0.0)) {
+                // AMD GTT is a mapping limit, not physical RAM. For other
+                // unified GPUs, preserve a fallback when the pool lacks a total.
+                auto metrics = create_metrics_platform();
+                physical_total_gb = metrics ? metrics->get_memory_total_gb() : 0.0;
+            }
+            std::optional<double> available_gpu_gb;
+            if (pool.unified && pool.vendor == GpuMemoryVendor::Amd &&
+                gpu_memory_spans_amd_heaps(gpu_backend, gpu_device, nvidia_gpus)) {
+                const auto split = auto_context_available_split_gpu_gib(
+                    pool.dedicated_gb, pool.dedicated_used_gb,
+                    pool.total_gb - pool.dedicated_gb, pool.shared_used_gb,
+                    physical_total_gb, ram_used_gb);
+                if (split) {
+                    available_gpu_gb = split->available_gib;
+                    if (carveout_free_gb_out) *carveout_free_gb_out = split->carveout_gib;
+                    LOG(DEBUG, "AutoTune") << "get_available_memory_gb: AMD iGPU dedicated="
+                                           << std::fixed << std::setprecision(2)
+                                           << pool.dedicated_gb << " GB (used="
+                                           << pool.dedicated_used_gb << "), shared="
+                                           << (pool.total_gb - pool.dedicated_gb)
+                                           << " GB (used=" << pool.shared_used_gb
+                                           << "), RAM total=" << physical_total_gb
+                                           << " GB used=" << ram_used_gb << " GB ";
+                }
+            }
+            if (!available_gpu_gb) {
+                available_gpu_gb = auto_context_available_gpu_gib(
+                    pool.total_gb, gpu_used_gb, pool.unified,
+                    physical_total_gb, ram_used_gb);
+            }
+            if (!available_gpu_gb) {
+                LOG(DEBUG, "AutoTune")
+                    << "get_available_memory_gb: no reliable GPU/RAM usage; using context fallback";
+                return 0.0;
+            }
+            if (memory_known_out) *memory_known_out = true;
+            if (physical_free_gb_out &&
+                (!pool.unified || pool.vendor == GpuMemoryVendor::Amd)) {
+                // The CPU can hold non-offloaded layers on either UMA or a dGPU.
+                double total_ram_gb = physical_total_gb;
+                if (total_ram_gb <= 0.0) {
+                    auto metrics = create_metrics_platform();
+                    if (metrics) total_ram_gb = metrics->get_memory_total_gb();
+                }
+                const double used_ram_gb = pool.unified
+                    ? ram_used_gb : get_used_memory_gb(DEVICE_CPU);
+                // The metrics API also returns 0 when RAM usage is unknown.
+                if (std::isfinite(total_ram_gb) && total_ram_gb > 0.0 &&
+                    std::isfinite(used_ram_gb) && used_ram_gb > 0.0)
+                    *physical_free_gb_out = (std::max)(0.0, total_ram_gb - used_ram_gb);
+            }
+            const double available = *available_gpu_gb;
             LOG(DEBUG, "AutoTune") << "get_available_memory_gb: GPU (" << pool.label
                                    << ") total=" << std::fixed << std::setprecision(2)
-                                   << pool.total_gb << " GB, used=" << used_gb
+                                   << pool.total_gb << " GB, used=" << gpu_used_gb
                                    << " GB → " << available << " GB available" << " ";
             return available;
         }
@@ -131,10 +203,12 @@ inline double get_available_memory_gb(DeviceType device_type,
     }
 
     // CPU / NPU: use system RAM
+    const double used_gb = get_used_memory_gb(device_type);
     // Apple Silicon: the full unified-memory pool (total physical RAM) is reported
     // as virtual_gb on the Apple Silicon device.
     auto apple = si->get_apple_silicon_device();
     if (apple.available && apple.virtual_gb > 0) {
+        if (memory_known_out) *memory_known_out = true;
         double available = (std::max)(0.0, apple.virtual_gb - used_gb);
         LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (Apple Silicon unified) total="
                                << std::fixed << std::setprecision(2) << apple.virtual_gb
@@ -143,9 +217,32 @@ inline double get_available_memory_gb(DeviceType device_type,
         return available;
     }
 
+    if (auto metrics = create_metrics_platform()) {
+        const double physical_total_gb = metrics->get_memory_total_gb();
+        const double ram_used_gb = metrics->get_memory_usage_gb();
+        if (physical_total_gb > 0 && ram_used_gb > 0) {
+            if (memory_known_out) *memory_known_out = true;
+            double available = (std::max)(0.0, physical_total_gb - ram_used_gb);
+#ifdef __linux__
+            if (const auto cgroup_free_gb = auto_context_cgroup_free_gib()) {
+                LOG(DEBUG, "AutoTune") << "get_available_memory_gb: cgroup free="
+                                       << std::fixed << std::setprecision(2)
+                                       << *cgroup_free_gb << " GB ";
+                available = (std::min)(available, *cgroup_free_gb);
+            }
+#endif
+            LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (physical RAM) total="
+                                   << std::fixed << std::setprecision(2) << physical_total_gb
+                                   << " GB, used=" << ram_used_gb
+                                   << " GB → " << available << " GB available"  << " ";
+            return available;
+        }
+    }
+
     // On unified-memory systems (APU), the iGPU vram_gb + virtual_gb approximates system RAM
     auto amd_igpu = si->get_amd_igpu_device();
-    if (amd_igpu.available && amd_igpu.vram_gb > 0) {
+    if (amd_igpu.available && amd_igpu.vram_gb + amd_igpu.virtual_gb > 0) {
+        if (memory_known_out) *memory_known_out = true;
         double total_gb = amd_igpu.vram_gb + amd_igpu.virtual_gb;
         double available = (std::max)(0.0, total_gb - used_gb);
         LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (AMD iGPU proxy) total="
@@ -159,6 +256,7 @@ inline double get_available_memory_gb(DeviceType device_type,
     auto amd_dgpus = si->get_amd_dgpu_devices();
     for (const auto& gpu : amd_dgpus) {
         if (gpu.available && gpu.virtual_gb > 0) {
+            if (memory_known_out) *memory_known_out = true;
             double available = (std::max)(0.0, gpu.virtual_gb - used_gb);
             LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (AMD dGPU GTT proxy) total="
                                    << std::fixed << std::setprecision(2) << gpu.virtual_gb
@@ -173,11 +271,19 @@ inline double get_available_memory_gb(DeviceType device_type,
 }
 inline int64_t compute_auto_context_size(const ModelInfo& model_info,
                                           double available_memory_gb,
-                                          bool is_embedding = false) {
-    if (available_memory_gb <= 0) {
+                                          bool is_embedding,
+                                          bool unified_gpu,
+                                          double physical_free_gb,
+                                          bool bounded_swa,
+                                          double kv_bytes_ratio) {
+    const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :
+        (model_info.max_context_window > 0
+             ? (std::min)(model_info.max_context_window, AUTO_CTX_FALLBACK)
+             : AUTO_CTX_FALLBACK);
+    if (available_memory_gb <= 0 && physical_free_gb < 0.0) {
         LOG(DEBUG, "AutoTune") << "compute_auto_context_size: " << model_info.model_name
-                               << " — not enough memory, returning " << AUTO_CTX_FALLBACK  << " ";
-        return AUTO_CTX_FALLBACK;
+                               << " — not enough memory, returning " << fallback << " ";
+        return fallback;
     }
 
     // KV cache bytes per token
@@ -218,49 +324,146 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
         }
     } else {
         // GGUF metadata missing — estimate from model size
-        kv_bytes_per_token = estimate_kv_bytes_per_token_from_model_size(model_info.size);
+        const bool encoder_model = model_info.type == ModelType::EMBEDDING ||
+                                   model_info.type == ModelType::RERANKING;
+        kv_bytes_per_token = estimate_bert_encoder_kv_bytes_per_token(
+            model_info.gguf, encoder_model);
+        if (kv_bytes_per_token <= 0.0) {
+            kv_bytes_per_token = estimate_kv_bytes_per_token_from_model_size(model_info.size);
+        }
         estimated = true;
     }
 
+    // The only optimized layouts are architectures for which the selected
+    // backend really constructs a bounded llama_kv_cache_iswa.
+    std::optional<BoundedSwaProfile> swa_profile;
+    if (bounded_swa) {
+        swa_profile = compute_bounded_swa_profile(model_info.gguf, model_info.recipe);
+        if (swa_profile) {
+            kv_bytes_per_token = (std::max)(kv_bytes_per_token,
+                                            swa_profile->unbounded_bytes_per_token());
+        }
+    }
     if (kv_bytes_per_token <= 0) {
-        return AUTO_CTX_FALLBACK;
+        return fallback;
     }
 
-    // Available memory for KV cache = total - used - model weights
-    // (used is already subtracted in get_available_memory_gb)
-    double model_weight_gb = (std::max)(0.0, model_info.size);
-    double available_for_kv_gb = available_memory_gb - model_weight_gb;
-
-    if (available_for_kv_gb <= 0) {
-        LOG(DEBUG, "AutoTune") << "compute_auto_context_size: " << model_info.model_name
-                               << " — no memory for KV after weights (" << std::fixed
-                               << std::setprecision(2) << model_weight_gb
-                               << " GB), returning " << AUTO_CTX_FALLBACK  << " ";
-        return AUTO_CTX_FALLBACK;
+    // The GGUF slope and bounded SWA profile above assume F16 K and V.
+    // Scale only trustworthy block-aligned symmetric GGUF layouts, never a
+    // model-size heuristic or a backend-owned working-set estimate. Capture
+    // the original F16 slope for MTP's potentially separate draft cache.
+    const double f16_kv_bytes_per_token = kv_bytes_per_token;
+    double main_kv_ratio = 1.0;
+    if (model_info.recipe == "llamacpp" && block_count > 0 &&
+        head_count_kv > 0 && key_length > 0 && key_length % 32 == 0 &&
+        (model_info.gguf.value_length <= 0 ||
+         model_info.gguf.value_length == key_length) &&
+        (model_info.gguf.key_length_swa <= 0 ||
+         model_info.gguf.key_length_swa % 32 == 0) &&
+        (model_info.gguf.value_length_swa <= 0 ||
+         model_info.gguf.value_length_swa == model_info.gguf.key_length_swa)) {
+        main_kv_ratio = kv_bytes_ratio;
+        kv_bytes_per_token *= main_kv_ratio;
     }
 
-    double available_bytes = available_for_kv_gb * BYTES_PER_GIB;
-    int64_t max_ctx_from_memory = static_cast<int64_t>(std::floor(available_bytes / kv_bytes_per_token));
+    // Include all known model artifacts, not just the registry-reported size.
+    // The mmproj and speculative draft files are separately loaded and can be
+    // large. Local file_size also covers stale/rounded registry model sizes.
+    auto file_gib = [](const std::string& path) -> double {
+        if (path.empty()) return 0.0;
+        std::error_code ec;
+        auto bytes = std::filesystem::file_size(utils::path_from_utf8(path), ec);
+        return ec ? 0.0 : static_cast<double>(bytes) / BYTES_PER_GIB;
+    };
+    const std::string mmproj_path = model_info.resolved_path("mmproj");
+    const std::string draft_path = model_info.resolved_path("draft");
+    // refresh_on_disk_size() includes every resolved artifact in info.size.
+    // The separately resolved files must NOT be charged a second time.
+    const double model_weight_gb = auto_context_total_weights_gib(
+        model_info.size, file_gib(model_info.resolved_path()),
+        file_gib(mmproj_path), file_gib(draft_path));
+    if (model_weight_gb <= 0.0)
+        return fallback;
 
+    const bool uses_mtp = std::find(model_info.labels.begin(), model_info.labels.end(),
+                                    "mtp") != model_info.labels.end();
+    const bool speculative = uses_mtp || !model_info.checkpoint("draft").empty();
+    if (uses_mtp) {
+        // Draft MTP cache can remain F16 even when main K/V use q8_0.
+        kv_bytes_per_token += f16_kv_bytes_per_token *
+            (AUTO_CTX_MTP_KV_MULTIPLIER - 1.0);
+    }
+    if (!draft_path.empty()) {
+        GgufMetadata draft_metadata;
+        if (read_gguf_metadata(draft_metadata, draft_path)) {
+            const double draft_kv = compute_weighted_kv_cache_bytes_per_token(draft_metadata);
+            if (draft_kv > 0.0) kv_bytes_per_token += draft_kv;
+        } else {
+            kv_bytes_per_token *= AUTO_CTX_UNKNOWN_DRAFT_KV_MULTIPLIER;
+        }
+    }
+
+    // Preserve all existing runtime and memory reserves. Only the KV fitting
+    // curve changes: full-attention and draft KV grow with context, while the
+    // SWA cache is capped at its actual (conservatively padded) cell count.
+    // The fixed SWA storage and the unbounded KV slope use the same dtype.
+    // In particular, never subtract F16 SWA bytes from Q8_0 total KV bytes.
+    const double swa_bytes_per_cell = swa_profile
+        ? swa_profile->swa_bytes_per_cell * main_kv_ratio *
+              (uses_mtp ? AUTO_CTX_MTP_KV_MULTIPLIER : 1.0) : 0.0;
+    const int64_t model_limit = (std::max)(
+        model_info.max_context_window > 0 ? model_info.max_context_window : AUTO_CTX_UNKNOWN_MAX,
+        is_embedding ? int64_t(EMBEDDING_CTX_SIZE) : int64_t(0));
+    const auto budget = estimate_auto_context_budget(
+        available_memory_gb, model_weight_gb,
+        kv_bytes_per_token, (model_info.device & DEVICE_GPU) != 0,
+        speculative, unified_gpu, physical_free_gb);
+    const double full_slope = swa_profile
+        ? (std::max)(0.0, kv_bytes_per_token - swa_bytes_per_cell) : kv_bytes_per_token;
+    double extra_workspace_gib = 0.0;
+    if (swa_profile) {
+        const double max_swa_gib = swa_bytes_per_cell *
+            static_cast<double>(swa_profile->swa_cells(model_limit)) / BYTES_PER_GIB;
+        const auto& policy = !(model_info.device & DEVICE_GPU) ? AUTO_CTX_HOST_RESERVE
+            : unified_gpu ? AUTO_CTX_UNIFIED_GPU_RESERVE : AUTO_CTX_DISCRETE_GPU_RESERVE;
+        extra_workspace_gib = (std::max)(0.0,
+            policy.compute_workspace.estimate(model_weight_gb + max_swa_gib) -
+            policy.compute_workspace.estimate(model_weight_gb));
+    }
+    // Backends such as DS4 may stream weights: their ops owns the resident
+    // working-set estimate. Do not charge the full checkpoint twice.
+    const std::optional<double> backend_kv_gib =
+        backends::ops_for(model_info.recipe)->auto_context_kv_budget_gib(
+            model_info, available_memory_gb);
+    const int64_t max_ctx_from_memory = backend_kv_gib.has_value()
+        ? auto_context_tokens_from_kv_gib(*backend_kv_gib, kv_bytes_per_token)
+        : swa_profile
+        ? bounded_swa_context_limit(*swa_profile,
+                                    (std::max)(0.0, budget.kv_gib - extra_workspace_gib),
+                                    full_slope, swa_bytes_per_cell, model_limit)
+        : budget.max_tokens;
+    const double fixed_swa_gib = swa_profile && max_ctx_from_memory > 0
+        ? static_cast<double>(swa_profile->swa_cells(max_ctx_from_memory)) *
+          swa_bytes_per_cell / BYTES_PER_GIB : 0.0;
+    // Only unknown/zero capacity uses the legacy fallback here. Positive
+    // estimates remain exact; the minimum-load policy belongs to admission.
     if (max_ctx_from_memory <= 0) {
-        return AUTO_CTX_FALLBACK;
+        LOG(DEBUG, "AutoTune") << "compute_auto_context_size: "
+                               << model_info.model_name
+                               << " — no estimated KV capacity, returning "
+                               << fallback;
+        return fallback;
     }
 
-    // Clamp to model's declared maximum context window
-    int64_t ctx_size = max_ctx_from_memory;
-    std::string clamp_note;
-    if (model_info.max_context_window > 0 && ctx_size > model_info.max_context_window) {
-        ctx_size = model_info.max_context_window;
-        clamp_note = " (clamped to model max)";
-    } else if (model_info.max_context_window <= 0 && ctx_size > AUTO_CTX_UNKNOWN_MAX) {
-        ctx_size = AUTO_CTX_UNKNOWN_MAX;
-        clamp_note = " (clamped to unknown-max default)";
-    }
-
-    // Embedding models need at least EMBEDDING_CTX_SIZE
-    if (is_embedding && ctx_size < EMBEDDING_CTX_SIZE) {
-        ctx_size = EMBEDDING_CTX_SIZE;
-        clamp_note = " (raised to embedding floor)";
+    const int64_t runtime_minimum = is_embedding ? EMBEDDING_CTX_SIZE : 0;
+    const int64_t ctx_size = auto_context_clamp_tokens(
+        max_ctx_from_memory, model_info.max_context_window,
+        AUTO_CTX_UNKNOWN_MAX, runtime_minimum);
+    if (ctx_size <= 0) {
+        LOG(DEBUG, "AutoTune") << "compute_auto_context_size: " << model_info.model_name
+                               << " — budget fits " << max_ctx_from_memory
+                               << " tokens, runtime requires " << runtime_minimum;
+        return fallback;
     }
 
     LOG(DEBUG, "AutoTune") << "compute_auto_context_size: " << model_info.model_name
@@ -272,11 +475,49 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
                            << " | kv_cache=" << std::fixed << std::setprecision(2)
                            << (kv_bytes_per_token / (1024.0 * 1024.0)) << " MB/token"
                            << (estimated ? " (est)" : "")
-                           << " | memory: " << available_memory_gb << " GB avail, "
-                           << model_weight_gb << " GB weights → " << available_for_kv_gb << " GB for KV"
-                           << " | ctx=" << max_ctx_from_memory << " → " << ctx_size
-                           << clamp_note << " ";
+                           << " | memory: " << available_memory_gb << " GiB free, "
+                           << model_weight_gb << " GiB model, "
+                           << fixed_swa_gib << " GiB fixed SWA KV, "
+                           << budget.reserve_gib << " GiB runtime reserve, "
+                           << budget.kv_gib << " GiB for KV"
+                           << " | ctx=" << max_ctx_from_memory << " → " << ctx_size << " ";
     return ctx_size;
+}
+
+/// An encoder SystemOne decision model has no KV cache to grow, so its context
+/// is its trained window. Causal decision models (openjev, lev, kev) keep a KV
+/// cache and declare windows up to 262144 tokens, so they size their context
+/// like any LLM.
+inline bool is_encoder_decision_model(const ModelInfo& model_info) {
+    return has_label(model_info.labels, "systemone") && !model_info.gguf.causal_attention &&
+           model_info.max_context_window > 0;
+}
+
+/// See llamacpp_rulehead.h. Its GGUF declares the base model's 128000-token
+/// window, not what the router trained on.
+inline bool is_rule_head_router_model(const ModelInfo& model_info) {
+    return !model_info.checkpoint("rulehead").empty();
+}
+
+/// llama-server reads LLAMA_ARG_DEVICE when it is started without --device.
+inline std::string auto_context_llamacpp_device(
+    const std::string& recipe, const std::string& device,
+    const char* device_env = std::getenv("LLAMA_ARG_DEVICE")) {
+    const bool unset = device.empty() || device == "auto";
+    return recipe == "llamacpp" && unset && device_env ? device_env : device;
+}
+
+/// The registry device is per recipe, so it stays GPU when llama.cpp runs on
+/// the CPU. Context must then be sized from system RAM.
+inline DeviceType auto_context_device(const ModelInfo& model_info,
+                                      const std::string& recipe,
+                                      const std::string& backend,
+                                      const std::string& device) {
+    if (recipe == "llamacpp" && (gpu_memory_ascii_lower(backend) == "cpu" ||
+                                 gpu_memory_ascii_lower(device) == "none")) {
+        return DEVICE_CPU;
+    }
+    return model_info.device;
 }
 
 /// Auto-resolve ctx_size if it is -1 in the effective options.
@@ -285,6 +526,14 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
 /// The caller should check the return value and update RecipeOptions accordingly.
 inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
                                       const ModelInfo& model_info) {
+    const std::string recipe = effective_options.get_recipe().empty()
+        ? model_info.recipe
+        : effective_options.get_recipe();
+    if (const auto* desc = backends::descriptor_for(recipe);
+        desc != nullptr && !desc->uses_ctx_size) {
+        return -2;
+    }
+
     json ctx_json = effective_options.get_option("ctx_size");
     int64_t ctx_size = ctx_json.is_number() ? ctx_json.get<int64_t>() : -1;
 
@@ -292,25 +541,62 @@ inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
         return -2;  // Explicit value, no auto-resolution needed
     }
 
+    if (is_encoder_decision_model(model_info)) {
+        return model_info.max_context_window;
+    }
+
+    if (is_rule_head_router_model(model_info)) {
+        return backends::llamacpp::RULE_HEAD_ROUTER_CTX_SIZE;
+    }
+
     bool is_embedding = (model_info.type == ModelType::EMBEDDING);
     std::string backend;
     std::string device;
-    const std::string recipe = effective_options.get_recipe();
     const json backend_json = effective_options.get_option(recipe + "_backend");
     const json device_json = effective_options.get_option(recipe + "_device");
     if (backend_json.is_string()) backend = backend_json.get<std::string>();
     if (device_json.is_string()) device = device_json.get<std::string>();
+    device = auto_context_llamacpp_device(recipe, device);
+    const json llama_args = effective_options.get_option("llamacpp_args");
+    const std::string llama_args_str = llama_args.is_string()
+        ? llama_args.get<std::string>() : "";
+    bool ctx_unified_gpu = false;
+    bool memory_known = false;
+    double physical_free_gb = -1.0;
+    double carveout_free_gb = 0.0;
+    ModelInfo sized_info = model_info;
+    sized_info.device = auto_context_device(model_info, recipe, backend, device);
     double available_gb = get_available_memory_gb(
-        model_info.device, gpu_memory_vendor_for_target(backend, device), device);
+        sized_info.device, gpu_memory_vendor_for_target(backend, device), device,
+        backend, &ctx_unified_gpu, &memory_known, &physical_free_gb, &carveout_free_gb);
+    // The OS-visible RAM excludes the carve-out, but a full offload can use it.
+    if (physical_free_gb >= 0.0 &&
+        auto_context_llamacpp_full_offload(recipe, llama_args_str,
+                                           model_info.gguf.block_count)) {
+        physical_free_gb += carveout_free_gb;
+    }
 
     if (available_gb <= 0) {
-        int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE : AUTO_CTX_FALLBACK;
-        LOG(DEBUG, "AutoTune") << "resolve_auto_ctx_size: " << model_info.model_name
-                               << " — memory undetectable, returning " << fallback;
+        const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :
+            (model_info.max_context_window > 0
+                ? (std::min)(model_info.max_context_window, AUTO_CTX_FALLBACK)
+                : AUTO_CTX_FALLBACK);
+        LOG(DEBUG, "AutoTune") << "resolve_auto_ctx_size: "
+                               << model_info.model_name
+                               << " — no available memory budget, returning "
+                               << fallback;
         return fallback;
     }
 
-    int64_t result = compute_auto_context_size(model_info, available_gb, is_embedding);
+    const json hrx_args = effective_options.get_option("hrx_args");
+    const bool bounded_swa = bounded_swa_runtime_compatible_for_recipe(
+        recipe, llama_args_str,
+        hrx_args.is_string() ? hrx_args.get<std::string>() : "", backend);
+    const double kv_bytes_ratio = auto_context_llamacpp_kv_bytes_ratio(
+        recipe, llama_args_str);
+    int64_t result = compute_auto_context_size(sized_info, available_gb,
+                                               is_embedding, ctx_unified_gpu,
+                                               physical_free_gb, bounded_swa, kv_bytes_ratio);
     LOG(DEBUG, "AutoTune") << "resolve_auto_ctx_size: " << model_info.model_name
                            << " → ctx_size=" << result;
     return result;

@@ -1,9 +1,12 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/install_staging.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
+#include "../system_info_utils.h"
 #include "lemon/backends/backend_registry.h"  // spec_for() — descriptor->install spec, no server includes
-#include "lemon/model_manager.h"  // For DownloadProgress, DownloadProgressCallback
+#include "lemon/backends/backend_source.h"
+#include "lemon/models/download_progress.h"
 
 #include "lemon/utils/archive_platform.h"
 #include "lemon/utils/github_api.h"
@@ -11,13 +14,19 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/utils/safe_fs.h"
+#include "lemon/utils/version_utils.h"
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
@@ -74,7 +83,8 @@ namespace lemon::backends {
         return hash_string_from_json(*current);
     }
 
-    static std::string lookup_expected_asset_hash(const std::string& recipe,
+    static std::string lookup_expected_asset_hash(const std::string& source,
+                                                  const std::string& recipe,
                                                   const std::string& backend,
                                                   const std::string& version,
                                                   const std::string& repo,
@@ -83,7 +93,13 @@ namespace lemon::backends {
             const std::string config_path = utils::get_resource_path("resources/backend_versions.json");
             const json config = utils::JsonUtils::load_from_file(config_path);
 
-            const std::vector<std::vector<std::string>> candidate_paths = {
+            std::vector<std::vector<std::string>> candidate_paths;
+            if (backend_source::is_modelscope(source)) {
+                // Generated for every mirrored file; GitHub downloads ignore it.
+                candidate_paths.push_back({"checksums", "modelscope", "github", repo, version, filename});
+                candidate_paths.push_back({"checksums", "modelscope", "therock", version, filename});
+            }
+            candidate_paths.insert(candidate_paths.end(), {
                 {"checksums", "github", repo, version, filename},
                 {"checksums", repo, version, filename},
                 {"checksums", recipe, backend, version, filename},
@@ -94,7 +110,7 @@ namespace lemon::backends {
                 {"artifact_hashes", recipe, backend, version, filename},
                 {"artifact_hashes", recipe, version, filename},
                 {"artifact_hashes", filename}
-            };
+            });
 
             for (const auto& path : candidate_paths) {
                 // Skip repo-keyed shapes when no repo is available (e.g. TheRock).
@@ -170,6 +186,121 @@ namespace lemon::backends {
         return p == pattern.size();
     }
 
+    std::string BackendUtils::effective_backend_source() {
+        if (!backend_source::request_override.empty()) {
+            return backend_source::request_override;
+        }
+        if (auto* cfg = RuntimeConfig::global()) {
+            return cfg->backend_source();
+        }
+        return backend_source::kGitHub;
+    }
+
+    static std::string modelscope_endpoint() {
+        return utils::get_environment_variable_utf8("MODELSCOPE_ENDPOINT");
+    }
+
+    // The mirror has no copy of AMD's wheel index, so "auto" installs the tarball.
+    std::string BackendUtils::effective_rocm_install_method() {
+        std::string method = "auto";
+        if (auto* cfg = RuntimeConfig::global()) {
+            method = cfg->rocm_install_method();
+        }
+        if (method == "auto" && backend_source::is_modelscope(BackendUtils::effective_backend_source())) {
+            return "tarball";
+        }
+        return method;
+    }
+
+    static std::string release_file_digest(const json& body, bool mirror, const std::string& name) {
+        const char* list = mirror ? "files" : "assets";
+        const char* key = mirror ? "sha256" : "digest";
+        if (!body.contains(list) || !body[list].is_array()) return "";
+        for (const auto& file : body[list]) {
+            if (!file.is_object() || file.value("name", "") != name) continue;
+            if (!file.contains(key) || !file[key].is_string()) continue;
+            const auto digest = (mirror ? "sha256:" : "") + file[key].get<std::string>();
+            if (digest.size() == 71 && digest.rfind("sha256:", 0) == 0 &&
+                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
+                return digest;
+            }
+        }
+        return "";
+    }
+
+    // The SHA-256 of a release file backend_versions.json does not pin: GitHub's
+    // digest, or the one the mirror recorded from it in the release's assets.json.
+    static std::string published_sha256(const std::string& source, const std::string& endpoint,
+                                        const std::string& repo, const std::string& tag,
+                                        const std::string& name) {
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto response = mirror
+            ? utils::HttpClient::get(backend_source::release_manifest_url(endpoint, repo, tag))
+            : utils::github_api::get("https://api.github.com/repos/" + repo + "/releases/tags/" + tag);
+        if (response.status_code == 200) {
+            auto digest = release_file_digest(json::parse(response.body, nullptr, false), mirror, name);
+            if (!digest.empty()) return digest;
+        }
+        throw std::runtime_error("No published SHA-256 for " + repo + "@" + tag + "/" + name + " on " +
+                                 (mirror ? "the ModelScope mirror" : "GitHub") + " (HTTP " +
+                                 std::to_string(response.status_code) + ")");
+    }
+
+    std::string BackendUtils::latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                              const std::function<utils::HttpResponse(const std::string&)>& get) {
+        if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+            throw std::runtime_error("Cannot resolve the latest Loom SDK with executable downloads disabled");
+        }
+        const auto repo = spec.install_params_fn("hrx", "").repo;
+        const bool mirror = backend_source::is_modelscope(source);
+        const auto endpoint = modelscope_endpoint();
+        const std::string base = mirror
+            ? backend_source::modelscope_base(endpoint) + "/api/v1/datasets/" + backend_source::kModelScopeDataset +
+                "/repo/tree?Revision=master&Root=" + utils::url_encode("github/" + repo) + "&PageSize=100&PageNumber="
+            : "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=";
+        static const std::regex stable_tag(R"(v?[0-9]+\.[0-9]+\.[0-9]+)");
+        std::vector<std::string> mirror_tags;
+        size_t seen = 0;
+        for (size_t page = 1; ; ++page) {
+            const auto url = base + std::to_string(page);
+            const auto response = get(url);
+            if (response.status_code != 200) {
+                throw std::runtime_error("Cannot list Loom SDK releases on " + source + " (HTTP " +
+                                         std::to_string(response.status_code) + ")");
+            }
+            const auto body = json::parse(response.body);
+            const auto& entries = mirror ? body.at("Data").at("Files") : body;
+            if (!entries.is_array()) throw std::runtime_error("Invalid Loom release listing on " + source);
+            for (const auto& entry : entries) {
+                const auto tag = entry.value(mirror ? "Name" : "tag_name", "");
+                if (!std::regex_match(tag, stable_tag)) continue;
+                if (mirror) {
+                    if (entry.value("Type", "") == "tree") mirror_tags.push_back(tag);
+                } else if (!entry.value("prerelease", false) && !entry.value("draft", false) &&
+                           !release_file_digest(entry, false, spec.install_params_fn("hrx", tag).filename).empty()) {
+                    return tag;
+                }
+            }
+            seen += entries.size();
+            if (entries.empty() || (mirror ? seen >= body.at("Data").at("TotalCount").get<size_t>()
+                                          : entries.size() < 100)) break;
+        }
+        std::sort(mirror_tags.begin(), mirror_tags.end(), [](const auto& a, const auto& b) {
+            return utils::Version::parse(b) < utils::Version::parse(a);
+        });
+        for (const auto& tag : mirror_tags) {
+            const auto manifest = get(backend_source::release_manifest_url(endpoint, repo, tag));
+            if (manifest.status_code == 404) continue;
+            if (manifest.status_code != 200) {
+                throw std::runtime_error("Cannot read ModelScope manifest for Loom " + tag + " (HTTP " +
+                                         std::to_string(manifest.status_code) + ")");
+            }
+            const auto wheel = spec.install_params_fn("hrx", tag).filename;
+            if (!release_file_digest(json::parse(manifest.body), true, wheel).empty()) return tag;
+        }
+        throw std::runtime_error("No stable Loom SDK with a checksummed wheel for this platform on " + source);
+    }
+
     // Resolve a '*' wildcard in a release asset filename to the concrete asset
     // name published for `tag`. Some upstreams embed a component that changes
     // on every build (e.g. the macOS runner version in sd-cpp's Darwin asset:
@@ -183,6 +314,43 @@ namespace lemon::backends {
                                               const BackendSpec& spec) {
         if (pattern.find('*') == std::string::npos) {
             return pattern;
+        }
+
+        const std::string source = BackendUtils::effective_backend_source();
+        if (backend_source::is_modelscope(source)) {
+            // The mirror's assets.json lists the release, so no GitHub API call.
+            const std::string manifest_url =
+                backend_source::release_manifest_url(modelscope_endpoint(), repo, tag);
+            LOG(DEBUG, spec.log_name()) << "Resolving asset wildcard '" << pattern
+                << "' for " << repo << "@" << tag << " via " << manifest_url << std::endl;
+            utils::HttpResponse manifest_resp =
+                utils::HttpClient::get(manifest_url);
+            if (manifest_resp.status_code != 200) {
+                throw std::runtime_error(
+                    "ModelScope mirror returned HTTP " + std::to_string(manifest_resp.status_code) +
+                    " for the file list of " + repo + "@" + tag +
+                    ". The mirror only carries the versions Lemonade pins.");
+            }
+            json manifest;
+            try {
+                manifest = json::parse(manifest_resp.body);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("Failed to parse the ModelScope file list for " + repo +
+                                         "@" + tag + ": " + e.what());
+            }
+            if (manifest.contains("files") && manifest["files"].is_array()) {
+                for (const auto& f : manifest["files"]) {
+                    if (f.contains("name") && f["name"].is_string() &&
+                        wildcard_match(pattern, f["name"].get<std::string>())) {
+                        const std::string name = f["name"].get<std::string>();
+                        LOG(INFO, spec.log_name()) << "Resolved asset wildcard '"
+                            << pattern << "' to '" << name << "'" << std::endl;
+                        return name;
+                    }
+                }
+            }
+            throw std::runtime_error("No mirrored asset matching '" + pattern + "' found for " +
+                                     repo + "@" + tag);
         }
 
         const std::string url = "https://api.github.com/repos/" + repo +
@@ -306,6 +474,34 @@ namespace lemon::backends {
         return extract_zip(archive_path, dest_dir, backend_name);
     }
 
+    void BackendUtils::keep_archive_subdir(const std::string& staging_dir, const std::string& subdir) {
+        const fs::path root = fs::path(staging_dir);
+        const fs::path relative = fs::path(subdir).lexically_normal();
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
+            *relative.begin() == "..") {
+            throw std::runtime_error("Archive subdirectory escapes the install tree: " + subdir);
+        }
+        const fs::path kept = root / relative;
+        std::error_code ec;
+        if (!fs::is_directory(kept, ec)) {
+            throw std::runtime_error("Archive has no " + subdir + " directory");
+        }
+        const fs::path holding = root.string() + ".keep";
+        fs::remove_all(holding, ec);
+        fs::rename(kept, holding, ec);
+        if (ec) {
+            throw std::runtime_error("Failed to isolate " + subdir + ": " + ec.message());
+        }
+        fs::remove_all(root, ec);
+        if (ec) {
+            throw std::runtime_error("Failed to prune extracted archive: " + ec.message());
+        }
+        fs::rename(holding, root, ec);
+        if (ec) {
+            throw std::runtime_error("Failed to restore " + subdir + ": " + ec.message());
+        }
+    }
+
     std::string BackendUtils::get_install_directory(const std::string& dir_name, const std::string& backend) {
         // Use fs::path throughout to ensure consistent native separators
         fs::path ret = fs::path(utils::get_downloaded_bin_dir()) / dir_name;
@@ -340,6 +536,27 @@ namespace lemon::backends {
         }
 
         RuntimeConfig::validate_bin_path(section, bin_key, bin_value);
+
+        // A directory (the documented form, e.g. /home/me/llama.cpp/build/bin)
+        // names where the backend binary lives, but callers exec the returned
+        // path, so resolve the binary inside it. Only the top level is checked
+        // so a broad directory is never walked recursively.
+        std::error_code ec;
+        const std::filesystem::path dir = utils::path_from_utf8(bin_value);
+        if (std::filesystem::is_directory(dir, ec)) {
+            const BackendSpec* spec = try_get_spec_for_recipe(recipe);
+            if (spec && !spec->binary.empty()) {
+                std::vector<std::string> names = {spec->binary};
+#ifdef _WIN32
+                names.push_back(spec->binary + ".exe");
+#endif
+                for (const auto& name : names) {
+                    if (std::filesystem::is_regular_file(dir / name, ec)) {
+                        return utils::path_to_utf8(dir / name);
+                    }
+                }
+            }
+        }
         return bin_value;
     }
 
@@ -363,6 +580,29 @@ namespace lemon::backends {
         // Delegates to the header-only helper so the executable-lookup logic has
         // a single source of truth shared with commit_staged_install().
         return find_executable_in_dir(install_dir, binary_name);
+    }
+
+    // Loom installs one folder per SDK release; report the newest.
+    static std::string installed_directory(const BackendSpec& spec, const std::string& backend) {
+        const auto dir = BackendUtils::get_install_directory(spec.recipe, backend);
+        if (spec.recipe != "loom" || backend != "hrx") return dir;
+        std::string newest = dir;
+        utils::Version newest_version = utils::Version::parse("");
+        std::error_code ec;
+        const auto releases = BackendUtils::get_install_directory("loom", "releases");
+        for (fs::directory_iterator it(releases, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            std::string tag;
+            std::ifstream(path / "version.txt") >> tag;
+            const auto version = utils::Version::parse(tag);
+            if (path.extension() != ".staging" && path.extension() != ".old" && !version.empty() &&
+                (newest_version.empty() || newest_version < version) &&
+                !find_executable_in_dir(path.string(), spec.binary).empty()) {
+                newest = path.string();
+                newest_version = version;
+            }
+        }
+        return newest;
     }
 
     std::string BackendUtils::get_backend_binary_path(const BackendSpec& spec, const std::string& backend) {
@@ -391,7 +631,7 @@ namespace lemon::backends {
             return exe_path;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         exe_path = find_executable_in_install_dir(install_dir, spec.binary);
 
         if (!exe_path.empty()) {
@@ -404,6 +644,16 @@ namespace lemon::backends {
 
     static std::string get_version_file(std::string& install_dir) {
         return (fs::path(install_dir) / "version.txt").string();
+    }
+
+    std::string BackendUtils::get_installed_llamacpp_cuda_asset_arch() {
+        // A user-managed binary has no trustworthy managed asset marker.
+        if (!find_external_backend_binary("llamacpp", "cuda").empty()) return "";
+        std::ifstream marker(fs::path(get_install_directory("llamacpp", "cuda")) /
+                             "cuda_asset.txt");
+        std::string filename;
+        std::getline(marker, filename);
+        return system_info_detail::llamacpp_cuda_asset_arch(filename);
     }
 
     std::string BackendUtils::get_installed_version_file(const BackendSpec& spec, const std::string& backend) {
@@ -425,8 +675,87 @@ namespace lemon::backends {
             resolved_backend = "rocm-" + channel;
         }
 
-        std::string install_dir = get_install_directory(spec.recipe, resolved_backend);
+        std::string install_dir = installed_directory(spec, resolved_backend);
         return get_version_file(install_dir);
+    }
+
+    std::optional<ContainerPin> parse_container_pin(const std::string& pin) {
+        const auto at = pin.find('@');
+        if (at == std::string::npos || at == 0) {
+            return std::nullopt;
+        }
+        ContainerPin parsed{pin.substr(0, at), pin.substr(at + 1)};
+        const std::string prefix = "sha256:";
+        if (parsed.digest.size() != prefix.size() + 64 ||
+            parsed.digest.compare(0, prefix.size(), prefix) != 0 ||
+            !std::all_of(parsed.digest.begin() + prefix.size(), parsed.digest.end(),
+                         [](unsigned char c) { return std::isdigit(c) || (c >= 'a' && c <= 'f'); })) {
+            return std::nullopt;
+        }
+        return parsed;
+    }
+
+    std::string short_container_pin(const std::string& pin) {
+        const auto parsed = parse_container_pin(pin);
+        return parsed ? parsed->tag + "@" + parsed->digest.substr(7, 12) : pin;
+    }
+
+    const ContainerPolicy* BackendUtils::get_container_policy(const std::string& recipe,
+                                                              const std::string& backend) {
+        const BackendDescriptor* descriptor = descriptor_for(recipe);
+        return descriptor ? descriptor->container_for(backend) : nullptr;
+    }
+
+    std::string BackendUtils::get_backend_image(const std::string& recipe, const std::string& backend) {
+        const ContainerPolicy* policy = get_container_policy(recipe, backend);
+        if (!policy) {
+            throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
+        }
+        const std::string pin = get_backend_version(recipe, backend);
+        const auto parsed = parse_container_pin(pin);
+        if (!parsed) {
+            throw std::runtime_error("backend_versions.json pins " + recipe + ":" + backend +
+                                     " to '" + pin + "', which is not <tag>@sha256:<digest>");
+        }
+        return policy->image + "@" + parsed->digest;
+    }
+
+    std::string BackendUtils::get_installed_backend_image(const std::string& recipe,
+                                                          const std::string& backend) {
+        const ContainerPolicy* policy = get_container_policy(recipe, backend);
+        if (!policy) {
+            return "";
+        }
+        std::ifstream file(fs::path(get_install_directory(recipe, backend)) / "version.txt");
+        std::string pin;
+        std::getline(file, pin);
+        const auto parsed = parse_container_pin(pin.substr(0, pin.find_last_not_of(" \t\r\n") + 1));
+        return parsed ? policy->image + "@" + parsed->digest : "";
+    }
+
+    std::vector<std::string> BackendUtils::get_installed_backend_images(const std::string& recipe,
+                                                                        const std::string& backend) {
+        const std::string current = get_installed_backend_image(recipe, backend);
+        if (current.empty()) {
+            return {};
+        }
+        std::vector<std::string> images = {current};
+        const std::string digest = current.substr(current.find('@'));
+        for (const auto& former : get_container_policy(recipe, backend)->former_images) {
+            images.push_back(former + digest);
+        }
+        return images;
+    }
+
+    std::vector<std::string> BackendUtils::get_present_installed_images(
+        const utils::ContainerManager& manager, const std::string& recipe, const std::string& backend) {
+        std::vector<std::string> present;
+        for (const auto& image : get_installed_backend_images(recipe, backend)) {
+            if (manager.has_image(image)) {
+                present.push_back(image);
+            }
+        }
+        return present;
     }
 
     std::string BackendUtils::get_backend_version(const std::string& recipe, const std::string& backend) {
@@ -464,21 +793,35 @@ namespace lemon::backends {
                                            const std::string& repo,
                                            const std::string& asset_pattern,
                                            const std::string& backend,
-                                           DownloadProgressCallback progress_cb) {
+                                           DownloadProgressCallback progress_cb,
+                                           const std::string& archive_subdir,
+                                           const std::string& url,
+                                           const std::string& release_dir) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
         bool needs_install = exe_path.empty();
+        const bool track_cuda_asset = spec.recipe == "llamacpp" && backend == "cuda";
 
         if (needs_install) {
-            install_dir = get_install_directory(spec.recipe, backend);
+            install_dir = release_dir.empty() ? get_install_directory(spec.recipe, backend) : release_dir;
             version_file = get_version_file(install_dir);
 
             // Check if already installed with correct version
             exe_path = find_executable_in_install_dir(install_dir, spec.binary);
             needs_install = exe_path.empty();
+            if (!needs_install && spec.additional_assets_fn) {
+                for (const auto& asset : spec.additional_assets_fn(backend, expected_version)) {
+                    if (!asset.is_complete(install_dir)) {
+                        needs_install = true;
+                        break;
+                    }
+                }
+            }
 
-            if (!needs_install && fs::exists(version_file)) {
+            if (!needs_install && spec.build_matches && !spec.build_matches(install_dir, asset_pattern)) {
+                needs_install = true;
+            } else if (!needs_install && fs::exists(version_file)) {
                 std::string installed_version;
                 std::ifstream vf(version_file);
                 std::getline(vf, installed_version);
@@ -504,17 +847,32 @@ namespace lemon::backends {
                 needs_install = true;
                 // See note above: removal is deferred to the verified atomic swap.
             }
+
+            if (!needs_install && track_cuda_asset) {
+                std::ifstream marker(fs::path(install_dir) / "cuda_asset.txt");
+                std::string installed_asset;
+                std::getline(marker, installed_asset);
+                if (!system_info_detail::llamacpp_cuda_asset_matches(installed_asset, asset_pattern)) {
+                    LOG(INFO, spec.log_name()) << "CUDA asset changed or unrecorded; installing "
+                                               << asset_pattern << std::endl;
+                    needs_install = true;
+                }
+            }
         }
 
         if (needs_install) {
+            const auto additional_assets = spec.additional_assets_fn
+                ? spec.additional_assets_fn(backend, expected_version) : std::vector<BackendAsset>{};
+            const int asset_count = 1 + static_cast<int>(additional_assets.size());
             LOG(INFO, spec.log_name()) << "Installing " << spec.binary << " (version: "
                     << expected_version << ")" << std::endl;
 
             // Resolve any '*' wildcard in the asset name (e.g. the macOS runner
             // version in sd-cpp's Darwin asset) to the concrete published name
             // before building any download URL. No-op when there is no wildcard.
-            const std::string filename =
-                resolve_asset_wildcard(repo, expected_version, asset_pattern, spec);
+            const std::string filename = url.empty()
+                ? resolve_asset_wildcard(repo, expected_version, asset_pattern, spec)
+                : asset_pattern;
 
             // Stage the new install in a sibling directory so the currently
             // installed (working) binary is left untouched until the download is
@@ -552,7 +910,10 @@ namespace lemon::backends {
             // Preserve the actual filename (sanitised for use in a path) so that
             // extract_archive() dispatches to the correct extractor based on extension,
             // and architecture-specific assets (e.g. sm_86 vs sm_89) don't collide.
-            fs::path cache_dir = fs::temp_directory_path();
+            // /tmp is often RAM-backed tmpfs, too small for a multi-GB direct-URL
+            // bundle, so that goes under the backend bin dir like TheRock's tarballs.
+            fs::path cache_dir = url.empty() ? fs::temp_directory_path()
+                                             : get_backend_download_cache_dir();
             fs::create_directories(cache_dir);
             std::string zip_name = backend.empty() ? spec.recipe : spec.recipe + "_" + backend;
             std::string safe_filename = filename;
@@ -574,8 +935,36 @@ namespace lemon::backends {
                 }
             } zip_guard{zip_path};
 
-            const std::string base_download_url = "https://github.com/" + repo + "/releases/download/" +
-                                                  expected_version + "/";
+            const std::string source = BackendUtils::effective_backend_source();
+            const std::string endpoint = modelscope_endpoint();
+            auto asset_url = [&](const std::string& name) {
+                return url.empty()
+                    ? backend_source::release_asset_url(source, endpoint, repo, expected_version, name)
+                    : url;
+            };
+            auto expected_hash_for = [&](const std::string& name) {
+                std::string hash =
+                    lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
+                if (hash.empty() && spec.asset_hash_fn) {
+                    hash = spec.asset_hash_fn(expected_version, name);
+                }
+                if (!release_dir.empty() && hash.empty()) {
+                    return published_sha256(source, endpoint, repo, expected_version, name);
+                }
+                return url.empty()
+                    ? backend_source::require_pinned_hash(source, hash, repo + "@" + expected_version + "/" + name)
+                    : backend_source::require_url_hash(hash, url);
+            };
+            if (!url.empty()) {
+                LOG(INFO, spec.log_name()) << "Downloading " << url
+                                           << (backend_source::is_modelscope(source)
+                                                   ? " (published outside GitHub, so not on the ModelScope mirror)"
+                                                   : "")
+                                           << std::endl;
+            } else if (backend_source::is_modelscope(source)) {
+                LOG(INFO, spec.log_name()) << "Downloading " << repo << "@" << expected_version
+                                           << " from the ModelScope mirror" << std::endl;
+            }
 
             // Decide single-file vs. split-archive without hitting the GitHub
             // Releases API (which is rate-limited to 60 req/hr per IP, and
@@ -597,8 +986,8 @@ namespace lemon::backends {
 
             bool is_split = false;
             std::vector<std::string> part_assets;
-            if (spec.supports_split_archive) {
-                const std::string partcount_url = base_download_url + base + ".partcount";
+            if (spec.supports_split_archive && url.empty()) {
+                const std::string partcount_url = asset_url(base + ".partcount");
                 auto resp = utils::HttpClient::get(partcount_url);
                 if (resp.status_code == 200) {
                     int total_parts = 0;
@@ -636,16 +1025,16 @@ namespace lemon::backends {
                 // 404 = no manifest = single-file release; fall through.
             }
             if (!is_split) {
-                std::string url = base_download_url + filename;
-                LOG(DEBUG, spec.log_name()) << "Downloading from: " << url << std::endl;
+                const std::string download_url = asset_url(filename);
+                LOG(DEBUG, spec.log_name()) << "Downloading from: " << download_url << std::endl;
 
                 utils::ProgressCallback http_progress_cb;
                 if (progress_cb) {
-                    http_progress_cb = [&progress_cb, &filename](size_t downloaded, size_t total) -> bool {
+                    http_progress_cb = [&progress_cb, &filename, asset_count](size_t downloaded, size_t total) -> bool {
                         DownloadProgress p;
                         p.file = filename;
                         p.file_index = 1;
-                        p.total_files = 1;
+                        p.total_files = asset_count;
                         p.bytes_downloaded = downloaded;
                         p.bytes_total = total;
                         p.percent = total > 0 ? static_cast<int>((downloaded * 100) / total) : 0;
@@ -657,15 +1046,16 @@ namespace lemon::backends {
                 }
 
                 utils::DownloadOptions archive_download_opts;
-                archive_download_opts.expected_hash = lookup_expected_asset_hash(
-                    spec.recipe, backend, expected_version, repo, filename);
+                archive_download_opts.expected_hash = expected_hash_for(filename);
                 archive_download_opts.resume_partial = false;
+                // AMD's frameworks CDN intermittently answers a valid file with 403.
+                archive_download_opts.retry_forbidden = !url.empty();
 
                 auto download_result = utils::HttpClient::download_file(
-                    url, zip_path, http_progress_cb, {}, archive_download_opts);
+                    download_url, zip_path, http_progress_cb, {}, archive_download_opts);
 
                 if (!download_result.success) {
-                    throw std::runtime_error("Failed to download " + spec.binary + " from: " + url +
+                    throw std::runtime_error("Failed to download " + spec.binary + " from: " + download_url +
                                              " - " + download_result.error_message);
                 }
             } else {
@@ -681,7 +1071,7 @@ namespace lemon::backends {
                 const int total_parts = static_cast<int>(part_assets.size());
                 for (const auto& part_filename : part_assets) {
                     ++part_index;
-                    std::string part_url = base_download_url + part_filename;
+                    std::string part_url = asset_url(part_filename);
                     std::string part_path = zip_path + ".part" + std::to_string(part_index - 1);
 
                     LOG(DEBUG, spec.log_name()) << "Downloading part "
@@ -714,8 +1104,7 @@ namespace lemon::backends {
                     }
 
                     utils::DownloadOptions part_download_opts;
-                    part_download_opts.expected_hash = lookup_expected_asset_hash(
-                        spec.recipe, backend, expected_version, repo, part_filename);
+                    part_download_opts.expected_hash = expected_hash_for(part_filename);
                     part_download_opts.resume_partial = false;
 
                     auto part_result = utils::HttpClient::download_file(
@@ -754,6 +1143,55 @@ namespace lemon::backends {
             if (!extract_archive(zip_path, staging_dir, spec.log_name())) {
                 throw std::runtime_error("Failed to extract archive: " + zip_path);
             }
+            if (!archive_subdir.empty()) {
+                keep_archive_subdir(staging_dir, archive_subdir);
+            }
+            if (spec.build_matches && !spec.build_matches(staging_dir, filename)) {
+                throw std::runtime_error("Downloaded archive does not contain the requested backend build: " + filename);
+            }
+
+            for (size_t i = 0; i < additional_assets.size(); ++i) {
+                const auto& asset = additional_assets[i];
+                if (!utils::is_safe_path_component(asset.directory)) {
+                    throw std::runtime_error("Invalid backend asset directory: " + asset.directory);
+                }
+                const std::string name = resolve_asset_wildcard(
+                    repo, expected_version, asset.filename, spec);
+                const std::string path = (fs::path(staging_dir).parent_path() /
+                    (spec.recipe + "_" + backend + "_" + name)).string();
+                ZipGuard extra_guard{path};
+                utils::ProgressCallback report;
+                if (progress_cb) {
+                    report = [&, i](size_t downloaded, size_t total) {
+                        DownloadProgress p;
+                        p.file = name;
+                        p.file_index = static_cast<int>(i) + 2;
+                        p.total_files = asset_count;
+                        p.bytes_downloaded = downloaded;
+                        p.bytes_total = total;
+                        p.percent = total > 0 ? static_cast<int>(downloaded * 100 / total) : 0;
+                        return progress_cb(p);
+                    };
+                }
+                utils::DownloadOptions opts;
+                opts.expected_hash = lookup_expected_asset_hash(
+                    source, spec.recipe, backend, expected_version, repo, name);
+                opts.expected_hash = backend_source::require_pinned_hash(
+                    source, opts.expected_hash, repo + "@" + expected_version + "/" + name);
+                if (opts.expected_hash.empty() && spec.asset_hash_fn) {
+                    opts.expected_hash = spec.asset_hash_fn(expected_version, name);
+                }
+                const auto result = utils::HttpClient::download_file(
+                    asset_url(name), path, report, {}, opts);
+                if (!result.success) {
+                    throw std::runtime_error("Failed to download " + name + ": " + result.error_message);
+                }
+                const std::string destination = (fs::path(staging_dir) / asset.directory).string();
+                if (!extract_archive(path, destination, spec.log_name()) ||
+                    !asset.is_complete(staging_dir)) {
+                    throw std::runtime_error("Incomplete backend asset: " + name);
+                }
+            }
 
             // Save version info into the staging tree so it travels with the
             // atomic swap below. Fail cleanly on a write error rather than
@@ -766,6 +1204,16 @@ namespace lemon::backends {
                 vf.flush();
                 if (!vf.good()) {
                     throw std::runtime_error("Failed to write version file: " + staged_version_file);
+                }
+            }
+
+            if (track_cuda_asset) {
+                const auto marker = fs::path(staging_dir) / "cuda_asset.txt";
+                std::ofstream out(marker);
+                out << filename;
+                out.flush();
+                if (!out.good()) {
+                    throw std::runtime_error("Failed to write CUDA asset marker: " + marker.string());
                 }
             }
 
@@ -814,12 +1262,12 @@ namespace lemon::backends {
             // all parts have been downloaded, so intermediate progress events
             // intentionally do not claim a total_download_size.
             if (progress_cb) {
-                const int archive_total_files = is_split ? static_cast<int>(part_assets.size()) : 1;
+                const int archive_total_files = is_split ? static_cast<int>(part_assets.size()) : asset_count;
                 DownloadProgress p;
                 p.file = filename;
                 p.file_index = archive_total_files;
                 p.total_files = archive_total_files;
-                if (!is_split) {
+                if (!is_split && additional_assets.empty()) {
                     p.bytes_downloaded = static_cast<size_t>(file_size);
                     p.bytes_total = static_cast<size_t>(file_size);
                     p.total_download_size = static_cast<size_t>(file_size);
@@ -1228,6 +1676,320 @@ namespace lemon::backends {
 #endif
     }
 
+    namespace {
+#ifdef _WIN32
+        // Windows resolves a full path against MAX_PATH (260) including the
+        // terminator, so 259 usable characters.
+        constexpr size_t kMaxPathChars = 259;
+
+        // Depth of the longest rocBLAS path below the ROCm install directory.
+        // Stored relative, not absolute.
+        constexpr const char* kRocblasDepthFile = "rocblas_path_depth.txt";
+#endif
+
+        // The \\?\ prefix below turns off Win32 path normalization, so a "." or
+        // ".." component left in the path makes every call against it fail.
+        // fs::absolute() does not remove them; lexically_normal() does.
+        fs::path normalized_absolute(const fs::path& p) {
+            std::error_code ec;
+            fs::path absolute = fs::absolute(p, ec);
+            if (ec) {
+                absolute = p;
+            }
+            return absolute.lexically_normal().make_preferred();
+        }
+
+#ifdef _WIN32
+        std::string resolved_cache_dir(const std::string& cache_dir) {
+            const std::string raw = cache_dir.empty() ? utils::get_cache_dir() : cache_dir;
+            return utils::path_to_utf8(normalized_absolute(utils::path_from_utf8(raw)));
+        }
+#endif
+
+        // Normalized here rather than at each use: the depth measured below is
+        // relative to this root, so both sides of that subtraction have to agree
+        // on the spelling.
+        fs::path therock_root(const std::string& arch, const std::string& version,
+                              bool wheel_layout) {
+            return normalized_absolute(utils::path_from_utf8(
+                wheel_layout ? BackendUtils::get_therock_wheel_dir(arch, version)
+                             : BackendUtils::get_therock_install_dir(arch, version)));
+        }
+
+        // MSVC's std::filesystem never applies the Win32 long-path prefix, so
+        // both walking and deleting stop at MAX_PATH.
+        // The prefix requires an absolute, backslashed path.
+        fs::path long_path(const fs::path& p) {
+#ifdef _WIN32
+            static const std::wstring kPrefix = L"\\\\?\\";
+            if (p.native().rfind(kPrefix, 0) == 0) {
+                return p;
+            }
+            const std::wstring native = normalized_absolute(p).native();
+            // \\server\share has to take the UNC form; prefixing it as-is would
+            // produce \\?\\\server, which Windows rejects.
+            if (native.rfind(L"\\\\", 0) == 0) {
+                return fs::path(kPrefix + L"UNC" + native.substr(1));
+            }
+            return fs::path(kPrefix + native);
+#else
+            return p;
+#endif
+        }
+
+        void remove_rocm_tree(const fs::path& dir, std::error_code& ec) {
+            ec.clear();
+            fs::remove_all(long_path(dir), ec);
+        }
+
+#ifdef _WIN32
+        // Staged through a temp file: a half-written number reads back smaller
+        // than it is, which is the one way this marker can wave through an
+        // install that is actually too deep.
+        void write_rocblas_depth(const fs::path& root, size_t depth) {
+            const fs::path tmp = root / (std::string(kRocblasDepthFile) + ".tmp");
+            std::ofstream f(long_path(tmp), std::ios::trunc);
+            f << depth;
+            f.close();
+            if (!f) {
+                return;
+            }
+            std::error_code ec;
+            if (!utils::atomic_replace_file(long_path(tmp), long_path(root / kRocblasDepthFile),
+                                            ec)) {
+                LOG(WARNING, "BackendUtils")
+                    << "Could not record the rocBLAS path depth (" << ec.message()
+                    << "); it will be measured again on the next load" << std::endl;
+                std::error_code rm_ec;
+                fs::remove(long_path(tmp), rm_ec);
+            }
+        }
+#endif
+
+        // A rocBLAS Tensile solution file is a TensileLibrary* file under a directory named "rocblas".
+        // Locating them by shape rather than by a fixed path keeps the check working if upstream moves them.
+        // This also keeps hipBLASLt out, which also ships TensileLibrary* files, but under "hipblaslt".
+        bool is_rocblas_tensile_file(const fs::path& p) {
+            if (utils::path_to_utf8(p.filename()).rfind("TensileLibrary", 0) != 0) {
+                return false;
+            }
+            for (const fs::path& part : p.parent_path()) {
+                if (part == "rocblas") {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Longest rocBLAS Tensile path below root, measured relative to root.
+        // nullopt means the tree could not be read, which callers must not treat
+        // as a pass: a directory past MAX_PATH aborts the walk, and that is
+        // exactly when the answer would have been "too long".
+        //
+        // Deliberately does not stat each entry: a status query on a path past
+        // MAX_PATH fails, which would skip the very entries this exists to find.
+        // path() is built from enumeration data and needs no filesystem access.
+        std::optional<size_t> scan_rocblas_tensile_depth(const fs::path& root,
+                                                         std::error_code& out_ec) {
+            out_ec.clear();
+            // Prefixed before the existence check as well: an install directory
+            // that is itself past MAX_PATH would otherwise look absent, and
+            // "absent" reads as a pass.
+            const fs::path scan_root = long_path(root);
+            std::error_code ec;
+            const fs::file_status root_status = fs::status(scan_root, ec);
+            if (root_status.type() == fs::file_type::not_found ||
+                ec == std::errc::no_such_file_or_directory) {
+                return size_t{0};  // Nothing installed.
+            }
+            if (ec) {
+                // Anything else means the root exists but could not be read, and
+                // that must not be reported as a pass.
+                out_ec = ec;
+                LOG(WARNING, "BackendUtils")
+                    << "Could not stat " << utils::path_to_utf8(root) << " (" << ec.message()
+                    << "); ROCm path lengths could not be verified" << std::endl;
+                return std::nullopt;
+            }
+            if (!fs::is_directory(root_status)) {
+                return size_t{0};
+            }
+
+            const size_t base = scan_root.native().size();
+            size_t deepest = 0;
+            for (fs::recursive_directory_iterator it(scan_root, ec), end; it != end && !ec;
+                 it.increment(ec)) {
+                if (is_rocblas_tensile_file(it->path())) {
+                    const size_t len = it->path().native().size();
+                    deepest = std::max(deepest, len > base ? len - base : size_t{0});
+                }
+            }
+            if (ec) {
+                out_ec = ec;
+                LOG(WARNING, "BackendUtils")
+                    << "Could not fully scan " << utils::path_to_utf8(root) << " (" << ec.message()
+                    << "); ROCm path lengths could not be verified" << std::endl;
+                return std::nullopt;
+            }
+            return deepest;
+        }
+
+        std::mutex g_rocblas_measure_mutex;
+        // Depth per arch|version|layout. Only successful scans are cached, so a
+        // transient read failure is retried rather than remembered.
+        std::map<std::string, size_t> g_rocblas_measure_cache;
+
+        std::string rocblas_measure_key(const std::string& arch, const std::string& version,
+                                        bool wheel_layout) {
+            return arch + "|" + version + "|" + (wheel_layout ? "wheel" : "tarball");
+        }
+
+#ifdef _WIN32
+        void forget_rocblas_measure(const std::string& key) {
+            std::lock_guard<std::mutex> lock(g_rocblas_measure_mutex);
+            g_rocblas_measure_cache.erase(key);
+        }
+#endif
+    }
+
+    std::string BackendUtils::rocm_path_budget_message(const std::string& cache_dir,
+                                                       size_t cache_dir_len,
+                                                       size_t budget,
+                                                       bool suggest_tarball) {
+        std::string msg = "ROCm cannot run from this cache directory: \"" + cache_dir + "\" is " +
+                          std::to_string(cache_dir_len) +
+                          " characters, but this ROCm install needs it to be " +
+                          std::to_string(budget) + " or fewer.";
+        if (suggest_tarball) {
+            msg += " Run 'lemonade config set rocm_install_method=tarball' to use the ROCm layout"
+                   " that fits here, then reinstall the ROCm backend.";
+        } else {
+            msg += " Point LEMONADE_CACHE_DIR at a shorter path and restart Lemonade Server."
+                   " Downloaded models live in the Hugging Face cache and are not affected, but"
+                   " backends will be re-downloaded.";
+        }
+        return msg;
+    }
+
+    std::optional<size_t> BackendUtils::measure_rocblas_max_path(const std::string& arch,
+                                                                 const std::string& version,
+                                                                 bool wheel_layout,
+                                                                 std::error_code* scan_error) {
+        if (scan_error) {
+            scan_error->clear();
+        }
+        const std::string key = rocblas_measure_key(arch, version, wheel_layout);
+        {
+            std::lock_guard<std::mutex> lock(g_rocblas_measure_mutex);
+            auto cached = g_rocblas_measure_cache.find(key);
+            if (cached != g_rocblas_measure_cache.end()) {
+                return cached->second;
+            }
+        }
+
+        const fs::path root = therock_root(arch, version, wheel_layout);
+        std::error_code scan_ec;
+        const std::optional<size_t> depth = scan_rocblas_tensile_depth(root, scan_ec);
+        if (!depth.has_value()) {
+            if (scan_error) {
+                *scan_error = scan_ec;
+            }
+            return std::nullopt;
+        }
+        if (*depth == 0) {
+            std::error_code ec;
+            if (fs::is_directory(long_path(root), ec)) {
+                // Not fatal: rocBLAS finds its own files relative to its module,
+                // so inference may well work. We just cannot vouch for the
+                // lengths. CI fails on this condition so the layout gets fixed.
+                LOG(WARNING, "BackendUtils")
+                    << "ROCm is installed for " << arch << "/" << version
+                    << " but no rocBLAS Tensile files were found inside it; its path lengths "
+                    << "were not verified" << std::endl;
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(g_rocblas_measure_mutex);
+        g_rocblas_measure_cache[key] = *depth;
+        return depth;
+    }
+
+    void BackendUtils::record_rocblas_max_path(const std::string& arch, const std::string& version,
+                                               bool wheel_layout) {
+#ifdef _WIN32
+        // The tree just changed underneath us. A cached measurement taken before
+        // the install -- in particular a 0 from a half-extracted tree -- would
+        // otherwise stick for the life of the process and silence the check.
+        forget_rocblas_measure(rocblas_measure_key(arch, version, wheel_layout));
+        const std::optional<size_t> depth = measure_rocblas_max_path(arch, version, wheel_layout);
+        if (!depth.has_value() || *depth == 0) {
+            return;
+        }
+        write_rocblas_depth(therock_root(arch, version, wheel_layout), *depth);
+#else
+        // Only ensure_rocm_tensile_reachable() reads this, and that is a no-op
+        // off Windows. Measuring here would walk the whole wheel tree for nothing.
+        (void)arch;
+        (void)version;
+        (void)wheel_layout;
+#endif
+    }
+
+    void BackendUtils::ensure_rocm_tensile_reachable(const std::string& arch,
+                                                     const std::string& version,
+                                                     bool wheel_layout) {
+#ifdef _WIN32
+        const fs::path root = therock_root(arch, version, wheel_layout);
+
+        // Unsynchronised on purpose: measure_rocblas_max_path() holds the lock
+        // for the scan, and two threads racing here just write the same value.
+        size_t depth = 0;
+        std::ifstream f(long_path(root / kRocblasDepthFile));
+        if (!(f >> depth) || depth == 0) {
+            std::error_code scan_ec;
+            const std::optional<size_t> measured =
+                measure_rocblas_max_path(arch, version, wheel_layout, &scan_ec);
+            if (!measured.has_value()) {
+                // Refusing beats permitting: a tree we cannot read is a tree we
+                // cannot vouch for, and letting it through costs an access violation
+                // inside rocBLAS plus the router evicting every resident model.
+                // Report what the OS said rather than guessing at a cause.
+                throw ConfigurationException(
+                    "ROCm's install directory \"" + utils::path_to_utf8(root) +
+                    "\" could not be read, so its rocBLAS path lengths could not be verified: " +
+                    scan_ec.message());
+            }
+            depth = *measured;
+            if (depth > 0) {
+                write_rocblas_depth(root, depth);
+            }
+        }
+
+        if (depth == 0) {
+            return;  // Nothing installed, or rocBLAS is not where we look.
+        }
+
+        // Recomposed from the install directory as it stands now, so moving the
+        // cache re-derives the answer instead of trusting a stale absolute.
+        const size_t longest = root.native().size() + depth;
+        if (longest <= kMaxPathChars) {
+            return;
+        }
+
+        const fs::path cache_root = utils::path_from_utf8(resolved_cache_dir(""));
+        const size_t cache_len = cache_root.native().size();
+        const size_t below_cache = longest > cache_len ? longest - cache_len : longest;
+        const size_t budget = kMaxPathChars > below_cache ? kMaxPathChars - below_cache : 0;
+        throw ConfigurationException(rocm_path_budget_message(utils::path_to_utf8(cache_root),
+                                                              cache_len, budget, wheel_layout));
+#else
+        // MAX_PATH is a Windows limit; Linux allows far longer paths.
+        (void)arch;
+        (void)version;
+        (void)wheel_layout;
+#endif
+    }
+
     void BackendUtils::install_rocm_runtime(const std::string& arch, const std::string& version,
                                             DownloadProgressCallback progress_cb) {
         // rocm_install_method lets Python-averse environments (ISV/OEM images,
@@ -1237,43 +1999,70 @@ namespace lemon::backends {
         //   tarball - TheRock tarball only (no Python/pip)
         // method.txt records "wheel" or "tarball" at install time; when methods
         // disagree (e.g. user switched knobs), backend_manager triggers reinstall.
-        std::string method = "auto";
-        if (auto* cfg = RuntimeConfig::global()) {
-            method = cfg->rocm_install_method();
-        }
+        const std::string method = effective_rocm_install_method();
 
         reset_therock_wheels_cancelled();
 
+        // Path lengths are checked against the installed tree rather than
+        // predicted from it. The wheel layout is the deeper of the two, so under
+        // "auto" a cache dir that defeats it can still be fine for the tarball.
+        bool wheels_fit = true;
         if (method != "tarball") {
             if (install_therock_wheels(arch, version, progress_cb)) {
-                // Drop the other tree so its method.txt can't re-trigger the
-                // mismatch reinstall on every load.
-                if (method == "wheel") {
-                    std::error_code ec;
-                    fs::remove_all(get_therock_install_dir(arch, version), ec);
+                record_rocblas_max_path(arch, version, /*wheel_layout=*/true);
+                try {
+                    ensure_rocm_tensile_reachable(arch, version, /*wheel_layout=*/true);
+                } catch (const ConfigurationException&) {
+                    if (method == "wheel") {
+                        throw;
+                    }
+                    wheels_fit = false;
+                    LOG(INFO, "BackendUtils")
+                        << "Cache directory is too long for the ROCm wheel layout; "
+                        << "installing the TheRock tarball instead." << std::endl;
                 }
-                return;
-            }
-            if (get_therock_wheels_cancelled()) {
-                // Throw rather than return: a silent return lets the caller
-                // report the runtime step as complete ("successfully installed")
-                // and would also fall through to the tarball the user cancelled.
-                LOG(INFO, "BackendUtils") << "ROCm install cancelled by user" << std::endl;
-                throw std::runtime_error("ROCm runtime installation cancelled");
-            }
-            if (method == "wheel") {
-                throw std::runtime_error(
-                    "ROCm wheel install failed and rocm_install_method=wheel "
-                    "disables the TheRock tarball fallback");
+                if (wheels_fit) {
+                    // Drop the other tree so its method.txt can't re-trigger the
+                    // mismatch reinstall on every load.
+                    if (method == "wheel") {
+                        std::error_code ec;
+                        remove_rocm_tree(
+                            utils::path_from_utf8(get_therock_install_dir(arch, version)), ec);
+                    }
+                    return;
+                }
+            } else {
+                if (get_therock_wheels_cancelled()) {
+                    // Throw rather than return: a silent return lets the caller
+                    // report the runtime step as complete ("successfully installed")
+                    // and would also fall through to the tarball the user cancelled.
+                    LOG(INFO, "BackendUtils") << "ROCm install cancelled by user" << std::endl;
+                    throw std::runtime_error("ROCm runtime installation cancelled");
+                }
+                if (method == "wheel") {
+                    throw std::runtime_error(
+                        "ROCm wheel install failed and rocm_install_method=wheel "
+                        "disables the TheRock tarball fallback");
+                }
             }
         }
+
         install_therock(arch, version, progress_cb);
-        // Drop the other tree so its method.txt can't re-trigger the mismatch
-        // reinstall on every load.
-        if (method == "tarball") {
+        record_rocblas_max_path(arch, version, /*wheel_layout=*/false);
+        // Dropped before the check so a refusal doesn't leave the over-long
+        // wheel runtime behind for get_therock_lib_paths() to keep preferring.
+        if (method == "tarball" || !wheels_fit) {
             std::error_code ec;
-            fs::remove_all(get_therock_wheel_dir(arch, version), ec);
+            const fs::path wheel_dir = utils::path_from_utf8(get_therock_wheel_dir(arch, version));
+            remove_rocm_tree(wheel_dir, ec);
+            if (ec) {
+                LOG(WARNING, "BackendUtils")
+                    << "Could not remove the superseded ROCm wheel runtime at "
+                    << utils::path_to_utf8(wheel_dir) << " (" << ec.message()
+                    << "); delete it manually to free the space" << std::endl;
+            }
         }
+        ensure_rocm_tensile_reachable(arch, version, /*wheel_layout=*/false);
     }
 
     bool BackendUtils::is_concrete_gfx_arch(const std::string& arch) {
@@ -1649,7 +2438,8 @@ namespace lemon::backends {
         std::string platform = "linux";
 #endif
         std::string filename = "therock-dist-" + platform + "-" + url_variant + "-" + version + ".tar.gz";
-        std::string url = "https://stable.repo.amd.com/rocm/core/tarball/" + filename;
+        const std::string source = BackendUtils::effective_backend_source();
+        std::string url = backend_source::therock_tarball_url(source, modelscope_endpoint(), version, filename);
 
         fs::path cache_dir = get_backend_download_cache_dir();
         std::string tarball_path = (cache_dir / filename).string();
@@ -1675,12 +2465,10 @@ namespace lemon::backends {
             http_progress_cb = utils::create_throttled_progress_callback();
         }
 
-        // TheRock asset verification stays metadata-driven. Once upstream publishes
-        // per-asset checksums, backend_versions.json can provide them without
-        // changing download code. Until then this remains an optional lookup.
+        // AMD publishes no checksums; checksums.modelscope.therock was hashed when pinning.
         utils::DownloadOptions therock_download_opts;
-        therock_download_opts.expected_hash = lookup_expected_asset_hash(
-            "therock", arch, version, "", filename);
+        therock_download_opts.expected_hash = backend_source::require_pinned_hash(
+            source, lookup_expected_asset_hash(source, "therock", arch, version, "", filename), filename);
 
         auto download_result = utils::HttpClient::download_file(
             url,
@@ -1826,6 +2614,9 @@ namespace lemon::backends {
                     }
                 }
                 if (!lib_paths.empty()) {
+                    // Catches a tree installed before the budget check existed:
+                    // without this rocBLAS would access-violate mid-inference.
+                    ensure_rocm_tensile_reachable(rocm_arch, version, /*wheel_layout=*/true);
                     LOG(DEBUG, "BackendUtils")
                         << "Returning " << lib_paths.size()
                         << " ROCm wheel runtime path(s); first: " << lib_paths.front() << std::endl;
@@ -1838,6 +2629,7 @@ namespace lemon::backends {
         std::string install_dir = get_therock_install_dir(rocm_arch, version);
         std::error_code ec;
         if (fs::exists(install_dir, ec)) {
+            ensure_rocm_tensile_reachable(rocm_arch, version, /*wheel_layout=*/false);
             // On Windows, DLLs are in bin/ (lib/ contains only import .lib files)
             // On Linux, shared libraries are in lib/
             // Both are under the common tarball root which also keeps LLVM in lib/llvm/.
@@ -1962,6 +2754,17 @@ namespace lemon::backends {
     }
 #endif
 
+#ifdef _WIN32
+    static bool is_hip_runtime_dll(const std::string& name) {
+        std::string lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".dll") != 0) {
+            return false;
+        }
+        return lower.rfind("amdhip64", 0) == 0 || lower.rfind("amd_comgr", 0) == 0;
+    }
+#endif
+
     bool BackendUtils::stage_therock_hip_runtime(const std::string& rocm_arch,
                                                  const fs::path& target_dir) {
 #ifndef _WIN32
@@ -1977,94 +2780,97 @@ namespace lemon::backends {
         if (therock_dirs.empty()) {
             return false;
         }
-
-        const fs::path therock_dll = utils::path_from_utf8(therock_dirs.front()) / "amdhip64_7.dll";
-        if (!fs::exists(therock_dll)) {
-            return false;
-        }
-
-        const fs::path target_dll = target_dir / "amdhip64_7.dll";
+        const fs::path therock_bin = utils::path_from_utf8(therock_dirs.front());
 
         wchar_t sysdir[MAX_PATH] = {};
         if (GetSystemDirectoryW(sysdir, MAX_PATH) == 0) {
             return false;
         }
-        const fs::path system_dll = fs::path(sysdir) / "amdhip64_7.dll";
+        const fs::path system_dir(sysdir);
 
-        const uint64_t therock_ver = read_dll_version(therock_dll);
-
-        // A previously staged copy may be locked by a running backend process
-        // (Windows blocks overwriting a loaded DLL), so leave it untouched when
-        // it is already at least as new as TheRock's.
-        const uint64_t staged_ver = read_dll_version(target_dll);
-        if (staged_ver != 0 && staged_ver >= therock_ver) {
-            LOG(INFO, "BackendUtils")
-                << "Existing amdhip64_7.dll at " << utils::path_to_utf8(target_dll)
-                << " is at least as new as TheRock's; leaving it in place" << std::endl;
-            return false;
-        }
-
-        // Windows loads DLLs from the exe dir before System32, so the staged
-        // copy wins over System32. Stage System32's runtime first (a plain
-        // path, where GetFileVersionInfoW is reliable) and only overwrite it
-        // with TheRock's when TheRock is newer.
-        std::error_code ec;
-        if (fs::exists(system_dll)) {
-            fs::copy_file(system_dll, target_dll, fs::copy_options::overwrite_existing, ec);
-            if (!ec) {
-                const uint64_t system_ver = read_dll_version(target_dll);
-                if (system_ver != 0 && system_ver >= therock_ver) {
-                    LOG(INFO, "BackendUtils")
-                        << "System32 amdhip64_7.dll is at least as new as TheRock's; staged it at "
-                        << utils::path_to_utf8(target_dll) << std::endl;
-                    return false;
-                }
-                fs::copy_file(therock_dll, target_dll, fs::copy_options::overwrite_existing, ec);
-                if (!ec) {
-                    LOG(INFO, "BackendUtils")
-                        << "TheRock's amdhip64_7.dll is newer than System32's; staged it at "
-                        << utils::path_to_utf8(target_dll) << std::endl;
-                    return true;
-                }
-                LOG(ERROR, "BackendUtils")
-                    << "Failed to copy amdhip64_7.dll from TheRock: " << ec.message() << std::endl;
-                return false;
+        // amdhip64 loads amd_comgr through the ordinary loader search, which
+        // reaches System32 before PATH. Staging one without the other pairs
+        // TheRock's HIP with the display driver's comgr (or the reverse), and a
+        // mixed pair fails device discovery: hipGetDeviceCount() returns 0.
+        // Stage every member of the set that System32 would otherwise supply so
+        // the exe directory holds one internally consistent runtime.
+        bool staged_any = false;
+        std::error_code iter_ec;
+        for (const auto& entry : fs::directory_iterator(therock_bin, iter_ec)) {
+            std::error_code stat_ec;
+            if (!entry.is_regular_file(stat_ec) || stat_ec) {
+                continue;
             }
-            LOG(WARNING, "BackendUtils")
-                << "Failed to stage System32 amdhip64_7.dll: " << ec.message() << std::endl;
+            const fs::path name = entry.path().filename();
+            if (!is_hip_runtime_dll(utils::path_to_utf8(name))) {
+                continue;
+            }
+            std::error_code system_ec;
+            const bool system_shadows = fs::exists(system_dir / name, system_ec) && !system_ec;
+
+            const fs::path target = target_dir / name;
+            std::error_code target_ec;
+            const bool target_exists = fs::exists(target, target_ec) && !target_ec;
+
+            // A copy an older build left here still outranks TheRock's on PATH,
+            // so it has to be refreshed even when System32 has nothing to shadow it.
+            if (!system_shadows && !target_exists) {
+                continue;
+            }
+            if (target_exists && read_dll_version(target) == read_dll_version(entry.path())) {
+                continue;
+            }
+
+            std::error_code copy_ec;
+            fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copy_ec);
+            if (copy_ec) {
+                LOG(WARNING, "BackendUtils")
+                    << "Failed to stage " << utils::path_to_utf8(name) << " from TheRock: "
+                    << copy_ec.message() << std::endl;
+                continue;
+            }
+            staged_any = true;
+            LOG(INFO, "BackendUtils")
+                << "Staged TheRock " << utils::path_to_utf8(name) << " at "
+                << utils::path_to_utf8(target) << std::endl;
         }
 
-        fs::copy_file(therock_dll, target_dll, fs::copy_options::overwrite_existing, ec);
-        if (!ec) {
-            LOG(INFO, "BackendUtils")
-                << "Copied amdhip64_7.dll from TheRock to " << utils::path_to_utf8(target_dll)
+        if (iter_ec) {
+            LOG(WARNING, "BackendUtils")
+                << "Could not read TheRock runtime directory "
+                << utils::path_to_utf8(therock_bin) << " (" << iter_ec.message()
+                << "); no HIP runtime DLLs were staged and device discovery may fail"
                 << std::endl;
-            return true;
         }
-        LOG(ERROR, "BackendUtils") << "Failed to copy amdhip64_7.dll: " << ec.message() << std::endl;
-        return false;
+
+        return staged_any;
 #endif
     }
+
     void BackendUtils::apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices) {
+            bool skip_visible_devices,
+            const std::string& installed_cuda_arch) {
         if (!skip_visible_devices) {
             std::string existing_visible_devices = utils::get_environment_variable_utf8("CUDA_VISIBLE_DEVICES");
-            const bool has_visible_override = !existing_visible_devices.empty();
+            const bool has_visible_override = !existing_visible_devices.empty() ||
+                                              std::getenv("CUDA_VISIBLE_DEVICES") != nullptr;
 
             if (has_visible_override) {
                 LOG(INFO, log_tag) << "Respecting existing CUDA_VISIBLE_DEVICES="
                                    << existing_visible_devices << std::endl;
             } else {
-                std::string cuda_arch = SystemInfo::get_cuda_arch();
-                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(cuda_arch);
+                std::string cuda_arch = installed_cuda_arch.empty()
+                    ? SystemInfo::get_cuda_arch() : installed_cuda_arch;
+                std::string visible_devices = SystemInfo::get_cuda_visible_devices_for_arch(
+                    cuda_arch, /*require_safe_mask=*/!installed_cuda_arch.empty());
                 if (!cuda_arch.empty() && !visible_devices.empty()) {
                     env_vars.push_back({"CUDA_VISIBLE_DEVICES", visible_devices});
                     LOG(INFO, log_tag)
                         << "Restricting CUDA_VISIBLE_DEVICES to " << visible_devices
                         << " for " << cuda_arch
-                        << " CUDA asset; matching same-arch GPUs remain available for multi-GPU offload"
+                        << " CUDA asset; compatible GPUs remain available for multi-GPU offload"
                         << std::endl;
                 }
             }
@@ -2078,6 +2884,244 @@ namespace lemon::backends {
                                << std::endl;
         }
 #endif
+    }
+
+    int BackendUtils::parse_gpu_device_index(const std::string& selection,
+                                              const std::string& prefix) {
+        std::string normalized = selection;
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (normalized.size() <= prefix.size() || normalized.compare(0, prefix.size(), prefix) != 0 ||
+            !std::all_of(normalized.begin() + prefix.size(), normalized.end(),
+                         [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            throw std::invalid_argument("Invalid GPU selection '" + selection +
+                                        "' (expected " + prefix + "0, " + prefix + "1, ...)");
+        }
+        try {
+            return std::stoi(normalized.substr(prefix.size()));
+        } catch (const std::exception&) {
+            throw std::invalid_argument("GPU index out of range: " + selection);
+        }
+    }
+
+    std::string BackendUtils::cuda_visible_device_for_selection(
+            const std::string& selection,
+            const std::vector<std::pair<int, std::string>>& detected_gpus) {
+        const int index = parse_gpu_device_index(selection, "cuda");
+        for (const auto& gpu : detected_gpus) {
+            if (gpu.first != index) continue;
+            // A sole CUDA GPU can always be addressed as 0. Avoid UUID filtering
+            // here: some RTX 50 drivers reject single-GPU UUID masks.
+            if (detected_gpus.size() == 1 && index == 0) return "0";
+            if (!gpu.second.empty()) return gpu.second;
+            throw std::invalid_argument("Cannot safely select " + selection +
+                ": NVIDIA GPU UUID unavailable");
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not available");
+    }
+
+    void BackendUtils::validate_cuda_device_arch_for_selection(
+            const std::string& selection,
+            const std::string& required_arch,
+            const std::vector<std::pair<int, std::string>>& detected_archs) {
+        if (required_arch.empty()) return;
+        const int index = parse_gpu_device_index(selection, "cuda");
+        for (const auto& gpu : detected_archs) {
+            if (gpu.first != index) continue;
+            if (gpu.second == required_arch) return;
+            throw std::invalid_argument("Selected GPU " + selection + " (" +
+                (gpu.second.empty() ? "unknown architecture" : gpu.second) +
+                ") does not match the installed sd.cpp CUDA asset architecture " + required_arch);
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not available");
+    }
+
+    std::vector<std::pair<std::string, std::string>> BackendUtils::rocm_device_env_for_selection(
+            const std::string& selection,
+            const std::vector<std::pair<int, std::string>>& hip_gpus,
+            int available_gpu_count) {
+        const int index = parse_gpu_device_index(selection, "rocm");
+        for (const auto& gpu : hip_gpus) {
+            if (gpu.first != index) continue;
+            if (!gpu.second.empty()) {
+                // ROCr applies its mask first; HIP then sees the one GPU as 0.
+                return {{"ROCR_VISIBLE_DEVICES", gpu.second}, {"HIP_VISIBLE_DEVICES", "0"}};
+            }
+            return {{"HIP_VISIBLE_DEVICES", std::to_string(index)}};
+        }
+        if (!hip_gpus.empty() || index >= available_gpu_count) {
+            throw std::invalid_argument("Selected GPU " + selection + " is not available");
+        }
+        if (available_gpu_count > 1) {
+            throw std::invalid_argument(
+                "Cannot safely select " + selection + ": this host has " +
+                std::to_string(available_gpu_count) +
+                " AMD GPUs and their HIP device order is unknown. Use auto.");
+        }
+        return {{"HIP_VISIBLE_DEVICES", "0"}};
+    }
+
+    std::vector<std::pair<std::string, std::string>> BackendUtils::parse_ggml_device_list(
+            const std::string& output) {
+        std::vector<std::pair<std::string, std::string>> devices;
+        std::istringstream lines(output);
+        std::string line;
+        while (std::getline(lines, line)) {
+            const size_t tab = line.find('\t');
+            if (tab == std::string::npos || tab == 0) continue;
+            std::string description = line.substr(tab + 1);
+            const size_t end = description.find_last_not_of(" \t\r\n");
+            description = end == std::string::npos ? "" : description.substr(0, end + 1);
+            devices.emplace_back(line.substr(0, tab), description);
+        }
+        return devices;
+    }
+
+    std::string BackendUtils::ggml_device_for_selection(
+            const std::string& selection,
+            const std::string& prefix,
+            const std::vector<std::pair<std::string, std::string>>& devices) {
+        const std::string wanted = prefix + std::to_string(parse_gpu_device_index(selection, prefix));
+        std::string found;
+        for (const auto& device : devices) {
+            std::string name = device.first;
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (name == wanted) return device.first;
+            if (name.compare(0, prefix.size(), prefix) == 0) {
+                found += (found.empty() ? "" : ", ") + device.first +
+                         (device.second.empty() ? "" : " (" + device.second + ")");
+            }
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not available" +
+            (found.empty() ? std::string(": the backend reported no ") + prefix + " devices"
+                           : ". The backend reported: " + found));
+    }
+
+    std::string BackendUtils::canonical_gpu_selection(
+            const std::string& selection,
+            const std::string& prefix,
+            const std::vector<std::pair<int, std::vector<std::string>>>& gpus) {
+        // Index forms and backend names are plain words; every id has a '-' (UUID)
+        // or ':' (PCI address).
+        if (selection.find_first_of("-:") == std::string::npos) return selection;
+        auto lower = [](std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return text;
+        };
+        const std::string wanted = lower(selection);
+        for (const auto& gpu : gpus) {
+            for (const auto& id : gpu.second) {
+                if (!id.empty() && lower(id) == wanted) return prefix + std::to_string(gpu.first);
+            }
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not on this server");
+    }
+
+    std::string BackendUtils::resolve_gpu_selection(const std::string& selection,
+                                                    const std::string& backend) {
+        const bool cuda = backend.rfind("cuda", 0) == 0;
+        const bool rocm = backend == "rocm" || backend.rfind("rocm-", 0) == 0;
+        if (!cuda && !rocm) return selection;
+
+        std::vector<std::pair<int, std::vector<std::string>>> gpus;
+        const json system_info = SystemInfoCache::get_system_info_with_cache();
+        const char* list = cuda ? "nvidia_gpu" : "amd_gpu";
+        if (system_info.contains("devices") && system_info["devices"].contains(list) &&
+            system_info["devices"][list].is_array()) {
+            int ordinal = 0;
+            for (const auto& gpu : system_info["devices"][list]) {
+                const int position = ordinal++;
+                if (!gpu.value("available", false)) continue;
+                const int index = cuda ? gpu.value("index", position) : gpu.value("hip_index", -1);
+                if (index < 0) continue;
+                gpus.push_back({index, {gpu.value("uuid", ""), gpu.value("pci_bus_id", "")}});
+            }
+        }
+        return canonical_gpu_selection(selection, cuda ? "cuda" : "rocm", gpus);
+    }
+
+    void BackendUtils::apply_accelerator_device_env_vars(
+            std::vector<std::pair<std::string, std::string>>& env_vars,
+            const std::string& log_tag,
+            const std::string& backend,
+            const std::string& requested,
+            const std::string& required_cuda_arch) {
+        const bool automatic = requested.empty() || requested == "auto";
+        const std::string selection = automatic ? requested : resolve_gpu_selection(requested, backend);
+        if (selection != requested) {
+            LOG(INFO, log_tag) << "GPU " << requested << " is " << selection << std::endl;
+        }
+        if (backend == "cuda") {
+            if (automatic) {
+                apply_cuda_env_vars(env_vars, log_tag);
+                return;
+            }
+
+            const json system_info = SystemInfoCache::get_system_info_with_cache();
+            std::vector<std::pair<int, std::string>> gpus;
+            std::vector<std::pair<int, std::string>> gpu_archs;
+            if (system_info.contains("devices") && system_info["devices"].contains("nvidia_gpu") &&
+                system_info["devices"]["nvidia_gpu"].is_array()) {
+                int ordinal = 0;
+                for (const auto& gpu : system_info["devices"]["nvidia_gpu"]) {
+                    if (gpu.value("available", false)) {
+                        const int index = gpu.value("index", ordinal);
+                        gpus.emplace_back(index, gpu.value("uuid", ""));
+                        gpu_archs.emplace_back(index, gpu.value("family", ""));
+                    }
+                    ++ordinal;
+                }
+            }
+            validate_cuda_device_arch_for_selection(selection, required_cuda_arch, gpu_archs);
+            const std::string visible = cuda_visible_device_for_selection(selection, gpus);
+            env_vars.emplace_back("CUDA_VISIBLE_DEVICES", visible);
+            LOG(INFO, log_tag) << "Selecting " << selection
+                               << " via CUDA_VISIBLE_DEVICES=" << visible << std::endl;
+            apply_cuda_env_vars(env_vars, log_tag, /*skip_visible_devices=*/true);
+            return;
+        }
+        if (backend == "rocm" || backend == "rocm-stable") {
+            if (!automatic) {
+                const json system_info = SystemInfoCache::get_system_info_with_cache();
+                int available_count = 0;
+                std::vector<std::pair<int, std::string>> hip_gpus;
+                if (system_info.contains("devices") && system_info["devices"].contains("amd_gpu") &&
+                    system_info["devices"]["amd_gpu"].is_array()) {
+                    for (const auto& gpu : system_info["devices"]["amd_gpu"]) {
+                        if (!gpu.value("available", false)) continue;
+                        ++available_count;
+                        if (gpu.value("hip_index", -1) >= 0) {
+                            hip_gpus.emplace_back(gpu["hip_index"].get<int>(), gpu.value("uuid", ""));
+                        }
+                    }
+                }
+                for (const auto& [name, value] : rocm_device_env_for_selection(selection, hip_gpus, available_count)) {
+                    env_vars.emplace_back(name, value);
+                    LOG(INFO, log_tag) << "Selecting " << selection << " via " << name << "=" << value << std::endl;
+                }
+                // GPU_DEVICE_ORDINAL filters below these masks and would renumber them.
+                if (const char* ordinal = std::getenv("GPU_DEVICE_ORDINAL"); ordinal && *ordinal) {
+                    LOG(WARNING, log_tag) << "GPU_DEVICE_ORDINAL=" << ordinal
+                                          << " is set and may hide the selected GPU" << std::endl;
+                }
+            }
+            return;
+        }
+        if (backend == "vulkan") {
+            if (!automatic) {
+                const int index = parse_gpu_device_index(selection, "vulkan");
+                env_vars.emplace_back("GGML_VK_VISIBLE_DEVICES", std::to_string(index));
+                LOG(INFO, log_tag) << "Selecting Vulkan device index " << index
+                                   << " via GGML_VK_VISIBLE_DEVICES" << std::endl;
+            }
+            return;
+        }
+        if (!automatic) {
+            throw std::invalid_argument("GPU selection '" + selection +
+                                        "' is not supported by backend '" + backend + "'");
+        }
     }
 
     void BackendUtils::validate_device_backend_match(

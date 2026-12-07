@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lemon/cuda_device_selection.h>
 #include <lemon/system_info.h>
 
 #include <algorithm>
@@ -18,6 +19,12 @@ struct GpuMemoryPool {
     double used_gb = -1.0;
     std::string label;
     GpuMemoryVendor vendor = GpuMemoryVendor::Any;
+    bool unified = false;
+    double physical_total_gb = 0.0;
+    // Unified AMD only: the carve-out part of total_gb, and per-part usage.
+    double dedicated_gb = 0.0;
+    double dedicated_used_gb = -1.0;
+    double shared_used_gb = -1.0;
 };
 
 struct GpuTargetIndices {
@@ -82,6 +89,19 @@ inline GpuMemoryVendor gpu_memory_vendor_for_target(const std::string& backend,
     return GpuMemoryVendor::Any;
 }
 
+inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
+                                       const std::string& device,
+                                       const std::vector<GPUInfo>& nvidia_gpus) {
+    // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
+    for (const auto& gpu : nvidia_gpus) {
+        if (gpu.available) return false;
+    }
+    const std::string lower_backend = gpu_memory_ascii_lower(backend);
+    if (lower_backend == "vulkan" || lower_backend == "nathanw") return true;
+    return lower_backend == "system" &&
+        gpu_memory_ascii_lower(device).rfind("vulkan", 0) == 0;
+}
+
 inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
                                              const GPUInfo& amd_igpu,
                                              const std::vector<GPUInfo>& amd_dgpus,
@@ -98,8 +118,15 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
                 ? gpu.vram_used_gb + gpu.virtual_used_gb
                 : -1.0;
         }
-        return GpuMemoryPool{gpu.vram_gb + (unified ? gpu.virtual_gb : 0.0),
-                             used_gb, label, vendor};
+        const double total_gb = gpu.vram_gb + (unified ? gpu.virtual_gb : 0.0);
+        // AMD VRAM + GTT is a GPU allocation limit, not total physical RAM.
+        GpuMemoryPool pool{total_gb, used_gb, label, vendor, unified, 0.0};
+        if (unified) {
+            pool.dedicated_gb = gpu.vram_gb;
+            pool.dedicated_used_gb = gpu.vram_used_gb;
+            pool.shared_used_gb = gpu.virtual_used_gb;
+        }
+        return pool;
     };
     auto most_constrained = [](const std::vector<GpuMemoryPool>& pools) {
         GpuMemoryPool result;
@@ -117,8 +144,11 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         return result;
     };
     auto select_amd = [&]() -> GpuMemoryPool {
+        // A UMA carve-out can be zero; the iGPU's pool is carve-out plus GTT.
+        const bool igpu_has_memory =
+            amd_igpu.available && amd_igpu.vram_gb + amd_igpu.virtual_gb > 0;
         std::vector<const GPUInfo*> devices;
-        if (amd_igpu.available && amd_igpu.vram_gb > 0) devices.push_back(&amd_igpu);
+        if (igpu_has_memory) devices.push_back(&amd_igpu);
         for (const auto& gpu : amd_dgpus)
             if (gpu.available && gpu.vram_gb > 0) devices.push_back(&gpu);
         auto target = gpu_indices_for_target(device, "ROCm");
@@ -137,16 +167,33 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
             }
             return most_constrained(pools);
         }
-        if (amd_igpu.available && amd_igpu.vram_gb > 0) {
-            return pool_for(amd_igpu, "AMD iGPU", GpuMemoryVendor::Amd, true);
-        }
         for (const auto& gpu : amd_dgpus) {
             if (gpu.available && gpu.vram_gb > 0)
                 return pool_for(gpu, "AMD dGPU", GpuMemoryVendor::Amd);
         }
+        if (igpu_has_memory) {
+            return pool_for(amd_igpu, "AMD iGPU", GpuMemoryVendor::Amd, true);
+        }
         return {};
     };
     auto select_nvidia = [&](bool apply_visibility) -> GpuMemoryPool {
+        // Stable UUID selections pin the physical GPU, not its position in the
+        // inherited CUDA visibility mask. Use the same selection as the launcher.
+        if (has_cuda_uuid_selection(device)) {
+            try {
+                const auto selected = resolve_cuda_uuid_selection(device, nvidia_gpus);
+                std::vector<GpuMemoryPool> pools;
+                for (std::size_t i = 0; i < selected.positions.size(); ++i) {
+                    const auto& gpu = nvidia_gpus[selected.positions[i]];
+                    if (gpu.vram_gb <= 0.0) return {};
+                    pools.push_back(pool_for(gpu, "NVIDIA CUDA" + std::to_string(i),
+                                             GpuMemoryVendor::Nvidia));
+                }
+                return most_constrained(pools);
+            } catch (const std::invalid_argument&) {
+                return {};  // Do not silently size against a different GPU.
+            }
+        }
         auto target = gpu_indices_for_target(device, "CUDA");
         if (target.targets_vendor && !target.valid) return {};
         std::vector<const GPUInfo*> visible_gpus;
@@ -208,7 +255,9 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
     };
     auto select_metal = [&]() -> GpuMemoryPool {
         if (apple.available && apple.vram_gb > 0)
-            return pool_for(apple, "Metal", GpuMemoryVendor::Metal);
+            return {apple.vram_gb, apple.vram_used_gb, "Metal",
+                    GpuMemoryVendor::Metal, apple.unified_memory,
+                    apple.unified_memory ? apple.virtual_gb : 0.0};
         return {};
     };
 
@@ -216,6 +265,16 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
     if (vendor == GpuMemoryVendor::Nvidia) return select_nvidia(true);
     if (vendor == GpuMemoryVendor::Metal) return select_metal();
 
+    if (has_cuda_uuid_selection(device)) {
+        // A full NVIDIA UUID is unambiguous even if the backend is still auto.
+        // ROCr UUIDs also start with GPU-, so only opt in for a known NVIDIA ID.
+        const auto first = cuda_uuid_ascii_lower(device.substr(0, device.find(',')));
+        for (const auto& gpu : nvidia_gpus) {
+            if (!gpu.uuid.empty() && cuda_uuid_ascii_lower(gpu.uuid) == first) {
+                return select_nvidia(true);
+            }
+        }
+    }
     auto pool = select_amd();
     if (pool.total_gb > 0) return pool;
     pool = select_nvidia(false);

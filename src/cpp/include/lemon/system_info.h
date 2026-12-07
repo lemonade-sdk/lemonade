@@ -27,17 +27,25 @@ struct CPUInfo : DeviceInfo {
 
 struct GPUInfo : DeviceInfo {
     int index = -1;  // Physical device index, when available
-    std::string uuid;  // NVIDIA only: stable GPU UUID from nvidia-smi (preferred for CUDA_VISIBLE_DEVICES)
+    // NVIDIA: UUID from nvidia-smi, for CUDA_VISIBLE_DEVICES. AMD on Linux: the ROCr
+    // agent UUID, for ROCR_VISIBLE_DEVICES.
+    std::string uuid;
+    // AMD only: the ordinal HIP gives this GPU, which need not follow the order of
+    // devices.amd_gpu (iGPU first). -1 when it could not be determined.
+    int hip_index = -1;
+    std::string pci_bus_id;  // AMD only: "0000:c3:00.0", when known
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
     // reads it.
     std::string display_name;
     std::string compute_capability;  // NVIDIA only: "MAJOR.MINOR" from nvidia-smi (e.g. "8.6")
+    bool driver_missing = false;  // NVIDIA only: hardware found, but the NVIDIA driver is not bound to it
     double vram_gb = 0.0;
     double vram_used_gb = -1.0;  // -1 when per-device usage is unavailable
     double virtual_gb = 0.0;
     double virtual_used_gb = -1.0;
+    bool unified_memory = false;
 };
 
 struct NPUInfo : DeviceInfo {
@@ -94,10 +102,25 @@ public:
 
     // Get list of supported backends for a recipe (in preference order)
     static SupportedBackendsResult get_supported_backends(const std::string& recipe);
+    // True when `backend` runs on this OS and is installed, including one
+    // installed with `force` on hardware that does not support it.
+    static bool is_backend_installed(const std::string& recipe, const std::string& backend);
 
     // Check if a recipe is supported on the current system
     // Returns empty string if supported, or a reason string if not supported
     static std::string check_recipe_supported(const std::string& recipe);
+
+    // Reruns the setup checks of every container backend in `recipes` (the
+    // /system-info recipes object), marking the ones that fail action_required.
+    // Returns true when a backend cached as action_required now passes, so the
+    // caller rebuilds its cached state.
+    static bool refresh_container_setup(nlohmann::json& recipes);
+
+    // Why the models of `recipe` stay hidden, or "" when they show. A recipe
+    // whose only backends on this host are guest backends keeps its models hidden
+    // until one of those backends is installed.
+    static std::string check_guest_backend_installed(const std::string& recipe,
+                                                     const json& system_info);
 
     // Get all recipes with their backend state info
     // Returns a vector of {recipe_name, backends}
@@ -116,7 +139,8 @@ public:
 
     // Device support detection
     static std::string get_rocm_arch();
-    static std::string get_cuda_arch();
+    static std::string get_cuda_arch(bool allow_mixed = false);
+    static std::string get_llamacpp_cuda_arch(const std::string& version);
 
     // Picks the ROCm compute target from an "amd_gpu" device array: a discrete GPU wins
     // over an integrated one on a hybrid host (e.g. Strix Halo APU + MI300X dGPU).
@@ -127,12 +151,6 @@ public:
     // rocm_asset_families map in backend_versions.json. ISAs absent from the map
     // (and values already in family form) are returned unchanged.
     static std::string rocm_asset_family(const std::string& arch);
-
-    // AMD ships CDNA-dcgpu (gfx942) vLLM wheels on a different cadence than RDNA, so no
-    // single tag covers both; returns vllm.rocm_arch_overrides[family], or empty for the
-    // default pin. Beware: vLLM release tags use the raw ISA (gfx942), unlike
-    // therock.url_mapping, which maps it to gfx94X-dcgpu.
-    static std::string vllm_rocm_version_override(const std::string& asset_family);
 
     // When set non-empty on the calling thread, get_rocm_arch() returns this
     // value instead of probing hardware, so backend asset URLs can be resolved
@@ -148,12 +166,12 @@ public:
                                       const std::string& backend,
                                       const std::string& arch);
 
-    // CUDA release assets are architecture-specific (sm_89, sm_120, etc.).
-    // Return the physical CUDA device indices whose compute capability matches
-    // the selected release architecture, so callers can hide incompatible GPUs
-    // with CUDA_VISIBLE_DEVICES while still using all GPUs of the same arch.
+    // CUDA assets target one architecture (sm_89, sm_120, etc.) or sm_all.
+    // Return compatible physical indices / a UUID mask only when needed, so
+    // unsupported GPUs can be hidden without excluding other supported SMs.
     static std::vector<int> get_cuda_device_indices_for_arch(const std::string& arch);
-    static std::string get_cuda_visible_devices_for_arch(const std::string& arch);
+    static std::string get_cuda_visible_devices_for_arch(const std::string& arch,
+                                                         bool require_safe_mask = false);
 
     // Detect if the device is an iGPU
     static bool get_has_igpu();
@@ -284,6 +302,14 @@ std::string identify_cuda_arch_from_name(const std::string& device_name);
 
 // Check if kernel has CWSR fix for Strix Halo
 bool needs_gfx1151_cwsr_fix();
+
+// HIP_VISIBLE_DEVICES for the first GPU `recipe:backend` supports, or "" when none
+// is present. A host-wide pick such as get_rocm_arch() prefers a discrete GPU the
+// backend may not support.
+std::string hip_visible_device(const std::string& recipe, const std::string& backend);
+
+// The KFD properties file of the first GPU of `arch`, or "" when none is present.
+std::string kfd_gpu_properties(const std::string& arch);
 
 // FLM status (derived from system-info cache)
 struct FlmStatus {

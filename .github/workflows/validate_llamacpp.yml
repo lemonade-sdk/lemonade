@@ -160,6 +160,8 @@ jobs:
               "sm_90",
               "sm_100",
               "sm_120",
+              "sm_121",
+              "sm_all",
           )
           ROCM_NIGHTLY_ARCHES = (
               "gfx1151",
@@ -317,7 +319,7 @@ jobs:
           "lite=$env:LITE_MODE" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Prepare Windows runner for long paths and stale workspace caches
+      - name: Kill orphaned Lemonade processes holding file locks
         if: runner.os == 'Windows'
         shell: PowerShell
         run: |
@@ -347,56 +349,7 @@ jobs:
           LLAMACPP_LEMONADE_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.lemonade_update_backends }}
         run: |
           $ErrorActionPreference = "Stop"
-
-          $script = @'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          RELEASE_RE = re.compile(r"^b[0-9]+$")
-
-          def parse_csv(value):
-              return [item.strip() for item in (value or "").split(",") if item.strip()]
-
-          def update(section, release, backends):
-              if not backends:
-                  return []
-              if not RELEASE_RE.match(release):
-                  raise SystemExit(f"Invalid llama.cpp release tag: {release}")
-              changed = []
-              for key in backends:
-                  if key not in section:
-                      raise SystemExit(f"Refusing to create missing llamacpp.{key}")
-                  if not isinstance(section[key], str):
-                      raise SystemExit(f"llamacpp.{key} must be a string")
-                  old = section[key]
-                  section[key] = release
-                  changed.append((key, old, release))
-              return changed
-
-          path = Path("src/cpp/resources/backend_versions.json")
-          data = json.loads(path.read_text(encoding="utf-8"))
-          section = data.get("llamacpp")
-          if not isinstance(section, dict):
-              raise SystemExit("backend_versions.json is missing a llamacpp object")
-
-          changes = []
-          changes += update(section, os.environ["LLAMACPP_RELEASE"], parse_csv(os.environ.get("LLAMACPP_GGML_UPDATE_BACKENDS", "")))
-          changes += update(section, os.environ["LLAMACPP_ROCM_RELEASE"], parse_csv(os.environ.get("LLAMACPP_ROCM_UPDATE_BACKENDS", "")))
-          changes += update(section, os.environ["LLAMACPP_LEMONADE_RELEASE"], parse_csv(os.environ.get("LLAMACPP_LEMONADE_UPDATE_BACKENDS", "")))
-
-          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-          print("Updated llamacpp backend versions:")
-          if changes:
-              for key, old, new in changes:
-                  print(f"  llamacpp.{key}: {old} -> {new}")
-          else:
-              print("  none")
-          '@
-
-          $script | python -
+          python .github/scripts/update_backend_versions.py
 
       - name: Build lemond
         shell: PowerShell
@@ -425,6 +378,82 @@ jobs:
           name: llamacpp-build
           path: |
             build/Release/
+            build/resources/
+          retention-days: 7
+
+  build-linux:
+    name: Build (Linux ${{ matrix.arch }})
+    needs: [get-latest-releases, verify-release-assets]
+    # Label a PR `ci:upgrades` to opt it back in. Skip in the merge queue so merges don't gate on the self-hosted CUDA runners being online.
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:upgrades')) && github.event_name != 'merge_group' && always() && !failure() && !cancelled()
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: x64
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+          fetch-depth: 0
+
+      - name: Update backend_versions.json
+        if: needs.get-latest-releases.result == 'success'
+        shell: bash
+        env:
+          LLAMACPP_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
+          LLAMACPP_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
+          LLAMACPP_LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
+          LLAMACPP_GGML_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.ggml_update_backends }}
+          LLAMACPP_ROCM_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.rocm_update_backends }}
+          LLAMACPP_LEMONADE_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.lemonade_update_backends }}
+        run: |
+          set -euo pipefail
+
+          python3 .github/scripts/update_backend_versions.py
+
+      - name: Install build dependencies
+        run: |
+          set -e
+          # The Ubuntu ports mirror occasionally serves a package index that
+          # is briefly out of sync with its pool (esp. on arm64 runners),
+          # causing 404s on individual .deb files. Retry a few times.
+          success=false
+          for i in 1 2 3; do
+            if sudo apt-get update && \
+                sudo apt-get install -y cmake ninja-build g++ pkg-config libssl-dev libdrm-dev; then
+              success=true
+              break
+            fi
+            echo "apt-get failed (attempt $i/3), retrying..."
+            sleep 10
+          done
+          $success
+
+      - name: Build lemond
+        run: |
+          set -euo pipefail
+          echo "Building Lemonade server binary..."
+          if [ -d build ]; then rm -rf build; fi
+          # The validation drives lemond over HTTP and never invokes the CLI,
+          # so lemond is the only target it needs.
+          cmake --preset default -DBUILD_WEB_APP=OFF
+          cmake --build --preset default --target lemond
+          if [ ! -f build/lemond ]; then
+            echo "ERROR: lemond not found!"
+            exit 1
+          fi
+          echo "Build successful!"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: llamacpp-build-linux-${{ matrix.arch }}
+          path: |
+            build/lemond
             build/resources/
           retention-days: 7
 
@@ -460,12 +489,6 @@ jobs:
               ${{ fromJSON(needs.build.outputs.lite == 'true'
               && '["self-hosted","Windows","X64","stx-halo","rocm","lemon-prod"]'
               || '["self-hosted","Windows","X64","128gb","rocm","lemon-prod"]') }}
-          # CUDA validation is prepared but intentionally disabled until an
-          # NVIDIA self-hosted runner is available. To enable it, uncomment this
-          # matrix entry.
-          #
-          # - backend: cuda
-          #   runner: [self-hosted, Windows, X64, 128gb, cuda]
     steps:
       - name: Capture Vulkan runner configuration
         if: matrix.backend == 'vulkan'
@@ -649,7 +672,7 @@ jobs:
             (Join-Path $workspaceRoot "build\Release\lemond.exe")
           )
           $cachePrefix = [IO.Path]::GetFullPath(
-            (Join-Path $workspaceRoot "ci-cache-")
+            (Join-Path $env:SystemDrive "ci-lem-cache\llamacpp-")
           )
           $staleProcesses = @(
             Get-CimInstance Win32_Process `
@@ -725,7 +748,8 @@ jobs:
           $channel = "${{ matrix.channel }}"
           $label = if ($channel) { "$backend-$channel" } else { $backend }
           $logsDir = "server-logs-$label"
-          $cacheDir = Join-Path $PWD "ci-cache-$label"
+          $cacheDir = Join-Path $env:SystemDrive "ci-lem-cache\llamacpp-$label"
+          "LEMONADE_CI_CACHE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $cachePrefix = [IO.Path]::GetFullPath($cacheDir)
           $separator = [string][IO.Path]::DirectorySeparatorChar
           if (-not $cachePrefix.EndsWith($separator)) { $cachePrefix += $separator }
@@ -742,6 +766,11 @@ jobs:
                   [StringComparison]::OrdinalIgnoreCase
                 )
               }
+          }
+
+          if (Test-Path $cacheDir) {
+            Write-Host "Removing cache at $cacheDir" -ForegroundColor Cyan
+            Remove-Item -LiteralPath $cacheDir -Recurse -Force -ErrorAction Stop
           }
 
           New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
@@ -871,6 +900,56 @@ jobs:
             exit $validationExitCode
           }
 
+      - name: Re-record the API examples the new backend serves
+        # Recording must not turn a docs-only failure into failed inference.
+        id: record_api_examples
+        if: matrix.backend == 'vulkan' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item build\resources\backend_versions.json src\cpp\resources\backend_versions.json -Force
+          & .\.venv\Scripts\python.exe docs\tools\gen_api_boilerplate.py --lemond build\Release\lemond.exe --refresh llamacpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify recorded API examples
+        id: verify_api_examples
+        if: matrix.backend == 'vulkan' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.record_api_examples.outcome == 'success'
+        continue-on-error: true
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\.venv\Scripts\python.exe docs\tools\gen_api_boilerplate.py --lemond build\Release\lemond.exe --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record API documentation status
+        if: always() && matrix.backend == 'vulkan' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        shell: PowerShell
+        env:
+          RECORD_OUTCOME: ${{ steps.record_api_examples.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify_api_examples.outcome }}
+        run: |
+          $status = if ($env:RECORD_OUTCOME -eq 'success' -and $env:VERIFY_OUTCOME -eq 'success') { 'passed' } else { 'failed' }
+          Set-Content -Path docs\tools\api_examples_status.txt -Value $status -Encoding ascii -NoNewline
+          if ($status -ne 'passed') {
+            Write-Warning "API example recording or verification failed; the update PR must be a draft."
+            "### API documentation verification failed" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload recorded API examples
+        if: always() && matrix.backend == 'vulkan' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: api-examples
+          overwrite: true
+          path: |
+            docs/tools/api_examples_cache.json
+            docs/tools/api_examples_status.txt
+            docs/api/
+          retention-days: 7
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v7
@@ -878,6 +957,12 @@ jobs:
           name: validation-results-${{ matrix.channel && format('{0}-{1}', matrix.backend, matrix.channel) || matrix.backend }}
           path: llamacpp_validation_${{ matrix.channel && format('{0}-{1}', matrix.backend, matrix.channel) || matrix.backend }}.json
           retention-days: 30
+
+      - name: Check ROCm runtime path headroom
+        if: always() && runner.os == 'Windows' && matrix.backend == 'rocm'
+        uses: ./.github/actions/check-rocm-path-depth
+        with:
+          cache-dir: ${{ env.LEMONADE_CI_CACHE_DIR }}
 
       - name: Upload server logs
         if: always()
@@ -892,24 +977,262 @@ jobs:
         if: always()
         uses: ./.github/actions/cleanup-processes-windows
 
+      # After Cleanup: lemond and llama-server hold open handles on the ROCm
+      # DLLs in here, and a partial delete makes the next run's wipe fail hard.
+      - name: Remove lemond cache
+        if: always() && runner.os == 'Windows'
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $cacheDir = $env:LEMONADE_CI_CACHE_DIR
+          if (-not $cacheDir -or -not (Test-Path $cacheDir)) {
+              Write-Host "Nothing to remove at '$cacheDir'"
+              exit 0
+          }
+          Remove-Item -LiteralPath $cacheDir -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path $cacheDir) {
+              Write-Host "::warning::Could not fully remove $cacheDir; the next run wipes it before installing."
+          } else {
+              Write-Host "Removed $cacheDir" -ForegroundColor Green
+          }
+
+  # ========================================================================
+  # Validate CUDA on the Linux self-hosted runners (DGX Spark ARM64, RTX 5070 x64)
+  # ========================================================================
+  validate-linux:
+    name: Validate cuda (Linux ${{ matrix.arch }})
+    needs: [get-latest-releases, build-linux]
+    if: always() && needs.build-linux.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 420
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix:
+        include:
+          - arch: arm64
+            runner: ["self-hosted", "Linux", "ARM64", "cuda", "lemon-prod", "sjlab-dgx-spark-01"]
+            lite_only: false
+          - arch: x64
+            runner: ["self-hosted", "Linux", "X64", "cuda", "lemon-prod", "sjlab-rtx-5070-fractal-01"]
+            # This RTX 5070 only has enough VRAM for the smallest hot models, so
+            # larger ones would run on CPU and a full run risks the job timeout.
+            lite_only: true
+    steps:
+      - name: Capture CUDA runner configuration
+        shell: bash
+        run: |
+          set +e
+
+          out_dir="$RUNNER_TEMP/cuda-runner-config"
+          mkdir -p "$out_dir"
+
+          {
+            echo "RunnerName: $RUNNER_NAME"
+            uname -a
+          } > "$out_dir/system.txt"
+
+          if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi > "$out_dir/nvidia-smi.txt" 2>&1
+          else
+            echo "nvidia-smi was not found in PATH." > "$out_dir/nvidia-smi-unavailable.txt"
+          fi
+
+          echo "=== Runner configuration ==="
+          cat "$out_dir/system.txt"
+          cat "$out_dir/nvidia-smi.txt" 2>/dev/null
+
+          # Environment collection should never make validation fail.
+          exit 0
+
+      - name: Upload CUDA runner configuration
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cuda-runner-config-${{ matrix.arch }}
+          path: ${{ runner.temp }}/cuda-runner-config/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+          persist-credentials: false
+
+      - name: Cleanup processes
+        uses: ./.github/actions/cleanup-processes-linux
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: llamacpp-build-linux-${{ matrix.arch }}
+          path: build
+
+      - name: Verify binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f build/lemond ]; then
+            echo "ERROR: lemond not found!"
+            exit 1
+          fi
+          chmod +x build/lemond
+          ./build/lemond --version
+          echo "Binaries verified!"
+
+      - name: Setup Python and virtual environment
+        uses: ./.github/actions/setup-venv
+        with:
+          venv-name: '.venv'
+          python-version: '3.10'
+          requirements-file: 'test/requirements.txt'
+
+      - name: Run validation with lemond
+        shell: bash
+        run: |
+          set -uo pipefail
+          port=13305
+          lemond_exe="$(pwd)/build/lemond"
+          backend="cuda"
+          logs_dir="server-logs-$backend"
+          cache_dir="$(pwd)/ci-cache-$backend"
+          venv_python=".venv/bin/python"
+
+          mkdir -p "$logs_dir" "$cache_dir"
+
+          stdout_log="$logs_dir/lemond.stdout.log"
+          stderr_log="$logs_dir/lemond.stderr.log"
+
+          # Scope to this workspace's own binaries; a broad pgrep pattern also
+          # matches unrelated processes whose cmdline contains the workspace path.
+          stale_pids=()
+          for pid in $(pgrep -f 'lemond|llama-server' 2>/dev/null || true); do
+            if [ -r "/proc/$pid/cmdline" ]; then
+              cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+              if [[ "$cmdline" == *"$lemond_exe"* ]] || [[ "$cmdline" == *"$cache_dir"* ]]; then
+                stale_pids+=("$pid")
+              fi
+            fi
+          done
+          if [ ${#stale_pids[@]} -gt 0 ]; then
+            echo "::warning::Stopping stale workspace processes: ${stale_pids[*]}"
+            for pid in "${stale_pids[@]}"; do
+              kill -15 "$pid" 2>/dev/null || true
+            done
+            sleep 1
+            for pid in "${stale_pids[@]}"; do
+              kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+            done
+          fi
+
+          if ss -ltn "( sport = :$port )" 2>/dev/null | grep -q "$port"; then
+            echo "::error::Port $port is already in use."
+            exit 1
+          fi
+
+          "$lemond_exe" "$cache_dir" --port "$port" --host 127.0.0.1 \
+            > "$stdout_log" 2> "$stderr_log" &
+          lemond_pid=$!
+          echo "Started lemond PID $lemond_pid"
+
+          results_file="llamacpp_validation_${backend}-${{ matrix.arch }}.json"
+          validation_args=(
+            "test/validate_llamacpp.py"
+            "--backend" "$backend"
+            "--port" "$port"
+            "--output" "$results_file"
+            "--logs-dir" "$logs_dir"
+          )
+
+          if [ "${LITE_MODE}" = "true" ] || [ "${{ matrix.lite_only }}" = "true" ]; then
+            validation_args+=("--lite")
+          fi
+
+          "$venv_python" "${validation_args[@]}"
+          validation_exit_code=$?
+
+          # Graceful shutdown, then force-kill any stragglers.
+          curl -sf -X POST "http://127.0.0.1:$port/internal/shutdown" --max-time 10 >/dev/null 2>&1 || true
+          for _ in $(seq 1 10); do
+            kill -0 "$lemond_pid" 2>/dev/null || break
+            sleep 1
+          done
+          kill -0 "$lemond_pid" 2>/dev/null && kill -9 "$lemond_pid" 2>/dev/null || true
+          pkill -9 -f "$cache_dir/.*llama-server" 2>/dev/null || true
+
+          exit $validation_exit_code
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: validation-results-cuda-${{ matrix.arch }}
+          path: llamacpp_validation_cuda-${{ matrix.arch }}.json
+          retention-days: 30
+
+      - name: Upload server logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-logs-cuda-${{ matrix.arch }}
+          path: server-logs-cuda/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Cleanup
+        if: always()
+        uses: ./.github/actions/cleanup-processes-linux
+
   # ========================================================================
   # Create PR if both validations passed (schedule or workflow_dispatch only)
   # ========================================================================
   create-pr:
     name: Create update PR
-    needs: [get-latest-releases, verify-release-assets, validate]
+    needs: [get-latest-releases, verify-release-assets, build, build-linux, validate, validate-linux, gpu-offload-gate, validation-gate]
     runs-on: ubuntu-latest
+    concurrency:
+      group: llamacpp-auto-update-${{ github.repository }}-${{ needs.get-latest-releases.outputs.llamacpp_release }}-${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}-${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
     if: >-
+      always() &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.validate.result == 'success' &&
-      needs.verify-release-assets.result == 'success'
+      needs.get-latest-releases.result == 'success' &&
+      needs.verify-release-assets.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      (needs.validate.result == 'success' || needs.validate.result == 'failure') &&
+      (needs.validate-linux.result == 'success' || needs.validate-linux.result == 'failure')
     steps:
       - uses: actions/checkout@v5
 
+      - name: Download recorded API examples
+        id: api_artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: api-examples
+          path: api-examples-artifact
+
+      - name: Install verified API documentation
+        id: api_docs
+        if: steps.api_artifact.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat api-examples-artifact/tools/api_examples_status.txt)" = passed
+          test -s api-examples-artifact/tools/api_examples_cache.json
+          for page in docs/api/*.md; do
+            test -s "api-examples-artifact/api/${page##*/}"
+          done
+          cp api-examples-artifact/tools/api_examples_cache.json docs/tools/
+          cp -R api-examples-artifact/api/. docs/api/
+
       - name: Download validation results
+        id: validation_artifacts
+        continue-on-error: true
         uses: actions/download-artifact@v7
         with:
           pattern: validation-results-*
@@ -927,53 +1250,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          RELEASE_RE = re.compile(r"^b[0-9]+$")
-
-          def parse_csv(value):
-              return [item.strip() for item in (value or "").split(",") if item.strip()]
-
-          def update(section, release, backends):
-              if not backends:
-                  return []
-              if not RELEASE_RE.match(release):
-                  raise SystemExit(f"Invalid llama.cpp release tag: {release}")
-              changed = []
-              for key in backends:
-                  if key not in section:
-                      raise SystemExit(f"Refusing to create missing llamacpp.{key}")
-                  if not isinstance(section[key], str):
-                      raise SystemExit(f"llamacpp.{key} must be a string")
-                  old = section[key]
-                  section[key] = release
-                  changed.append((key, old, release))
-              return changed
-
-          path = Path("src/cpp/resources/backend_versions.json")
-          data = json.loads(path.read_text(encoding="utf-8"))
-          section = data.get("llamacpp")
-          if not isinstance(section, dict):
-              raise SystemExit("backend_versions.json is missing a llamacpp object")
-
-          changes = []
-          changes += update(section, os.environ["LLAMACPP_RELEASE"], parse_csv(os.environ.get("LLAMACPP_GGML_UPDATE_BACKENDS", "")))
-          changes += update(section, os.environ["LLAMACPP_ROCM_RELEASE"], parse_csv(os.environ.get("LLAMACPP_ROCM_UPDATE_BACKENDS", "")))
-          changes += update(section, os.environ["LLAMACPP_LEMONADE_RELEASE"], parse_csv(os.environ.get("LLAMACPP_LEMONADE_UPDATE_BACKENDS", "")))
-
-          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-          print("Updated llamacpp backend versions:")
-          if changes:
-              for key, old, new in changes:
-                  print(f"  llamacpp.{key}: {old} -> {new}")
-          else:
-              print("  none")
-          PY
+          python3 .github/scripts/update_backend_versions.py
 
       - name: Update supported llama.cpp architectures
         env:
@@ -981,6 +1258,8 @@ jobs:
         run: python3 .github/scripts/update_llamacpp_architectures.py
 
       - name: Generate PR body
+        id: render_body
+        continue-on-error: true
         shell: bash
         env:
           LLAMACPP_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
@@ -1053,36 +1332,74 @@ jobs:
           body_lines.append(f"- lemonade-sdk/llama.cpp rocm-stable: `{os.environ.get('ROCM_STABLE_MISSING_COUNT', 'unknown')}`")
           body_lines.append(f"- lemonade-sdk/llama.cpp cuda: `{os.environ.get('CUDA_MISSING_COUNT', 'unknown')}`")
           body_lines.append("")
-          body_lines.append("CUDA remains asset-gated only until a CUDA self-hosted runner is enabled.")
-          body_lines.append("")
           body_lines.append("## Validation Results")
           body_lines.append("")
-          body_lines.append("| Model | Result | Response | input_tokens | output_tokens | time_to_first_token | tokens_per_second |")
-          body_lines.append("|-------|--------|----------|--------------|---------------|---------------------|-------------------|")
+          body_lines.append("| Model | Backend | Inference | GPU Offload | Response | input_tokens | output_tokens | time_to_first_token | tokens_per_second |")
+          body_lines.append("|-------|---------|-----------|-------------|----------|--------------|---------------|---------------------|-------------------|")
 
-          for backend in ["vulkan", "rocm-stable", "rocm-nightly"]:
-              # Labels match the artifact names produced by the validate job
+          # Labels match the artifact names produced by the validate jobs.
+          backend_labels = ["vulkan", "rocm-stable", "rocm-nightly", "cuda-arm64", "cuda-x64"]
+          backend_display = {
+              "vulkan": "vulkan",
+              "rocm-stable": "rocm stable",
+              "rocm-nightly": "rocm nightly",
+              "cuda-arm64": "cuda arm64",
+              "cuda-x64": "cuda x64",
+          }
+
+          model_order = []
+          per_model = {}
+          available_backends = []
+          for backend in backend_labels:
               results_file = f"llamacpp_validation_{backend}.json"
               if not os.path.isfile(results_file):
-                  body_lines.append(f"| _{backend}: no results_ | | | | | | |")
                   continue
+              available_backends.append(backend)
               with open(results_file, "r") as f:
                   results = json.load(f)
               for r in results:
-                  status = "PASS" if r["pass"] else "FAIL"
-                  # Truncate response for table readability
-                  resp = str(r.get("response", ""))[:80].replace("|", "\\|").replace("\n", " ")
-                  ttft = r.get("time_to_first_token", "N/A")
-                  if isinstance(ttft, float):
-                      ttft = f"{ttft:.3f}s"
-                  tps = r.get("tokens_per_second", "N/A")
-                  if isinstance(tps, float):
-                      tps = f"{tps:.1f}"
-                  body_lines.append(
-                      f"| {r['model']} ({backend}) | {status} | {resp} | "
-                      f"{r.get('input_tokens', 'N/A')} | {r.get('output_tokens', 'N/A')} | "
-                      f"{ttft} | {tps} |"
-                  )
+                  model = r["model"]
+                  if model not in per_model:
+                      per_model[model] = {}
+                      model_order.append(model)
+                  per_model[model][backend] = r
+
+          def format_metrics(r):
+              status = "PASS" if r["pass"] else "FAIL"
+              gpu = r.get("gpu", "N/A")
+              if gpu == "PASS":
+                  gpu = "PASS ✅"
+              elif gpu == "FAIL":
+                  gpu = "FAIL ❌"
+              # Truncate response for table readability
+              resp = str(r.get("response", ""))[:80].replace("|", "\\|").replace("\n", " ")
+              ttft = r.get("time_to_first_token", "N/A")
+              if isinstance(ttft, float):
+                  ttft = f"{ttft:.3f}s"
+              tps = r.get("tokens_per_second", "N/A")
+              if isinstance(tps, float):
+                  tps = f"{tps:.1f}"
+              return (
+                  f"{status} | {gpu} | {resp} | {r.get('input_tokens', 'N/A')} | "
+                  f"{r.get('output_tokens', 'N/A')} | {ttft} | {tps}"
+              )
+
+          if not model_order:
+              body_lines.append("| _no validation results_ | | | | | | | | |")
+          for model in model_order:
+              first = True
+              for backend in available_backends:
+                  r = per_model[model].get(backend)
+                  model_cell = model if first else ""
+                  first = False
+                  if r is None:
+                      body_lines.append(
+                          f"| {model_cell} | {backend_display[backend]} | | | | | | | |"
+                      )
+                  else:
+                      body_lines.append(
+                          f"| {model_cell} | {backend_display[backend]} | {format_metrics(r)} |"
+                      )
 
           body_lines.append("")
           body_lines.append("---")
@@ -1093,24 +1410,200 @@ jobs:
               f.write(body)
           PYEOF
 
+      - name: Report incomplete validation
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.validate.result }}
+          LINUX_RESULT: ${{ needs.validate-linux.result }}
+          GPU_RESULT: ${{ needs.gpu-offload-gate.result }}
+          GATE_RESULT: ${{ needs.validation-gate.result }}
+          DOC_DOWNLOAD: ${{ steps.api_artifact.outcome }}
+          DOC_INSTALL: ${{ steps.api_docs.outcome }}
+          VALIDATION_DOWNLOAD: ${{ steps.validation_artifacts.outcome }}
+          BODY_RESULT: ${{ steps.render_body.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
+          ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
+          LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
+        run: |
+          set -euo pipefail
+          problems=()
+          [[ "$MATRIX_RESULT" == success ]] || problems+=("Backend validation: $MATRIX_RESULT")
+          [[ "$LINUX_RESULT" == success ]] || problems+=("Linux validation: $LINUX_RESULT")
+          [[ "$GPU_RESULT" == success ]] || problems+=("GPU offload: $GPU_RESULT")
+          [[ "$GATE_RESULT" == success ]] || problems+=("Validation gate: $GATE_RESULT")
+          [[ "$DOC_DOWNLOAD" == success && "$DOC_INSTALL" == success ]] || problems+=("API docs recording, verification or artifact: failed")
+          [[ "$VALIDATION_DOWNLOAD" == success ]] || problems+=("Validation results download: $VALIDATION_DOWNLOAD")
+          for backend in vulkan rocm-stable rocm-nightly cuda-arm64 cuda-x64; do
+            file="llamacpp_validation_${backend}.json"
+            if [[ ! -s "$file" ]]; then
+              problems+=("Missing validation results: $backend")
+            elif ! python3 - "$file" <<'PYVALID'
+          import json, sys
+          try:
+              with open(sys.argv[1], encoding="utf-8") as f:
+                  rows = json.load(f)
+              assert isinstance(rows, list) and rows
+              assert all(isinstance(r, dict) and isinstance(r.get("model"), str)
+                         and r.get("pass") is True for r in rows)
+          except (OSError, ValueError, AssertionError, TypeError):
+              sys.exit(1)
+          PYVALID
+            then
+              problems+=("Failed or malformed validation results: $backend")
+            fi
+          done
+          [[ "$BODY_RESULT" == success && -s pr_body.md ]] || problems+=("PR validation report: missing or failed")
+
+          if (( ${#problems[@]} == 0 )); then
+            echo 'VALIDATED=true' >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo 'VALIDATED=false' >> "$GITHUB_ENV"
+          if [[ "$BODY_RESULT" != success || ! -s pr_body.md ]]; then
+            printf '## Auto-update llama.cpp backends\n\n- **ggml-org/llama.cpp candidate**: `%s`\n- **lemonade-sdk/llamacpp-rocm candidate**: `%s`\n- **lemonade-sdk/llama.cpp candidate**: `%s`\n\nValidation did not complete.\n' \
+              "$RELEASE" "$ROCM_RELEASE" "$LEMONADE_RELEASE" > pr_body.md
+          fi
+          {
+            printf '> [!CAUTION]\n> **Validation incomplete. This PR must remain a draft.**\n'
+            for problem in "${problems[@]}"; do printf '> - %s\n' "$problem"; done
+            printf '> Workflow: %s\n\n' "$RUN_URL"
+            cat pr_body.md
+          } > pr_body_checked.md
+          mv pr_body_checked.md pr_body.md
+          printf '### llama.cpp auto-update requires review\n' >> "$GITHUB_STEP_SUMMARY"
+          for problem in "${problems[@]}"; do
+            printf '::warning::llama.cpp auto-update: %s\n' "$problem"
+            printf -- '- %s\n' "$problem" >> "$GITHUB_STEP_SUMMARY"
+          done
+
       - name: Create Pull Request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LLAMACPP_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
           LLAMACPP_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
           LLAMACPP_LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
+          LLAMACPP_GGML_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.ggml_update_backends }}
+          LLAMACPP_ROCM_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.rocm_update_backends }}
+          LLAMACPP_LEMONADE_UPDATE_BACKENDS: ${{ needs.verify-release-assets.outputs.lemonade_update_backends }}
         run: |
+          set -euo pipefail
           BRANCH="auto/llamacpp-update-${LLAMACPP_RELEASE}-${LLAMACPP_LEMONADE_RELEASE}-${LLAMACPP_ROCM_RELEASE}"
 
-          # Check if a PR already exists for this update
-          EXISTING_PR=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
-          if [ -n "$EXISTING_PR" ]; then
-            echo "PR #$EXISTING_PR already exists for branch $BRANCH. Skipping."
-            exit 0
-          fi
+          TITLE="Update llama.cpp to ${LLAMACPP_RELEASE}"
+          if [[ "$VALIDATED" != true ]]; then TITLE="[Validation failed] $TITLE"; fi
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # Find exact release tuples, including retry branches. Query all open
+          # PRs (not just the newest 200), and never touch a contributor's PR.
+          EXISTING_ROW=$(gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" '
+              [.[][] |
+                select(.user.login == "app/github-actions" or .user.login == "github-actions[bot]") |
+                select(.head.repo.full_name == $repo and .base.ref == "main") |
+                select(.head.ref == $branch or
+                  ((.head.ref | startswith($branch + "-")) and
+                   (.head.ref | ltrimstr($branch + "-") | test("^[0-9]+-[0-9]+$"))))
+              ] | sort_by([(.head.ref != $branch), .created_at]) | first |
+              if . == null then empty else "\(.number) \(.head.ref)" end')
+          EXISTING_PR=""
+          if [[ -n "$EXISTING_ROW" ]]; then
+            EXISTING_PR="${EXISTING_ROW%% *}"
+            BRANCH="${EXISTING_ROW#* }"
+          fi
+          if [[ -n "$EXISTING_PR" ]]; then
+            old_title=$(gh pr view "$EXISTING_PR" --json title --jq .title)
+            was_draft=$(gh pr view "$EXISTING_PR" --json isDraft --jq .isDraft)
+            if [[ "$old_title" == 'HOLD:'* ]] ||
+               [[ "$was_draft" == true && "$old_title" != '[Validation failed] '* ]]; then
+              echo "PR #$EXISTING_PR is manually held as draft; leaving it untouched."
+              exit 0
+            fi
+            if [[ "$VALIDATED" == true && "$was_draft" != true && "$old_title" != '[Validation failed] '* ]]; then
+              echo "PR #$EXISTING_PR is already ready; no repeat update needed."
+              exit 0
+            fi
+
+            # Demote before publishing unvalidated pins. Some GITHUB_TOKENs
+            # cannot call convertPullRequestToDraft: still publish the warning
+            # but do not push any changes to a ready PR in that case.
+            if [[ "$VALIDATED" != true && "$was_draft" != true ]]; then
+              if ! gh pr ready "$EXISTING_PR" --undo; then
+                echo "::error::Could not convert PR #$EXISTING_PR to draft; no branch update was pushed."
+                gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file pr_body.md
+                exit 1
+              fi
+            fi
+            # Publish a failed validation warning before any git operation can fail.
+            if [[ "$VALIDATED" != true ]]; then
+              gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file pr_body.md
+            fi
+
+            # Append to bot-owned branch history; preserve unrelated pins/docs.
+            worktree=$(mktemp -d)
+            trap 'git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"' EXIT
+            git fetch --no-tags origin "refs/heads/$BRANCH"
+            git worktree add --detach "$worktree" FETCH_HEAD
+            (cd "$worktree" && python3 "$GITHUB_WORKSPACE/.github/scripts/update_backend_versions.py" &&
+              python3 "$GITHUB_WORKSPACE/tools/modelscope_mirror/modelscope_mirror.py" --write-checksums \
+                --workdir "$RUNNER_TEMP/checksums")
+            cp src/cpp/include/lemon/llamacpp_architectures_generated.h "$worktree/src/cpp/include/lemon/"
+            git -C "$worktree" add -- src/cpp/resources/backend_versions.json \
+              src/cpp/include/lemon/llamacpp_architectures_generated.h
+            if [[ "$VALIDATED" == true ]]; then
+              # Replay generated changes onto the existing branch, preserving
+              # unrelated edits made by maintainers.
+              docs_patch=$(mktemp)
+              git add -N -- docs/api
+              git diff --binary HEAD -- docs/tools/api_examples_cache.json docs/api > "$docs_patch"
+              mapfile -d '' -t changed < <(git diff --name-only -z HEAD -- docs/tools/api_examples_cache.json docs/api)
+              # git apply rejects the whole patch when one path is missing from the
+              # branch (e.g. a page main added later), so replay those separately.
+              missing=()
+              exclude=()
+              for file in "${changed[@]}"; do
+                if ! git -C "$worktree" cat-file -e "HEAD:$file" 2>/dev/null; then
+                  missing+=("$file")
+                  exclude+=("--exclude=$file")
+                fi
+              done
+              conflicts=()
+              if (( ${#changed[@]} > ${#missing[@]} )) &&
+                 ! git -C "$worktree" apply --3way --index "${exclude[@]}" "$docs_patch"; then
+                mapfile -d '' -t conflicts < <(git -C "$worktree" diff --name-only --diff-filter=U -z -- docs/tools/api_examples_cache.json docs/api)
+                if (( ${#conflicts[@]} == 0 )); then
+                  echo "::error::API docs replay failed without resolvable conflicts."
+                  exit 1
+                fi
+              fi
+              # Generated files: missing or conflicted paths take the recorded version.
+              for file in "${missing[@]}" "${conflicts[@]}"; do
+                if [[ -f "$file" ]]; then
+                  mkdir -p "$worktree/$(dirname "$file")"
+                  cp -- "$file" "$worktree/$file"
+                  git -C "$worktree" add -- "$file"
+                else
+                  git -C "$worktree" rm -f --ignore-unmatch -- "$file"
+                fi
+              done
+              rm -f "$docs_patch"
+            fi
+            if ! git -C "$worktree" diff --cached --quiet; then
+              git -C "$worktree" commit -m "Refresh llama.cpp candidates for ${LLAMACPP_RELEASE}"
+              git -C "$worktree" push origin "HEAD:refs/heads/$BRANCH"
+            fi
+            # A verified retry clears stale warnings, but never auto-releases a draft.
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file pr_body.md
+            echo "Updated bot PR #$EXISTING_PR (draft status preserved)."
+            exit 0
+          fi
+          # A closed auto-PR may leave its branch behind. Do not force-push it.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            BRANCH="${BRANCH}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
 
           # Skip if backend_versions.json is already up to date
           if git diff --quiet src/cpp/resources/backend_versions.json src/cpp/include/lemon/llamacpp_architectures_generated.h; then
@@ -1118,26 +1611,57 @@ jobs:
             exit 0
           fi
 
+          # backend_source=modelscope refuses any pinned file without a hash here.
+          python3 tools/modelscope_mirror/modelscope_mirror.py --write-checksums \
+            --workdir "$RUNNER_TEMP/checksums"
+
           git checkout -b "$BRANCH"
-          git add src/cpp/resources/backend_versions.json src/cpp/include/lemon/llamacpp_architectures_generated.h
+          git add -- src/cpp/resources/backend_versions.json src/cpp/include/lemon/llamacpp_architectures_generated.h
+          if [[ "$VALIDATED" == true ]]; then
+            git add -- docs/tools/api_examples_cache.json docs/api
+          fi
           git commit -m "Update llama.cpp to ${LLAMACPP_RELEASE}, rocm-stable to ${LLAMACPP_LEMONADE_RELEASE}, rocm-nightly to ${LLAMACPP_ROCM_RELEASE}"
           git push origin "$BRANCH"
 
-          gh pr create \
-            --title "Update llama.cpp to ${LLAMACPP_RELEASE}" \
+          pr_args=()
+          if [[ "$VALIDATED" != true ]]; then pr_args+=(--draft); fi
+          gh pr create "${pr_args[@]}" \
+            --title "$TITLE" \
             --body-file pr_body.md \
             --base main \
             --head "$BRANCH"
+
+  gpu-offload-gate:
+    name: GPU offload gate
+    needs: [validate, validate-linux]
+    if: always() && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download validation evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: validation-results-*
+          merge-multiple: true
+
+      - name: Enforce GPU offload
+        run: python3 .github/scripts/check_gpu_offload.py 'llamacpp_validation_*.json'
 
   # Gate job that ensures: 1. in the merge queue, all jobs in `needs:` ran
   # successfully (otherwise the merge is blocked), and 2. these jobs do not need
   # to run on ordinary pull request pushes.
   validation-gate:
     name: llama.cpp validation
-    needs: [build, validate]
+    needs: [build, validate, build-linux, validate-linux, gpu-offload-gate]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
+      - name: Test llama.cpp architecture source selection
+        run: python3 .github/scripts/test_update_llamacpp_architectures.py -v
+
       - name: Check gated jobs
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -1151,7 +1675,7 @@ jobs:
             exit 1
           fi
           if [ "${{ github.event_name }}" = "merge_group" ]; then
-            absent=$(jq -r 'to_entries[]|select(.value.result!="success")|.key' <<<"$NEEDS")
+            absent=$(jq -r 'to_entries[]|select(.key != "build-linux" and .key != "validate-linux")|select(.value.result!="success")|.key' <<<"$NEEDS")
             if [ -n "$absent" ]; then
               echo "DID NOT RUN IN MERGE QUEUE: $absent"
               exit 1

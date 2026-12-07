@@ -1,5 +1,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/backends/backend_source.h"
+#include "lemon/models/configured_catalog.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/path_utils.h"
@@ -238,7 +240,7 @@ void RuntimeConfig::validate_backend_choice(const std::string& config_section,
     auto result = SystemInfo::get_supported_backends(recipe);
 
     if (std::find(result.backends.begin(), result.backends.end(), value)
-        == result.backends.end()) {
+        == result.backends.end() && !SystemInfo::is_backend_installed(recipe, value)) {
         std::string allowed = "auto";
         for (const auto& b : result.backends) {
             allowed += ", " + b;
@@ -317,6 +319,9 @@ RuntimeConfig::RuntimeConfig(const json& config)
     if (ci_mode && (std::string(ci_mode) == "1" || std::string(ci_mode) == "true" ||
                     std::string(ci_mode) == "True" || std::string(ci_mode) == "TRUE")) {
         config_["log_level"] = "debug";
+        // Dozens of CI servers start at once sharing one token, and the
+        // per-repo startup check alone is enough to exhaust its rate limit.
+        config_["auto_check_model_updates"] = false;
     }
 }
 
@@ -408,6 +413,15 @@ void RuntimeConfig::set_log_max_files_override(std::optional<int> override_val) 
 std::string RuntimeConfig::extra_models_dir() const {
     std::shared_lock lock(mutex_);
     return config_["extra_models_dir"].get<std::string>();
+}
+
+json RuntimeConfig::model_catalogs() const {
+    std::shared_lock lock(mutex_);
+    const auto found = config_.find("model_catalogs");
+    if (found == config_.end() || !found->is_array()) {
+        return json::array();
+    }
+    return *found;
 }
 
 bool RuntimeConfig::broadcast() const {
@@ -534,17 +548,27 @@ bool RuntimeConfig::no_fetch_executables() const {
 
 bool RuntimeConfig::disable_model_filtering() const {
     std::shared_lock lock(mutex_);
-    return config_["disable_model_filtering"].get<bool>();
+    return config_.value("disable_model_filtering", false);
 }
 
 bool RuntimeConfig::enable_dgpu_gtt() const {
     std::shared_lock lock(mutex_);
-    return config_["enable_dgpu_gtt"].get<bool>();
+    return config_.value("enable_dgpu_gtt", false);
 }
 
 std::string RuntimeConfig::default_model_source() const {
     std::shared_lock lock(mutex_);
     return config_.value("default_model_source", std::string("huggingface"));
+}
+
+std::string RuntimeConfig::backend_source() const {
+    const std::string source = get_string_opt("LEMONADE_BACKEND_SOURCE", {"backend_source"}, "github");
+    if (backend_source::is_valid(source)) {
+        return source;
+    }
+    LOG(WARNING, "RuntimeConfig") << "Ignoring backend_source '" << source
+                                  << "': expected 'github' or 'modelscope'" << std::endl;
+    return backend_source::kGitHub;
 }
 
 std::string RuntimeConfig::rocm_channel() const {
@@ -593,6 +617,26 @@ bool RuntimeConfig::telemetry_trust_incoming_trace_context() const {
 
 int RuntimeConfig::telemetry_max_queue_capacity() const {
     return get_int_opt(nullptr, {"telemetry", "max_queue_capacity"}, 1000);
+}
+
+bool RuntimeConfig::telemetry_usage_log_enabled() const {
+    return get_bool_opt(nullptr, {"telemetry", "usage_log", "enabled"}, false);
+}
+
+std::string RuntimeConfig::telemetry_usage_log_path() const {
+    return get_string_opt(nullptr, {"telemetry", "usage_log", "path"}, "");
+}
+
+std::string RuntimeConfig::telemetry_usage_log_content() const {
+    return get_string_opt(nullptr, {"telemetry", "usage_log", "content"}, "none");
+}
+
+int RuntimeConfig::telemetry_usage_log_max_size_mb() const {
+    return get_int_opt(nullptr, {"telemetry", "usage_log", "max_size_mb"}, 100);
+}
+
+int RuntimeConfig::telemetry_usage_log_max_days() const {
+    return get_int_opt(nullptr, {"telemetry", "usage_log", "max_days"}, 90);
 }
 
 int RuntimeConfig::telemetry_max_attribute_length() const {
@@ -702,40 +746,50 @@ json RuntimeConfig::backend_config(const std::string& backend_name) const {
     return json::object();
 }
 
+namespace {
+
+// A config.json the operator edited by hand can hold any type at any key. Reading one
+// as the wrong type must not throw: a caller that asks for a backend's settings and gets
+// an exception loses whatever it was building, and recipe detection losing means every
+// model on the machine reads as unavailable. Absence and mismatch read the same way.
+const json* find_backend_value(const json& config, const std::string& backend,
+                               const std::string& key) {
+    const auto section = config.find(backend);
+    if (section == config.end() || !section->is_object()) {
+        return nullptr;
+    }
+    const auto value = section->find(key);
+    return value == section->end() ? nullptr : &*value;
+}
+
+}  // namespace
+
 std::string RuntimeConfig::backend_string(const std::string& backend,
                                            const std::string& key) const {
     std::shared_lock lock(mutex_);
-    if (config_.contains(backend) && config_[backend].contains(key)) {
-        return config_[backend][key].get<std::string>();
-    }
-    return "";
+    const json* value = find_backend_value(config_, backend, key);
+    return value != nullptr && value->is_string() ? value->get<std::string>() : "";
 }
 
 bool RuntimeConfig::backend_bool(const std::string& backend,
                                   const std::string& key) const {
     std::shared_lock lock(mutex_);
-    if (config_.contains(backend) && config_[backend].contains(key)) {
-        return config_[backend][key].get<bool>();
-    }
-    return false;
+    const json* value = find_backend_value(config_, backend, key);
+    return value != nullptr && value->is_boolean() ? value->get<bool>() : false;
 }
 
 int RuntimeConfig::backend_int(const std::string& backend,
                                 const std::string& key) const {
     std::shared_lock lock(mutex_);
-    if (config_.contains(backend) && config_[backend].contains(key)) {
-        return config_[backend][key].get<int>();
-    }
-    return 0;
+    const json* value = find_backend_value(config_, backend, key);
+    return value != nullptr && value->is_number_integer() ? value->get<int>() : 0;
 }
 
 double RuntimeConfig::backend_double(const std::string& backend,
                                       const std::string& key) const {
     std::shared_lock lock(mutex_);
-    if (config_.contains(backend) && config_[backend].contains(key)) {
-        return config_[backend][key].get<double>();
-    }
-    return 0.0;
+    const json* value = find_backend_value(config_, backend, key);
+    return value != nullptr && value->is_number() ? value->get<double>() : 0.0;
 }
 
 json RuntimeConfig::recipe_options(const std::string& backend) const {
@@ -860,6 +914,8 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
         if (n < 0 || n > 100) {
             throw std::invalid_argument("'log_max_files' must be between 0 and 100");
         }
+    } else if (key == "model_catalogs") {
+        models::reject_refused_catalogs(value);
     } else if (key == "extra_models_dir" || key == "models_dir") {
         if (!value.is_string()) {
             throw std::invalid_argument("'" + key + "' must be a string");
@@ -872,9 +928,17 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
             throw std::invalid_argument("'default_model_source' must be a string");
         }
         const std::string source = value.get<std::string>();
-        if (source != "huggingface" && source != "modelscope") {
+        if (source != "huggingface" && source != "modelscope" && source != "auto") {
             throw std::invalid_argument(
-                "'default_model_source' must be either 'huggingface', or 'modelscope'");
+                "'default_model_source' must be 'huggingface', 'modelscope', or 'auto'");
+        }
+    } else if (key == "backend_source") {
+        if (!value.is_string()) {
+            throw std::invalid_argument("'backend_source' must be a string");
+        }
+        if (!backend_source::is_valid(value.get<std::string>())) {
+            throw std::invalid_argument(
+                "'backend_source' must be either 'github', or 'modelscope'");
         }
     } else if (key == "download_rate_limit") {
         if (!value.is_string()) {
@@ -893,7 +957,8 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
                key == "auto_check_model_updates" ||
                key == "auto_update_models" ||
                key == "no_fetch_executables" ||
-               key == "disable_model_filtering" || key == "enable_dgpu_gtt") {
+               key == "disable_model_filtering" ||
+               key == "enable_dgpu_gtt") {
         if (!value.is_boolean()) {
             throw std::invalid_argument("'" + key + "' must be a boolean");
         }
@@ -965,11 +1030,34 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
         }
         static const std::unordered_set<std::string> valid_telemetry_keys = {
             "enabled", "hide_inputs", "hide_outputs", "hide_thinking", "trust_incoming_trace_context",
-            "max_queue_capacity", "max_attribute_length", "otlp", "session"
+            "max_queue_capacity", "max_attribute_length", "otlp", "session", "usage_log"
         };
         for (auto& [t_key, t_val] : value.items()) {
             if (valid_telemetry_keys.find(t_key) == valid_telemetry_keys.end()) {
                 throw std::invalid_argument("Unknown config key: 'telemetry." + t_key + "'");
+            }
+        }
+        if (value.contains("usage_log")) {
+            const auto& usage_log = value["usage_log"];
+            if (!usage_log.is_object()) {
+                throw std::invalid_argument("'telemetry.usage_log' must be an object");
+            }
+            for (auto& [u_key, u_val] : usage_log.items()) {
+                if (u_key == "enabled") {
+                    if (!u_val.is_boolean()) throw std::invalid_argument("'telemetry.usage_log.enabled' must be a boolean");
+                } else if (u_key == "path") {
+                    if (!u_val.is_string()) throw std::invalid_argument("'telemetry.usage_log.path' must be a string");
+                } else if (u_key == "content") {
+                    if (u_val != "none" && u_val != "full") {
+                        throw std::invalid_argument("'telemetry.usage_log.content' must be 'none' or 'full'");
+                    }
+                } else if (u_key == "max_size_mb" || u_key == "max_days") {
+                    if (!u_val.is_number_integer() || (u_val.get<int>() <= 0 && u_val.get<int>() != -1)) {
+                        throw std::invalid_argument("'telemetry.usage_log." + u_key + "' must be an integer > 0, or -1 for unlimited");
+                    }
+                } else {
+                    throw std::invalid_argument("Unknown config key: 'telemetry.usage_log." + u_key + "'");
+                }
             }
         }
         if (value.contains("enabled") && !value["enabled"].is_boolean()) {
@@ -1155,6 +1243,11 @@ void RuntimeConfig::validate_backend(const std::string& backend, const std::stri
         }
         validate_bin_path(backend, key, value.get<std::string>());
     }
+    else if (backend == "flm" && key == "runtime") {
+        if (!value.is_string() || (value != "xrt" && value != "hrx")) {
+            throw std::invalid_argument("'flm.runtime' must be 'xrt' or 'hrx'");
+        }
+    }
     else if (key == "prefer_system") {
         if (!value.is_boolean()) {
             throw std::invalid_argument("'" + backend + "." + key + "' must be a boolean");
@@ -1208,20 +1301,15 @@ void RuntimeConfig::apply_changes(const json& changes, json& applied_diff) {
                 config_["telemetry"] = json::object();
             }
             for (auto& [t_key, t_val] : value.items()) {
-                if (t_key == "otlp" && t_val.is_object()) {
-                    if (!config_["telemetry"].contains("otlp") || !config_["telemetry"]["otlp"].is_object()) {
-                        config_["telemetry"]["otlp"] = json::object();
+                if ((t_key == "otlp" || t_key == "usage_log") && t_val.is_object()) {
+                    auto& section = config_["telemetry"][t_key];
+                    if (!section.is_object()) {
+                        section = json::object();
                     }
-                    for (auto& [otlp_key, otlp_val] : t_val.items()) {
-                        if (!config_["telemetry"]["otlp"].contains(otlp_key) || config_["telemetry"]["otlp"][otlp_key] != otlp_val) {
-                            config_["telemetry"]["otlp"][otlp_key] = otlp_val;
-                            if (!applied_diff.contains("telemetry")) {
-                                applied_diff["telemetry"] = json::object();
-                            }
-                            if (!applied_diff["telemetry"].contains("otlp")) {
-                                applied_diff["telemetry"]["otlp"] = json::object();
-                            }
-                            applied_diff["telemetry"]["otlp"][otlp_key] = otlp_val;
+                    for (auto& [sub_key, sub_val] : t_val.items()) {
+                        if (!section.contains(sub_key) || section[sub_key] != sub_val) {
+                            section[sub_key] = sub_val;
+                            applied_diff["telemetry"][t_key][sub_key] = sub_val;
                         }
                     }
                 } else if (t_key == "session" && t_val.is_object()) {
