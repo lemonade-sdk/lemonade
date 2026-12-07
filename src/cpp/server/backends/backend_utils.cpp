@@ -1636,22 +1636,52 @@ namespace lemon::backends {
                 if (!fs::exists(base)) {
                     continue;
                 }
-                for (const auto& entry : fs::directory_iterator(base)) {
-                    if (!entry.is_directory()) {
+                std::vector<fs::path> candidates;
+                for (const auto& dir_entry : fs::directory_iterator(base)) {
+                    if (dir_entry.is_directory()) {
+                        candidates.push_back(dir_entry.path());
+                    }
+                }
+                for (const auto& entry_path : candidates) {
+                    std::string dir_name = entry_path.filename().string();
+                    const std::string suffix = "-" + version;
+                    const bool has_dash = dir_name.find('-') != std::string::npos;
+                    const bool is_current = dir_name.size() >= suffix.size() &&
+                        dir_name.compare(dir_name.size() - suffix.size(), suffix.size(), suffix) == 0;
+                    if (!has_dash || is_current) {
                         continue;
                     }
-                    std::string dir_name = entry.path().filename().string();
-                    size_t dash_pos = dir_name.rfind('-');
-                    if (dash_pos != std::string::npos && dir_name.substr(dash_pos + 1) != version) {
-                        LOG(DEBUG, "BackendUtils") << "Cleaning up old TheRock version: "
-                                                   << subdir << "/" << dir_name << std::endl;
-                        std::error_code ec;
-                        remove_rocm_tree(entry.path(), ec);
+
+                    LOG(INFO, "BackendUtils") << "Cleaning up old TheRock version: "
+                                              << subdir << "/" << dir_name << std::endl;
+
+                    // Rename first so a partial delete (locked file on Windows) can
+                    // never leave a tree whose version.txt still reads as installed.
+                    // A leftover ".deleting" dir doesn't match the pin and is swept
+                    // on the next run.
+                    fs::path target = entry_path;
+                    std::error_code ec;
+                    if (dir_name.size() < 9 || dir_name.compare(dir_name.size() - 9, 9, ".deleting") != 0) {
+                        fs::path renamed = entry_path;
+                        renamed += ".deleting";
+                        fs::remove_all(long_path(renamed), ec);
+                        ec.clear();
+                        fs::rename(long_path(entry_path), long_path(renamed), ec);
                         if (ec) {
                             LOG(WARNING, "BackendUtils")
-                                << "Failed to remove old TheRock directory "
-                                << utils::path_to_utf8(entry.path()) << ": " << ec.message() << std::endl;
+                                << "Could not rename old TheRock directory "
+                                << utils::path_to_utf8(entry_path) << ", will retry next start: "
+                                << ec.message() << std::endl;
+                            continue;
                         }
+                        target = renamed;
+                    }
+
+                    remove_rocm_tree(target, ec);
+                    if (ec) {
+                        LOG(WARNING, "BackendUtils")
+                            << "Failed to remove old TheRock directory "
+                            << utils::path_to_utf8(target) << ": " << ec.message() << std::endl;
                     }
                 }
             } catch (const std::exception& e) {
