@@ -71,6 +71,36 @@ test('reasoning-only completions cannot silently succeed without a finish reason
   await expect(page.locator('.message--assistant').last()).toContainText('no visible answer');
 });
 
+test('a reasoning-only stop preserves the reasoning and warning after reload', async ({ page }) => {
+  await mockVisionModel(page);
+  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: event({ reasoning_content: 'First reasoning chunk. ' })
+      + complete({ reasoning_content: 'Second reasoning chunk.' }),
+  }));
+
+  await sendImage(page);
+  const reply = page.locator('.message--assistant').last();
+  await expect(reply.getByRole('alert')).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toContainText('First reasoning chunk. Second reasoning chunk.');
+  await page.reload();
+  await expect(reply.getByRole('alert')).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toContainText('First reasoning chunk. Second reasoning chunk.');
+});
+
+test('an empty stop still produces an error without a reasoning panel', async ({ page }) => {
+  await mockVisionModel(page);
+  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: complete({}),
+  }));
+
+  await sendImage(page);
+  const reply = page.locator('.message--assistant.message--error').last();
+  await expect(reply).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toHaveCount(0);
+});
+
 test('normal vision completions still work without a retry', async ({ page }) => {
   await mockVisionModel(page);
   await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
@@ -105,15 +135,26 @@ test('a stream without DONE is reported as an incomplete response', async ({ pag
   await expect(page.locator('.message--assistant').last()).toContainText('ended before [DONE]');
 });
 
-test('a length-terminated partial answer is not reported as a complete answer', async ({ page }) => {
-  await mockVisionModel(page);
-  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
-    status: 200, contentType: 'text/event-stream',
-    body: complete({ content: 'Partial text' }, 'length'),
-  }));
+test('a length-terminated partial answer and warning survive reload', async ({ page }) => {
+  await mockVisionModel(page, true);
+  let requests = 0;
+  await page.route(/\/api\/v1\/chat\/completions$/, route => {
+    requests++;
+    return route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      body: complete({ content: 'Partial text', reasoning_content: 'Partial reasoning' }, 'length'),
+    });
+  });
 
   await sendImage(page);
-  await expect(page.locator('.message--assistant').last()).toContainText('finish_reason=length');
+  const reply = page.locator('.message--assistant').last();
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(reply.getByRole('alert')).toContainText('finish_reason=length');
+    await expect(reply).toContainText('Partial text');
+    await expect(reply.locator('.message__thinking')).toContainText('Partial reasoning');
+  }
+  expect(requests).toBe(1);
 });
 
 test('tool-heavy vision chat retries once without tools and keeps the image', async ({ page }) => {

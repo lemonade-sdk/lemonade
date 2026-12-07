@@ -122,7 +122,7 @@ export interface ChatStreamingResult {
 }
 
 export function useChatStreaming(
-  onDone: (convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[]) => void,
+  onDone: (convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[], warning?: string) => void,
   onError: (convoId: string, message: string) => void,
 ): ChatStreamingResult {
   const [activeStreams, setActiveStreams] = useState<Record<string, StreamState>>({});
@@ -426,7 +426,7 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               hasImageInput &&
               runtime?.tools?.length &&
               allToolCalls.length === 0 &&
-              (!stats.content.trim() || stats.finishReason === 'length')
+              !stats.content.trim()
             ) {
               retriedWithoutTools = true;
 
@@ -445,12 +445,17 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               return;
             }
 
-            if (stats.finishReason === 'length') {
-              onError(convoId, 'The model reached its context or output token limit (finish_reason=length). Increase context size or reduce chat history/tools.');
-            } else if (!stats.content.trim() && allToolCalls.length === 0) {
-              onError(convoId, 'The model returned no visible answer (reasoning-only or empty completion). Its context may be full; increase context size or disable tools.');
+            const hasContent = Boolean(stats.content.trim());
+            const hasReasoning = Boolean(stats.reasoning.trim());
+            const warning = stats.finishReason === 'length'
+              ? 'The model reached its context or output token limit (finish_reason=length). Increase context size or reduce chat history/tools.'
+              : !hasContent && allToolCalls.length === 0
+                ? 'The model returned no visible answer (reasoning-only or empty completion). Its context may be full; increase context size or disable tools.'
+                : undefined;
+            if (warning && !hasContent && !hasReasoning) {
+              onError(convoId, warning);
             } else {
-              onDone(convoId, stats, allToolCalls.length > 0 ? [...allToolCalls] : undefined);
+              onDone(convoId, stats, allToolCalls.length > 0 ? [...allToolCalls] : undefined, warning);
             }
 
             cleanupIfOwned();
