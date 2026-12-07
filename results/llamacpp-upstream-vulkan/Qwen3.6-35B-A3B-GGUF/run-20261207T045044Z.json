@@ -1,0 +1,147 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b11393"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "mmproj": "unsloth/Qwen3.6-35B-A3B-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Qwen3.6-35B-A3B-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 3210.960037,
+                "mean": 3014.124941,
+                "min": 2912.92879,
+                "p50": 2918.485996,
+                "p95": 3181.7126329
+              },
+              "failed_runs": 0,
+              "input_tokens": 3210,
+              "memory_peak_gb": 25.1,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 1258.8245815041737,
+              "tps": {
+                "max": 56.04901633976324,
+                "mean": 54.38991998519149,
+                "min": 53.446001254574554,
+                "p50": 53.67474236123667,
+                "p95": 55.81158894191058
+              },
+              "ttft_ms": {
+                "max": 2554.31,
+                "mean": 2550.0033333333336,
+                "min": 2545.207,
+                "p50": 2550.493,
+                "p95": 2553.9283
+              },
+              "vram_peak_gb": 22.45238494873047
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 23689.930611,
+                "mean": 23677.204914,
+                "min": 23663.779811,
+                "p50": 23677.90432,
+                "p95": 23688.7279819
+              },
+              "failed_runs": 0,
+              "input_tokens": 24790,
+              "memory_peak_gb": 25.7,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 1066.179977539841,
+              "tps": {
+                "max": 48.3474092150162,
+                "mean": 47.53681216309994,
+                "min": 47.03482557506263,
+                "p50": 47.22820169922098,
+                "p95": 48.235488463436674
+              },
+              "ttft_ms": {
+                "max": 23260.391,
+                "mean": 23251.24066666667,
+                "min": 23233.462,
+                "p50": 23259.869,
+                "p95": 23260.3388
+              },
+              "vram_peak_gb": 23.09496307373047
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-07T05:36:05Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "rothers and 1 sister. This means there are 4 girls in total in the family: Alice herself and her 1 sister.\n\nFrom the perspective of any one of Alice's brothers, his sisters are all the female siblings in the family. Since there are 4 girls (Alice + her sister), each brother has 4 sisters.\n\nAnswer: 4",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-07T05:36:05Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13041",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "47733668634",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47733668634",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s03-d08-146348671617"
+}
