@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,9 @@ public:
           write_event_(std::move(write_event)) {}
 
     bool feed(const char* data, size_t len) {
+        if (sent_error_ || write_failed_) {
+            return false;
+        }
         sse_buffer_.append(data, len);
 
         size_t pos;
@@ -118,7 +122,7 @@ public:
 
     void finish(const std::function<void()>& on_done) {
         // The error event already terminated the stream; skip closing frames.
-        if (sent_error_) {
+        if (sent_error_ || write_failed_) {
             on_done();
             return;
         }
@@ -140,7 +144,7 @@ public:
                 {"index", text_block_index_},
                 {"content_block", {{"type", "text"}, {"text", ""}}},
             };
-            if (!write_event_("content_block_start", content_start)) {
+            if (!write_content_event(content_start)) {
                 on_done();
                 return;
             }
@@ -157,12 +161,17 @@ public:
                     {"type", "content_block_stop"},
                     {"index", tool_block_indices_[idx]},
                 };
-                if (!write_event_("content_block_stop", tool_stop)) {
+                if (!write_content_event(tool_stop)) {
                     on_done();
                     return;
                 }
                 stopped_tool_blocks_[idx] = true;
             }
+        }
+
+        if (next_output_index_ != next_block_index_) {
+            on_done();
+            return;
         }
 
         if (stop_reason_ == "end_turn") {
@@ -188,23 +197,74 @@ public:
         if (!warnings_.empty()) {
             message_delta["warnings"] = warnings_;
         }
-        if (!write_event_("message_delta", message_delta)) {
+        if (!send_event("message_delta", message_delta)) {
             on_done();
             return;
         }
 
-        write_event_("message_stop", nlohmann::json{{"type", "message_stop"}});
+        send_event("message_stop", nlohmann::json{{"type", "message_stop"}});
         on_done();
     }
 
 private:
+    bool send_event(const std::string& event, const nlohmann::json& data) {
+        if (write_failed_) {
+            return false;
+        }
+        if (!write_event_(event, data)) {
+            write_failed_ = true;
+            return false;
+        }
+        last_event_at_ = std::chrono::steady_clock::now();
+        return true;
+    }
+
+    // OpenAI can interleave tool arguments. Anthropic SDK callbacks expect
+    // each content block to finish before the next one starts.
+    bool write_content_event(const nlohmann::json& data) {
+        const int index = data["index"].get<int>();
+        if (index > next_output_index_) {
+            deferred_content_events_[index].push_back(data);
+            if (std::chrono::steady_clock::now() - last_event_at_ >= std::chrono::seconds(5)) {
+                return send_event("ping", nlohmann::json{{"type", "ping"}});
+            }
+            return true;
+        }
+        if (index < next_output_index_) {
+            write_failed_ = true;
+            return false;
+        }
+        if (!send_event(data["type"].get_ref<const std::string&>(), data)) {
+            return false;
+        }
+        if (data["type"] != "content_block_stop") {
+            return true;
+        }
+        for (++next_output_index_;; ++next_output_index_) {
+            auto pending = deferred_content_events_.find(next_output_index_);
+            if (pending == deferred_content_events_.end()) {
+                return true;
+            }
+            const bool stopped = pending->second.back()["type"] == "content_block_stop";
+            for (const auto& event : pending->second) {
+                if (!send_event(event["type"].get_ref<const std::string&>(), event)) {
+                    return false;
+                }
+            }
+            deferred_content_events_.erase(pending);
+            if (!stopped) {
+                return true;
+            }
+        }
+    }
+
     bool process_chunk(const nlohmann::json& chunk) {
         if (chunk.is_object() && chunk.contains("error") && !chunk["error"].is_null()) {
             const auto& error = chunk["error"];
             std::cerr << "[OllamaApi] Backend error in Anthropic stream: "
                       << error.dump() << std::endl;
             sent_error_ = true;
-            write_event_("error", build_anthropic_error(error, backend_error_http_status(error)));
+            send_event("error", build_anthropic_error(error, backend_error_http_status(error)));
             return false;
         }
 
@@ -269,7 +329,7 @@ private:
                 {"usage", {{"input_tokens", 0}, {"output_tokens", 0}}},
             }},
         };
-        if (!write_event_("message_start", message_start)) {
+        if (!send_event("message_start", message_start)) {
             return false;
         }
         sent_message_start_ = true;
@@ -277,24 +337,28 @@ private:
     }
 
     bool handle_reasoning_delta(const std::string& delta_reasoning) {
-        if (delta_reasoning.empty() || thinking_block_stopped_) {
+        if (delta_reasoning.empty()) {
             return true;
         }
 
         // Buffer whitespace-only chunks (e.g., Qwen3 /no_think empty <think> tags)
         // so we do not emit an empty thinking block when no reasoning follows.
-        if (thinking_block_index_ < 0) {
+        if (thinking_block_index_ < 0 || thinking_block_stopped_) {
             if (!has_non_whitespace(delta_reasoning)) {
                 pending_thinking_whitespace_ += delta_reasoning;
                 return true;
             }
+            if (!close_text_if_open()) {
+                return false;
+            }
             thinking_block_index_ = next_block_index_++;
+            thinking_block_stopped_ = false;
             nlohmann::json thinking_start = {
                 {"type", "content_block_start"},
                 {"index", thinking_block_index_},
-                {"content_block", {{"type", "thinking"}, {"thinking", ""}}},
+                {"content_block", {{"type", "thinking"}, {"thinking", ""}, {"signature", ""}}},
             };
-            if (!write_event_("content_block_start", thinking_start)) {
+            if (!write_content_event(thinking_start)) {
                 return false;
             }
         }
@@ -306,7 +370,7 @@ private:
             {"index", thinking_block_index_},
             {"delta", {{"type", "thinking_delta"}, {"thinking", payload}}},
         };
-        return write_event_("content_block_delta", thinking_delta);
+        return write_content_event(thinking_delta);
     }
 
     bool close_thinking_if_open() {
@@ -318,14 +382,14 @@ private:
             {"index", thinking_block_index_},
             {"delta", {{"type", "signature_delta"}, {"signature", ""}}},
         };
-        if (!write_event_("content_block_delta", sig_delta)) {
+        if (!write_content_event(sig_delta)) {
             return false;
         }
         nlohmann::json thinking_stop = {
             {"type", "content_block_stop"},
             {"index", thinking_block_index_},
         };
-        if (!write_event_("content_block_stop", thinking_stop)) {
+        if (!write_content_event(thinking_stop)) {
             return false;
         }
         thinking_block_stopped_ = true;
@@ -336,6 +400,7 @@ private:
         if (delta_text.empty()) {
             return true;
         }
+        pending_thinking_whitespace_.clear();
         if (!close_thinking_if_open()) {
             return false;
         }
@@ -347,7 +412,7 @@ private:
                 {"index", text_block_index_},
                 {"content_block", {{"type", "text"}, {"text", ""}}},
             };
-            if (!write_event_("content_block_start", content_start)) {
+            if (!write_content_event(content_start)) {
                 return false;
             }
         }
@@ -356,7 +421,7 @@ private:
             {"index", text_block_index_},
             {"delta", {{"type", "text_delta"}, {"text", delta_text}}},
         };
-        return write_event_("content_block_delta", content_delta);
+        return write_content_event(content_delta);
     }
 
     bool close_text_if_open() {
@@ -367,7 +432,7 @@ private:
             {"type", "content_block_stop"},
             {"index", text_block_index_},
         };
-        if (!write_event_("content_block_stop", content_stop)) {
+        if (!write_content_event(content_stop)) {
             return false;
         }
         text_block_stopped_ = true;
@@ -384,6 +449,7 @@ private:
             if (openai_tool_index < 0) {
                 continue;
             }
+            pending_thinking_whitespace_.clear();
             if (!close_thinking_if_open() || !close_text_if_open()) {
                 return false;
             }
@@ -425,7 +491,7 @@ private:
                         {"input", nlohmann::json::object()},
                     }},
                 };
-                if (!write_event_("content_block_start", tool_block_start)) {
+                if (!write_content_event(tool_block_start)) {
                     return false;
                 }
                 started_tool_blocks_[idx] = true;
@@ -444,7 +510,7 @@ private:
                                 {"partial_json", args_delta},
                             }},
                         };
-                        if (!write_event_("content_block_delta", tool_input_delta)) {
+                        if (!write_content_event(tool_input_delta)) {
                             return false;
                         }
                     }
@@ -461,7 +527,11 @@ private:
     std::string sse_buffer_;
     bool sent_message_start_ = false;
     bool sent_error_ = false;
+    bool write_failed_ = false;
     int next_block_index_ = 0;
+    int next_output_index_ = 0;
+    std::map<int, std::vector<nlohmann::json>> deferred_content_events_;
+    std::chrono::steady_clock::time_point last_event_at_ = std::chrono::steady_clock::now();
     int thinking_block_index_ = -1;
     bool thinking_block_stopped_ = false;
     std::string pending_thinking_whitespace_;

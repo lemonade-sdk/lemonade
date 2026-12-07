@@ -162,7 +162,7 @@ data: {"type": "message_stop"}
 
 #### Event stream
 
-- `type` - Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A relayed provider can also send `ping`.
+- `type` - Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A `ping` can be sent while content is buffered or by a relayed provider.
 - `message` - In `message_start`: the message, with empty `content` and zero `usage`.
 - `index` - In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`.
 - `content_block` - In `content_block_start`: the block, with empty `text`, `thinking` or `input`.

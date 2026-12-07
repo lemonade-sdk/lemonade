@@ -68,8 +68,9 @@ static void test_reasoning_then_text_stream(TestResult& r) {
     r.check(events[0].event == "message_start", "event 0 is message_start");
     r.check(events[1].event == "content_block_start" &&
                 events[1].data.value("index", -1) == 0 &&
-                events[1].data["content_block"].value("type", "") == "thinking",
-            "thinking block opens at index 0");
+                events[1].data["content_block"].value("type", "") == "thinking" &&
+                events[1].data["content_block"].value("signature", "<missing>") == "",
+            "thinking block opens at index 0 with an empty signature");
     r.check(events[2].event == "content_block_delta" &&
                 events[2].data.value("index", -1) == 0 &&
                 events[2].data["delta"].value("type", "") == "thinking_delta" &&
@@ -258,26 +259,25 @@ static std::string sse_frame(const char* body) {
 }
 
 static void check_content_lifecycle(TestResult& r, const std::vector<RecordedEvent>& events) {
-    std::vector<bool> open;
+    int next_index = 0;
+    int open_index = -1;
     bool valid = true;
     for (const auto& ev : events) {
         const int idx = ev.data.value("index", -1);
         if (ev.event == "content_block_start") {
-            if (idx < 0 || static_cast<size_t>(idx) != open.size()) {
-                valid = false;
-            } else {
-                open.push_back(true);
-            }
+            valid &= open_index == -1 && idx == next_index;
+            open_index = next_index++;
         } else if (ev.event == "content_block_delta" || ev.event == "content_block_stop") {
-            if (idx < 0 || static_cast<size_t>(idx) >= open.size() || !open[idx]) {
-                valid = false;
-            } else if (ev.event == "content_block_stop") {
-                open[idx] = false;
+            valid &= open_index >= 0 && idx == open_index;
+            if (ev.event == "content_block_stop") {
+                open_index = -1;
             }
+        } else if (ev.event == "message_delta" || ev.event == "message_stop") {
+            valid &= open_index == -1;
         }
     }
-    r.check(valid && !open.empty() && std::none_of(open.begin(), open.end(), [](bool v) { return v; }),
-            "content indices are contiguous, deltas target open blocks, all blocks close once");
+    r.check(valid && next_index > 0 && open_index == -1,
+            "content blocks are contiguous and never overlap or receive deltas after closing");
     r.check(!events.empty() && events.back().event == "message_stop", "stream ends with message_stop");
 }
 
@@ -308,15 +308,18 @@ static void test_text_reopens_and_fragmented_tools(TestResult& r) {
         sse_frame(R"({"choices":[{"delta":{"content":"before"}}]})"),
         sse_frame(R"({"choices":[{"delta":{"tool_calls":[]}}]})"),
         sse_frame(R"({"choices":[{"delta":{"content":" more"}}]})"),
-        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{\"a\":"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{\"b\":"}}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":3,"id":"a","function":{"name":"one","arguments":"{\"a\":"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{\"b\":"}}]}}]})"),
         sse_frame(R"({"choices":[{"delta":{"content":"after"}}]})"),
-        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]}}]})"),
-        sse_frame(R"({"choices":[{"delta":{"content":"again"},"finish_reason":"tool_calls"}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":3,"function":{"arguments":"1}"}}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"again"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"late"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"final"},"finish_reason":"tool_calls"}]})"),
     });
     check_content_lifecycle(r, events);
     std::map<int, std::string> text;
     std::map<int, std::string> arguments;
     std::map<int, std::string> tool_names;
+    std::map<int, std::string> reasoning;
     for (const auto& ev : events) {
         const int idx = ev.data.value("index", -1);
         if (ev.event == "content_block_start" && ev.data["content_block"].value("type", "") == "tool_use") {
@@ -327,14 +330,109 @@ static void test_text_reopens_and_fragmented_tools(TestResult& r) {
                 text[idx] += delta.value("text", "");
             } else if (delta.value("type", "") == "input_json_delta") {
                 arguments[idx] += delta.value("partial_json", "");
+            } else if (delta.value("type", "") == "thinking_delta") {
+                reasoning[idx] += delta.value("thinking", "");
             }
         }
     }
-    r.check(text == std::map<int, std::string>{{0, "before more"}, {3, "after"}, {4, "again"}},
+    r.check(text == std::map<int, std::string>{{0, "before more"}, {3, "after"}, {4, "again"}, {6, "final"}},
             "text remains open on empty tools and reopens after genuine tool deltas");
     r.check(tool_names == std::map<int, std::string>{{1, "one"}, {2, "two"}} &&
                 arguments == std::map<int, std::string>{{1, "{\"a\":1}"}, {2, "{\"b\":2}"}},
             "interleaved tool argument fragments remain attached to their own blocks");
+    r.check(reasoning == std::map<int, std::string>{{5, "late"}},
+            "reasoning after tool calls is preserved in content order");
+}
+
+static void test_reasoning_reopens(TestResult& r) {
+    const auto events = run_stream({
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"  "}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"preface"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"first"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"middle"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":" \n"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"second"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]})"),
+    });
+    check_content_lifecycle(r, events);
+    std::map<int, std::string> reasoning;
+    int signatures = 0;
+    for (const auto& ev : events) {
+        if (ev.event == "content_block_delta") {
+            const auto& delta = ev.data["delta"];
+            if (delta.value("type", "") == "thinking_delta") {
+                reasoning[ev.data.value("index", -1)] += delta.value("thinking", "");
+            } else if (delta.value("type", "") == "signature_delta") {
+                ++signatures;
+            }
+        }
+    }
+    r.check(reasoning == std::map<int, std::string>{{1, "first"}, {3, " \nsecond"}} && signatures == 2,
+            "thinking reopens, retains its own leading whitespace and closes with a signature");
+}
+
+static void test_reasoning_after_tool_call(TestResult& r) {
+    const auto events = run_stream({
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"plan "}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_late","function":{"name":"ping","arguments":"{}"}}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"LATE"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"done"},"finish_reason":"tool_calls"}]})"),
+    });
+    check_content_lifecycle(r, events);
+    std::vector<std::string> block_types;
+    std::map<int, std::string> reasoning;
+    std::string text;
+    for (const auto& ev : events) {
+        if (ev.event == "content_block_start") {
+            block_types.push_back(ev.data["content_block"].value("type", ""));
+        } else if (ev.event == "content_block_delta") {
+            const auto& delta = ev.data["delta"];
+            if (delta.value("type", "") == "thinking_delta") {
+                reasoning[ev.data.value("index", -1)] += delta.value("thinking", "");
+            } else if (delta.value("type", "") == "text_delta") {
+                text += delta.value("text", "");
+            }
+        }
+    }
+    r.check(block_types == std::vector<std::string>{"thinking", "tool_use", "thinking", "text"} &&
+                reasoning == std::map<int, std::string>{{0, "plan "}, {2, "LATE"}} && text == "done",
+            "reasoning after a tool call reopens an ordered thinking block without losing text");
+}
+
+static void test_deferred_tools_abort(TestResult& r) {
+    std::vector<RecordedEvent> events;
+    OpenAiToAnthropicStreamAdapter adapter("model", {}, "msg", [&events](const std::string& event, const json& data) {
+        events.push_back({event, data});
+        return true;
+    });
+    const auto tools = sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{}"}}]}}]})");
+    const bool accepted = adapter.feed(tools.data(), tools.size());
+    r.check(accepted && std::any_of(events.begin(), events.end(), [](const RecordedEvent& ev) {
+                    return ev.event == "content_block_delta" && ev.data.value("index", -1) == 0;
+                }) && std::none_of(events.begin(), events.end(), [](const RecordedEvent& ev) {
+                    return ev.data.value("index", -1) == 1;
+                }),
+            "first tool streams immediately; second tool waits for the first to close");
+    const auto error = sse_frame(R"({"error":{"message":"backend failed","status_code":500}})");
+    const bool continued = adapter.feed(error.data(), error.size());
+    adapter.finish([]() {});
+    r.check(!continued && !events.empty() && events.back().event == "error" &&
+                std::none_of(events.begin(), events.end(), [](const RecordedEvent& ev) {
+                    return ev.data.value("index", -1) == 1 || ev.event == "message_stop";
+                }),
+            "backend error discards deferred blocks without a successful message_stop");
+
+    events.clear();
+    OpenAiToAnthropicStreamAdapter disconnected("model", {}, "msg", [&events](const std::string& event, const json& data) {
+        events.push_back({event, data});
+        return !(event == "content_block_start" && data.value("index", -1) == 1);
+    });
+    const bool streamed = disconnected.feed(tools.data(), tools.size());
+    int completed = 0;
+    disconnected.finish([&completed]() { ++completed; });
+    r.check(streamed && completed == 1 && !events.empty() &&
+                events.back().event == "content_block_start" && events.back().data.value("index", -1) == 1,
+            "client disconnect during deferred output stops all further writes");
 }
 
 static void test_split_frame_and_null_error(TestResult& r) {
@@ -369,6 +467,9 @@ int main() {
     test_tool_calls_only_no_reasoning(r);
     test_empty_tool_calls_preserve_reasoning(r);
     test_text_reopens_and_fragmented_tools(r);
+    test_reasoning_reopens(r);
+    test_reasoning_after_tool_call(r);
+    test_deferred_tools_abort(r);
     test_split_frame_and_null_error(r);
     test_error_chunk_aborts_closing_frames(r);
     test_non_streaming_reasoning_helpers(r);

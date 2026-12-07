@@ -1609,11 +1609,23 @@ class OllamaTests(ServerTestBase):
             url, json=payload, timeout=TIMEOUT_MODEL_OPERATION, stream=True
         ) as response:
             self.assertEqual(response.status_code, 200)
-            events = [
-                json.loads(line[6:])
-                for line in response.iter_lines()
-                if line.startswith(b"data: ")
-            ]
+            events = []
+            event_name, data_lines = None, []
+            for line in response.iter_lines():
+                if line.startswith(b"event: "):
+                    self.assertIsNone(event_name)
+                    event_name = line[7:]
+                elif line.startswith(b"data: "):
+                    data_lines.append(line[6:])
+                elif not line and (event_name is not None or data_lines):
+                    self.assertIsNotNone(event_name)
+                    self.assertTrue(data_lines)
+                    event = json.loads(b"\n".join(data_lines))
+                    self.assertEqual(event_name.decode(), event["type"])
+                    events.append(event)
+                    event_name, data_lines = None, []
+            self.assertIsNone(event_name)
+            self.assertFalse(data_lines)
         self.assertGreaterEqual(len(seen), 2)
         history = seen[-1]["messages"]
         self.assertEqual([m["role"] for m in history[-2:]], ["assistant", "tool"])
