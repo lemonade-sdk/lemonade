@@ -851,7 +851,7 @@ static json make_textgen_request(const std::string& model, const BenchScenario& 
             }
         }
     }
-    return {
+    json request = {
         {"model", model},
         {"messages", std::move(messages)},
         {"max_completion_tokens", scenario.max_tokens},
@@ -859,6 +859,8 @@ static json make_textgen_request(const std::string& model, const BenchScenario& 
         {"stream", true},
         {"stream_options", {{"include_usage", true}}},
     };
+    if (!scenario.thinking.empty()) request["enable_thinking"] = scenario.thinking == "on";
+    return request;
 }
 
 static BenchStrategy make_embed_strategy(const std::string& model, const BenchScenario& scenario) {
@@ -1408,6 +1410,7 @@ int handle_bench_command(lemonade::LemonadeClient& client, const BenchConfig& co
         std::cerr << "Error: No scenarios matched the filter." << std::endl;
         return 1;
     }
+    for (auto& scenario : scenarios) scenario.thinking = config.thinking;
 
     // Fetch system-info and discover backends
     json sys_info;
@@ -1732,6 +1735,9 @@ CLI::App* register_bench_command(CLI::App& parent,
         ->type_name("NAME|CATEGORY")->multi_option_policy(CLI::MultiOptionPolicy::TakeAll);
     cmd->add_option("--scenario-file", opts.scenario_file, "Load scenarios from a single JSON file")->type_name("FILE");
     cmd->add_option("--scenario-dir", opts.scenario_dir, "Load all .json scenario files from a directory")->type_name("DIR");
+    cmd->add_option("--thinking", opts.thinking,
+        "Ask models that reason to think (on) or answer directly (off). Default: the model's own setting")
+        ->type_name("on|off")->check(CLI::IsMember({"on", "off"}));
     cmd->add_flag("--json", opts.json_output, "Output results as JSON");
     cmd->add_option("--output", output_file, "Write results to file (in addition to stdout)")->type_name("FILE");
     CLI::Option* submit = cmd->add_flag("--submit", opts.submit, "Submit results to the Lemonade benchmark service (implies --json)");
@@ -1784,6 +1790,7 @@ BenchConfig build_bench_config(const std::string& output_file,
     config.timeout = cli.timeout * 1000;
     config.submit = cli.submit;
     config.submit_file = cli.submit_file;
+    config.thinking = cli.thinking;
     if (config.submit) config.json_output = true;
     return config;
 }
