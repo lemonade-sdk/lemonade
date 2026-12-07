@@ -257,7 +257,19 @@ namespace strata {
 LaunchPaths launch_paths(const fs::path& install, const fs::path& executable,
                          const fs::path& cache) {
     const fs::path control = fs::absolute(install) / "control";
-    return {control, control / python_binary(), fs::absolute(executable), fs::absolute(cache)};
+    fs::path engine = fs::absolute(executable);
+    const fs::path executable_relative_to_control = engine.lexically_relative(control);
+    if (!executable_relative_to_control.empty() && *executable_relative_to_control.begin() != "..") {
+#ifdef _WIN32
+        const fs::path packaged_engine = fs::absolute(install) / "strata.exe";
+#else
+        const fs::path packaged_engine = fs::absolute(install) / "strata";
+#endif
+        if (fs::is_regular_file(packaged_engine)) {
+            engine = packaged_engine;
+        }
+    }
+    return {control, control / python_binary(), engine, fs::absolute(cache)};
 }
 
 double streaming_memory_pool_gb(const json& devices, const std::vector<std::string>& backends,

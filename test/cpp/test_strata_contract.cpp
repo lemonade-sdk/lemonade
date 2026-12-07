@@ -4,8 +4,10 @@
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -28,6 +30,24 @@ int main(int argc, char** argv) {
                    : 1;
     }
     namespace strata = lemon::backends::strata;
+    const fs::path temp_install = fs::temp_directory_path() /
+        ("lemonade-strata-contract-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+#ifdef _WIN32
+    const fs::path binary_name = "strata.exe";
+#else
+    const fs::path binary_name = "strata";
+#endif
+    const fs::path engine_binary = temp_install / binary_name;
+    const fs::path control_binary = temp_install / "control" / "bin" / binary_name;
+    fs::create_directories(control_binary.parent_path());
+    std::ofstream(engine_binary).put('\n');
+    std::ofstream(control_binary).put('\n');
+    const auto selected_binary = strata::launch_paths(temp_install, control_binary, temp_install).executable;
+    check("The Strata engine binary takes precedence over the control CLI",
+          selected_binary == fs::absolute(engine_binary));
+    fs::remove_all(temp_install);
+
     const fs::path cwd = fs::current_path();
     const auto paths = strata::launch_paths(
         fs::path(".") / "bin" / "strata" / "rocm",
