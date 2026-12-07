@@ -410,9 +410,12 @@ def lemond_native(fork: dict) -> bool:
 
 
 def lemond_backend_version(lemonade_bin: str, fork: dict) -> str:
+    # Newer lemond picks the version per model (Loom's card-pinned SDK).
     path = Path(lemonade_bin).resolve().parent / "resources" / "backend_versions.json"
-    versions = json.loads(path.read_text())
-    return versions[fork["recipe"]][fork.get("install_as", fork["backend"])]
+    versions = json.loads(path.read_text()) if path.exists() else {}
+    backend = fork.get("install_as", fork["backend"])
+    pinned = versions.get(fork["recipe"], {}).get(backend)
+    return pinned or os.environ.get("LEMONADE_VERSION") or "lemond-managed"
 
 
 def runnable_models(fork: dict, models: list[str], all_forks: list[dict]) -> list[str]:
