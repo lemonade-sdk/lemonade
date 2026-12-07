@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-07T21:04:25.556144+00:00",
-  "run_id": "47917651121",
-  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47917651121",
+  "generated_at": "2026-12-07T22:13:45.465792+00:00",
+  "run_id": "47928161383",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
   "repo": "lemonade-sdk/lemonade",
   "repo_url": "https://github.com/lemonade-sdk/lemonade",
   "actions_url": "https://github.com/lemonade-sdk/lemonade/actions/workflows/benchmark-regression.yml",
   "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a",
-  "lemonade_version": "v2026.44.1",
+  "lemonade_version": "v2026.50.7",
   "lemonade_versions_seen": [
     "v11.5.2",
     "v11.6.0",
@@ -1261,6 +1261,19 @@
         },
         "failed": {}
       },
+      "hrx-loom": {
+        "passed": 45,
+        "total": 45,
+        "questions_version": "7806a316d254",
+        "errors": 0,
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 3
+        },
+        "failed": {}
+      },
       "llamacpp-amd-ecosystem-gfx11": {
         "passed": 45,
         "total": 45,
@@ -1833,6 +1846,28 @@
           }
         }
       },
+      "hrx-loom": {
+        "passed": 43,
+        "total": 45,
+        "questions_version": "7806a316d254",
+        "errors": 0,
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        },
+        "failed": {
+          "fmt-backwards": {
+            "response": "To spell the word \"banana\" backwards, we read the letters from right to left:\n1. a\n2. n\n3. a\n4. b\n5. a\n6. n\n\nAnswer: anaban",
+            "cut_off": false
+          },
+          "tool-search": {
+            "response": "[{\"arguments\": \"{\\\"query\\\":\\\"wireless headphones\\\",\\\"max_price\\\":100,\\\"in_stock\\\":\\\"True\\\"}\", \"name\": \"search_products\"}]",
+            "cut_off": false
+          }
+        }
+      },
       "llamacpp-amd-ecosystem-gfx11": {
         "passed": 45,
         "total": 45,
@@ -1920,6 +1955,24 @@
         "failed": {
           "turn-list": {
             "response": "Answer: milk",
+            "cut_off": false
+          }
+        }
+      },
+      "hrx-loom": {
+        "passed": 44,
+        "total": 45,
+        "questions_version": "7806a316d254",
+        "errors": 0,
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        },
+        "failed": {
+          "tool-search": {
+            "response": "[{\"arguments\": \"{\\\"query\\\":\\\"wireless headphones\\\",\\\"max_price\\\":100,\\\"in_stock\\\":\\\"True\\\"}\", \"name\": \"search_products\"}]",
             "cut_off": false
           }
         }
@@ -4035,6 +4088,38 @@
       {
         "model": "Muse-Glimmer-30B-GGUF",
         "scenario": "context-32k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 32768,
+        "quant": null,
+        "tps_mean": 34.02,
+        "tps_p95": 34.06,
+        "tg_tps": 34.02,
+        "ttft_ms_mean": 47815.59,
+        "ttft_ms_best": 47703.29,
+        "pp_tps": 495.2792572461123,
+        "accuracy": 1.0,
+        "accuracy_passed": 45,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 23682,
+        "vram_peak_gb": 35.3391227722168,
+        "timestamp": "2026-12-07T21:59:25Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s03-d06-147009116173",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
+      {
+        "model": "Muse-Glimmer-30B-GGUF",
+        "scenario": "context-32k",
         "fork_id": "llamacpp-rocm-nightly",
         "fork_label": "llama.cpp ROCm Nightly (lemonade-sdk)",
         "fork_repo": "lemonade-sdk/llamacpp-rocm",
@@ -4194,6 +4279,38 @@
       }
     ],
     "Muse-Glimmer-30B-GGUF|context-4k": [
+      {
+        "model": "Muse-Glimmer-30B-GGUF",
+        "scenario": "context-4k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 4096,
+        "quant": null,
+        "tps_mean": 36.28,
+        "tps_p95": 36.32,
+        "tg_tps": 36.28,
+        "ttft_ms_mean": 6727.68,
+        "ttft_ms_best": 6587.22,
+        "pp_tps": 460.6331928608654,
+        "accuracy": 1.0,
+        "accuracy_passed": 45,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 3098,
+        "vram_peak_gb": 35.369407653808594,
+        "timestamp": "2026-12-07T21:59:25Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s03-d06-147009116173",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
       {
         "model": "Muse-Glimmer-30B-GGUF",
         "scenario": "context-4k",
@@ -5979,6 +6096,38 @@
       {
         "model": "Qwen3.6-35B-A3B-GGUF",
         "scenario": "context-32k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 32768,
+        "quant": null,
+        "tps_mean": 68.16,
+        "tps_p95": 68.32,
+        "tg_tps": 68.16,
+        "ttft_ms_mean": 11597.56,
+        "ttft_ms_best": 11578.45,
+        "pp_tps": 2137.521458132439,
+        "accuracy": 0.9556,
+        "accuracy_passed": 43,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 24790,
+        "vram_peak_gb": 43.613380432128906,
+        "timestamp": "2026-12-07T21:58:56Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s03-d02-147009116251",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
+      {
+        "model": "Qwen3.6-35B-A3B-GGUF",
+        "scenario": "context-32k",
         "fork_id": "llamacpp-upstream-vulkan",
         "fork_label": "llama.cpp Vulkan (upstream reference)",
         "fork_repo": "ggml-org/llama.cpp",
@@ -6138,6 +6287,38 @@
       }
     ],
     "Qwen3.6-35B-A3B-GGUF|context-4k": [
+      {
+        "model": "Qwen3.6-35B-A3B-GGUF",
+        "scenario": "context-4k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 4096,
+        "quant": null,
+        "tps_mean": 86.33,
+        "tps_p95": 86.41,
+        "tg_tps": 86.33,
+        "ttft_ms_mean": 2153.16,
+        "ttft_ms_best": 2132.53,
+        "pp_tps": 1491.0840461138896,
+        "accuracy": 0.9556,
+        "accuracy_passed": 43,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 3210,
+        "vram_peak_gb": 43.61338424682617,
+        "timestamp": "2026-12-07T21:58:56Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s03-d02-147009116251",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
       {
         "model": "Qwen3.6-35B-A3B-GGUF",
         "scenario": "context-4k",
@@ -6303,6 +6484,38 @@
       {
         "model": "Qwen3.8-27B-GGUF",
         "scenario": "context-32k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 32768,
+        "quant": null,
+        "tps_mean": 30.56,
+        "tps_p95": 30.63,
+        "tg_tps": 30.56,
+        "ttft_ms_mean": 45230.52,
+        "ttft_ms_best": 45135.29,
+        "pp_tps": 549.0118913326043,
+        "accuracy": 0.9778,
+        "accuracy_passed": 44,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 24832,
+        "vram_peak_gb": 40.29085922241211,
+        "timestamp": "2026-12-07T21:58:20Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s04-d02-147009116208",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
+      {
+        "model": "Qwen3.8-27B-GGUF",
+        "scenario": "context-32k",
         "fork_id": "llamacpp-upstream-vulkan",
         "fork_label": "llama.cpp Vulkan (upstream reference)",
         "fork_repo": "ggml-org/llama.cpp",
@@ -6462,6 +6675,38 @@
       }
     ],
     "Qwen3.8-27B-GGUF|context-4k": [
+      {
+        "model": "Qwen3.8-27B-GGUF",
+        "scenario": "context-4k",
+        "fork_id": "hrx-loom",
+        "fork_label": "Loom (AMD HRX runtime)",
+        "fork_repo": "ROCm/hrx-system",
+        "fork_version": "v2026.50.7",
+        "rocm_version": null,
+        "backend": "hrx",
+        "ctx_size": 4096,
+        "quant": null,
+        "tps_mean": 41.05,
+        "tps_p95": 41.08,
+        "tg_tps": 41.05,
+        "ttft_ms_mean": 5778.92,
+        "ttft_ms_best": 5734.15,
+        "pp_tps": 562.7517279829798,
+        "accuracy": 0.9778,
+        "accuracy_passed": 44,
+        "accuracy_total": 45,
+        "accuracy_errors": 0,
+        "accuracy_questions_version": "7806a316d254",
+        "input_tokens": 3252,
+        "vram_peak_gb": 40.290863037109375,
+        "timestamp": "2026-12-07T21:58:20Z",
+        "lemonade_version": "v2026.50.7",
+        "hw_id": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S|0.5|linux",
+        "run_id": "47928161383",
+        "runner": "ephemeral-devlab-x2-la03-s04-d02-147009116208",
+        "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+        "commit": "70c9bb964815a9700ec166dc4baf41d681a98f2a"
+      },
       {
         "model": "Qwen3.8-27B-GGUF",
         "scenario": "context-4k",
@@ -29549,6 +29794,28 @@
             "runner": "ephemeral-devlab-x2-la03-s04-d04-146348671618"
           }
         ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:59:25Z",
+            "tps_mean": 34.02,
+            "tps_p95": 34.06,
+            "tg_tps": 34.02,
+            "ttft_ms_mean": 47815.59,
+            "ttft_ms_best": 47703.29,
+            "pp_tps": 495.2792572461123,
+            "accuracy": 1.0,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 35.3391227722168,
+            "input_tokens": 23682,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s03-d06-147009116173"
+          }
+        ],
         "llamacpp-amd-ecosystem-gfx11": [
           {
             "version": "gfx11-rocm-nightly-20261018",
@@ -31279,6 +31546,28 @@
             "run_id": "47733668634",
             "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47733668634",
             "runner": "ephemeral-devlab-x2-la03-s04-d04-146348671618"
+          }
+        ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:59:25Z",
+            "tps_mean": 36.28,
+            "tps_p95": 36.32,
+            "tg_tps": 36.28,
+            "ttft_ms_mean": 6727.68,
+            "ttft_ms_best": 6587.22,
+            "pp_tps": 460.6331928608654,
+            "accuracy": 1.0,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 35.369407653808594,
+            "input_tokens": 3098,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s03-d06-147009116173"
           }
         ],
         "llamacpp-amd-ecosystem-gfx11": [
@@ -50225,6 +50514,28 @@
             "runner": "ephemeral-devlab-x2-la03-s03-d08-146348671617"
           }
         ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:58:56Z",
+            "tps_mean": 68.16,
+            "tps_p95": 68.32,
+            "tg_tps": 68.16,
+            "ttft_ms_mean": 11597.56,
+            "ttft_ms_best": 11578.45,
+            "pp_tps": 2137.521458132439,
+            "accuracy": 0.9556,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 43.613380432128906,
+            "input_tokens": 24790,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s03-d02-147009116251"
+          }
+        ],
         "llamacpp-amd-ecosystem-gfx11": [
           {
             "version": "gfx11-rocm-nightly-20261018",
@@ -51955,6 +52266,28 @@
             "run_id": "47733668634",
             "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47733668634",
             "runner": "ephemeral-devlab-x2-la03-s03-d08-146348671617"
+          }
+        ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:58:56Z",
+            "tps_mean": 86.33,
+            "tps_p95": 86.41,
+            "tg_tps": 86.33,
+            "ttft_ms_mean": 2153.16,
+            "ttft_ms_best": 2132.53,
+            "pp_tps": 1491.0840461138896,
+            "accuracy": 0.9556,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 43.61338424682617,
+            "input_tokens": 3210,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s03-d02-147009116251"
           }
         ],
         "llamacpp-amd-ecosystem-gfx11": [
@@ -53789,6 +54122,28 @@
             "run_id": "47733668634",
             "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47733668634",
             "runner": "ephemeral-devlab-x2-la03-s02-d04-146348671606"
+          }
+        ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:58:20Z",
+            "tps_mean": 30.56,
+            "tps_p95": 30.63,
+            "tg_tps": 30.56,
+            "ttft_ms_mean": 45230.52,
+            "ttft_ms_best": 45135.29,
+            "pp_tps": 549.0118913326043,
+            "accuracy": 0.9778,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 40.29085922241211,
+            "input_tokens": 24832,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s04-d02-147009116208"
           }
         ],
         "llamacpp-amd-ecosystem-gfx11": [
@@ -55841,6 +56196,28 @@
             "run_id": "47733668634",
             "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47733668634",
             "runner": "ephemeral-devlab-x2-la03-s02-d04-146348671606"
+          }
+        ],
+        "hrx-loom": [
+          {
+            "version": "v2026.50.7",
+            "rocm_version": null,
+            "timestamp": "2026-12-07T21:58:20Z",
+            "tps_mean": 41.05,
+            "tps_p95": 41.08,
+            "tg_tps": 41.05,
+            "ttft_ms_mean": 5778.92,
+            "ttft_ms_best": 5734.15,
+            "pp_tps": 562.7517279829798,
+            "accuracy": 0.9778,
+            "accuracy_questions_version": "7806a316d254",
+            "vram_peak_gb": 40.290863037109375,
+            "input_tokens": 3252,
+            "quant": null,
+            "lemonade_version": "v2026.50.7",
+            "run_id": "47928161383",
+            "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47928161383",
+            "runner": "ephemeral-devlab-x2-la03-s04-d02-147009116208"
           }
         ],
         "llamacpp-amd-ecosystem-gfx11": [
