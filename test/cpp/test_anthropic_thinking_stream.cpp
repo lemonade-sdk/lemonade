@@ -168,6 +168,45 @@ static void test_classic_text_and_tool_indices(TestResult& r) {
             "classic text+tool_use keeps indices 0 and 1");
 }
 
+static void test_tool_calls_only_no_reasoning(TestResult& r) {
+    const auto events = run_stream({
+        "data: {\"id\":\"chatcmpl-6\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_3\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    });
+
+    int tool_start_index = -1;
+    int json_delta_index = -1;
+    int tool_stop_index = -1;
+    bool saw_text = false;
+    std::string stop_reason;
+    for (const auto& ev : events) {
+        if (ev.event == "content_block_start") {
+            const std::string type = ev.data["content_block"].value("type", "");
+            if (type == "tool_use") {
+                tool_start_index = ev.data.value("index", -1);
+            } else if (type == "text") {
+                saw_text = true;
+            }
+        } else if (ev.event == "content_block_delta") {
+            const std::string type = ev.data["delta"].value("type", "");
+            if (type == "input_json_delta") {
+                json_delta_index = ev.data.value("index", -1);
+            } else if (type == "text_delta") {
+                saw_text = true;
+            }
+        } else if (ev.event == "content_block_stop") {
+            tool_stop_index = ev.data.value("index", -1);
+        } else if (ev.event == "message_delta") {
+            stop_reason = ev.data["delta"].value("stop_reason", "");
+        }
+    }
+    r.check(tool_start_index == 0, "tool-only stream opens tool_use at index 0");
+    r.check(json_delta_index == 0, "tool-only input_json_delta targets index 0");
+    r.check(tool_stop_index == 0, "tool-only content_block_stop is at index 0");
+    r.check(!saw_text, "tool-only stream emits no text block");
+    r.check(stop_reason == "tool_use", "tool-only stop_reason maps to tool_use");
+}
+
 static void test_error_chunk_aborts_closing_frames(TestResult& r) {
     const auto events = run_stream({
         "data: {\"id\":\"chatcmpl-5\",\"choices\":[{\"delta\":{\"reasoning_content\":\"Hmm\"}}]}\n\n",
@@ -212,6 +251,7 @@ int main() {
     test_reasoning_then_tool_calls_only(r);
     test_whitespace_only_reasoning_is_suppressed(r);
     test_classic_text_and_tool_indices(r);
+    test_tool_calls_only_no_reasoning(r);
     test_error_chunk_aborts_closing_frames(r);
     test_non_streaming_reasoning_helpers(r);
 
