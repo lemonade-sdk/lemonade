@@ -455,6 +455,41 @@ static void test_qualified_id_skips_kept_folder_name() {
     fs::remove_all(dir);
 }
 
+// A Loom bundle keeps its weights beside its card, so the scan must not offer
+// them as llama.cpp models of their own.
+static void test_loom_bundle_payload_is_not_a_model() {
+    fs::path dir = make_temp_dir();
+    const fs::path bundle = dir / "models--loom-fun--acme-Loom" / "snapshots" /
+                            "1111111111111111111111111111111111111111";
+    touch(bundle / "model.json");
+    touch(bundle / "model.json.lock");
+    touch(bundle / "parameter" / "weights-Q4_K_M.gguf");
+    touch(dir / "plain" / "Qwen3-8B-Q4_K_M.gguf");
+    // A folder that merely records a model.json is not a bundle.
+    touch(dir / "notes" / "model.json");
+    touch(dir / "notes" / "Llama-3-8B-Q4_K_M.gguf");
+
+    ScanCatalog manager = ScanCatalog::for_dir(dir.string());
+    auto models = manager.enumerate({});
+
+    bool bundle_discovered = false;
+    for (const auto& [id, info] : models) {
+        (void)id;
+        const std::string path = info.checkpoint();
+        if (path.find("models--loom-fun--acme-Loom") != std::string::npos) {
+            bundle_discovered = true;
+        }
+    }
+    check("A Loom bundle's payload is not discovered as a model", !bundle_discovered);
+    check_type(models, "a GGUF beside an ordinary model.json is still discovered",
+               "extra.notes", ModelType::LLM, "chat");
+    check_type(models, "a GGUF outside the bundle is still discovered",
+               "extra.plain", ModelType::LLM, "chat");
+    check("only the two plain GGUFs are discovered", models.size() == 2);
+
+    fs::remove_all(dir);
+}
+
 int main() {
     test_root_files();
     test_split_variant_folder();
@@ -476,6 +511,7 @@ int main() {
     test_non_normalized_search_path();
     test_discovery_is_independent_of_creation_order();
     test_qualified_id_skips_kept_folder_name();
+    test_loom_bundle_payload_is_not_a_model();
 
     if (g_failures == 0) {
         std::printf("All extra model discovery tests passed.\n");
