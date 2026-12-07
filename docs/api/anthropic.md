@@ -146,8 +146,10 @@ data: {"type": "message_stop"}
 - `role` - Always `assistant`.
 - `model` - The model that generated the message.
 - `content` - The message's content blocks.
-  - `type` - `text` or `tool_use`. A relayed provider can add its own block types, such as `thinking`.
+  - `type` - `text`, `thinking` or `tool_use`. A relayed provider can add its own block types, such as `redacted_thinking`.
   - `text` - In a `text` block: the text.
+  - `thinking` - In a `thinking` block: the reasoning text.
+  - `signature` - In a `thinking` block: the signature (empty for converted local responses).
   - `id` - In a `tool_use` block: the tool call's ID.
   - `name` - In a `tool_use` block: the tool's name.
   - `input` - In a `tool_use` block: the call's arguments.
@@ -163,8 +165,8 @@ data: {"type": "message_stop"}
 - `type` - Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A relayed provider can also send `ping`.
 - `message` - In `message_start`: the message, with empty `content` and zero `usage`.
 - `index` - In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`.
-- `content_block` - In `content_block_start`: the block, with empty `text` or `input`.
-- `delta` - In `content_block_delta`: the block's next `text_delta` text or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`.
+- `content_block` - In `content_block_start`: the block, with empty `text`, `thinking` or `input`.
+- `delta` - In `content_block_delta`: `text_delta` text, `thinking_delta` reasoning, `signature_delta` signature or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`.
 - `usage` - In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage, as with llama.cpp.
 - `warnings` - In `message_delta`: what Lemonade ignored while converting; present only when there is something to report.
 - `error` - In `error`, sent when the backend or provider fails after the stream started: the error's `type` and `message`.

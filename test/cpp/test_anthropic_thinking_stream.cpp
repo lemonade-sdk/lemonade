@@ -1,6 +1,8 @@
 #include "lemon/anthropic_conversion.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
@@ -43,7 +45,9 @@ static std::vector<RecordedEvent> run_stream(const std::vector<std::string>& chu
         });
 
     for (const auto& chunk : chunks) {
-        adapter.feed(chunk.data(), chunk.size());
+        if (!adapter.feed(chunk.data(), chunk.size())) {
+            break;
+        }
     }
     adapter.finish([]() {});
     return events;
@@ -58,6 +62,9 @@ static void test_reasoning_then_text_stream(TestResult& r) {
     });
 
     r.check(events.size() == 11, "reasoning+text emits 11 SSE events");
+    if (events.size() != 11) {
+        return;
+    }
     r.check(events[0].event == "message_start", "event 0 is message_start");
     r.check(events[1].event == "content_block_start" &&
                 events[1].data.value("index", -1) == 0 &&
@@ -104,6 +111,9 @@ static void test_reasoning_then_tool_calls_only(TestResult& r) {
     });
 
     r.check(events.size() == 10, "reasoning+tool_use emits 10 SSE events");
+    if (events.size() != 10) {
+        return;
+    }
     r.check(events[1].data["content_block"].value("type", "") == "thinking" &&
                 events[1].data.value("index", -1) == 0,
             "thinking opens at index 0 before tool_use");
@@ -243,6 +253,111 @@ static void test_non_streaming_reasoning_helpers(TestResult& r) {
             "non-streaming emits thinking followed by text");
 }
 
+static std::string sse_frame(const char* body) {
+    return std::string("data: ") + body + "\n\n";
+}
+
+static void check_content_lifecycle(TestResult& r, const std::vector<RecordedEvent>& events) {
+    std::vector<bool> open;
+    bool valid = true;
+    for (const auto& ev : events) {
+        const int idx = ev.data.value("index", -1);
+        if (ev.event == "content_block_start") {
+            if (idx < 0 || static_cast<size_t>(idx) != open.size()) {
+                valid = false;
+            } else {
+                open.push_back(true);
+            }
+        } else if (ev.event == "content_block_delta" || ev.event == "content_block_stop") {
+            if (idx < 0 || static_cast<size_t>(idx) >= open.size() || !open[idx]) {
+                valid = false;
+            } else if (ev.event == "content_block_stop") {
+                open[idx] = false;
+            }
+        }
+    }
+    r.check(valid && !open.empty() && std::none_of(open.begin(), open.end(), [](bool v) { return v; }),
+            "content indices are contiguous, deltas target open blocks, all blocks close once");
+    r.check(!events.empty() && events.back().event == "message_stop", "stream ends with message_stop");
+}
+
+static void test_empty_tool_calls_preserve_reasoning(TestResult& r) {
+    const auto events = run_stream({
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"first "}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[null,{"index":-1}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"reasoning_content":"second"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]})"),
+    });
+    check_content_lifecycle(r, events);
+    std::string reasoning;
+    int thinking_blocks = 0;
+    for (const auto& ev : events) {
+        if (ev.event == "content_block_start" && ev.data["content_block"].value("type", "") == "thinking") {
+            ++thinking_blocks;
+        }
+        if (ev.event == "content_block_delta" && ev.data["delta"].value("type", "") == "thinking_delta") {
+            reasoning += ev.data["delta"].value("thinking", "");
+        }
+    }
+    r.check(thinking_blocks == 1 && reasoning == "first second", "empty and ignored tool deltas preserve thinking");
+}
+
+static void test_text_reopens_and_fragmented_tools(TestResult& r) {
+    const auto events = run_stream({
+        sse_frame(R"({"choices":[{"delta":{"content":"before"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":" more"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{\"a\":"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{\"b\":"}}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"after"}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]}}]})"),
+        sse_frame(R"({"choices":[{"delta":{"content":"again"},"finish_reason":"tool_calls"}]})"),
+    });
+    check_content_lifecycle(r, events);
+    std::map<int, std::string> text;
+    std::map<int, std::string> arguments;
+    std::map<int, std::string> tool_names;
+    for (const auto& ev : events) {
+        const int idx = ev.data.value("index", -1);
+        if (ev.event == "content_block_start" && ev.data["content_block"].value("type", "") == "tool_use") {
+            tool_names[idx] = ev.data["content_block"].value("name", "");
+        } else if (ev.event == "content_block_delta") {
+            const auto& delta = ev.data["delta"];
+            if (delta.value("type", "") == "text_delta") {
+                text[idx] += delta.value("text", "");
+            } else if (delta.value("type", "") == "input_json_delta") {
+                arguments[idx] += delta.value("partial_json", "");
+            }
+        }
+    }
+    r.check(text == std::map<int, std::string>{{0, "before more"}, {3, "after"}, {4, "again"}},
+            "text remains open on empty tools and reopens after genuine tool deltas");
+    r.check(tool_names == std::map<int, std::string>{{1, "one"}, {2, "two"}} &&
+                arguments == std::map<int, std::string>{{1, "{\"a\":1}"}, {2, "{\"b\":2}"}},
+            "interleaved tool argument fragments remain attached to their own blocks");
+}
+
+static void test_split_frame_and_null_error(TestResult& r) {
+    const auto frame = sse_frame(R"({"id":"split","error":null,"choices":[{"delta":{"reasoning_content":"reason"}}]})");
+    const auto last = sse_frame(R"({"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]})");
+    const auto whole = run_stream({frame, last});
+    const auto split = run_stream({frame.substr(0, 3), frame.substr(3, 30), frame.substr(33), last});
+    bool equal = whole.size() == split.size();
+    for (size_t i = 0; equal && i < whole.size(); ++i) {
+        equal = whole[i].event == split[i].event && whole[i].data == split[i].data;
+    }
+    r.check(equal, "split SSE frame yields identical events");
+    check_content_lifecycle(r, split);
+    bool saw_reasoning = false;
+    bool saw_error = false;
+    for (const auto& ev : split) {
+        saw_error |= ev.event == "error";
+        saw_reasoning |= ev.event == "content_block_delta" &&
+                         ev.data["delta"].value("thinking", "") == "reason";
+    }
+    r.check(saw_reasoning && !saw_error, "null error does not terminate a successful thinking stream");
+}
+
 int main() {
     TestResult r;
     printf("=== Anthropic Thinking Stream Unit Tests ===\n\n");
@@ -252,6 +367,9 @@ int main() {
     test_whitespace_only_reasoning_is_suppressed(r);
     test_classic_text_and_tool_indices(r);
     test_tool_calls_only_no_reasoning(r);
+    test_empty_tool_calls_preserve_reasoning(r);
+    test_text_reopens_and_fragmented_tools(r);
+    test_split_frame_and_null_error(r);
     test_error_chunk_aborts_closing_frames(r);
     test_non_streaming_reasoning_helpers(r);
 

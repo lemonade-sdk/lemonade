@@ -199,7 +199,7 @@ public:
 
 private:
     bool process_chunk(const nlohmann::json& chunk) {
-        if (chunk.contains("error")) {
+        if (chunk.is_object() && chunk.contains("error") && !chunk["error"].is_null()) {
             const auto& error = chunk["error"];
             std::cerr << "[OllamaApi] Backend error in Anthropic stream: "
                       << error.dump() << std::endl;
@@ -339,8 +339,9 @@ private:
         if (!close_thinking_if_open()) {
             return false;
         }
-        if (text_block_index_ < 0) {
+        if (text_block_index_ < 0 || text_block_stopped_) {
             text_block_index_ = next_block_index_++;
+            text_block_stopped_ = false;
             nlohmann::json content_start = {
                 {"type", "content_block_start"},
                 {"index", text_block_index_},
@@ -374,9 +375,6 @@ private:
     }
 
     bool handle_tool_calls(const nlohmann::json& tool_calls) {
-        if (!close_thinking_if_open() || !close_text_if_open()) {
-            return false;
-        }
         for (const auto& tool_delta : tool_calls) {
             if (!tool_delta.is_object()) {
                 continue;
@@ -385,6 +383,9 @@ private:
             int openai_tool_index = tool_delta.value("index", 0);
             if (openai_tool_index < 0) {
                 continue;
+            }
+            if (!close_thinking_if_open() || !close_text_if_open()) {
+                return false;
             }
 
             size_t idx = static_cast<size_t>(openai_tool_index);
