@@ -36,6 +36,14 @@ constexpr long kStartupTimeoutSeconds = 1800;
 
 class HalogenOps : public BackendOps {
 public:
+    std::string validate_load(const ModelInfo& info) const override {
+        // HALOGEN_TOKENIZER names the directory, not the individual files.
+        const auto directory = fs::path(info.resolved_path("tokenizer")).parent_path();
+        return validate_companion_directory(info, directory.string(),
+                                            {"chat_template", "generation_config", "merges",
+                                             "tokenizer_config", "vocab"});
+    }
+
     void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const override {
         (void)ctx;
         info.max_context_window = kNativeContext;
