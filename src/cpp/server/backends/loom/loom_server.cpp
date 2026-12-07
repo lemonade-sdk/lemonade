@@ -113,17 +113,13 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
 
 // An origin file in its own repository's cache, where `hf`, loom-fetch and the
 // other recipes leave it. The pinned revision and the content-addressed blob name
-// their bytes, so size is enough; the active snapshot holds another revision's
+// their bytes, so size is enough; an active snapshot holds another revision's
 // file under the same name, so `verify` hashes that one before it is used.
 fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
                             const fs::path& previous_bundle = {}) {
     struct Candidate {
         fs::path path;
-        // Hash this candidate even when nobody is placing it, because the root it
-        // came from is not one Lemonade writes.
-        bool digest_always;
-        // Hash it when the caller materializes the file.
-        bool digest_when_placing;
+        bool needs_digest;  // Hashed when the caller materializes the file.
     };
     std::vector<Candidate> candidates;
     // Both roots: an origin repository an operator moved to extra_models_dir is a
@@ -134,28 +130,26 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
         const fs::path cache = repo_cache_in(roots[index], file.repository);
         if (utils::is_safe_path_component(file.revision)) {
             candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file),
-                                  false, false});
+                                  false});
         }
-        candidates.push_back({cache / "blobs" / file.sha256, false, false});
+        candidates.push_back({cache / "blobs" / file.sha256, false});
         const fs::path active = hf_cache::active_snapshot_path(cache);
-        if (!active.empty()) {
-            // Only the cache Lemonade fills is trusted by size: elsewhere the
-            // active snapshot may be another revision's file, and a bundle it
-            // counts for would load and then fail to place it.
-            candidates.push_back({active / utils::path_from_utf8(file.file),
-                                  !managed, managed});
-        }
+        if (active.empty()) continue;
+        // An active snapshot names no bytes: only a placement hashes it, and a
+        // moved repository's is not even considered for a listing, which must
+        // never digest a weight file tens of gigabytes large.
+        if (!managed && !verify) continue;
+        candidates.push_back({active / utils::path_from_utf8(file.file), true});
     }
     if (!previous_bundle.empty()) {
-        candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), false, true});
+        candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), true});
     }
 
     for (const auto& candidate : candidates) {
         std::error_code ec;
         const fs::path resolved = fs::canonical(candidate.path, ec);
         if (ec) continue;
-        const bool hash =
-            candidate.digest_always || (verify && candidate.digest_when_placing);
+        const bool hash = verify && candidate.needs_digest;
         if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "")) return resolved;
     }
     return {};

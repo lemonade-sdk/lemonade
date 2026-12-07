@@ -899,9 +899,9 @@ void check_cache_layout() {
               FixtureHub::downloaded());
     }
     {
-        // A moved origin repository's active snapshot is another revision's file
-        // until its digest says otherwise: it must not make a managed bundle read as
-        // downloaded and then fail to place it.
+        // A moved origin repository answers from paths that name their bytes. Its
+        // active snapshot points at some revision, so completing from it would read
+        // a whole weight file on every listing.
         FixtureHub hub("loom_moved_origin_active");
         hub.write_bundle();
         hub.write_ref_main(FixtureHub::kSnapshot);
@@ -912,12 +912,12 @@ void check_cache_layout() {
         const fs::path origin = extra / hub.gguf_cache().filename();
         const std::string revision(40, '4');
         FixtureHub::write(origin / "refs" / "main", revision);
-        FixtureHub::write(origin / "snapshots" / revision / "model.gguf", "guff");
-        ExtraModelsDirScope scope(extra);
-        check("An unverified active snapshot does not complete a managed bundle",
-              !FixtureHub::downloaded());
         FixtureHub::write(origin / "snapshots" / revision / "model.gguf", "gguf");
-        check("A matching active snapshot completes a managed bundle", FixtureHub::downloaded());
+        ExtraModelsDirScope scope(extra);
+        check("A moved active snapshot does not complete a managed bundle",
+              !FixtureHub::downloaded());
+        FixtureHub::write(origin / "blobs" / FixtureHub::kGgufContentSha256, "gguf");
+        check("A moved content-addressed blob completes a managed bundle", FixtureHub::downloaded());
     }
     lemon::utils::set_models_dir("");
 }
