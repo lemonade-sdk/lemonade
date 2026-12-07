@@ -683,6 +683,11 @@ bool SystemInfo::backend_supports_arch(const std::string& recipe,
         if (!device_matches_constraint(arch, it->second)) {
             return false;
         }
+        auto excluded = def.excluded_families.find("amd_gpu");
+        if (excluded != def.excluded_families.end() &&
+            device_matches_constraint(arch, excluded->second)) {
+            return false;
+        }
         return arch_gate_allows(def.arch_gates, arch, current_os, channel);
     }
     return false;
@@ -1496,7 +1501,26 @@ json SystemInfo::build_recipes_info(const json& devices) {
             }
         }
 
+        // A host with an excluded device is unsupported for the whole row, so the
+        // backend can't be chosen through another device and then see the excluded one.
+        std::string excluded_family;
+        for (const auto& detected : detected_devices) {
+            auto excluded = def.excluded_families.find(detected.type);
+            if (excluded == def.excluded_families.end()) {
+                continue;
+            }
+            const auto family = backends::ops_for(def.recipe)->device_family(
+                detected.family, detected.name);
+            if (device_matches_constraint(family, excluded->second)) {
+                excluded_family = family;
+                break;
+            }
+        }
+
         for (const auto& [required_device_type, required_families] : def.devices) {
+            if (!excluded_family.empty()) {
+                break;
+            }
             bool device_type_found = false;
             bool family_matched = false;
 
@@ -1505,11 +1529,6 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     device_type_found = true;
                     const auto family = backends::ops_for(def.recipe)->device_family(
                         detected.family, detected.name);
-                    auto excluded = def.excluded_families.find(detected.type);
-                    if (excluded != def.excluded_families.end() &&
-                        device_matches_constraint(family, excluded->second)) {
-                        continue;
-                    }
                     if (device_matches_constraint(family, required_families) &&
                         arch_gate_allows(def.arch_gates, family, current_os, row_channel)) {
                         matching_devices.push_back(detected.type);
@@ -1562,6 +1581,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
 
             if (def.backend == "system" && !available) {
                 message = install_error;
+            } else if (!excluded_family.empty()) {
+                message = "Unsupported GPU: " + excluded_family;
             } else if (!missing_devices.empty() || !wrong_family.empty()) {
                 // Get the first unsupported device (prefer wrong family over missing,
                 // since wrong family means we detected the device but it's not supported)

@@ -72,7 +72,8 @@ struct RecipeBackendDef {
     // May contain footnote markers (e.g. "*") whose text lives as prose in the doc.
     std::string device_summary = "";
     ArchInstallGates arch_gates;
-    // device_type -> families this row does not run on; same wildcard as `devices`
+    // device_type -> families that make the whole row unsupported on a host with one
+    // (same wildcard as `devices`)
     DeviceConstraints excluded_families;
 };
 
