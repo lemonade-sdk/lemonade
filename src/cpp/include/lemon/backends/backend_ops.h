@@ -274,6 +274,13 @@ public:
     }
 };
 
+// Validate explicitly named files for backends that discover companions by
+// scanning a directory rather than accepting individual paths. Compare the
+// parent directories, not the symlink targets of cached checkpoint files.
+std::string validate_companion_directory(const ModelInfo& info,
+                                         const std::string& directory,
+                                         const std::vector<std::string>& roles);
+
 // Shared default ops instance for backends that override nothing.
 const BackendOps* default_backend_ops();
 

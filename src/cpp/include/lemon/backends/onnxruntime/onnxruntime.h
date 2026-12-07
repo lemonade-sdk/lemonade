@@ -35,6 +35,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"classification"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},

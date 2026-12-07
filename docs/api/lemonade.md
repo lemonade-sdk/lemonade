@@ -2433,6 +2433,8 @@ The same backend can carry different labels on different operating systems. Each
     - `web_display_name` - The recipe's name on the Lemonade website.
     - `modality` - The kind of model the recipe mainly serves, such as `Text generation`.
     - `supported_modes` - Deployment modes the recipe serves (such as `chat` or `image`), distinct from model capability labels like `edit` and `upscaling`.
+    - `required_checkpoints` - Checkpoint roles unconditionally required by the recipe.
+    - `optional_checkpoints` - Additional checkpoint roles accepted by the recipe, including conditionally required files. Role support does not guarantee model compatibility.
     - `selectable_backend` - Whether a `<recipe>_backend` option chooses the recipe's backend.
     - `uses_ctx_size` - Whether the recipe accepts the shared `ctx_size` option.
     - `slot_policy` - How the recipe's models count against loaded-model limits: `standard`, `exclusive_npu` (loading one evicts every NPU model), `coexist_by_type` (one per model type), `exclusive_host` (shares the machine with no other local model) or `unmetered` (never counted or evicted).

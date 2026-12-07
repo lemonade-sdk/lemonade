@@ -34,6 +34,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"lookup_table", "vision_tower", "chat_template", "generation_config", "merges", "tokenizer", "tokenizer_config", "vocab"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "Halogen",
     /*rocm_channels*/   {},

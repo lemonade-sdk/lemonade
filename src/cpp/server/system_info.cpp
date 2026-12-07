@@ -1849,6 +1849,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
         entry["uses_ctx_size"] = desc->uses_ctx_size;
         entry["modality"] = lemon::backends::modality_display_for(*desc);
         entry["supported_modes"] = desc->supported_modes;
+        entry["required_checkpoints"] = desc->required_checkpoints;
+        entry["optional_checkpoints"] = desc->optional_checkpoints;
         const std::string selected_backend = entry.value("default_backend", "");
         const std::string selected_tier =
             entry["backends"].value(selected_backend, json::object()).value("tier", "");

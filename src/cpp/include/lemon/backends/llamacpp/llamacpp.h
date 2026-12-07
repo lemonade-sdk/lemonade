@@ -70,6 +70,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat", "embeddings", "reranking", "classification"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"mmproj", "draft", "lora", "rulehead"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "llama.cpp GPU",
     /*rocm_channels*/   {"stable", "nightly"},

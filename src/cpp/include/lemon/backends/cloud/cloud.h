@@ -23,6 +23,7 @@ inline const BackendDescriptor descriptor = {
     /*about*/ {},
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {},  // no downloaded files
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
 };
