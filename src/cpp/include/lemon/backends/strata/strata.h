@@ -52,6 +52,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"shard_2", "shard_3", "shard_4", "shard_5", "shard_6", "dense", "ple", "embd"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "Strata",
     /*rocm_channels*/ {},
