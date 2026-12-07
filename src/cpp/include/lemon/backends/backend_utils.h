@@ -251,8 +251,14 @@ namespace lemon::backends {
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
 
-        /** Clean up stale TheRock versions, keeping only the pinned ones */
+        /** Remove TheRock runtimes that are neither the pinned version, held by a running
+         *  lemond, nor recorded by an installed engine. */
         static void cleanup_old_therock_versions();
+
+        /** Record the TheRock version an installed engine was set up against, so cleanup
+         *  keeps that runtime until the engine is updated or removed. */
+        static void record_engine_runtime(const std::string& recipe, const std::string& backend,
+                                          const std::string& version);
 
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */
         static std::string get_therock_lib_path(const std::string& rocm_arch);
