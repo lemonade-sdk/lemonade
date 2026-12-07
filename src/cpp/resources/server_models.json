@@ -3237,6 +3237,30 @@
         "size": 118.81,
         "min_resident_gb": 33.0
     },
+    "Qwen4-35B-A3B-Halogen": {
+        "checkpoints": {
+            "main": "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-ht4.hgn",
+            "lookup_table": "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-ht4-ngram.hgn",
+            "draft": "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-drafter-v1.hgn",
+            "vision_tower": "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-vision.hgn",
+            "chat_template": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/chat_template.jinja",
+            "generation_config": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/generation_config.json",
+            "merges": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/merges.txt",
+            "tokenizer": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/tokenizer.json",
+            "tokenizer_config": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/tokenizer_config.json",
+            "vocab": "peonist-ai/halogen-qwen4-35b-a3b-ht4:tokenizer/vocab.json"
+        },
+        "recipe": "halogen",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision"
+        ],
+        "size": 39.85,
+        "min_resident_gb": 40.5
+    },
     "Qwen3.8-27B-Gufo": {
         "checkpoints": {
             "main": "unsloth/Qwen3.8-27B-GGUF:Qwen3.8-27B-UD-Q4_K_XL.gguf",
