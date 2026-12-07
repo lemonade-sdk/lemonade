@@ -33,6 +33,10 @@ public:
     void uninstall_backend(const std::string& recipe, const std::string& backend);
     static std::string canonical_backend_name(const std::string& recipe, const std::string& backend);
 
+    // Held by vLLM load until the subprocess is ready. Sibling installs must
+    // not remove this distribution during startup, including auto-installs.
+    std::unique_lock<std::mutex> lock_vllm_startup(const std::string& backend);
+
     // Query operations
     std::string get_latest_version(const std::string& recipe, const std::string& backend);
 
@@ -88,6 +92,9 @@ private:
     std::mutex& install_mutex(const std::string& recipe, const std::string& backend);
     std::mutex install_locks_mutex_;
     std::unordered_map<std::string, std::mutex> install_locks_;
+    std::mutex vllm_rocm_startup_mutex_;
+    std::mutex vllm_omni_startup_mutex_;
+    std::mutex& vllm_startup_mutex(const std::string& backend);
 
     // Cached backend_versions.json (loaded once at construction)
     json backend_versions_;

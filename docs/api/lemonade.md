@@ -2933,6 +2933,7 @@ A cloud provider removed.
 | `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
 | `400` |  | A cloud uninstall has no `provider`, or an empty one |
 | `400` |  | A local request has no `recipe` |
+| `400` | `managed_backend` | The vLLM Omni extension is uninstalled together with vllm:rocm |
 | `404` |  | `provider` was not installed with [`POST /v1/install`](#post-v1install) |
 | `500` |  | The request fails unexpectedly |
 <!-- END GENERATED: lemonade.uninstall -->

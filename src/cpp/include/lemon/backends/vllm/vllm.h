@@ -26,12 +26,16 @@ inline const BackendDescriptor descriptor = {
     },
     /*support*/ {
         {"rocm", BackendTier::Experimental, BackendFormat::Python, {"linux"}, {{"amd_gpu", {"gfx1150", "gfx1151", "gfx110X", "gfx120X", "gfx942", "gfx950"}}}, "AMD ROCm iGPU/dGPU and Instinct (gfx1150, gfx1151, gfx110X, gfx120X, gfx942, gfx950)"},
+        // Optional full-bundle Omni add-on, managed under the same vllm recipe.
+        {"omni-rocm", BackendTier::Experimental, BackendFormat::Python, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "Strix Halo (Omni extension)"},
     },
     /*about*/ {
         {"rocm", {"vLLM, the high-throughput serving engine for batched requests, packaged with ROCm PyTorch.",
                   "vLLM project", "AMD", "Apache-2.0", "https://github.com/vllm-project/vllm"}},
+        {"omni-rocm", {"vLLM with the Omni extension for multimodal inference and speech, packaged with ROCm PyTorch.",
+                       "vLLM project", "Lemonade SDK", "Apache-2.0", "https://github.com/vllm-project/vllm-omni"}},
     },
-    /*supported_modes*/ {"chat"},
+    /*supported_modes*/ {"chat", "tts"},
     /*required_checkpoints*/ {"main"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
