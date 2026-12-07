@@ -1068,6 +1068,23 @@ jobs:
           key: fetchcontent-windows-embeddable-vs2026-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: fetchcontent-windows-embeddable-vs2026-
 
+      - name: Install OpenSSL 3 (static MSVC libraries)
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # Do not rely on whatever OpenSSL the runner image happens to ship.
+          winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $root = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64") |
+              Where-Object { Test-Path (Join-Path $_ "lib\VC\x64\MT\libcrypto_static.lib") } |
+              Select-Object -First 1
+          if (-not $root) { throw "OpenSSL static libraries not found after install" }
+
+          "OPENSSL_ROOT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_LIBRARY_PATH=$root\lib\VC\x64\MT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build embeddable archive
         shell: PowerShell
         run: |
@@ -1118,6 +1135,9 @@ jobs:
           # deps where possible, matching the Linux/Windows embeddable jobs.
           if ! command -v ninja >/dev/null 2>&1; then
             brew install ninja
+          fi
+          if [ ! -d "/opt/homebrew/opt/openssl@3" ] && [ ! -d "/usr/local/opt/openssl@3" ]; then
+            brew install openssl@3
           fi
 
       - name: Build embeddable archive
@@ -2023,12 +2043,10 @@ jobs:
 
   # Same gate pattern as packaging-gate. Also includes jobs that run on every
   # PR, so that we can keep those as required PR checks without adjusting repo
-  # settings. The Devlab Dispatch jobs (test-container-backends,
-  # test-exe-devlab-backends) still run in the merge queue but are not gated:
-  # that shared runner pool is provisioned outside this repo.
+  # settings.
   backends-gate:
     name: Inference backend tests
-    needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-server-installer, build-lemonade-deb, cpp-unit-tests, test-exe-inference, test-deb-inference, test-container-smoke, test-watchdog-lifecycle-linux]
+    needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-server-installer, build-lemonade-deb, cpp-unit-tests, test-exe-inference, test-deb-inference, test-container-backends, test-exe-devlab-backends, test-container-smoke, test-watchdog-lifecycle-linux]
     if: always()
     runs-on: ubuntu-latest
     steps:

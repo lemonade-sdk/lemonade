@@ -13,7 +13,7 @@ import {
   isStrataGguf,
 } from '../features/models/huggingFaceSearch';
 import { DEFAULT_CONTEXT_SIZE } from '../modelConfiguration';
-import { canAddEngineVariant, engineVariantGroups, variantNameTaken, variantSource, type VariantSource } from '../features/models/engineVariants';
+import { canAddEngineVariant, engineVariantGroups, recipeSupportsVisionProjector, variantNameTaken, variantSource, type VariantSource } from '../features/models/engineVariants';
 import { DownloadListItem, activeDownloadForModel, downloadStore, isDownloadActive } from '../features/downloadManager/downloadStore';
 import { isModelSyncRunning, modelSyncFailureText, modelSyncStore, openServerLogs, type ModelSyncSnapshot } from '../features/models/modelSyncStore';
 import { ModelListPanel, capabilityTagIconTarget, modelIsCustom, modelMatchesBackends, modelMatchesTags, modelMatchesTasks } from './ModelListPanel';
@@ -2377,7 +2377,7 @@ ${t('Shared model files are kept while another registration references them.')}`
       const selectedRecipe = selectedRecipeOption.recipe;
       const checkpoint = customDraft.checkpoint.trim();
       const extraCheckpoints: Record<string, string> = {};
-      if (selectedRecipe === 'llamacpp' && supportsVisionProjectorField(customDraft.capability) && customDraft.mmproj.trim()) {
+      if (recipeSupportsVisionProjector(selectedRecipe) && supportsVisionProjectorField(customDraft.capability) && customDraft.mmproj.trim()) {
         extraCheckpoints.mmproj = customDraft.mmproj.trim();
       }
       Object.assign(extraCheckpoints, customImageCompanionCheckpoints(
@@ -2392,7 +2392,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         displayName: customDraft.displayName,
         checkpoint,
         checkpoints,
-        mmproj: selectedRecipe === 'llamacpp' ? customDraft.mmproj : undefined,
+        mmproj: recipeSupportsVisionProjector(selectedRecipe) ? customDraft.mmproj : undefined,
         recipe: selectedRecipe || customDraft.recipe,
         recipeOptions: undefined,
         system_prompt: isOmniCollection && omniSystemPrompt && omniSystemPrompt !== DEFAULT_OMNI_SYSTEM_PROMPT_TEMPLATE
@@ -2817,8 +2817,8 @@ ${t('Shared model files are kept while another registration references them.')}`
   const mmprojCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'mmproj');
   const textEncoderCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'text_encoder');
   const vaeCheckpointExample = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(example => example.key === 'vae');
-  const showLlamacppMmprojField = !isCustomOmniCollectionDraft
-    && selectedCustomRecipeName === 'llamacpp'
+  const showVisionProjectorField = !isCustomOmniCollectionDraft
+    && recipeSupportsVisionProjector(selectedCustomRecipeName)
     && supportsVisionProjectorField(customDraft.capability);
   const showImageExtraCheckpointFields = !isCustomOmniCollectionDraft
     && ['sd-cpp', 'thenoise'].includes(selectedCustomRecipeName) && !isStandaloneUpscaler;
@@ -3208,7 +3208,7 @@ ${t('Shared model files are kept while another registration references them.')}`
                       placeholder={primaryCheckpointPlaceholder}
                     />
                   </label>
-                  {showLlamacppMmprojField && (
+                  {showVisionProjectorField && (
                     <label className="custom-model-form__field custom-model-form__wide">Vision projector (mmproj)
                       <InlineCheckpointExample
                         checkpoint={mmprojCheckpointExample?.checkpoint || 'repo/model:mmproj-model-f16.gguf'}

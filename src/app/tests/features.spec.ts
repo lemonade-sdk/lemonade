@@ -912,6 +912,57 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
   });
 
+  test('13c2 — Gufo engine variant retains the vision projector', async ({ page }) => {
+    const main = 'org/Qwen4-GGUF:UD-Q4_K_XL';
+    const mmproj = 'org/Qwen4-GGUF:mmproj-BF16.gguf';
+    const model = {
+      id: 'user.Qwen4-Vision', name: 'user.Qwen4-Vision', recipe: 'llamacpp',
+      checkpoint: main, mmproj, checkpoints: { main, mmproj }, labels: ['chat', 'vision'],
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: true,
+    };
+    const registrations: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: {
+        llamacpp: llamacppRecipe(),
+        gufo: {
+          default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
+          supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
+          options: [],
+        },
+      } },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: [model] } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/models/register', route => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      registrations.push(body);
+      return route.fulfill({ json: { model_name: body.model_name } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator(`.model-list-panel__list [data-model-id="${model.id}"]`).click();
+    await page.getByRole('tab', { name: 'Configuration', exact: true }).click();
+    await page.getByRole('button', { name: 'Add engine variant', exact: true }).click();
+    const form = page.locator('#custom-model-editor-form');
+    const projector = form.getByLabel(/Vision projector \(mmproj\)/);
+    await expect(projector).toHaveValue(mmproj);
+    await form.getByLabel('Recipe/backend').selectOption('gufo');
+    await expect(projector).toHaveValue(mmproj);
+    await page.locator('button[form="custom-model-editor-form"]').click();
+    await expect.poll(() => registrations[0]).toMatchObject({
+      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj },
+      labels: expect.arrayContaining(['vision']), vision: true,
+    });
+  });
+
   test('13c — Configuration tab shows runtime controls for a downloaded model', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {

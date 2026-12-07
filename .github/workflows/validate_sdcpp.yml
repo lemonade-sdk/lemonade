@@ -925,6 +925,9 @@ jobs:
           python3 .github/scripts/update_sdcpp_versions.py \
             --path "$WORKTREE/src/cpp/resources/backend_versions.json" \
             --release "$CUDA_RELEASE" --backends "$SDCPP_CUDA_UPDATE_BACKENDS"
+          # backend_source=modelscope refuses any pinned file without a hash here.
+          (cd "$WORKTREE" && python3 "$GITHUB_WORKSPACE/tools/modelscope_mirror/modelscope_mirror.py" \
+            --write-checksums --workdir "$RUNNER_TEMP/checksums")
           git -C "$WORKTREE" add -- src/cpp/resources/backend_versions.json
           if [[ "$VALIDATED" == true ]]; then
             # Replay only verified changes, preserving branch-only documentation.
