@@ -343,7 +343,7 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
       toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls as ToolCallEntry[] : undefined,
       model: normalizeSnapshot(m.model),
       videoJob: parseVideoJobRef(m.videoJob),
-      isError: m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content)),
+      isError: !m.completionWarning && (m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content))),
       completionWarning: typeof m.completionWarning === 'string' ? m.completionWarning : undefined,
       fromBrowserPrompt: m.fromBrowserPrompt === true || undefined,
     }));
@@ -576,7 +576,7 @@ function createConversationBranch(source: Conversation, messageIndex: number, t:
 }
 
 function isPersistableAssistantMessage(m: Message): boolean {
-  return !(m.isError || /^Error:/i.test(m.content));
+  return !m.isError && (Boolean(m.completionWarning) || !/^Error:/i.test(m.content));
 }
 
 
@@ -2317,7 +2317,7 @@ const ChatView: React.FC<ChatViewProps> = ({
         : generatedAudio
           ? t('Generated speech audio from your text.')
           : '';
-    const assistantContent = stats.content || mediaFallback || summarizeToolOnlyResponse(toolCalls);
+    const assistantContent = (stats.content.trim() ? stats.content : mediaFallback) || summarizeToolOnlyResponse(toolCalls);
     updateConversation(convoId, c => ({
       ...c,
       messages: [...c.messages, {
@@ -2325,7 +2325,6 @@ const ChatView: React.FC<ChatViewProps> = ({
         content: assistantContent,
         thinking: stats.reasoning || undefined,
         completionWarning: warning,
-        isError: warning ? true : undefined,
         toolCalls,
         stats,
         model,

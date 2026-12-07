@@ -421,12 +421,16 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               return;
             }
 
+            const hasContent = Boolean(stats.content.trim());
+            const hasReasoning = Boolean(stats.reasoning.trim());
+            const finishedTools = allToolCalls.filter(call => call.status !== 'running');
+            const hasOutput = hasContent || hasReasoning || finishedTools.length > 0;
             if (
               !retriedWithoutTools &&
               hasImageInput &&
               runtime?.tools?.length &&
               allToolCalls.length === 0 &&
-              !stats.content.trim()
+              !hasOutput
             ) {
               retriedWithoutTools = true;
 
@@ -445,17 +449,15 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               return;
             }
 
-            const hasContent = Boolean(stats.content.trim());
-            const hasReasoning = Boolean(stats.reasoning.trim());
             const warning = stats.finishReason === 'length'
               ? 'The model reached its context or output token limit (finish_reason=length). Increase context size or reduce chat history/tools.'
-              : !hasContent && allToolCalls.length === 0
+              : !hasContent && finishedTools.length === 0
                 ? 'The model returned no visible answer (reasoning-only or empty completion). Its context may be full; increase context size or disable tools.'
                 : undefined;
-            if (warning && !hasContent && !hasReasoning) {
+            if (warning && !hasOutput) {
               onError(convoId, warning);
             } else {
-              onDone(convoId, stats, allToolCalls.length > 0 ? [...allToolCalls] : undefined, warning);
+              onDone(convoId, stats, finishedTools.length ? finishedTools : undefined, warning);
             }
 
             cleanupIfOwned();
