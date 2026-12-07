@@ -1,5 +1,5 @@
-// Coverage for the pure memory-fit helpers used to size-filter streaming
-// backends (streams_model_from_storage). A streaming model is filtered on its
+// Coverage for the pure memory-fit helper used to size-filter models that
+// declare min_resident_gb. Such a model is filtered on its
 // resident working set against the device's largest memory pool, not the full
 // model size against system RAM — because the model is read from disk on demand
 // and can legitimately exceed memory.
@@ -9,7 +9,6 @@
 #include <cstdio>
 
 using lemon::models::streaming_model_exceeds_pool;
-using lemon::models::streaming_working_set_gb;
 
 static int g_failures = 0;
 
@@ -19,12 +18,6 @@ static void check(const std::string& name, bool ok) {
 }
 
 int main() {
-    // working set: declared floor wins; fall back to full size when undeclared.
-    check("declared min_resident is the working set",
-          streaming_working_set_gb(16.0, 81.0) == 16.0);
-    check("no declared floor falls back to full size",
-          streaming_working_set_gb(0.0, 81.0) == 81.0);
-
     // fit decision against the device pool.
     check("working set within pool -> keep",
           streaming_model_exceeds_pool(16.0, 64.0) == false);
@@ -36,15 +29,6 @@ int main() {
     // unknown pool (<=0) is missing data, not a reason to hide.
     check("unknown pool never filters",
           streaming_model_exceeds_pool(81.0, 0.0) == false);
-
-    // end-to-end of the two helpers: an 81 GB model with a 16 GB floor fits a
-    // 64 GB pool, but the same model with no declared floor does not.
-    check("81 GB model with 16 GB floor fits a 64 GB pool",
-          streaming_model_exceeds_pool(
-              streaming_working_set_gb(16.0, 81.0), 64.0) == false);
-    check("81 GB model with no floor does not fit a 64 GB pool",
-          streaming_model_exceeds_pool(
-              streaming_working_set_gb(0.0, 81.0), 64.0) == true);
 
     if (g_failures == 0) {
         std::printf("All streaming memory filter tests passed.\n");

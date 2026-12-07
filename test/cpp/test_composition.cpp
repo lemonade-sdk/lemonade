@@ -163,7 +163,7 @@ static void test_this_machine_decides_who_is_left() {
     h.registry = json{{"Alpha", registry_row("Alpha")}};
     h.machine = [](const std::map<std::string, ModelInfo>&) {
         BackendAvailability machine;
-        machine.recipes["llamacpp"] = RecipeAvailability{"no backend here", "", false};
+        machine.recipes["llamacpp"] = RecipeAvailability{"no backend here", ""};
         return machine;
     };
 

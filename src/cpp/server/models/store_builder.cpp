@@ -48,10 +48,6 @@ std::set<std::string> recipes_missing_all_models(
     return hidden;
 }
 
-double streaming_working_set_gb(double min_resident_gb, double size_gb) {
-    return min_resident_gb > 0.0 ? min_resident_gb : size_gb;
-}
-
 bool streaming_model_exceeds_pool(double working_set_gb, double pool_gb) {
     // pool <= 0 means the device pool is unknown: don't hide on missing data.
     return pool_gb > 0.0 && working_set_gb > pool_gb;
@@ -110,12 +106,12 @@ FilterResult filter_hardware(const std::map<std::string, ModelInfo>& models,
 
         // Filter out models too large to run on this machine.
         if (!filter_out && !user_controlled_model && info.size > 0.0) {
-            if (recipe_availability.streams_model_from_storage) {
-                // A streaming backend reads from disk on demand: only the
-                // resident working set must fit, in the device's own pool. ROCm
-                // cannot address system RAM and the iGPU carveout as one pool,
-                // so its ceiling is the larger pool.
-                const double working_set = streaming_working_set_gb(info.min_resident_gb, info.size);
+            if (info.min_resident_gb > 0.0) {
+                // A model with a declared min_resident_gb streams the rest from
+                // disk on demand: only that working set must fit, in the
+                // device's own pool. ROCm cannot address system RAM and the
+                // iGPU carveout as one pool, so its ceiling is the larger pool.
+                const double working_set = info.min_resident_gb;
                 if (streaming_model_exceeds_pool(working_set, availability.largest_mem_pool_gb)) {
                     filter_out = true;
                     cause = RejectCause::MemoryFit;

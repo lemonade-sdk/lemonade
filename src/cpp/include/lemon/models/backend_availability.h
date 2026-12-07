@@ -12,8 +12,6 @@ struct RecipeAvailability {
     std::string unsupported_reason;
     // Empty when a guest backend is installed or none is required.
     std::string guest_backend_missing_reason;
-// The backend reads from disk, so only the resident working set must fit.
-    bool streams_model_from_storage = false;
 };
 
 // Machine facts for one rebuild; filtering is a pure function of these.

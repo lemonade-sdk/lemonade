@@ -66,7 +66,6 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {},
     /*config_extra*/    nlohmann::json::object(),
-    /*streams_model_from_storage*/ false,
     /*containers*/ {
         {"rocm", {
             /*image*/   "docker.io/kyuz0/amd-strix-halo-toolboxes",

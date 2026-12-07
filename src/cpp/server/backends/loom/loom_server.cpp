@@ -406,11 +406,17 @@ std::string diagnose_startup_failure(const ServerCommand& command) {
     return loom::startup_failure_detail(lines);
 }
 
+// A poll that times out or is refused reads as "not ready yet": loom-serve can
+// stay unresponsive for several seconds while it maps a large model's weights.
 json get_loopback_json(int port, const std::string& path) {
-    const auto response = utils::HttpClient::get("http://127.0.0.1:" + std::to_string(port) + path,
-                                                 {}, 5, utils::HttpSecurityPolicy::TrustedLoopback);
-    if (response.status_code != 200) return json();
-    return json::parse(response.body, nullptr, false);
+    try {
+        const auto response = utils::HttpClient::get("http://127.0.0.1:" + std::to_string(port) + path,
+                                                     {}, 5, utils::HttpSecurityPolicy::TrustedLoopback);
+        if (response.status_code != 200) return json();
+        return json::parse(response.body, nullptr, false);
+    } catch (const std::exception&) {
+        return json();
+    }
 }
 
 }  // namespace
@@ -510,7 +516,12 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         if (detail.empty()) throw;
         throw std::runtime_error("loom-serve failed to start: " + detail);
     }
-    wait_for_bundle(model_name);
+    try {
+        wait_for_bundle(model_name);
+    } catch (...) {
+        stop_server();  // a failed load must not leave loom-serve holding its memory pool
+        throw;
+    }
 }
 
 void LoomServer::wait_for_bundle(const std::string& model_name) {

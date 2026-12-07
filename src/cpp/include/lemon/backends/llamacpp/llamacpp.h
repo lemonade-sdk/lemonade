@@ -82,7 +82,6 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {"rocm", "vulkan", "cuda", "cpu"},
     /*bin_variants*/    {"rocm", "vulkan", "cuda", "cpu"},
     /*config_extra*/    {{"prefer_system", true}},
-    /*streams_model_from_storage*/ false,
     /*containers*/ {
         {"nathanw", {
             /*image*/   "docker.io/kyuz0/amd-strix-halo-toolboxes",

@@ -114,7 +114,7 @@ static void test_the_declared_machine_decides() {
 
     auto without_backend = test_machine();
     without_backend.recipes["llamacpp"] =
-        lemon::models::RecipeAvailability{"no backend here", "", false};
+        lemon::models::RecipeAvailability{"no backend here", ""};
     check("a recipe the declared machine cannot run hides its model",
           models::filter_for_host(std::map<std::string, ModelInfo>{{"Tiny", model("llamacpp", 0.01)}},
                                   on_test_machine(without_backend))

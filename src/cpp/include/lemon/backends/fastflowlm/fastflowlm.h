@@ -50,7 +50,6 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {},
     /*config_extra*/    {{"prefer_system", false}, {"runtime", "xrt"}},
-    /*streams_model_from_storage*/ false,
     /*containers*/ {},
     // see ISystemOneServer
     /*mode_capability_requirements*/ {{"classification", {"systemone"}}},
