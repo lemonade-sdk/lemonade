@@ -23,6 +23,7 @@
 #include <system_error>
 #include <utility>
 #include "lemon/auto_tune.h"
+#include "lemon/ultra_options.h"
 #include "lemon/backend_manager.h"
 #include "lemon/cuda_device_selection.h"
 #include "lemon/runtime_config.h"
@@ -135,7 +136,7 @@ static bool is_dflash_draft_checkpoint(std::string checkpoint) {
 static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
                                                  const std::string& backend,
                                                  const std::string& custom_args,
-                                                 bool merge_args) {
+                                                 bool merge_args, int ultra_workers) {
     if (!merge_args) return custom_args;
 
     std::vector<RuntimeArgDefault> defaults;
@@ -159,7 +160,7 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
     // An auto slot count also enables the unified KV buffer, which advertises the
     // full ctx_size to every slot instead of dividing it. Pinning the count keeps
     // ctx_size the context a request actually gets.
-    defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
+    if (!ultra_workers) defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -304,6 +305,10 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
 
     int ctx_size = options.get_option("ctx_size");
+    const int ultra_workers = ultra::worker_count(options.get_option("ultra_subagents"));
+    if (ultra_workers && model_info.type != ModelType::LLM) {
+        throw std::invalid_argument("Thinking Ultra is only available for chat models");
+    }
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
     // "auto" is kept by the option layers so it can override an inherited device;
@@ -432,7 +437,13 @@ void LlamaCppServer::load(const std::string& model_name,
     } else {
         push_arg(args, reserved_flags, "-m", gguf_path, std::vector<std::string>{"--model"});
     }
-    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
+    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ultra::total_llama_context(ctx_size, ultra_workers)), std::vector<std::string>{"-c"});
+    if (ultra_workers) {
+        // Reserve flags only in Ultra mode; ordinary custom parallel settings
+        // continue working unchanged. Separate KV contexts preserve per-slot CTX.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(ultra_workers + 1), std::vector<std::string>{"-np"});
+        push_arg(args, reserved_flags, "--no-kv-unified", std::vector<std::string>{"--kv-unified", "-kvu", "-no-kvu", "--kv-unified-per-slot"});
+    }
 
     std::optional<CudaUuidSelection> cuda_uuid_selection;
     if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
@@ -576,6 +587,21 @@ void LlamaCppServer::load(const std::string& model_name,
     }
 
     LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
+    auto verify_ultra_slots = [&] {
+        if (!ultra_workers) return;
+        const auto slots = get_slots();
+        bool valid = slots.is_array() && slots.size() == static_cast<std::size_t>(ultra_workers + 1);
+        if (valid) {
+            for (const auto& slot : slots) {
+                if (!slot.is_object() || !slot.contains("n_ctx") || !slot["n_ctx"].is_number_integer() ||
+                    slot["n_ctx"] < ctx_size) { valid = false; break; }
+            }
+        }
+        if (!valid) {
+            stop_server();
+            throw std::runtime_error("llama.cpp did not allocate the requested Ultra slots and per-slot context. Check backend version, custom flags and memory.");
+        }
+    };
 
     if (container) {
         ServerCommand command;
@@ -598,6 +624,7 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        verify_ultra_slots();
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -785,6 +812,7 @@ void LlamaCppServer::load(const std::string& model_name,
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    verify_ultra_slots();
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -1248,7 +1276,8 @@ public:
             backend_value.is_string() ? backend_value.get<std::string>() : "";
         options.set_option(
             "llamacpp_args",
-            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args));
+            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args,
+                ultra::worker_count(options.get_option("ultra_subagents"))));
     }
 
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {

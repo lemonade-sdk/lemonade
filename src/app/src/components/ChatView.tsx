@@ -66,7 +66,7 @@ import { prepareToolCallsForStorage } from '../features/chatHistory/toolCallPers
 import { ConversationImageRegistry } from '../features/images/imageRegistry';
 import type { DownloadListItem } from '../features/downloadManager/downloadStore';
 import { findModelInfoByName, getAudioTranscriptionComponent, getPrimaryChatComponent, getVisionChatComponent, isCollectionModel, virtualLoadedCollection } from '../features/collections/collectionModels';
-import { LEMONADE_MCP_SERVER_ID, LEMONADE_MCP_TOOL_COUNT, MAX_MCP_SERVER_SELECTION, WEB_SEARCH_TOOL_NAME, isDefaultMcpTool, type McpServerToolOption } from '../tools/mcpMetadata';
+import { LEMONADE_MCP_SERVER_ID, LEMONADE_MCP_TOOL_COUNT, MAX_MCP_SERVER_SELECTION, WEB_SEARCH_TOOL_NAME, ULTRA_TOOL_NAME, isDefaultMcpTool, type McpServerToolOption } from '../tools/mcpMetadata';
 import { isRouterModelInfo, preflightRouter, routerPreflightError } from '../features/router/routerRuntime';
 import { TTS_SETTINGS_EVENT, loadTtsPlaybackSettings, ttsVoiceFromRecipeOptions } from '../features/audio/ttsSettings';
 import { selectDictationModel, updateDraftWithDictation } from '../features/audio/dictationModels';
@@ -276,7 +276,7 @@ function loadChatThinkingMode(): ChatThinkingMode {
 
 function saveChatThinkingMode(mode: ChatThinkingMode): void {
   try {
-    localStorage.setItem(scopedKey(CHAT_THINKING_MODE_KEY), mode);
+    localStorage.setItem(scopedKey(CHAT_THINKING_MODE_KEY), mode === 'ultra' ? 'normal' : mode);
   } catch {
     // Non-critical UI preference persistence.
   }
@@ -1863,6 +1863,13 @@ const ChatView: React.FC<ChatViewProps> = ({
     () => new Set(selectedMcpToolNames ?? mcpToolNamesForServers(mcpOptions, selectedMcpServerIds)),
     [mcpOptions, selectedMcpServerIds, selectedMcpToolNames],
   );
+  const ultraConfigured = Number(currentLoadedModel?.recipe_options?.ultra_subagents ?? 0);
+  const ultraAvailable = useMcp && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
+    && selectedMcpToolNameSet.has(ULTRA_TOOL_NAME) && ['llamacpp', 'loom'].includes(currentRecipe)
+    && Number.isInteger(ultraConfigured) && ultraConfigured >= 1 && ultraConfigured <= 3;
+  useEffect(() => {
+    if (!ultraAvailable && thinkingMode === 'ultra') setThinkingMode('normal');
+  }, [ultraAvailable, thinkingMode]);
   const selectedMcpToolCount = useMemo(() => {
     if (selectedMcpToolNames !== null) return selectedMcpToolNames.length;
     const visibleToolCount = mcpToolNamesForServers(mcpOptions, selectedMcpServerIds).length;
@@ -3645,7 +3652,8 @@ ${index}`;
     }
 
     streamModelsRef.current[convoId] = modelSnapshot;
-    await streaming.send(convoId, requestModelName, chatMessages, toolRuntime, thinkingMode);
+    await streaming.send(convoId, requestModelName, chatMessages, toolRuntime,
+      thinkingMode === 'ultra' && (!ultraAvailable || requestModelName.toLowerCase() !== currentModel.toLowerCase()) ? 'normal' : thinkingMode);
   }, [
     appendAssistantMessage,
     currentCapability,
@@ -3663,6 +3671,7 @@ ${index}`;
     hasImageTools,
     supportsChatImageInput,
     thinkingMode,
+    ultraAvailable,
     runCapabilityRequest,
     speakWithPinnedTts,
     streaming,
@@ -5561,11 +5570,11 @@ ${index}`;
                   setThinkingMenuOpen(open => !open);
                 }}
                 disabled={isBusy}
-                aria-label={t('Thinking: {state}', { state: thinkingMode === 'off' ? t('Off') : t('On') })}
+                aria-label={t('Thinking: {state}', { state: thinkingMode === 'ultra' && ultraAvailable ? t('Ultra') : thinkingMode === 'off' ? t('Off') : t('On') })}
                 aria-haspopup="menu"
                 aria-expanded={thinkingMenuOpen}
               >
-                <span>{t('Thinking: {state}', { state: thinkingMode === 'off' ? t('Off') : t('On') })}</span>
+                <span>{t('Thinking: {state}', { state: thinkingMode === 'ultra' && ultraAvailable ? t('Ultra') : thinkingMode === 'off' ? t('Off') : t('On') })}</span>
                 <Icon name="chevron-down" size={12} aria-hidden="true" />
               </button>
               {!thinkingMenuOpen && (
@@ -5576,7 +5585,7 @@ ${index}`;
               )}
               {thinkingMenuOpen && (
                 <div className="composer__thinking-menu" role="menu" aria-label={t('Reasoning')}>
-                  {(['normal', 'off'] as const).map(mode => {
+                  {(['normal', 'off', ...(ultraAvailable ? ['ultra'] : [])] as ChatThinkingMode[]).map(mode => {
                     const selected = thinkingMode === mode;
                     const enabled = mode !== 'off';
                     return (
@@ -5589,9 +5598,9 @@ ${index}`;
                         onClick={() => selectThinkingMode(mode)}
                       >
                         <span className="composer__thinking-option-copy">
-                          <span className="composer__thinking-option-label">{enabled ? t('Thinking') : t('Off')}</span>
+                          <span className="composer__thinking-option-label">{mode === 'ultra' ? t('Ultra') : enabled ? t('Thinking') : t('Off')}</span>
                           <span className="composer__thinking-option-description">
-                            {enabled ? t('Model thinks before answering') : t('Direct answer')}
+                            {mode === 'ultra' ? t('Parallel reasoning with {count} subagents', { count: ultraConfigured }) : enabled ? t('Model thinks before answering') : t('Direct answer')}
                           </span>
                         </span>
                         {selected && <Icon name="check" size={13} aria-hidden="true" />}

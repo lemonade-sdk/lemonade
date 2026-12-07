@@ -7,6 +7,7 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/auto_tune.h"
+#include "lemon/ultra_options.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
@@ -97,7 +98,10 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
         if (desc != nullptr && !desc->uses_ctx_size) {
             resolved_ctx = info.max_context_window > 0 ? info.max_context_window : -1;
         } else {
-            const int64_t auto_ctx = resolve_auto_ctx_size(effective, info);
+            int64_t auto_ctx = resolve_auto_ctx_size(effective, info);
+            if (info.recipe == "llamacpp") {
+                auto_ctx = ultra::per_slot_auto_context(auto_ctx, ultra::worker_count(effective.get_option("ultra_subagents")));
+            }
             const json effective_ctx = effective.get_option("ctx_size");
             resolved_ctx = auto_ctx != -2 ? auto_ctx
                 : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);

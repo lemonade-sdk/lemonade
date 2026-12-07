@@ -640,6 +640,10 @@ public:
     }
 
     void handle(RouteRequest& req, httplib::Response& res) override {
+        // Carry the HTTP disconnect predicate to the Ultra runtime. Its owner
+        // thread polls it and cancels all internal requests together.
+        std::unique_ptr<WrappedServer::RequestCancelScope> cancel;
+        if (req.http.body.find("lemonade_think_ultra") != std::string::npos) cancel = cancel_on_disconnect(req);
         std::string response_body;
         try {
             response_body = mcp_.handle_request_body(req.http.body);

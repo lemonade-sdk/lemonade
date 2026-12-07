@@ -376,6 +376,7 @@ export interface LiveStreamStats {
 export interface ChatCompletionCallbacks {
   onToken?: (token: string, fullContent: string) => void;
   onReasoning?: (token: string, fullReasoning: string) => void;
+  onUltraEvent?: (event: Record<string, unknown>) => void;
   onStats?: (stats: LiveStreamStats) => void;
   onDone?: (stats: ChatCompletionStats) => void;
   /** Request backend token usage. */
@@ -2819,7 +2820,7 @@ class LemonadeAPI {
     messages: ChatMessage[],
     callbacks: ChatCompletionCallbacks = {}
   ): Promise<void> {
-    const { onToken, onReasoning, onStats, onDone, onToolCalls, onError, params, tools, signal, includeUsage } = callbacks;
+    const { onToken, onReasoning, onUltraEvent, onStats, onDone, onToolCalls, onError, params, tools, signal, includeUsage } = callbacks;
     const t0 = performance.now();
     let firstTokenTime: number | null = null;
     let lastTokenTime: number | null = null;
@@ -2974,7 +2975,15 @@ class LemonadeAPI {
           }
           try {
             const chunk = JSON.parse(payload);
-            collectChatTokenCounts(tokenCounts, chunk);
+            const ultra = isObject(chunk.x_lemonade_ultra) ? chunk.x_lemonade_ultra : null;
+            if (ultra && typeof ultra.event === 'string') onUltraEvent?.(ultra);
+            if (ultra && Object.prototype.hasOwnProperty.call(ultra, 'final_usage')) {
+              // Aggregate usage includes every worker and private generation;
+              // the chat context meter describes only the final main prompt.
+              collectChatTokenCounts(tokenCounts, { ...chunk, usage: ultra.final_usage });
+            } else {
+              collectChatTokenCounts(tokenCounts, chunk);
+            }
             if (isObject(chunk.x_lemonade_route)) routeDecision = { ...chunk.x_lemonade_route };
             // If the Router already selected a candidate, keep that attribution in surfaced errors.
             if (chunk.error) {

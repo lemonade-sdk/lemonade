@@ -3,7 +3,8 @@ export const MAX_MCP_SERVER_SELECTION = 4;
 // This is the implicit/default count. Opt-in web_search is deliberately excluded.
 export const LEMONADE_MCP_TOOL_COUNT = 19;
 export const WEB_SEARCH_TOOL_NAME = 'web_search';
-export const isDefaultMcpTool = (name: string): boolean => name !== WEB_SEARCH_TOOL_NAME;
+export const ULTRA_TOOL_NAME = 'think_ultra';
+export const isDefaultMcpTool = (name: string): boolean => name !== WEB_SEARCH_TOOL_NAME && name !== ULTRA_TOOL_NAME;
 
 export interface McpServerOption {
   id: string;

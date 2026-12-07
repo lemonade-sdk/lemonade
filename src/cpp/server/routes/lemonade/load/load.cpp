@@ -65,6 +65,10 @@ const RouteArg kSaveOptions{"save_options", ArgIn::JsonBody, {{"type", "boolean"
                             "save options without loading, or to change one option without resending the rest, "
                             "use [`POST /v1/models/{id}/options`](openai.md#post-v1modelsidoptions). Defaults to "
                             "`false`."};
+const RouteArg kUltraSubagents{"ultra_subagents", ArgIn::JsonBody,
+    {{"type", json::array({"integer", "null"})}, {"minimum", 0}, {"maximum", 3}},
+    false, Support::Available,
+    "Number of concurrent Thinking Ultra subagents (0 disables). Supported by llama.cpp and Loom; reload required. llama.cpp context size is per slot; Loom retains the bundle context."};
 const RouteArg kLlamacppBackend{"llamacpp_backend", ArgIn::JsonBody, {{"type", json::array({"string", "null"})}}, false, Support::Available,
                                 "`llamacpp`: the llama.cpp backend: `auto`, `vulkan`, `rocm`, `cuda`, `metal`, `cpu`, `nathanw`, `halobox`, "
                                 "or `system` for a `llama-server` already installed where supported."};
@@ -155,7 +159,7 @@ public:
         s.args = {
             kModelName, kPinned, kSaveOptions, model_options::kCtxSize, kLlamacppBackend,
             kLlamacppArgs, kWhispercppBackend, kWhispercppArgs, kSteps, kCfgScale, kWidth, kHeight,
-            kMergeArgs, kBackendSource
+            kMergeArgs, kBackendSource, kUltraSubagents
         };
 
         RouteResponse response;
@@ -206,6 +210,11 @@ public:
             }
 
             auto info = model_manager.get_model_info(model_name);
+            if (request_json.contains("ultra_subagents") && !request_json["ultra_subagents"].is_null() &&
+                request_json["ultra_subagents"] != 0 && info.recipe != "llamacpp" && info.recipe != "loom") {
+                write_openai_error(res, kArgInvalid, "Thinking Ultra is supported by llama.cpp and Loom chat models.");
+                return;
+            }
             if (!is_router_collection_recipe(info.recipe) &&
                 has_label(info.labels, "on-demand")) {
                 write_openai_error(res, kOnDemandCannotLoad,

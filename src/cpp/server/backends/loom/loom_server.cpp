@@ -1,4 +1,6 @@
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/ultra_options.h"
+#include "lemon/utils/custom_args.h"
 
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_ops.h"
@@ -502,6 +504,7 @@ InstallParams LoomServer::get_install_params(const std::string& backend, const s
 void LoomServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     (void)do_not_upgrade;
+    const int ultra_workers = ultra::worker_count(options.get_option("ultra_subagents"));
     const std::string target = require_supported_gpu();
     device_type_ = DEVICE_GPU;
 
@@ -558,6 +561,60 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
+    // loom-serve supports a card-referencing deployment with independent
+    // execution overrides (HRX Loom SDK >= 0.2). Do not mutate downloaded,
+    // digest-locked bundle files or start a second model/process.
+    struct UltraDeployment {
+        fs::path directory;
+        ~UltraDeployment() {
+            if (!directory.empty()) { std::error_code ec; fs::remove_all(directory, ec); }
+        }
+    } ultra_deployment;
+    if (ultra_workers) {
+        // Fixed backing shares one context_capacity across rows. Ultra needs
+        // an elastic pool so every admitted session retains its logical CTX.
+        // Do not silently override an explicit operator fixed-pool request.
+        const auto custom = utils::parse_custom_args(loom_args);
+        for (std::size_t i = 0; i < custom.size(); ++i) {
+            if (custom[i] == "--pool_backing=fixed" ||
+                (custom[i] == "--pool_backing" && i + 1 < custom.size() && custom[i + 1] == "fixed")) {
+                throw std::invalid_argument("Thinking Ultra on Loom requires elastic KV backing; remove --pool_backing=fixed");
+            }
+        }
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            auto candidate = fs::temp_directory_path() / ("lemonade-ultra-" + std::to_string(port_) + "-" +
+                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+            std::error_code ec;
+            if (fs::create_directory(candidate, ec)) { ultra_deployment.directory = std::move(candidate); break; }
+        }
+        if (ultra_deployment.directory.empty()) throw std::runtime_error("Cannot create Loom Ultra deployment directory");
+        const auto deployment_path = ultra_deployment.directory / "deployment.json";
+        json reference = {{"path", utils::path_to_utf8(fs::absolute(dir / loom::kCardFile))}};
+        if (!quick_start.preset.empty()) reference["preset"] = quick_start.preset;
+        const json deployment = {
+            {"name", served_model_id_}, {"model", std::move(reference)},
+            {"definition", {{"kind", "text"}, {"max_sessions", ultra_workers + 1}, {"rows", ultra_workers + 1}}}
+        };
+        {
+            std::ofstream out(deployment_path, std::ios::binary);
+            out << deployment.dump(2);
+            out.close();
+            if (!out) throw std::runtime_error("Cannot write Loom Ultra deployment");
+        }
+        command.args[0] = "--model=" + utils::path_to_utf8(deployment_path);
+        // A deployment owns the preset selector; --preset alongside it is invalid.
+        // Remove the card's original fixed-pool quick-start flag, if any. The
+        // operator's memory_bytes setting remains untouched.
+        std::vector<std::string> adjusted;
+        for (std::size_t i = 0; i < command.args.size(); ++i) {
+            const auto& arg = command.args[i];
+            if (arg.rfind("--preset=", 0) == 0 || arg.rfind("--pool_backing=", 0) == 0) continue;
+            if (arg == "--pool_backing" || arg == "--preset") { ++i; continue; }
+            adjusted.push_back(arg);
+        }
+        adjusted.push_back("--pool_backing=elastic");
+        command.args = std::move(adjusted);
+    }
     command.port = port_;
     command.ready_endpoint = "/readyz";
 

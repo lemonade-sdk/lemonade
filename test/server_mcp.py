@@ -285,6 +285,7 @@ class McpGatewayTests(ServerTestBase):
             "lemonade_omni",
             "lemonade_docs",
             "lemonade_web_search",
+            "lemonade_think_ultra",
         }
         self.assertTrue(expected.issubset(names), f"missing tools: {expected - names}")
         self.assertTrue(

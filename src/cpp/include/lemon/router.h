@@ -250,6 +250,8 @@ public:
     std::string get_streaming_transcription_address(const std::string& model_name) const;
 
     json chat_completion(const json& request, std::atomic<bool>* cancel = nullptr);
+    // Uses one exclusively leased loaded backend for all private inference calls.
+    json ultra_chat_completion(const json& request, httplib::DataSink* sink = nullptr);
     json completion(const json& request);
     json embeddings(const json& request);
     json reranking(const json& request);

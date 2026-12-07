@@ -6,10 +6,10 @@ import { directImageFollowupContent } from '../features/images/directImageAnalys
 
 export type { ToolCall } from '../tools/lemonadeTools';
 
-export type ChatThinkingMode = 'normal' | 'off';
+export type ChatThinkingMode = 'normal' | 'off' | 'ultra';
 
 export function chatThinkingParams(mode: ChatThinkingMode): Record<string, unknown> {
-  return { enable_thinking: mode !== 'off' };
+  return mode === 'ultra' ? { enable_thinking: true, x_lemonade_thinking: 'ultra' } : { enable_thinking: mode !== 'off' };
 }
 
 
@@ -213,8 +213,13 @@ export function useChatStreaming(
     let toolsDisabled = false;
     let blockedOnlyRounds = 0;
     const allToolCalls: ToolCallEntry[] = [];
+    // Private Ultra lifecycle entries are for presentation only. They are
+    // never appended to the client tool transcript or passed to execute().
+    const ultraEntries: ToolCallEntry[] = [];
+    const displayCalls = () => [...ultraEntries, ...allToolCalls];
 
     const runCompletion = async (): Promise<void> => {
+      const ultraWorkers = new Map<number, ToolCallEntry>();
       const { default: api } = await import(/* webpackChunkName: "api-client" */ '../api');
       return new Promise<void>((resolve, reject) => {
         const withoutToolSystemPrompt = toolsDisabled && runtime?.systemPrompt
@@ -224,10 +229,29 @@ export function useChatStreaming(
           includeUsage: true,
           params: chatThinkingParams(thinkingMode),
           tools: !toolsDisabled && !retriedWithoutTools && runtime?.tools?.length ? runtime.tools : undefined,
+          onUltraEvent: (event) => {
+            if (!ownsConversation() || controller.signal.aborted) return;
+            const id = Number(event.id);
+            if (event.event === 'worker_started' && Number.isInteger(id) && !ultraWorkers.has(id)) {
+              const entry: ToolCallEntry = { name: 'Ultra: Delegate subagent',
+                args: `${String(event.role)} — ${String(event.task)}`, result: '', status: 'running' };
+              ultraWorkers.set(id, entry);
+              ultraEntries.push(entry);
+            } else if (event.event === 'worker_completed' || event.event === 'worker_failed') {
+              const entry = ultraWorkers.get(id);
+              if (entry) {
+                entry.status = event.event === 'worker_completed' ? 'done' : 'error';
+                entry.result = event.event === 'worker_completed' ? 'Report available to coordinator' : 'Worker failed';
+              }
+            } else return;
+            const entries = displayCalls();
+            if (tokenBufferRef.current[convoId]) tokenBufferRef.current[convoId].toolCalls = entries;
+            setActiveStreams(prev => prev[convoId] ? { ...prev, [convoId]: { ...prev[convoId], toolCalls: entries } } : prev);
+          },
           onReasoning: (_token, fullReasoning) => {
             if (!ownsConversation()) return;
             const buf = tokenBufferRef.current;
-            if (!buf[convoId]) buf[convoId] = { content: '', thinking: '', toolCalls: [] };
+            if (!buf[convoId]) buf[convoId] = { content: '', thinking: '', toolCalls: displayCalls() };
             buf[convoId].thinking = fullReasoning;
             scheduleTokenFlush();
             if (!thinkingExpanded) setThinkingExpanded(true);
@@ -235,7 +259,7 @@ export function useChatStreaming(
           onToken: (_token, full) => {
             if (!ownsConversation()) return;
             const buf = tokenBufferRef.current;
-            if (!buf[convoId]) buf[convoId] = { content: '', thinking: '', toolCalls: [] };
+            if (!buf[convoId]) buf[convoId] = { content: '', thinking: '', toolCalls: displayCalls() };
             buf[convoId].content = full;
             scheduleTokenFlush();
           },
@@ -267,7 +291,7 @@ export function useChatStreaming(
               allToolCalls.push(...runningEntries);
               setActiveStreams(prev => ({
                 ...prev,
-                [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }), toolStatus: `Calling ${toolNames}…`, toolCalls: [...allToolCalls] },
+                [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }), toolStatus: `Calling ${toolNames}…`, toolCalls: displayCalls() },
               }));
 
               // Append the assistant's tool_calls message
@@ -372,7 +396,7 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
                 ...prev,
                 [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }),
                   toolStatus: loopNotice?.action === 'stop' ? 'Tool loop detected; finishing without tools...' : undefined,
-                  toolCalls: [...allToolCalls] },
+                  toolCalls: displayCalls() },
               }));
 
               // Re-run completion with tool results
@@ -399,7 +423,7 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               }
               setActiveStreams(prev => ({
                 ...prev,
-                [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }), toolStatus: undefined, toolCalls: [...allToolCalls] },
+                [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }), toolStatus: undefined, toolCalls: displayCalls() },
               }));
               dropTokenBufferIfOwned();
               onError(convoId, `Tool execution failed: ${msg}`);
@@ -457,7 +481,8 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
             if (warning && !hasOutput) {
               onError(convoId, warning);
             } else {
-              onDone(convoId, stats, finishedTools.length ? finishedTools : undefined, warning);
+              const finishedDisplayCalls = displayCalls().filter(call => call.status !== 'running');
+              onDone(convoId, stats, finishedDisplayCalls.length ? finishedDisplayCalls : undefined, warning);
             }
 
             cleanupIfOwned();

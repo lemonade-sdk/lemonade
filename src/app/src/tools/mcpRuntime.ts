@@ -23,7 +23,7 @@ import {
   type ToolCall,
   type ToolFunction,
 } from './lemonadeTools';
-import { isDefaultMcpTool, WEB_SEARCH_TOOL_NAME } from './mcpMetadata';
+import { isDefaultMcpTool, WEB_SEARCH_TOOL_NAME, ULTRA_TOOL_NAME } from './mcpMetadata';
 
 export const LEMONADE_MCP_SERVER_ID = 'lemonade';
 export const MAX_MCP_SERVER_SELECTION = 4;
@@ -206,6 +206,14 @@ const MULTIMODAL_LEMONADE_TOOLS: ToolFunction[] = [
 export const LEMONADE_MCP_TOOLS: ToolFunction[] = [
   ...LEMONADE_TOOLS,
   ...MULTIMODAL_LEMONADE_TOOLS,
+  {
+    type: 'function',
+    function: {
+      name: ULTRA_TOOL_NAME,
+      description: 'Enable Thinking Ultra for this chat when the loaded model has 1-3 Ultra subagents configured.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
 ];
 
 export const LEMONADE_MCP_SERVER: McpServerOption = {
@@ -628,7 +636,10 @@ function buildLemonadeRuntime(
   // Without an explicit selection the new network tool must NEVER become available.
   const permitted = allowedToolNames ?? new Set(LEMONADE_MCP_TOOLS
     .map(tool => tool.function.name).filter(isDefaultMcpTool));
-  const tools = filterTools(LEMONADE_MCP_TOOLS as unknown as Record<string, unknown>[], permitted);
+  // Ultra is a server-side inference mode, not a GUI-executed function.
+  // Its MCP picker entry is the per-chat opt-in; never advertise it as a
+  // recursive client tool to the coordinator.
+  const tools = filterTools(LEMONADE_MCP_TOOLS.filter(tool => tool.function.name !== ULTRA_TOOL_NAME) as unknown as Record<string, unknown>[], permitted);
   if (tools.length === 0) return null;
   const executable = new Set(tools.map(tool => String((tool as { function?: { name?: unknown } }).function?.name || '')));
   const generated: string[] = [];
@@ -835,7 +846,7 @@ export async function listMcpServerToolOptions(): Promise<McpServerToolOption[]>
     toolOptions: LEMONADE_MCP_TOOLS.map(tool => ({
       name: tool.function.name,
       runtimeName: tool.function.name,
-      title: tool.function.name === WEB_SEARCH_TOOL_NAME ? 'Web search' : undefined,
+      title: tool.function.name === WEB_SEARCH_TOOL_NAME ? 'Web search' : tool.function.name === ULTRA_TOOL_NAME ? 'Thinking Ultra' : undefined,
       description: tool.function.description,
     })).sort((a, b) =>
       Number(b.runtimeName === WEB_SEARCH_TOOL_NAME) - Number(a.runtimeName === WEB_SEARCH_TOOL_NAME)),

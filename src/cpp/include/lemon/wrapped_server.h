@@ -156,6 +156,7 @@ public:
     // Because both paths take state_mutex_, the rescue/commit decision is atomic.
     bool acquire_for_inference() {
         std::unique_lock<std::mutex> lock(state_mutex_);
+        if (ultra_active_) return false;
 
         // Wait out transient states: LOADING (initial load or an in-progress
         // restore) and an in-flight maintenance downsize. Waiting for the latter
@@ -165,7 +166,7 @@ public:
             state_cv_.wait(lock);
         }
 
-        if (state_ == ModelState::UNLOADED) {
+        if (state_ == ModelState::UNLOADED || ultra_active_) {
             return false;
         }
 
@@ -234,10 +235,42 @@ public:
         }
     }
 
-    void release_inference() {
+    // A single lease covers the main context and all Ultra worker requests.
+    // It excludes ordinary router inference, but not the lease owner's direct
+    // backend calls. Existing inference and maintenance are never interrupted.
+    bool try_acquire_for_ultra() {
+        std::unique_lock<std::mutex> lock(state_mutex_);
+        if (ultra_active_ || active_request_count_ != 0 || maintenance_in_progress_ ||
+            state_ == ModelState::UNLOADED || state_ == ModelState::LOADING) return false;
+        if (state_ == ModelState::DOWNSIZED) {
+            state_ = ModelState::LOADING;
+            lock.unlock();
+            try { restore(); }
+            catch (...) {
+                lock.lock();
+                state_ = ModelState::DOWNSIZED;
+                state_cv_.notify_all();
+                throw;
+            }
+            lock.lock();
+        }
+        ultra_active_ = true;
+        ++active_request_count_;
+        state_ = ModelState::IN_USE;
+        state_cv_.notify_all();
+        return true;
+    }
+
+    bool is_ultra_active() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return ultra_active_;
+    }
+
+    void release_inference(bool ultra = false) {
         std::function<void()> on_idle;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
+            if (ultra) ultra_active_ = false;
             // Note: is_streaming_ is managed by end_backend_request() which correctly
             // clears the flag only when the last streaming request completes.
             if (--active_request_count_ == 0) {
@@ -662,6 +695,7 @@ protected:
     mutable std::condition_variable state_cv_;
     ModelState state_;
     int active_request_count_;
+    bool ultra_active_ = false;
 
     // True while the eviction engine is performing a maintenance downsize on this
     // server. Counts as "busy" so wait_until_not_busy() (and therefore

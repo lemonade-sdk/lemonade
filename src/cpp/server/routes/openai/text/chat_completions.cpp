@@ -61,6 +61,8 @@ ordered_json chat_completion_schema() {
         }
     })");
     // Router collections add their routing decision to the response.
+    schema["properties"]["x_lemonade_ultra"] = {
+        {"type", "object"}, {"description", "Thinking Ultra lifecycle or aggregate usage metadata; final_usage describes the last main generation only."}};
     schema["properties"]["x_lemonade_route"] = {
         {"type", "object"},
         {"description",
@@ -104,6 +106,8 @@ ordered_json chat_completion_chunk_schema() {
             "timings": {"type": "object", "description": "Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp."}
         }
     })");
+    schema["properties"]["x_lemonade_ultra"] = {
+        {"type", "object"}, {"description", "Thinking Ultra lifecycle or aggregate usage metadata; final_usage describes the last main generation only."}};
     schema["properties"]["x_lemonade_route"] = {
         {"type", "object"},
         {"description",
@@ -133,6 +137,9 @@ const RouteArg kMaxCompletionTokens{"max_completion_tokens", ArgIn::JsonBody, {{
                                     "OpenAI's name for `max_tokens`. Send one of the two: when both "
                                     "are sent, the backend picks, and llama.cpp uses `max_tokens` "
                                     "while vLLM uses `max_completion_tokens`.", {}, true};
+const RouteArg kUltraThinking{"x_lemonade_thinking", ArgIn::JsonBody,
+    {{"type", "string"}, {"enum", json::array({"ultra"})}}, false, Support::Available,
+    "Opt in to server-side Thinking Ultra on a loaded llama.cpp or Loom chat model configured with ultra_subagents."};
 const RouteArg kEnableThinking{"enable_thinking", ArgIn::JsonBody, {{"type", "boolean"}}, false, Support::Available,
                                "Lemonade extension: `false` turns off reasoning on models that think. `thinking: "
                                "false` does the same, and `enable_thinking` wins when both are sent."};
@@ -194,7 +201,7 @@ public:
             generation::kTemperature, openai::text::kRepeatPenalty, openai::text::kFrequencyPenalty,
             openai::text::kSeed, generation::kTopK, generation::kTopP, generation::kTools,
             kToolChoice, kResponseFormat, openai::text::kMaxTokens, kMaxCompletionTokens,
-            kEnableThinking, openai::text::kRouteTrace, model_loading::kCtxSize
+            kEnableThinking, kUltraThinking, openai::text::kRouteTrace, model_loading::kCtxSize
         };
 
         RouteResponse completion;
@@ -276,6 +283,19 @@ protected:
             LOG(DEBUG, "Server") << "No tools in request" << std::endl;
         }
 
+        if (req.value(kUltraThinking, "") == "ultra") {
+            // No automatic model selection, download or reload for Ultra. The
+            // explicit setup is what provisions independent backend contexts.
+            const auto options = ctx_.router->get_model_recipe_options(req.model);
+            if ((options.get_recipe() != "llamacpp" && options.get_recipe() != "loom") ||
+                !options.get_option("ultra_subagents").is_number_integer() ||
+                options.get_option("ultra_subagents") < 1 || options.get_option("ultra_subagents") > 3) {
+                write_openai_error(res, kArgInvalid, "Load a llama.cpp or Loom model with ultra_subagents=1, 2 or 3 first.");
+                return false;
+            }
+            req.model_already_loaded = true;
+            return true;
+        }
         // An Omni collection has no backend of its own: its orchestrator loads each
         // component, so it answers before ModelRoute's auto-load.
         if (is_omni_collection(ctx_, req.model)) {
@@ -293,6 +313,23 @@ protected:
         }
 
         bool is_streaming = req.value(common::kStream, false);
+        if (req.value(kUltraThinking, "") == "ultra") {
+            if (is_streaming) {
+                Router* router = ctx_.router;
+                stream_response(req, res, [router](const std::string& body, httplib::DataSink& sink) {
+                    router->ultra_chat_completion(json::parse(body), &sink);
+                });
+            } else {
+                auto cancel = cancel_on_disconnect(req);
+                auto response = ctx_.router->ultra_chat_completion(req.body);
+                if (response.contains("error")) set_error_response(response, res, kBackendError);
+                else {
+                    res.set_content(response.dump(), "application/json");
+                    record_usage(response, req);
+                }
+            }
+            return;
+        }
 
         // OpenCode and other OpenAI-compatible clients may send thinking=false
         // instead of Lemonade's enable_thinking=false.

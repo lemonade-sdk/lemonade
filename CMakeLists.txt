@@ -2838,6 +2838,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_hrx_contr
     add_cpp_ci_test(HrxContractTest CI ON COMMAND test_hrx_contract)
 endif()
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ultra_thinking.cpp")
+    add_executable(test_ultra_thinking test/cpp/test_ultra_thinking.cpp)
+    target_link_libraries(test_ultra_thinking PRIVATE lemonade-server-core)
+    add_cpp_ci_test(UltraThinkingTest CI ON COMMAND test_ultra_thinking)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_contract.cpp")
     add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)

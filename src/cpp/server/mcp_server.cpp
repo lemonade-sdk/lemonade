@@ -1669,6 +1669,39 @@ std::vector<McpTool> McpServer::build_tools() {
             }),
         McpTool(
             json{
+                {"name", "lemonade_think_ultra"},
+                {"description", "Run parallel, role-specialized Thinking Ultra on an explicitly loaded llama.cpp or Loom model with ultra_subagents=1-3. Uses the same model instance, independent contexts and native thinking. Opt-in; does not load or reconfigure models."},
+                {"inputSchema", {{"type", "object"}, {"additionalProperties", false},
+                    {"required", json::array({"model", "messages"})}, {"properties", {
+                        {"model", {{"type", "string"}}},
+                        {"messages", {{"type", "array"}, {"items", {{"type", "object"}}}}},
+                        {"temperature", {{"type", "number"}}},
+                        {"top_p", {{"type", "number"}}},
+                        {"max_tokens", {{"type", "integer"}}},
+                        {"chat_template_kwargs", {{"type", "object"}}},
+                        {"reasoning_effort", {{"type", "string"}}}
+                    }}}},
+                {"annotations", {{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", false}}}
+            },
+            [this](const json& arguments) {
+                if (!arguments.contains("model") || !arguments["model"].is_string() ||
+                    !arguments.contains("messages") || !arguments["messages"].is_array()) {
+                    throw std::invalid_argument("Ultra requires model and messages");
+                }
+                json request = {{"model", arguments["model"]}, {"messages", normalize_messages(arguments["messages"])},
+                    {"stream", false}, {"x_lemonade_thinking", "ultra"}};
+                for (const char* key : {"temperature", "top_p", "max_tokens", "chat_template_kwargs", "reasoning_effort"}) {
+                    if (arguments.contains(key)) request[key] = arguments[key];
+                }
+                const auto response = router_->ultra_chat_completion(request);
+                if (response.contains("error")) throw std::runtime_error(response["error"].value("message", "Ultra failed"));
+                const auto& choice = response.at("choices").at(0);
+                if (choice.value("finish_reason", "") != "stop") throw std::runtime_error("Ultra did not complete the task");
+                const auto text = choice.at("message").at("content").get<std::string>();
+                return json{{"content", json::array({text_content_block(text)})}, {"structuredContent", response}, {"isError", false}};
+            }),
+        McpTool(
+            json{
                 {"name", "lemonade_transcribe_audio"},
                 {"description",
                  "Transcribe an audio clip with a Whisper-class model. The "

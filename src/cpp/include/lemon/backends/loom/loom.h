@@ -35,6 +35,8 @@ inline const BackendDescriptor descriptor = {
     /*uses_ctx_size*/   false,  // the bundle's preset fixes the context capacity
     /*dynamic_models*/  false,
     /*options*/ {
+        {"ultra_subagents", "--ultra-subagents", 0, "SIZE",
+         "Thinking Ultra concurrent subagents (0-3); reload required. Preserves the bundle context limit.", "Loom Options"},
         {"loom_args", "--loom-args", "", "ARGS",
          "Custom arguments to pass to loom-serve", "Loom Options"},
     },

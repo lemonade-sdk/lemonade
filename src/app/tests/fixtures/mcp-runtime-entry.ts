@@ -100,6 +100,10 @@ async function main(): Promise<void> {
   assert.equal(toolCatalog[0].toolOptions[0].title, 'Web search',
     'web_search must retain its readable tool label in the normal grid');
   assert.ok(LEMONADE_MCP_TOOLS.some(tool => tool.function.name === 'web_search'));
+  assert.ok(LEMONADE_MCP_TOOLS.some(tool => tool.function.name === 'think_ultra'));
+  assert.ok(!lemonade!.tools.some(tool => (tool as any).function?.name === 'think_ultra'));
+  assert.equal(await buildSelectedMcpRuntime(['lemonade'], {}, ['think_ultra']), null,
+    'Ultra is an inference-mode opt-in, not a recursive client function');
   assert.ok(!lemonade!.tools.some(tool => (tool as any).function?.name === 'web_search'),
     'implicit built-in defaults must never offer web_search');
 

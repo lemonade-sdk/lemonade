@@ -9,6 +9,7 @@ export type TuningValueSource = 'custom' | 'built_in' | 'generic' | 'optimized';
 
 export interface RecipeOptions {
   ctx_size?: number;
+  ultra_subagents?: number;
   strata_backend?: string;
   strata_parallel?: number;
   strata_args?: string;
@@ -195,7 +196,7 @@ function optionalStringValue(value: unknown): string | undefined {
 }
 
 const RECIPE_OPTION_NUMBER_KEYS = new Set<keyof RecipeOptions>([
-  'ctx_size', 'strata_parallel', 'steps', 'cfg_scale', 'width', 'height', 'flow_shift', 'speed', 'octree_resolution', 'triangles',
+  'ctx_size', 'ultra_subagents', 'strata_parallel', 'steps', 'cfg_scale', 'width', 'height', 'flow_shift', 'speed', 'octree_resolution', 'triangles',
 ]);
 
 export function sanitizeRecipeOptions(options: Partial<RecipeOptions> | null | undefined): RecipeOptions {
@@ -737,7 +738,7 @@ export function recipeOptionsForCapability(
     case 'chat':
     case 'vision':
     case 'code':
-      return pickRecipeOptions(options, ['ctx_size', 'llamacpp_backend', 'llamacpp_device', 'llamacpp_args', 'mmproj_enabled', 'flm_args', 'vllm_backend', 'vllm_args', 'strata_backend', 'strata_parallel', 'strata_args', 'merge_args']);
+      return pickRecipeOptions(options, ['ctx_size', 'ultra_subagents', 'llamacpp_backend', 'llamacpp_device', 'llamacpp_args', 'mmproj_enabled', 'flm_args', 'vllm_backend', 'vllm_args', 'strata_backend', 'strata_parallel', 'strata_args', 'merge_args']);
     case 'all':
     default:
       return { ...options };

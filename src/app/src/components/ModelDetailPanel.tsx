@@ -283,6 +283,7 @@ function draftFieldsEqual(
 
 const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Context size',
+  ultra_subagents: 'Thinking Ultra subagents',
   strata_backend: 'Backend',
   strata_parallel: 'Parallel slots',
   strata_args: 'Additional backend CLI arguments',
@@ -314,6 +315,7 @@ const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
 
 const TUNING_FIELD_HINTS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Runtime context window for this exact model.',
+  ultra_subagents: 'Concurrent specialists using the same model. Reload to apply. llama.cpp context is per slot; Loom keeps the bundle context.',
   strata_args: 'Native Strata engine flags, applied on Load/Reload. Model paths, context and serving mode are managed by Lemonade.',
   llamacpp_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
   vllm_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
@@ -360,7 +362,8 @@ function tuningKeysForModel(
     if (!keys.includes('speed')) keys.push('speed');
   }
 
-  return keys.filter(key => key !== 'ctx_size' && key !== 'merge_args' && key !== 'mmproj_enabled');
+  return keys.filter(key => key !== 'ctx_size' && key !== 'merge_args' && key !== 'mmproj_enabled'
+    && (key !== 'ultra_subagents' || capabilityFromModelInfo(model) === 'chat'));
 }
 
 type SystemInfoLike = Record<string, unknown> | null | undefined;
@@ -1829,6 +1832,7 @@ const ModelConfigurationTab: React.FC<{
   const reloadWouldChange = recipeKeys.some(key => {
     const option = String(key);
     const shown = (recipeDraft[option] || '').trim() || String(defaultOptionValue(key) ?? '');
+    if (option === "ultra_subagents") return Number(shown || 0) !== Number(runningOptions[option] ?? 0);
     return canonicalOptionValue(option, shown) !== canonicalOptionValue(option, runningOptions[option]);
   }) || (supportsContextSize && runningCtxSize !== undefined && currentCtxSize !== runningCtxSize);
 
@@ -1977,6 +1981,21 @@ const ModelConfigurationTab: React.FC<{
     const hint = rawHint ? t(rawHint) : rawHint;
     const draftValue = recipeDraft[String(key)] || '';
     const baseValue = defaultOptionValue(key);
+
+    if (key === 'ultra_subagents') {
+      return (
+        <label key={String(key)} className="detail-tuning__field detail-configuration__field" htmlFor={fieldId}>
+          <span>{label}</span>
+          <select id={fieldId} className="select detail-configuration__select"
+            value={draftValue || String(baseValue ?? 0)}
+            onChange={e => setRecipeDraft(prev => ({ ...prev, [String(key)]: e.target.value }))}>
+            <option value="0">{t('Off')}</option>
+            {[1, 2, 3].map(count => <option key={count} value={String(count)}>{count}</option>)}
+          </select>
+          {hint && <small>{hint}</small>}
+        </label>
+      );
+    }
 
     if (recipeOptionIsBackend(systemInfo, activeRecipe, String(key))) {
       const activeBackend = activeBackendValue(key, baseValue, model, info);

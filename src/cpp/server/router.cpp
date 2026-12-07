@@ -1,4 +1,6 @@
 #include "lemon/router.h"
+#include "lemon/ultra_options.h"
+#include "lemon/ultra_stream.h"
 #include "lemon/cloud_provider_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_registry.h"
@@ -1093,6 +1095,14 @@ void Router::load_model(const std::string& model_name,
         // Check if model is already loaded. Watchdog-reset or otherwise dead
         // entries are evicted first so auto-load performs a real lazy restart.
         WrappedServer* existing = find_server_by_model_name(canonical_model_name);
+        if (existing && existing->is_ultra_active()) {
+            // No reload of a leased instance (including a watchdog tombstone)
+            // until its coordinator and every worker have actually unwound.
+            if (!existing->is_backend_alive() || existing->was_watchdog_triggered() ||
+                allow_reload_on_option_change) {
+                throw std::runtime_error("Model is busy with Thinking Ultra; retry after the run ends");
+            }
+        }
         if (existing && (!existing->is_backend_alive() || existing->was_watchdog_triggered())) {
             LOG(WARNING, "Router") << "Existing backend for " << canonical_model_name
                                     << " is unavailable or watchdog triggered, evicting before reload" << std::endl;
@@ -1259,6 +1269,9 @@ void Router::load_model(const std::string& model_name,
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
         int64_t auto_ctx = resolve_auto_ctx_size(effective_options, model_info);
+        if (model_info.recipe == "llamacpp") {
+            auto_ctx = ultra::per_slot_auto_context(auto_ctx, ultra::worker_count(effective_options.get_option("ultra_subagents")));
+        }
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
@@ -1426,7 +1439,10 @@ void Router::load_model(const std::string& model_name,
             // The eviction freed memory the first auto-tune could not count.
             if (ctx_size_auto) {
                 effective_options.set_option("ctx_size", -1);
-                const int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                if (model_info.recipe == "llamacpp") {
+                    retry_ctx = ultra::per_slot_auto_context(retry_ctx, ultra::worker_count(effective_options.get_option("ultra_subagents")));
+                }
                 if (retry_ctx > 0) {
                     LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << retry_ctx
                                         << " for the retry" << std::endl;
@@ -1841,6 +1857,9 @@ auto Router::execute_inference(const json& request, Func&& inference_func) -> de
 
             failed_instance_id = server->get_instance_id();
 
+            if (server->is_ultra_active()) {
+                return ErrorResponse::create("Model is busy with Thinking Ultra", ErrorType::BACKEND_ERROR);
+            }
             if (server->was_watchdog_triggered() || !server->is_backend_alive()) {
                 restart_options = server->get_recipe_options();
                 restart_model_name = server->get_model_name();
@@ -1954,6 +1973,13 @@ void Router::execute_streaming(const std::string& request_body, httplib::DataSin
 
             failed_instance_id = server->get_instance_id();
 
+            if (server->is_ultra_active()) {
+                const auto error = ErrorResponse::create("Model is busy with Thinking Ultra", ErrorType::BACKEND_ERROR);
+                const auto frame = "data: " + error.dump() + "\n\n";
+                sink.write(frame.data(), frame.size());
+                sink.done();
+                return;
+            }
             if (server->was_watchdog_triggered() || !server->is_backend_alive()) {
                 restart_options = server->get_recipe_options();
                 restart_model_name = server->get_model_name();
@@ -2046,6 +2072,123 @@ void Router::execute_streaming(const std::string& request_body, httplib::DataSin
             server->release_inference();
             throw;
         }
+    }
+}
+
+json Router::ultra_chat_completion(const json& request, httplib::DataSink* sink) {
+    const std::string model = request.value("model", "");
+    const auto cancel = WrappedServer::current_request_cancel_context();
+    WrappedServer* backend = nullptr;
+    int workers = 0;
+    bool loom = false;
+    std::unique_ptr<ultra::Stream> stream;
+    try {
+        if (model.empty()) throw std::invalid_argument("Ultra requires an explicit model");
+        if (request.contains("n") && request["n"] != 1) throw std::invalid_argument("Ultra supports n=1 only");
+        if (request.contains("tools")) {
+            if (!request["tools"].is_array()) throw std::invalid_argument("tools must be an array");
+            for (const auto& tool : request["tools"]) {
+                const auto fn = tool.value("function", json::object());
+                const auto name = fn.value("name", "");
+                if (name == "ultra_delegate" || name == "ultra_join" || name == "lemonade_think_ultra" || name == "think_ultra") {
+                    throw std::invalid_argument("Reserved Ultra tool name; do not recursively expose the Ultra MCP tool to an Ultra run");
+                }
+            }
+        }
+        {
+            std::unique_lock<std::mutex> lock(load_mutex_);
+            wait_for_slot_clearance(lock);
+            auto* candidate = find_server_by_model_name(resolve_model_name(model));
+            if (!candidate || !candidate->is_backend_alive() || candidate->was_watchdog_triggered()) {
+                throw std::invalid_argument("Load the model with ultra_subagents=1, 2 or 3 before requesting Ultra");
+            }
+            const auto options = candidate->get_recipe_options();
+            loom = options.get_recipe() == "loom";
+            if ((!loom && options.get_recipe() != "llamacpp") || candidate->get_model_type() != ModelType::LLM) {
+                throw std::invalid_argument("Ultra requires a llama.cpp or Loom chat model");
+            }
+            workers = ultra::worker_count(options.get_option("ultra_subagents"));
+            if (!workers) throw std::invalid_argument("Thinking Ultra is disabled for this loaded model; set ultra_subagents and reload");
+            if (cancel.cancelled()) throw std::runtime_error("Ultra cancelled");
+            if (!candidate->try_acquire_for_ultra()) throw std::runtime_error("Model is busy; Ultra requires all configured sessions");
+            backend = candidate;
+            backend->update_access_time();
+        }
+        // Must release after Run has joined every outstanding future, even on
+        // errors/disconnects. The custom deleter releases, never deletes.
+        const auto release = [](WrappedServer* server) { if (server) server->release_inference(true); };
+        std::unique_ptr<WrappedServer, decltype(release)> lease(backend, release);
+        InhibitGuard inhibit(suspend_inhibitor_.get(), config_->inhibit_suspend());
+        if (sink) {
+            const auto stream_options = request.value("stream_options", json::object());
+            const bool include_usage = stream_options.is_object() && stream_options.value("include_usage", false);
+            stream = std::make_unique<ultra::Stream>(*sink, model, include_usage);
+            stream->start();
+        }
+        const auto infer = [backend](const json& body, std::atomic<bool>& stop) {
+            WrappedServer::RequestCancelScope scope(utils::RequestCancelToken{&stop});
+            if (stop.load() || !backend->is_backend_alive() || backend->was_watchdog_triggered()) {
+                throw std::runtime_error("Ultra backend cancelled or unavailable");
+            }
+            // The ordinary non-streaming transport has a total HTTP deadline
+            // (600 seconds on the test system). A productive private inference
+            // must not fail merely because it takes longer. Reuse the native
+            // SSE transport and its upstream-silence/cancellation policy.
+            std::string transport_error;
+            try {
+                return ultra::collect_completion(body,
+                    [&](const std::string& data, httplib::DataSink& inner) {
+                        backend->forward_streaming_request("/v1/chat/completions", data, inner, true, 0,
+                            [&](const auto& telemetry) { transport_error = telemetry.error_message; });
+                    }, [&] { return !stop.load(); });
+            } catch (const std::exception& e) {
+                if (!transport_error.empty()) throw std::runtime_error(transport_error + ": " + e.what());
+                throw;
+            }
+        };
+        ultra::Progress progress;
+        ultra::FinalInfer final_infer;
+        if (stream) {
+            progress = [&](const json& event) { stream->progress(event); };
+            final_infer = [&](const json& body, std::atomic<bool>& stop) {
+                utils::RequestCancelToken token{&stop, [&] { return cancel.cancelled() || !stream->writable(); }};
+                WrappedServer::RequestCancelScope scope(token);
+                return stream->native_final(body, [&](const std::string& data, httplib::DataSink& inner) {
+                    backend->forward_streaming_request("/v1/chat/completions", data, inner, true);
+                });
+            };
+        }
+        json response;
+        {
+            ultra::Run run(request, workers, loom, infer, progress,
+                [&] { return cancel.cancelled() || (stream && !stream->writable()); }, final_infer);
+            response = run.execute();
+        }
+        // No more backend access after the run is destroyed. Release before
+        // [DONE], so an immediate client tool continuation can acquire it.
+        lease.reset();
+        if (stream) stream->finish(response);
+        return response;
+    } catch (const std::invalid_argument& error) {
+        auto response = ErrorResponse::create(error.what(), ErrorType::INVALID_REQUEST);
+        if (sink) {
+            try {
+                const auto frame = "data: " + response.dump() + "\n\n";
+                sink->write(frame.data(), frame.size());
+                sink->done();
+            } catch (...) {}
+        }
+        return response;
+    } catch (const std::exception& error) {
+        auto response = ErrorResponse::create(error.what(), ErrorType::BACKEND_ERROR);
+        if (sink) {
+            try {
+                const auto frame = "data: " + response.dump() + "\n\n";
+                sink->write(frame.data(), frame.size());
+                sink->done();
+            } catch (...) {}
+        }
+        return response;
     }
 }
 

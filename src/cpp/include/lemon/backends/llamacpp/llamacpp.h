@@ -23,6 +23,8 @@ inline const BackendDescriptor descriptor = {
     /*uses_ctx_size*/   true,
     /*dynamic_models*/  false,
     /*options*/ {
+        {"ultra_subagents", "--ultra-subagents", 0, "SIZE",
+         "Thinking Ultra concurrent subagents (0-3); reload required. Context size is per slot.", "Llama.cpp Backend Options"},
         {"llamacpp_backend", "--llamacpp", "", "BACKEND",
          "LlamaCpp backend to use", "Llama.cpp Backend Options"},
         {"llamacpp_device", "--llamacpp-device", "", "DEVICES",
