@@ -186,6 +186,7 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
     }
     const backends::DownloadPolicy policy = artifacts.download_policy(*row);
     if (!row->downloaded ||
+        is_model_collection_recipe(row->recipe) ||
         policy == backends::DownloadPolicy::SelfManaged ||
         policy == backends::DownloadPolicy::None ||
         artifacts.complete(*row)) {

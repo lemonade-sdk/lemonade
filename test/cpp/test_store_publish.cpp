@@ -750,6 +750,28 @@ static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
           f.store.read()->find("Nimbus")->max_context_window == 1048576);
 }
 
+static void test_a_router_collection_is_never_corrected_to_not_downloaded() {
+    Fixture f;
+    ModelInfo router = row("user.Router", "collection.router");
+    router.downloaded = true;
+    router.checkpoints["main"] = "";
+    router.components = {"Alpha", "Beta"};
+    router.max_context_window = 262144;
+    ModelInfo alpha = row("Alpha");
+    alpha.downloaded = true;
+    ModelInfo beta = row("Beta");
+    beta.downloaded = true;
+    publish(f.store, {{"user.Router", router}, {"Alpha", alpha}, {"Beta", beta}});
+
+    const std::uint64_t generation = f.store.generation();
+    check("a router collection reports itself downloaded",
+          f.store.is_downloaded(f.artifacts, "user.Router"));
+    check("the check does not publish a correction",
+          f.store.generation() == generation);
+    check("and its context window survives the check",
+          f.store.read()->find("user.Router")->max_context_window == 262144);
+}
+
 static void test_a_model_that_is_not_here() {
     Fixture f;
     publish(f.store, {{"Alpha", row("Alpha")}});
@@ -901,6 +923,7 @@ int run() {
     store_patch::test_what_a_delete_takes_and_leaves();
     store_patch::test_options_land_on_the_live_row();
     store_patch::test_a_cloud_row_is_never_corrected_to_not_downloaded();
+    store_patch::test_a_router_collection_is_never_corrected_to_not_downloaded();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
