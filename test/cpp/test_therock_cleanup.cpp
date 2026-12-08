@@ -22,6 +22,8 @@
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/path_utils.h>
 
+#include "support/test_state_isolation.h"
+
 namespace fs = std::filesystem;
 using lemon::backends::BackendUtils;
 
@@ -91,13 +93,10 @@ private:
 
 int main() {
     std::error_code ec;
-    const fs::path base = fs::temp_directory_path(ec) / "lemon_therock_cleanup";
-    fs::remove_all(base, ec);
-    const fs::path cache = base / "cache";
-    fs::create_directories(cache, ec);
+    const fs::path cache = lemon::test::make_scratch_dir("therock_cleanup");
 
     // Must come before any BackendUtils call: the runtime pin is taken once per process.
-    lemon::utils::set_cache_dir(cache.string());
+    lemon::utils::set_cache_dir(lemon::utils::path_to_utf8(cache));
 
     const auto config = lemon::utils::JsonUtils::load_from_file(
         lemon::utils::get_resource_path("resources/backend_versions.json"));
@@ -153,8 +152,6 @@ int main() {
     BackendUtils::cleanup_old_therock_versions();
     expect(!fs::exists(held_by_other), "runtime is removed once no server holds its lock");
     expect(fs::exists(pinned_tarball / "version.txt"), "pinned runtime survives a second cleanup");
-
-    fs::remove_all(base, ec);
 
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed" << std::endl;
