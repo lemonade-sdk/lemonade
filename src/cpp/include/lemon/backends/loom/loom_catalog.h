@@ -67,7 +67,7 @@ private:
     };
 
     void load_locked();
-    void save_locked() const;
+    bool save_locked() const;
     std::vector<ListedBundle> snapshot_locked() const;
     std::string fingerprint_locked() const;
     bool refresh_due_locked() const;
@@ -79,6 +79,7 @@ private:
     std::mutex mutex_;
     std::mutex refresh_mutex_;
     bool loaded_ = false;
+    bool unsaved_ = false;
     std::map<std::string, Entry> entries_;
     std::chrono::steady_clock::time_point fresh_until_{};
     std::chrono::steady_clock::time_point retry_at_{};

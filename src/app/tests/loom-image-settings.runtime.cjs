@@ -206,6 +206,7 @@ const compiledAttachments = ts.transpileModule(
 function attachHarness({ maxImageAttachments = 1, fixedImagePreset = false,
   toLoomReference = async file => file } = {}) {
   const state = { pending: [], errors: [] };
+  const sequence = { current: 0 };
   const validations = [];
   const previewUrls = new Set();
   const mediaUrls = new Set();
@@ -218,7 +219,7 @@ function attachHarness({ maxImageAttachments = 1, fixedImagePreset = false,
     setPendingImages: updater => {
       state.pending = typeof updater === 'function' ? updater(state.pending) : updater;
     },
-    maxImageAttachments, imageSelectionSeqRef: { current: 0 }, fixedImagePreset, toLoomReference,
+    maxImageAttachments, imageSelectionSeqRef: sequence, fixedImagePreset, toLoomReference,
     imageRegistry: {
       validateUploadBytes: files => new Promise(resolve => validations.push({ files, resolve })),
     },
@@ -235,7 +236,8 @@ function attachHarness({ maxImageAttachments = 1, fixedImagePreset = false,
     `${compiledAttachments}\nreturn { addAttachments, releaseImagePreview };`,
   )(...Object.values(context));
   return {
-    ...handlers, validations, previewUrls, mediaUrls, errors: state.errors,
+    ...handlers, validations, previewUrls, mediaUrls, errors: state.errors, sequence,
+    setPending: images => { state.pending = images; },
     selected: () => state.pending.map(image => image.original.name),
   };
 }
@@ -264,6 +266,25 @@ test('A superseded single reference keeps the newest selection', async () => {
   } finally {
     URL.revokeObjectURL = originalRevoke;
   }
+});
+
+test('Restoring a branched edit supersedes a reference still being prepared', async () => {
+  const restoreAt = chatView.indexOf('if (branchDraft.imageEdit) {');
+  assert.ok(restoreAt > 0, 'the branch restore path exists');
+  const restore = chatView.slice(restoreAt, chatView.indexOf('setPendingImages(', restoreAt));
+  assert.ok(restore.includes('imageSelectionSeqRef.current += 1'),
+    'the restore advances the selection sequence before it sets the reference');
+
+  const harness = attachHarness();
+  const older = harness.addAttachments([new File(['a'], 'older.png', { type: 'image/png' })]);
+  harness.restoreBranch = files => {
+    harness.sequence.current += 1;
+    harness.setPending(files.map(file => ({ preview: `blob:${file.name}`, original: file })));
+  };
+  harness.restoreBranch([new File(['b'], 'restored.png', { type: 'image/png' })]);
+  harness.validations[0].resolve();
+  await older;
+  assert.deepEqual(harness.selected(), ['restored.png'], 'the restored reference must not be replaced');
 });
 
 test('A single reference selection completes normally', async () => {

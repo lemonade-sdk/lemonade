@@ -202,6 +202,7 @@ function checkBranchRestoreImageEdit() {
                  { type: 'image/png', size: 1, name: 'b.png' }];
   let images = [];
   let draft = { conversationId: 'branch', model: 'loom', files, imageEdit: true };
+  const imageSelectionSeqRef = { current: 3 };
   const ctx = {
     useCallback: callback => callback,
     useEffect: effect => { effect(); },
@@ -212,7 +213,7 @@ function checkBranchRestoreImageEdit() {
     canUseAudioInput: false, currentCapability: 'chat', modeSupportsChatCompletions: true,
     acceptsImageAttachments: true, imageMode: 'generate', model3dSettings: { sourceMode: 'text' },
     MAX_IMAGES: 4, t: text => text, setImageAttachmentError: () => {},
-    fixedImagePreset: true,
+    fixedImagePreset: true, imageSelectionSeqRef,
     createImageEditPreview: file => `blob:${file.name}`,
     imageToBase64: () => assert.fail('an image-edit draft restores previews directly'),
     setImageMode: mode => { assert.equal(mode, 'edit'); },
@@ -223,6 +224,7 @@ function checkBranchRestoreImageEdit() {
   runRestore(ctx);
   assert.deepEqual(images.map(image => image.original.name), ['a.png'],
     'a fixed-preset edit restores one reference');
+  assert.equal(imageSelectionSeqRef.current, 4, 'the restore supersedes a reference still being prepared');
 }
 
 (async () => {

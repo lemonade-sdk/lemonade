@@ -378,10 +378,12 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
 }
 
 bool listing_card_supported(const models::FetchableRepository& repository,
-                            const models::RepoListing& listing) {
+                            const models::RepoListing& listing,
+                            bool missing_is_unsupported = false) {
     const auto response = utils::HttpClient::get(
         repository.file_url({listing.repo_id, listing.revision, loom::kCardFile}),
         repository.auth_headers());
+    if (response.status_code == 404 && missing_is_unsupported) return false;
     if (response.status_code != 200) {
         throw std::runtime_error(listing.repo_id + " has no readable " + loom::kCardFile + " (HTTP " +
                                  std::to_string(response.status_code) + ")");
@@ -404,7 +406,7 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
     if (refs.status_code == 200) {
         for (const auto& tag : loom::sdk_tags_newest_first(json::parse(refs.body, nullptr, false))) {
             listing = repository.list(repo_id, tag);
-            if (listing_card_supported(repository, listing)) {
+            if (listing_card_supported(repository, listing, true)) {
                 LOG(INFO, "Loom") << repo_id << "'s default branch has a newer card format than "
                                   << "Lemonade reads; using its " << tag << " tag" << std::endl;
                 return listing;
@@ -688,11 +690,13 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
+    const bool image_row = model_info.type == ModelType::IMAGE;
     if (!dir.empty()) {
         const json cached = read_info_file(dir);
         const json cached_card = read_json_file(dir / loom::kCardFile);
         if (loom::bundle_supports_target(cached, target) &&
-            !loom::can_launch_on(cached, cached_card, loom::bundle_mode(cached_card), target)) {
+            !loom::can_launch_on(cached, cached_card, loom::launch_mode(cached_card, image_row),
+                                 target)) {
             LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
                               << "; fetching its current card" << std::endl;
             try {
@@ -721,14 +725,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 
     constexpr bool kPreload = true;
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
-    const loom::QuickStart quick_start =
-        loom::resolve_quick_start(info, card, loom::bundle_mode(card), target);
+    const loom::BundleMode mode = loom::launch_mode(card, image_row);
+    const loom::QuickStart quick_start = loom::resolve_quick_start(info, card, mode, target);
     const fs::path serve_dir = loom::stage_preset(checkpoint, dir, card, quick_start.preset, false);
     fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
     std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
     edit_preset_.clear();
-    if (loom::bundle_mode(card) == loom::BundleMode::Image) {
+    if (mode == loom::BundleMode::Image) {
         const auto preset = loom::edit_preset_for_target(card, target);
         if (const auto geometry = loom::edit_preset_geometry(card, preset)) {
             edit_preset_ = preset;
@@ -769,9 +773,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     wait_for_bundle(model_name);
     if (!edit_preset_.empty()) {
         edit_model_name_ = served_model_id_ + "-edit";
-        const fs::path edit_dir = loom::stage_preset(checkpoint, dir, card, edit_preset_, true);
-        register_edit_deployment(edit_dir);
-        wait_for_model("edit deployment of " + model_name, edit_model_name_);
+        try {
+            const fs::path edit_dir = loom::stage_preset(checkpoint, dir, card, edit_preset_, true);
+            register_edit_deployment(edit_dir);
+            wait_for_model("edit deployment of " + model_name, edit_model_name_);
+        } catch (...) {
+            stop_server();
+            throw;
+        }
     }
 }
 
@@ -978,7 +987,8 @@ namespace loom {
 fs::path stage_preset(const std::string& checkpoint, const fs::path& bundle, const json& card,
                       const std::string& preset, bool separate) {
     const std::vector<PresetFile> files = preset_files(card, preset);
-    if (!separate && utils::path_inside_lexically(bundle, bundle_cache(checkpoint))) {
+    if (!separate && utils::path_inside_lexically(bundle, bundle_cache(checkpoint)) &&
+        !preset_overwrites_bundle(card, read_json_file(bundle / kLockFile), preset)) {
         for (const auto& file : files) {
             if (!place_bundle_file(bundle / utils::path_from_utf8(file.origin),
                                    bundle / utils::path_from_utf8(file.path))) {
@@ -1153,8 +1163,10 @@ public:
             std::error_code ec;
             if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
             const json card = read_json_file(dir / kCardFile);
-            const QuickStart start = resolve_quick_start(read_info_file(dir), card, bundle_mode(card),
-                                                         detect_supported_gpu());
+            const QuickStart start =
+                resolve_quick_start(read_info_file(dir), card,
+                                    launch_mode(card, info.type == ModelType::IMAGE),
+                                    detect_supported_gpu());
             const PresetLimits limits = preset_limits(card, start.preset);
             if (limits.context_capacity > 0) {
                 info.max_context_window = limits.context_capacity;

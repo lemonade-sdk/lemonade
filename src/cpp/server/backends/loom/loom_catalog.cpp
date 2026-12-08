@@ -253,8 +253,8 @@ void BundleCatalog::load_locked() {
     }
 }
 
-void BundleCatalog::save_locked() const {
-    if (cache_file_.empty()) return;
+bool BundleCatalog::save_locked() const {
+    if (cache_file_.empty()) return true;
     json repos = json::object();
     for (const auto& [repo_id, entry] : entries_) {
         repos[repo_id] = {{"sha", entry.sha},
@@ -265,15 +265,17 @@ void BundleCatalog::save_locked() const {
     fs::create_directories(cache_file_.parent_path(), ec);
     const fs::path staged = fs::path(cache_file_).concat(".tmp");
     std::ofstream stream(staged, std::ios::binary | std::ios::trunc);
-    if (!stream) return;
+    if (!stream) return false;
     stream << document.dump();
     stream.close();
     if (!stream) {
         fs::remove(staged, ec);
-        return;
+        return false;
     }
     fs::rename(staged, cache_file_, ec);
-    if (ec) fs::remove(staged, ec);
+    if (!ec) return true;
+    fs::remove(staged, ec);
+    return false;
 }
 
 std::vector<ListedBundle> BundleCatalog::snapshot_locked() const {
@@ -381,7 +383,7 @@ std::vector<ListedBundle> BundleCatalog::refresh(const CatalogTransport& transpo
             ++it;
         }
     }
-    if (!pending.empty() || pruned) save_locked();
+    if (!pending.empty() || pruned || unsaved_) unsaved_ = !save_locked();
 
     const auto finished = std::chrono::steady_clock::now();
     if (unsettled > 0) {

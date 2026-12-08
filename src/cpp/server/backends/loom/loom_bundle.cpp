@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -443,6 +444,28 @@ std::vector<PresetFile> preset_files(const json& card, const std::string& preset
     return files;
 }
 
+bool preset_overwrites_bundle(const json& card, const json& lock, const std::string& preset) {
+    const std::vector<PresetFile> files = preset_files(card, preset);
+    if (files.empty()) return false;
+    const BundlePlan plan = plan_bundle(card, lock);
+    std::set<std::string> read;
+    for (const auto& file : plan.locked_files) read.insert(file.path);
+    for (const auto& file : plan.origin_files) read.insert(file.path);
+    const auto presets = card.find("presets");
+    if (presets != card.end() && presets->is_object()) {
+        for (const auto& [name, value] : presets->items()) {
+            (void)value;
+            if (name == preset) continue;
+            try {
+                for (const auto& other : preset_files(card, name)) read.insert(other.origin);
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    return std::any_of(files.begin(), files.end(),
+                       [&read](const PresetFile& file) { return read.count(file.path) > 0; });
+}
+
 void validate_repo_id(const std::string& repo_id) {
     const std::size_t slash = repo_id.find('/');
     if (slash == std::string::npos || slash == 0 || slash + 1 == repo_id.size() ||
@@ -607,29 +630,31 @@ std::string pack_edit_prompt(const std::string& image_bytes, int width, int heig
             "The reference image is too large: at most " + std::to_string(kMaxReferenceSide) +
             " pixels on a side and " + std::to_string(kMaxReferencePixels) + " pixels in total");
     }
-    stbi_uc* pixels = stbi_load_from_memory(
-        reinterpret_cast<const stbi_uc*>(image_bytes.data()),
-        static_cast<int>(image_bytes.size()), &src_width, &src_height, &channels, 3);
+    static const bool cgbi_as_rgb = (stbi_convert_iphone_png_to_rgb(1), true);
+    (void)cgbi_as_rgb;
+    const std::unique_ptr<stbi_uc, void (*)(void*)> pixels(
+        stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(image_bytes.data()),
+                              static_cast<int>(image_bytes.size()), &src_width, &src_height,
+                              &channels, 3),
+        &stbi_image_free);
     if (!pixels) {
         throw std::runtime_error(std::string("Cannot decode the reference image: ") +
                                  decode_failure_reason());
     }
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3;
     std::vector<stbi_uc> resized;
-    const stbi_uc* rgb = pixels;
+    const stbi_uc* rgb = pixels.get();
     if (src_width != width || src_height != height) {
         resized.resize(count);
         const auto filter = bicubic ? STBIR_FILTER_CATMULLROM : STBIR_FILTER_DEFAULT;
         const bool ok = stbir_resize_uint8_generic(
-            pixels, src_width, src_height, 0, resized.data(), width, height, 0, 3,
+            pixels.get(), src_width, src_height, 0, resized.data(), width, height, 0, 3,
             STBIR_ALPHA_CHANNEL_NONE, 0, STBIR_EDGE_CLAMP, filter, STBIR_COLORSPACE_LINEAR,
             nullptr) != 0;
-        stbi_image_free(pixels);
         if (!ok) throw std::runtime_error("Cannot resize the reference image");
         rgb = resized.data();
     }
     std::string prompt = hex_encode(rgb, count);
-    if (rgb == pixels) stbi_image_free(pixels);
     prompt += instruction;
     return prompt;
 }
@@ -876,6 +901,16 @@ BundleMode bundle_mode(const json& card) {
     }
     if (image) return BundleMode::Image;
     return text ? BundleMode::Chat : BundleMode::Unsupported;
+}
+
+BundleMode launch_mode(const json& card, bool image_row) {
+    const BundleMode mode = bundle_mode(card);
+    if (mode != BundleMode::Image || image_row) return mode;
+    for (const auto& [name, service] : card["services"].items()) {
+        (void)name;
+        if (string_field(service, "kind") == "text") return BundleMode::Chat;
+    }
+    return mode;
 }
 
 bool is_listable_repository(const std::vector<std::string>& tags) {

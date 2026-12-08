@@ -4063,6 +4063,7 @@ ${index}`;
     if (branchDraft.imageEdit) {
       setBranchDraft(null);
       if (!supportsImageEdit) return;
+      imageSelectionSeqRef.current += 1;
       setImageMode('edit');
       setPendingImages(branchDraft.files.slice(0, fixedImagePreset ? 1 : MAX_IMAGES)
         .map(file => ({ preview: createImageEditPreview(file), original: file })));

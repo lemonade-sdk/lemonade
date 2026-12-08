@@ -1104,6 +1104,16 @@ void check_bundle_modes() {
     check("A card that is not an object is unsupported",
           loom::bundle_mode(json::array()) == BundleMode::Unsupported);
 
+    const json mixed = card_with(sensenova);
+    check("A mixed bundle registered as an image model launches its image preset",
+          loom::launch_mode(mixed, true) == BundleMode::Image);
+    check("A mixed bundle registered as a chat model launches its chat preset",
+          loom::launch_mode(mixed, false) == BundleMode::Chat);
+    check("An image-only bundle launches its image preset whatever the row says",
+          loom::launch_mode(card_with(kImageServices), false) == BundleMode::Image);
+    check("A chat bundle launches its chat preset",
+          loom::launch_mode(card_with(kChatServices), true) == BundleMode::Chat);
+
     check("A loom-serve repository is listable",
           loom::is_listable_repository({"loom", "loom-serve", "gguf"}));
     check("A repository without loom-serve is not listable",
@@ -1248,12 +1258,12 @@ void check_image_requests() {
     const json float_seed = loom::prepare_image_request(json{{"seed", 7.0}}, "m", 1)["seed"];
     check("An integral float seed becomes an integer before the image offset is added",
           float_seed.is_number_integer() && float_seed == 8);
-    check("A fractional seed is rejected", throws_exception([] {
+    check("A fractional seed is rejected", throws_invalid_request([] {
         (void)loom::validate_image_batch(json{{"seed", 1.5}});
     }));
     constexpr auto max_seed = std::numeric_limits<std::int64_t>::max();
     const auto oversized_seed = static_cast<std::uint64_t>(max_seed) + 1;
-    check("A seed above INT64_MAX is rejected", throws_exception([&] {
+    check("A seed above INT64_MAX is rejected", throws_invalid_request([&] {
         (void)loom::prepare_image_request(json{{"seed", oversized_seed}}, "m");
     }));
     check("A batch whose last seed exceeds INT64_MAX is rejected",
@@ -1411,6 +1421,20 @@ void check_bundle_catalog() {
     hub.add_bundle("loom-fun/untagged-loom", "s6", card_with(kChatServices), both);
     hub.add_bundle("loom-fun/upscaler-loom", "s7", card_with(kImageServices), both);
     hub.add_bundle("loom-fun/extra-loom", "s8", card_with(kChatServices), both);
+
+    {
+        const fs::path blocker = dir / "blocked";
+        FixtureHub::write(blocker, "not a directory");
+        const fs::path unwritable = blocker / "bundle-catalog.json";
+        loom::BundleCatalog catalog(unwritable, test_options());
+        (void)catalog.refresh(hub.transport());
+        check("A failed cache write leaves no cache", !fs::exists(unwritable));
+        fs::remove(blocker);
+        (void)catalog.refresh(hub.transport());
+        check("An unchanged refresh retries a cache write that failed", fs::exists(unwritable));
+        loom::BundleCatalog reread(unwritable, test_options());
+        check("The retried cache holds the listed bundles", reread.cached().size() == 3);
+    }
 
     {
         loom::BundleCatalog catalog(cache, test_options());
@@ -1685,16 +1709,16 @@ void check_background_catalog() {
         std::atomic<int> first{0};
         std::atomic<int> second{0};
         loom::BundleCatalog catalog(dir / "slow.json", test_options());
-        const auto started = std::chrono::steady_clock::now();
         catalog.poll(transport, [&] { ++first; });
         catalog.poll(transport, [&] { ++second; });
-        check("A poll never waits for the network",
-              std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+        bool waited = false;
         {
             std::lock_guard<std::mutex> lock(gate_mutex);
+            waited = timed_out;
             open = true;
         }
         gate.notify_all();
+        check("A poll never waits for the network", !waited);
         catalog.wait_idle();
         check("The transport gate opened before its deadline", !timed_out);
         check("A refresh notifies only the first poll", first == 1 && second == 0);
@@ -1866,6 +1890,18 @@ void check_edit_presets() {
     }
     check("An oversized reference rejects before it is decoded",
           oversize_reason.find("too large") != std::string::npos);
+
+    static const unsigned char kCgbiRedPixelPng[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x04, 0x43, 0x67, 0x42,
+        0x49, 0x50, 0x00, 0x20, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x49, 0x44, 0x41, 0x54, 0x01, 0x04, 0x00,
+        0xfb, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    check("A CgBI reference is packed as RGB",
+          loom::pack_edit_prompt(std::string(reinterpret_cast<const char*>(kCgbiRedPixelPng),
+                                             sizeof(kCgbiRedPixelPng)),
+                                 1, 1, "x") == "ff0000x");
 
     std::string bomb_reason;
     try {
@@ -2074,6 +2110,45 @@ void check_preset_staging() {
         return count;
     };
     const fs::path mirrors = lemon::test::state_dir() / "loom" / "presets";
+    const json lock = json::parse(FixtureHub::lock().dump());
+    check("A preset that places only runtime paths overwrites nothing",
+          !loom::preset_overwrites_bundle(card, lock, "chat"));
+    json shadowing = card;
+    shadowing["variants"]["gguf"]["services"]["chat"]["tokenizers"]["text"] = {
+        {"path", "tokenizers/edit.json"}, {"origin", "tokenizers/generation.json"}};
+    shadowing["presets"]["chat"]["variant"] = "gguf";
+    shadowing["presets"]["chat"]["service"] = "chat";
+    shadowing["variants"]["edit"]["services"]["render"]["tokenizers"]["text"] = {
+        {"path", "tokenizer-edit.json"}, {"origin", "tokenizers/edit.json"}};
+    shadowing["presets"]["edit-256"]["variant"] = "edit";
+    shadowing["presets"]["edit-256"]["service"] = "render";
+    check("A preset that places a file over another preset's source overwrites the bundle",
+          loom::preset_overwrites_bundle(shadowing, lock, "chat"));
+    json over_locked = card;
+    over_locked["programs"]["staged"]["inputs"].push_back(
+        {{"path", "tokenizer.json"}, {"origin", "programs/staged/run.loom"}});
+    check("A preset that places a file over a locked bundle file overwrites the bundle",
+          loom::preset_overwrites_bundle(over_locked, lock, "chat"));
+    {
+        FixtureHub hub("loom_stage_shadowing");
+        hub.write_bundle();
+        write_card(hub.snapshot());
+        FixtureHub::write(hub.snapshot() / "model.json", shadowing.dump());
+        FixtureHub::write(hub.snapshot() / "tokenizers" / "generation.json", "generation");
+        FixtureHub::write(hub.snapshot() / "tokenizers" / "edit.json", "edit");
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path served =
+            loom::stage_preset(FixtureHub::kBundleRepo, hub.snapshot(), shadowing, "chat", false);
+        check("A preset that would overwrite another preset's source is served from a staged copy",
+              !same_path(served, hub.snapshot()) &&
+                  read(served / "tokenizers" / "edit.json") == "generation");
+        check("The other preset's source keeps its bytes",
+              read(hub.snapshot() / "tokenizers" / "edit.json") == "edit");
+        const fs::path edit = loom::stage_preset(FixtureHub::kBundleRepo, hub.snapshot(),
+                                                 shadowing, "edit-256", true);
+        check("The edit preset reads its own source",
+              read(edit / "tokenizer-edit.json") == "edit");
+    }
     {
         FixtureHub hub("loom_stage_managed");
         hub.write_bundle();

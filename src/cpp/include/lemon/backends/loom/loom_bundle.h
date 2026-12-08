@@ -94,6 +94,7 @@ std::vector<std::string> program_files(const json& card);
 // and their data) plus the selected variant service's tokenizers, parameters and
 // voices. Throws std::runtime_error when one escapes the card's folder.
 std::vector<PresetFile> preset_files(const json& card, const std::string& preset);
+bool preset_overwrites_bundle(const json& card, const json& lock, const std::string& preset);
 
 // A relative path that stays inside the folder it is joined to.
 bool is_contained_relative_path(const std::string& path);
@@ -216,6 +217,7 @@ std::uint64_t locked_bytes(const json& lock);
 enum class BundleMode { Chat, Image, Unsupported };
 
 BundleMode bundle_mode(const json& card);
+BundleMode launch_mode(const json& card, bool image_row);
 
 bool is_listable_repository(const std::vector<std::string>& tags);
 
