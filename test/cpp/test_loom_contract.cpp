@@ -15,6 +15,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/safe_fs.h"
 
 #include "show_all_models.h"
 #include "support/test_state_isolation.h"
@@ -32,6 +33,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -1822,6 +1824,7 @@ void check_edit_presets() {
     check("An oversized reference rejects before it is decoded",
           oversize_reason.find("too large") != std::string::npos);
 
+
     const auto listed = [](const json& card) {
         return loom::listed_bundle("loom-fun/example-loom", card, kLock, json());
     };
@@ -1989,6 +1992,98 @@ void check_preset_targets() {
           sensenova && sensenova->targets == std::set<std::string>({"radeon-r9700"}));
 }
 
+void check_preset_staging() {
+    json card = FixtureHub::card();
+    card["programs"]["edit"] = {
+        {"inputs", json::array({{{"path", "program/run.loom"},
+                                 {"origin", "programs/edit/run.loom"}}})},
+        {"libraries", json::array()}};
+    card["programs"]["staged"] = {
+        {"inputs", json::array({{{"path", "program/run.loom"},
+                                 {"origin", "programs/staged/run.loom"}}})},
+        {"libraries", json::array()}};
+    card["presets"]["chat"]["programs"] = "staged";
+    card["presets"]["edit-256"] = {{"programs", "edit"}};
+    const auto write_card = [&card](const fs::path& snapshot) {
+        FixtureHub::write(snapshot / "model.json", card.dump());
+        FixtureHub::write(snapshot / "programs" / "edit" / "run.loom", "edit");
+        FixtureHub::write(snapshot / "programs" / "staged" / "run.loom", "staged");
+        FixtureHub::write(snapshot / "parameter" / "model.gguf", "gguf");
+    };
+    const auto read = [](const fs::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const auto snapshot_count = [](const fs::path& cache) {
+        std::size_t count = 0;
+        for (const auto& entry : fs::directory_iterator(cache / "snapshots")) {
+            (void)entry;
+            ++count;
+        }
+        return count;
+    };
+    const fs::path mirrors = lemon::test::state_dir() / "loom" / "presets";
+    {
+        FixtureHub hub("loom_stage_managed");
+        hub.write_bundle();
+        write_card(hub.snapshot());
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path served =
+            loom::stage_preset(FixtureHub::kBundleRepo, hub.snapshot(), card, "chat", false);
+        check("A managed bundle serves its preset in place", same_path(served, hub.snapshot()));
+        check("A managed bundle receives its preset files",
+              read(hub.snapshot() / "program" / "run.loom") == "staged");
+        const fs::path edit =
+            loom::stage_preset(FixtureHub::kBundleRepo, hub.snapshot(), card, "edit-256", true);
+        check("An edit preset is staged outside the bundle snapshots",
+              !lemon::utils::path_inside_lexically(edit, hub.bundle_cache()) &&
+                  snapshot_count(hub.bundle_cache()) == 1);
+        check("An edit preset reads its own program",
+              read(edit / "program" / "run.loom") == "edit");
+        check("Staging the edit preset leaves the bundle's program",
+              read(hub.snapshot() / "program" / "run.loom") == "staged");
+        loom::ops()->remove_self_managed_model(FixtureHub::model());
+        check("Deleting a bundle removes its staged presets",
+              !fs::exists(mirrors / hub.bundle_cache().filename()));
+    }
+    {
+        FixtureHub hub("loom_stage_extra");
+        hub.write_bundle();
+        write_card(hub.snapshot());
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_stage_extra_models");
+        const fs::path moved = relocate_bundle(hub, extra);
+        const fs::path moved_snapshot = moved / "snapshots" / FixtureHub::kSnapshot;
+        ExtraModelsDirScope scope(extra);
+        check("A staged extra-directory bundle is downloaded",
+              same_path(FixtureHub::resolved(), moved_snapshot));
+        const fs::path served =
+            loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, card, "chat", false);
+        check("An extra-directory bundle is served from a staged copy",
+              !served.empty() && !lemon::utils::path_inside_lexically(served, extra));
+        check("The staged copy reads the preset file",
+              read(served / "program" / "run.loom") == "staged");
+        check("The staged copy reads the bundle's weights",
+              read(served / "parameter" / "model.gguf") == "gguf");
+        check("Staging writes no preset file into extra_models_dir",
+              !fs::exists(moved_snapshot / "program" / "run.loom"));
+        const fs::path edit =
+            loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, card, "edit-256", true);
+        check("An extra-directory edit preset is staged outside extra_models_dir",
+              !lemon::utils::path_inside_lexically(edit, extra) && snapshot_count(moved) == 1);
+        check("The staged edit preset reads its own program",
+              read(edit / "program" / "run.loom") == "edit");
+        check("Staging the edit preset leaves the main preset's copy",
+              read(served / "program" / "run.loom") == "staged");
+        json plain = card;
+        plain["presets"]["chat"].erase("programs");
+        check("A preset with no files to place is served from the extra directory",
+              same_path(loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, plain, "chat",
+                                           false),
+                        moved_snapshot));
+    }
+}
+
 int main() {
     try {
         check_bundle_plan();
@@ -2008,6 +2103,7 @@ int main() {
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();
+        check_preset_staging();
         check_bundle_modes();
         check_listed_bundles();
         check_preset_targets();

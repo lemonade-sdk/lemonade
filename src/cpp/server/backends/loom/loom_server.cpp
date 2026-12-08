@@ -189,7 +189,7 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
 }
 
 // Link a preset file into the snapshot at its runtime path (see PresetFile).
-bool place_bundle_file(const fs::path& source, const fs::path& target) {
+bool place_bundle_file(const fs::path& source, const fs::path& target, bool symlink = false) {
     std::error_code ec;
     if (!fs::is_regular_file(source, ec)) return false;
     // link(2) does not dereference a symlinked source, and the HF cache keeps
@@ -202,7 +202,11 @@ bool place_bundle_file(const fs::path& source, const fs::path& target) {
     ec.clear();
     fs::create_directories(target.parent_path(), ec);
     ec.clear();
-    fs::create_hard_link(resolved, target, ec);
+    if (symlink) fs::create_symlink(resolved, target, ec);
+    if (!symlink || ec) {
+        ec.clear();
+        fs::create_hard_link(resolved, target, ec);
+    }
     if (ec) {
         ec.clear();
         fs::copy_file(resolved, target, fs::copy_options::overwrite_existing, ec);
@@ -210,6 +214,11 @@ bool place_bundle_file(const fs::path& source, const fs::path& target) {
     if (ec) return false;
     ec.clear();
     return fs::is_regular_file(target, ec) && !ec && fs::file_size(target, ec) == size && !ec;
+}
+
+fs::path preset_mirror_root(const std::string& checkpoint) {
+    return utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "presets" /
+           bundle_cache(checkpoint).filename();
 }
 
 // A second deployment selects a different preset of the same card, whose program
@@ -220,13 +229,12 @@ bool place_bundle_file(const fs::path& source, const fs::path& target) {
 // placement can never write through a symlink into the bundle it mirrors. A link the
 // filesystem refuses is retried as a hard link or a copy, so one unlinkable entry
 // cannot abort the load.
-fs::path materialize_preset_dir(const fs::path& dir, const json& card, const std::string& preset) {
-    fs::path edit_dir = dir;
-    edit_dir += "-edit";
+fs::path materialize_preset_dir(const fs::path& dir, const fs::path& edit_dir, const json& card,
+                                const std::string& preset) {
     std::error_code ec;
     fs::remove_all(edit_dir, ec);
     fs::create_directories(edit_dir, ec);
-    if (ec) throw std::runtime_error("Cannot create the edit preset directory: " + ec.message());
+    if (ec) throw std::runtime_error("Cannot create the Loom preset directory: " + ec.message());
 
     const std::vector<loom::PresetFile> files = loom::preset_files(card, preset);
     std::set<fs::path> real_dirs;
@@ -274,7 +282,7 @@ fs::path materialize_preset_dir(const fs::path& dir, const json& card, const std
 
     for (const auto& file : files) {
         if (!place_bundle_file(edit_dir / utils::path_from_utf8(file.origin),
-                               edit_dir / utils::path_from_utf8(file.path))) {
+                               edit_dir / utils::path_from_utf8(file.path), true)) {
             throw std::runtime_error(file.origin + " is missing from the Loom bundle for preset " +
                                      preset);
         }
@@ -715,13 +723,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
     const loom::QuickStart quick_start =
         loom::resolve_quick_start(info, card, loom::bundle_mode(card), target);
-    for (const auto& file : loom::preset_files(card, quick_start.preset)) {
-        if (!place_bundle_file(dir / utils::path_from_utf8(file.origin),
-                               dir / utils::path_from_utf8(file.path))) {
-            throw std::runtime_error(file.origin + " is missing from the Loom bundle for " +
-                                     model_name);
-        }
-    }
+    const fs::path serve_dir = loom::stage_preset(checkpoint, dir, card, quick_start.preset, false);
     fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
     std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
@@ -747,8 +749,9 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const fs::path config = dir / loom::kConfigFile;
     const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
     command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
-    command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
-                                           serve_args, loom_args, quick_start.device_query);
+    command.args =
+        loom::build_server_argv(utils::path_to_utf8(serve_dir), port_, quick_start.preset,
+                                serve_args, loom_args, quick_start.device_query);
     command.port = port_;
     command.ready_endpoint = "/readyz";
 
@@ -766,7 +769,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     wait_for_bundle(model_name);
     if (!edit_preset_.empty()) {
         edit_model_name_ = served_model_id_ + "-edit";
-        const fs::path edit_dir = materialize_preset_dir(dir, card, edit_preset_);
+        const fs::path edit_dir = loom::stage_preset(checkpoint, dir, card, edit_preset_, true);
         register_edit_deployment(edit_dir);
         wait_for_model("edit deployment of " + model_name, edit_model_name_);
     }
@@ -972,6 +975,25 @@ void LoomServer::forward_streaming_request(const std::string& endpoint,
 
 namespace loom {
 
+fs::path stage_preset(const std::string& checkpoint, const fs::path& bundle, const json& card,
+                      const std::string& preset, bool separate) {
+    const std::vector<PresetFile> files = preset_files(card, preset);
+    if (!separate && utils::path_inside_lexically(bundle, bundle_cache(checkpoint))) {
+        for (const auto& file : files) {
+            if (!place_bundle_file(bundle / utils::path_from_utf8(file.origin),
+                                   bundle / utils::path_from_utf8(file.path))) {
+                throw std::runtime_error(file.origin + " is missing from the Loom bundle for " +
+                                         checkpoint);
+            }
+        }
+        return bundle;
+    }
+    if (!separate && files.empty()) return bundle;
+    const std::string name = utils::path_to_utf8(bundle.filename()) + (separate ? "-edit" : "");
+    const fs::path mirror = preset_mirror_root(checkpoint) / utils::path_from_utf8(name);
+    return materialize_preset_dir(bundle, mirror, card, preset);
+}
+
 namespace {
 
 bool discovery_supported(const RuntimeConfig* config) {
@@ -1035,6 +1057,7 @@ public:
             throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
                                      ": " + ec.message());
         }
+        fs::remove_all(preset_mirror_root(info.checkpoint()), ec);
     }
 
     bool invalidates_cache_after_download() const override { return true; }

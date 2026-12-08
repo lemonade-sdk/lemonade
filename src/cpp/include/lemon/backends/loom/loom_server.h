@@ -52,6 +52,9 @@ private:
 };
 
 namespace loom {
+std::filesystem::path stage_preset(const std::string& checkpoint,
+                                   const std::filesystem::path& bundle, const json& card,
+                                   const std::string& preset, bool separate);
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx);
 const BackendSpec* spec();
 const BackendOps* ops();
