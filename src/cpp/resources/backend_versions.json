@@ -498,8 +498,8 @@
     "cuda": "b12973",
     "metal": "b12973",
     "cpu": "b12973",
-    "nathanw": "vulkan-radv-performance@sha256:4cb3f2ecd8340b8a5928d3917969d256ea55e4a7346cd25deb2b470126c9ae0e",
-    "halobox": "rocm-10.0-strix-llama@sha256:ef4519cd4d51a7f3c1e284434df0f9b5bbac009a03cfb82b33d69c60b42ff454"
+    "nathanw": "vulkan-radv-performance@sha256:5d44f5000fe0a05c602353a57cc665cb4e19b6510a29033bdebcb16dc401af8d",
+    "halobox": "rocm-10.0-strix-llama@sha256:da7276e8d946602b21d3699e2a5ede8a37998674718817c04f58b0ca24a2189e"
   },
   "llamacpp-hrx": {
     "hrx": "hrx-b129"
@@ -522,13 +522,13 @@
     "rocm": "rocm-10.0-rocmfpx@sha256:4df326e907a469f4acc6091fa7fb68fb275c2d5a7136bacd8e47e7339a5c49f7"
   },
   "halogen": {
-    "rocm": "0.21.0@sha256:382e8296ff68fcd7deda7847a3bf4b55882d31041bec6bfb2dffe4ea9bb90de6"
+    "rocm": "0.22.1@sha256:a1aaeac983e1577ea298ce248b84b234cbfd9e71fc5d15c83f68010098781414"
   },
   "gufo": {
     "rocm": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
   },
   "ds4": {
-    "rocm": "rocm-10.0@sha256:686650eed951f80d861905642b3d1d4347b44c0369aa2de5d1db1033bb72813f"
+    "rocm": "rocm-10.0@sha256:b8d88e7db840e17c9adf919a419414246278b14ac559d345c8091181bac70149"
   },
   "therock": {
     "version": "10.2.0",
