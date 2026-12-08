@@ -543,7 +543,6 @@ jobs:
           from pathlib import Path
           from datetime import datetime, timezone
           bench_report = runpy.run_path(".github/scripts/validate_backend_bench.py")
-          annotate_pp = bench_report["annotate_pp"]
           prefill_tps_mean = bench_report["prefill_tps_mean"]
           # Full history, so the leaderboard keeps entries for forks that were
           # filtered out of (or failed in) today's run. Sorted iteration +
@@ -604,7 +603,6 @@ jobs:
               data = json.loads(run_file.read_text())
             except Exception:
               continue
-            annotate_pp(data)
             fork_id = data.get("fork_id", "unknown")
             version = data.get("fork_version", "unknown")
             hw = data.get("hardware", {}) or {}
@@ -685,6 +683,9 @@ jobs:
                     "runner": data.get("runner"),
                     "run_url": data.get("run_url"),
                     "commit": data.get("commit"),
+                    "bench_model": raw_model,
+                    "spec_decoding": [l for l in (server_models.get(raw_model) or {}).get("labels", [])
+                                      if l in ("mtp", "dflash")],
                   }
                   leaderboard.setdefault(key, [])
                   leaderboard[key] = [e for e in leaderboard[key] if e["fork_id"] != fork_id]
@@ -758,7 +759,6 @@ jobs:
               data = json.loads(run_file.read_text())
             except Exception:
               continue
-            annotate_pp(data)
             fid = data.get("fork_id", "unknown")
             ver = data.get("fork_version", "unknown")
             hw = data.get("hardware", {}) or {}
