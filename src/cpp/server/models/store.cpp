@@ -383,6 +383,14 @@ void ModelStore::patch_removed(const std::string& model_name) {
             it->second.update_available = false;
             LOG(INFO, "ModelStore") << "Marked '" << model_name << "' as not downloaded" << std::endl;
         }
+        for (const auto& [name, state] :
+             collection_states_after_component(store_write.draft(), model_name, false)) {
+            auto dependent = store_write.draft().find(name);
+            if (dependent == store_write.draft().end() || dependent->second.downloaded == state) continue;
+            dependent->second.downloaded = state;
+            LOG(INFO, "ModelStore") << "Collection '" << name << "' downloaded=" << state
+                                     << " (dependent on " << model_name << ")" << std::endl;
+        }
     }
 }
 

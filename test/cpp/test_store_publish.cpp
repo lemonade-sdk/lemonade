@@ -878,6 +878,30 @@ static void test_what_a_delete_takes_and_leaves() {
           kept && !kept->downloaded && !kept->update_available);
 }
 
+static void test_a_collection_follows_a_deleted_component() {
+    Fixture f;
+    ModelInfo builtin = row("Classifier");
+    builtin.downloaded = true;
+    ModelInfo helper = row("user.Helper");
+    helper.downloaded = true;
+    ModelInfo kit = row("user.Kit", "collection.router");
+    kit.downloaded = true;
+    kit.components = {"Classifier"};
+    ModelInfo other = row("user.Other", "collection.router");
+    other.downloaded = true;
+    other.components = {"user.Helper"};
+    publish(f.store, {{"Classifier", builtin}, {"user.Helper", helper},
+                      {"user.Kit", kit}, {"user.Other", other}});
+
+    f.store.patch_removed("Classifier");
+    check("a collection whose built-in component was deleted says it is not here",
+          !f.store.is_downloaded(f.artifacts, "user.Kit"));
+
+    f.store.patch_removed("user.Helper");
+    check("and so does one whose registered component was removed",
+          !f.store.is_downloaded(f.artifacts, "user.Other"));
+}
+
 static void test_options_land_on_the_live_row() {
     std::map<std::string, ModelInfo> draft;
     draft["Alpha"] = row("Alpha");
@@ -921,6 +945,7 @@ int run() {
     store_patch::test_a_collection_follows_its_component();
     store_patch::test_two_components_landing_together();
     store_patch::test_what_a_delete_takes_and_leaves();
+    store_patch::test_a_collection_follows_a_deleted_component();
     store_patch::test_options_land_on_the_live_row();
     store_patch::test_a_cloud_row_is_never_corrected_to_not_downloaded();
     store_patch::test_a_router_collection_is_never_corrected_to_not_downloaded();
