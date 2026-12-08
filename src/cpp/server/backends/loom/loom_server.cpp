@@ -217,8 +217,11 @@ bool place_bundle_file(const fs::path& source, const fs::path& target, bool syml
 }
 
 fs::path preset_mirror_root(const std::string& checkpoint) {
-    return utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "presets" /
-           bundle_cache(checkpoint).filename();
+    const fs::path root = utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "presets" /
+                          bundle_cache(checkpoint).filename();
+    std::error_code ec;
+    const fs::path absolute = fs::absolute(root, ec);
+    return ec ? root : absolute;
 }
 
 // A second deployment selects a different preset of the same card, whose program
@@ -785,10 +788,8 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 }
 
 void LoomServer::register_edit_deployment(const fs::path& edit_dir) {
-    const json body = {{"name", edit_model_name_},
-                       {"model", {{"path", utils::path_to_utf8(edit_dir / loom::kCardFile)},
-                                  {"preset", edit_preset_}}},
-                       {"definition", {{"kind", "image"}}}};
+    const json body =
+        loom::edit_registration(edit_model_name_, utils::path_to_utf8(edit_dir), edit_preset_);
     const auto response = utils::HttpClient::post(
         "http://127.0.0.1:" + std::to_string(port_) + "/v1/models/register", body.dump(),
         {{"Content-Type", "application/json"}}, 30, utils::HttpSecurityPolicy::TrustedLoopback);
@@ -869,7 +870,8 @@ json LoomServer::image_generations(const json& request) {
     std::vector<json> responses;
     for (int index = 0; index < count; ++index) {
         responses.push_back(forward_request(
-            "/v1/images/generations", loom::prepare_image_request(request, served_model_id_, index), 0));
+            "/v1/images/generations", loom::prepare_image_request(request, served_model_id_, index),
+            utils::HttpClient::kNoTimeout));
         if (responses.back().contains("error")) break;
     }
     return loom::merge_image_responses(responses);
@@ -958,7 +960,8 @@ json LoomServer::image_edits(const json& request) {
         json body = loom::prepare_image_request(request, edit_model_name_, index);
         body["prompt"] = wire_prompt;
         body["size"] = edit_image_size_;
-        responses.push_back(forward_request("/v1/images/generations", body, 0));
+        responses.push_back(
+            forward_request("/v1/images/generations", body, utils::HttpClient::kNoTimeout));
         if (responses.back().contains("error")) break;
     }
     return loom::merge_image_responses(responses);

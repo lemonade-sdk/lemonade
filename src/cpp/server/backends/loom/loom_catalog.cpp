@@ -19,7 +19,7 @@ namespace loom {
 
 namespace {
 
-constexpr int kCacheSchema = 5;
+constexpr int kCacheSchema = 6;
 constexpr std::size_t kMaxListingPages = 20;
 
 enum class Fetch { Found, Missing, Failed };

@@ -472,6 +472,18 @@ void check_card_metadata() {
           loom::serve_args(gfx1201, true, "--workers=4") == gfx1201.args);
     check("Preload is not added when the card omits it",
           loom::serve_args(gfx1201, true, "") == gfx1201.args);
+    const json idle = json::parse(R"({"devices":{"strix-halo":{"quick_start":{
+        "preset":"image-256-gfx1151-64gb","device":"amdgpu://0",
+        "args":["--pool_backing=elastic","--memory_bytes=68719476736","--memory_prewarm_bytes=8gib",
+                "--parameter_idle_ms=0","--workspace_idle_ms=30000"]}}}})");
+    const loom::QuickStart elastic = loom::quick_start(idle, loom::kStrixHaloTarget);
+    check("Recorded prewarm and idle-expiry flags are served",
+          elastic.args == Args({"--pool_backing=elastic", "--memory_bytes=68719476736",
+                                "--memory_prewarm_bytes=8gib", "--parameter_idle_ms=0",
+                                "--workspace_idle_ms=30000"}));
+    check("A custom size drops the recorded prewarm with the recorded pool",
+          loom::serve_args(elastic, false, "--memory_bytes=16gib") ==
+              Args({"--parameter_idle_ms=0", "--workspace_idle_ms=30000"}));
     check("A bundle reports whether it records a Quick start for a GPU",
           loom::records_quick_start(cards, loom::kStrixHaloTarget) &&
               !loom::records_quick_start(cards, "gfx1150") &&
@@ -1840,6 +1852,14 @@ void check_edit_presets() {
     check("Negative reference dimensions reject",
           !loom::edit_preset_geometry(sized, "edit-2mp-gfx1201-32gb"));
 
+    const json registration =
+        loom::edit_registration("m-edit", "/cache/presets/rev-edit", "edit-256");
+    check("An edit deployment registers its card with an absolute base directory",
+          registration["base_directory"] == "/cache/presets/rev-edit" &&
+              registration["model"]["path"] == "/cache/presets/rev-edit/model.json" &&
+              registration["model"]["preset"] == "edit-256" && registration["name"] == "m-edit" &&
+              registration["definition"]["kind"] == "image");
+
     check("Hex encoding is lowercase",
           loom::hex_encode(reinterpret_cast<const unsigned char*>("\x00\xab\xff\x5a"), 4) == "00abff5a");
 
@@ -2201,6 +2221,14 @@ void check_preset_staging() {
               read(edit / "program" / "run.loom") == "edit");
         check("Staging the edit preset leaves the main preset's copy",
               read(served / "program" / "run.loom") == "staged");
+        lemon::utils::set_cache_dir(
+            fs::relative(lemon::test::state_dir(), fs::current_path()).string());
+        const fs::path relative_cache_edit =
+            loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, card, "edit-256", true);
+        lemon::utils::set_cache_dir(lemon::test::state_dir().string());
+        check("A relative cache directory still stages at an absolute path",
+              relative_cache_edit.is_absolute() &&
+                  read(relative_cache_edit / "program" / "run.loom") == "edit");
         json plain = card;
         plain["presets"]["chat"].erase("programs");
         check("A preset with no files to place is served from the extra directory",

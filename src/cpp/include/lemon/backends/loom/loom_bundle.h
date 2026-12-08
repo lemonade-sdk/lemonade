@@ -246,6 +246,8 @@ QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mo
                                const std::string& target);
 
 json prepare_image_request(const json& request, const std::string& model_id, int index = 0);
+json edit_registration(const std::string& name, const std::string& directory,
+                       const std::string& preset);
 int image_count(const json& request);
 int validate_image_batch(const json& request);
 json merge_image_responses(const std::vector<json>& responses);

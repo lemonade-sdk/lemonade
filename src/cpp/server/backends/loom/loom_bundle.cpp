@@ -137,8 +137,9 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
-        "--state_slab_bytes=", "--weight_slab_bytes=",
+        "--memory_bytes=",     "--memory_prewarm_bytes=", "--parameter_idle_ms=",
+        "--parameter_mode=",   "--pool_backing=",         "--state_slab_bytes=",
+        "--weight_slab_bytes=", "--workspace_idle_ms=",
     };
     for (const char* prefix : kPrefixes) {
         const std::string value = arg.substr(std::min(arg.size(), std::strlen(prefix)));
@@ -718,7 +719,8 @@ std::vector<std::string> serve_args(const QuickStart& quick_start,
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
@@ -1155,6 +1157,14 @@ void validate_image_dimensions(const json& request) {
 }
 
 }  // namespace
+
+json edit_registration(const std::string& name, const std::string& directory,
+                       const std::string& preset) {
+    return {{"name", name},
+            {"base_directory", directory},
+            {"model", {{"path", directory + "/" + kCardFile}, {"preset", preset}}},
+            {"definition", {{"kind", "image"}}}};
+}
 
 json prepare_image_request(const json& request, const std::string& model_id, int index) {
     json body = {{"model", model_id}, {"response_format", "b64_json"}};
