@@ -142,17 +142,13 @@
         "Qwen3.8-27B-Loom",
         "Qwen3.6-35B-A3B-Loom",
         "Muse-Glimmer-30B-Loom",
-        "Qwen4-35B-A3B-Loom",
-        "gemma-4-E2B-it-Loom",
-        "gemma-4-E4B-it-Loom"
+        "Qwen4-35B-A3B-Loom"
       ],
       "model_aliases": {
         "Qwen3.8-27B-Loom": "Qwen3.8-27B-GGUF",
         "Qwen3.6-35B-A3B-Loom": "Qwen3.6-35B-A3B-GGUF",
         "Muse-Glimmer-30B-Loom": "Muse-Glimmer-30B-GGUF",
-        "Qwen4-35B-A3B-Loom": "Qwen4-35B-A3B-GGUF",
-        "gemma-4-E2B-it-Loom": "Gemma-4-E2B-it-GGUF",
-        "gemma-4-E4B-it-Loom": "Gemma-4-E4B-it-GGUF"
+        "Qwen4-35B-A3B-Loom": "Qwen4-35B-A3B-GGUF"
       },
       "notes": "AMD HRX Loom runtime, installed and run by lemond itself; no fork binary. lemond picks each model's Loom SDK release from its card, so the recorded version is the lemonade release. Results merge into the matching GGUF row."
     }
