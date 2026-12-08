@@ -39,6 +39,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"audio-generation"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"t5", "metaclip_text", "vae", "t5_tokenizer", "clip_tokenizer"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {"stable"},

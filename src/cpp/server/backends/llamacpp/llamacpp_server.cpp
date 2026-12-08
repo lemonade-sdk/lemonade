@@ -1318,6 +1318,11 @@ public:
     }
 
     std::string validate_load(const ModelInfo& info) const override {
+        if (is_dflash_draft_checkpoint(info.checkpoint("draft")) &&
+            !has_label(info.labels, "dflash")) {
+            return "model '" + info.model_name + "' has a DFlash draft checkpoint but no "
+                   "'dflash' label. Add the label or remove the draft checkpoint.";
+        }
         if (is_rule_head_router_model(info) &&
             (info.type != ModelType::CLASSIFICATION || has_label(info.labels, "systemone"))) {
             return "model '" + info.model_name + "' has a 'rulehead' checkpoint, which lemond "

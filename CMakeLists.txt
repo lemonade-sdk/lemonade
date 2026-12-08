@@ -225,6 +225,7 @@ set(LEMON_BACKENDS
     "llamacpp|llamacpp"
     "llamacpp-hrx|hrx"
     "loom|loom"
+    "strata|strata"
     "whispercpp|whispercpp"
     "moonshine|moonshine"
     "kokoro|kokoro"
@@ -2410,6 +2411,7 @@ add_custom_target(embeddable
         "${EMBEDDABLE_STAGING_DIR}/resources/"
     COMMAND ${CMAKE_COMMAND} -E copy
         "$<TARGET_FILE_DIR:lemond>/resources/toolDefinitions.json"
+        "$<TARGET_FILE_DIR:lemond>/resources/strata_prepare.py"
         "${EMBEDDABLE_STAGING_DIR}/resources/"
 
     # Create archive
@@ -2820,6 +2822,12 @@ if(BUILD_TESTING AND EXISTS "${_CONTAINER_MANAGER_TEST_SRC}")
         BACKEND_VERSIONS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json"
     )
     add_cpp_ci_test(ContainerManagerTest CI ON COMMAND test_container_manager)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_strata_contract.cpp")
+    add_executable(test_strata_contract test/cpp/test_strata_contract.cpp)
+    target_link_libraries(test_strata_contract PRIVATE lemonade-server-core)
+    add_cpp_ci_test(StrataContractTest CI ON COMMAND test_strata_contract)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_hrx_contract.cpp")
@@ -4036,6 +4044,14 @@ if(BUILD_TESTING AND EXISTS "${_ROCM_PATH_MEASURE_TEST_SRC}")
     add_cpp_ci_test(RocmPathMeasureTest CI ON COMMAND test_rocm_path_measure)
 endif()
 
+set(_THEROCK_CLEANUP_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_therock_cleanup.cpp")
+if(BUILD_TESTING AND EXISTS "${_THEROCK_CLEANUP_TEST_SRC}")
+    add_executable(test_therock_cleanup test/cpp/test_therock_cleanup.cpp)
+    target_link_libraries(test_therock_cleanup PRIVATE lemonade-server-core)
+    add_dependencies(test_therock_cleanup copy_resources)
+    add_cpp_ci_test(TherockCleanupTest CI ON COMMAND test_therock_cleanup)
+endif()
+
 set(_NETWORK_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_network_utils.cpp")
 if(BUILD_TESTING AND EXISTS "${_NETWORK_UTILS_TEST_SRC}")
     add_executable(test_network_utils test/cpp/test_network_utils.cpp)
@@ -4203,6 +4219,13 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_ERROR_TEST_SRC}")
     add_executable(test_anthropic_error test/cpp/test_anthropic_error.cpp)
     target_link_libraries(test_anthropic_error PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicErrorTest CI ON COMMAND test_anthropic_error)
+endif()
+
+set(_ANTHROPIC_THINKING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_anthropic_thinking_stream.cpp")
+if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_THINKING_TEST_SRC}")
+    add_executable(test_anthropic_thinking_stream test/cpp/test_anthropic_thinking_stream.cpp)
+    target_link_libraries(test_anthropic_thinking_stream PRIVATE lemonade-server-core)
+    add_cpp_ci_test(AnthropicThinkingStreamTest CI ON COMMAND test_anthropic_thinking_stream)
 endif()
 
 set(_OLLAMA_OUTPUT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_output.cpp")

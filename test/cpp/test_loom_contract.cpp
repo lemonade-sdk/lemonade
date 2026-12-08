@@ -12,6 +12,7 @@
 #include "lemon/models/ingest.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/models/registry_id.h"
+#include "lemon/runtime_config.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
@@ -701,6 +702,9 @@ public:
     static constexpr const char* kGgufRevision = "2222222222222222222222222222222222222222";
     static constexpr const char* kGgufSha256 =
         "3333333333333333333333333333333333333333333333333333333333333333";
+    // sha256 of the four bytes "gguf" an origin file holds in these fixtures.
+    static constexpr const char* kGgufContentSha256 =
+        "1cb1b7e0f8b96cee3445e317b8064d8805bf35c7dc7de82cddcb9f78d4c95e0e";
 
     explicit FixtureHub(const std::string& name) : root_(lemon::test::make_scratch_dir(name)) {
         lemon::utils::set_models_dir(root_.string());
@@ -793,6 +797,34 @@ private:
 
 bool same_path(const fs::path& a, const fs::path& b) {
     return !a.empty() && a.lexically_normal() == b.lexically_normal();
+}
+
+// Points the process at an extra models directory, as lemond does at startup.
+class ExtraModelsDirScope {
+public:
+    explicit ExtraModelsDirScope(const fs::path& dir)
+        : config_(json::object({{"extra_models_dir", dir.string()}})) {
+        previous_ = lemon::RuntimeConfig::global();
+        lemon::RuntimeConfig::set_global(&config_);
+    }
+
+    ~ExtraModelsDirScope() { lemon::RuntimeConfig::set_global(previous_); }
+
+    ExtraModelsDirScope(const ExtraModelsDirScope&) = delete;
+    ExtraModelsDirScope& operator=(const ExtraModelsDirScope&) = delete;
+
+private:
+    lemon::RuntimeConfig config_;
+    lemon::RuntimeConfig* previous_ = nullptr;
+};
+
+// The bundle repository directory as moved out of the cache, which is what an
+// operator who relocated one has on disk.
+fs::path relocate_bundle(FixtureHub& hub, const fs::path& extra) {
+    const fs::path moved = extra / hub.bundle_cache().filename();
+    fs::copy(hub.bundle_cache(), moved, fs::copy_options::recursive);
+    fs::remove_all(hub.bundle_cache());
+    return moved;
 }
 
 void check_cache_layout() {
@@ -901,6 +933,106 @@ void check_cache_layout() {
         loom::ops()->remove_self_managed_model(FixtureHub::model());
         check("Deleting removes the bundle repository's cache", !fs::exists(hub.bundle_cache()));
         check("Deleting keeps the GGUF repository other tools share", fs::exists(hub.gguf_cache()));
+    }
+    {
+        // Moved as fetched: the bundle carries the weights its card places.
+        FixtureHub hub("loom_extra_dir");
+        hub.write_bundle();
+        FixtureHub::write(hub.snapshot() / "parameter" / "model.gguf", "gguf");
+        hub.write_gguf_snapshot();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_extra_dir_models");
+        const fs::path moved = relocate_bundle(hub, extra);
+        const fs::path moved_snapshot = moved / "snapshots" / FixtureHub::kSnapshot;
+        ExtraModelsDirScope scope(extra);
+        check("A bundle moved to extra_models_dir is still downloaded",
+              FixtureHub::downloaded());
+        check("A bundle moved to extra_models_dir resolves there",
+              same_path(FixtureHub::resolved(), moved_snapshot));
+        check("Deleting a bundle stored in extra_models_dir is refused",
+              throws_exception([&] { loom::ops()->remove_self_managed_model(FixtureHub::model()); }));
+        check("A refused delete keeps the extra-directory bundle", fs::exists(moved_snapshot));
+        hub.write_bundle();
+        check("A fetched bundle wins over the copy in extra_models_dir",
+              same_path(FixtureHub::resolved(), hub.snapshot()));
+    }
+    {
+        FixtureHub hub("loom_extra_dir_partial");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_extra_dir_partial_models");
+        const fs::path moved = relocate_bundle(hub, extra);
+        fs::remove(moved / "snapshots" / FixtureHub::kSnapshot / "tokenizer.json");
+        ExtraModelsDirScope scope(extra);
+        check("An incomplete copy in extra_models_dir is not downloaded",
+              !FixtureHub::downloaded());
+    }
+    {
+        FixtureHub hub("loom_extra_dir_relocated");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        FixtureHub::write(hub.snapshot() / "parameter" / "model.gguf", "gguf");
+        const fs::path extra = lemon::test::make_scratch_dir("loom_extra_dir_relocated_models");
+        const fs::path moved_bundle = relocate_bundle(hub, extra);
+        hub.write_gguf_snapshot();
+        fs::copy(hub.gguf_cache(), extra / hub.gguf_cache().filename(),
+                 fs::copy_options::recursive);
+        fs::remove_all(hub.gguf_cache());
+        ExtraModelsDirScope scope(extra);
+        check("A bundle and its origin repository both moved to extra_models_dir are downloaded",
+              FixtureHub::downloaded());
+        check("Both moved repositories resolve inside extra_models_dir",
+              same_path(FixtureHub::resolved(),
+                        moved_bundle / "snapshots" / FixtureHub::kSnapshot));
+    }
+    {
+        // An extra-directory bundle is not Lemonade's to finish: weights it does
+        // not carry stay unfetched, and the managed cache fetches the model.
+        FixtureHub hub("loom_extra_dir_missing_weights");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra =
+            lemon::test::make_scratch_dir("loom_extra_dir_missing_weights_models");
+        relocate_bundle(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        check("A moved bundle without its weights reads as not downloaded",
+              !FixtureHub::downloaded());
+    }
+    {
+        FixtureHub hub("loom_moved_origin_repo");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_moved_origin_repo_models");
+        hub.write_gguf_snapshot();
+        fs::copy(hub.gguf_cache(), extra / hub.gguf_cache().filename(),
+                 fs::copy_options::recursive);
+        fs::remove_all(hub.gguf_cache());
+        ExtraModelsDirScope scope(extra);
+        check("An origin repository moved to extra_models_dir still completes a managed bundle",
+              FixtureHub::downloaded());
+    }
+    {
+        // A moved origin repository answers from paths that name their bytes. Its
+        // active snapshot points at some revision, so completing from it would read
+        // a whole weight file on every listing.
+        FixtureHub hub("loom_moved_origin_active");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        json lock = FixtureHub::lock();
+        lock["files"][0]["sha256"] = FixtureHub::kGgufContentSha256;
+        FixtureHub::write(hub.snapshot() / "model.json.lock", lock.dump());
+        const fs::path extra = lemon::test::make_scratch_dir("loom_moved_origin_active_models");
+        const fs::path origin = extra / hub.gguf_cache().filename();
+        const std::string revision(40, '4');
+        FixtureHub::write(origin / "refs" / "main", revision);
+        FixtureHub::write(origin / "snapshots" / revision / "model.gguf", "gguf");
+        ExtraModelsDirScope scope(extra);
+        check("A moved active snapshot does not complete a managed bundle",
+              !FixtureHub::downloaded());
+        FixtureHub::write(origin / "blobs" / FixtureHub::kGgufContentSha256, "gguf");
+        check("A moved content-addressed blob completes a managed bundle", FixtureHub::downloaded());
     }
     lemon::utils::set_models_dir("");
 }

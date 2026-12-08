@@ -6,6 +6,7 @@
 #include <future>
 
 #include "lemon/backend_manager.h"
+#include "lemon/backends/backend_utils.h"
 #include "lemon/cloud_provider_registry.h"
 #include "lemon/jobs/job_manager.h"
 #include "lemon/model_manager.h"
@@ -346,7 +347,23 @@ void Server::start_model_cache_warmup() {
         return;
     }
 
+    try {
+        if (backends::BackendUtils::ensure_runtime_pin() != backends::BackendUtils::RuntimePin::Held) {
+            LOG(WARNING, "Server") << "Could not lock the pinned TheRock runtime" << std::endl;
+        }
+    } catch (const std::exception& e) {
+        LOG(WARNING, "Server") << "Could not lock the pinned TheRock runtime: " << e.what() << std::endl;
+    }
+
     model_cache_warmup_thread_ = std::thread([this]() {
+        try {
+            backends::BackendUtils::cleanup_old_therock_versions();
+        } catch (const std::exception& e) {
+            LOG(WARNING, "Server") << "Old TheRock cleanup failed: " << e.what() << std::endl;
+        } catch (...) {
+            LOG(WARNING, "Server") << "Old TheRock cleanup failed with unknown error" << std::endl;
+        }
+
         try {
             LOG(DEBUG, "Server") << "Warming model list cache..." << std::endl;
             model_manager_->snapshot();

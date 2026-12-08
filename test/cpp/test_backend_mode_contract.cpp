@@ -130,10 +130,21 @@ void check_server_model_registry() {
         if (!illegal.empty()) {
             check(name + ": " + illegal, false);
         }
+        if (const auto* desc = lemon::backends::descriptor_for(recipe)) {
+            std::set<std::string> roles(desc->required_checkpoints.begin(), desc->required_checkpoints.end());
+            roles.insert(desc->optional_checkpoints.begin(), desc->optional_checkpoints.end());
+            const auto checkpoints = entry.value("checkpoints", nlohmann::json::object());
+            for (const auto& [role, checkpoint] : checkpoints.items()) {
+                if (!roles.count(role)) check(name + ": undeclared checkpoint role " + role, false);
+            }
+            if (entry.contains("mmproj") && !roles.count("mmproj")) {
+                check(name + ": undeclared legacy mmproj role", false);
+            }
+        }
     }
 
     if (failures == failures_before) {
-        check("server_models.json matches the deployment-mode/backend contract", true);
+        check("server_models.json matches the deployment-mode and checkpoint/backend contract", true);
     }
 }
 
@@ -159,6 +170,12 @@ int main() {
         check(recipe + ": declares at least one mode", !desc.supported_modes.empty());
         check(recipe + ": declares no duplicate modes",
               declared.size() == desc.supported_modes.size());
+
+        std::set<std::string> checkpoint_roles(desc.required_checkpoints.begin(), desc.required_checkpoints.end());
+        checkpoint_roles.insert(desc.optional_checkpoints.begin(), desc.optional_checkpoints.end());
+        check(recipe + ": declares distinct, non-empty checkpoint roles",
+              !checkpoint_roles.count("") &&
+              checkpoint_roles.size() == desc.required_checkpoints.size() + desc.optional_checkpoints.size());
 
         // Every declared mode must be a label find_deployment_mode() recognizes,
         // since these strings are compared against model labels verbatim.
