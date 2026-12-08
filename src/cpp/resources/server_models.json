@@ -3794,6 +3794,45 @@
         ],
         "size": 38.2
     },
+    "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": {
+        "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp"
+        ],
+        "size": 39.2
+    },
+    "Qwen4-35B-A3B-UD-Q6_K_XL-Loom": {
+        "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp"
+        ],
+        "size": 55.1
+    },
+    "Qwen4-35B-A3B-UD-Q8_K_XL-Loom": {
+        "checkpoint": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp"
+        ],
+        "size": 65.2
+    },
     "Sage-A1.5-Loom": {
         "checkpoint": "loom-fun/InternScience-Sage-A1.5-loom",
         "recipe": "loom",
