@@ -263,8 +263,6 @@ namespace lemon::backends {
          *  running lemond. */
         static void cleanup_old_therock_versions();
 
-
-
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */
         static std::string get_therock_lib_path(const std::string& rocm_arch);
 

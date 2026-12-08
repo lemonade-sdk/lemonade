@@ -1639,7 +1639,9 @@ namespace lemon::backends {
                 }
                 return std::unique_ptr<RuntimeLock>(new RuntimeLock(h));
 #else
-                int fd = open(file.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
+                // NFS emulates flock() with fcntl() byte-range locks, and an exclusive
+                // one needs a descriptor opened for writing.
+                int fd = open(file.c_str(), (exclusive ? O_RDWR : O_RDONLY) | O_CREAT | O_CLOEXEC, 0644);
                 if (fd < 0) {
                     return nullptr;
                 }
@@ -1745,10 +1747,16 @@ namespace lemon::backends {
                     std::unique_ptr<RuntimeLock> delete_lock;
                     if (!leftover) {
                         const std::string old_version = dir_name.substr(dir_name.find('-') + 1);
-                        delete_lock = RuntimeLock::try_acquire(old_version, true);
+                        bool contended = false;
+                        delete_lock = RuntimeLock::try_acquire(old_version, true, &contended);
                         if (!delete_lock) {
-                            LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
-                                                       << ": in use by a running server" << std::endl;
+                            if (contended) {
+                                LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
+                                                           << ": in use by a running server" << std::endl;
+                            } else {
+                                LOG(WARNING, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
+                                                             << ": could not lock it for removal" << std::endl;
+                            }
                             continue;
                         }
                     }
