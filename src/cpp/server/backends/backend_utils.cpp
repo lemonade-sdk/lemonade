@@ -16,17 +16,17 @@
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/version_utils.h"
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <mutex>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <regex>
-#include <set>
 #include <sstream>
 #include <string>
 #include <lemon/utils/aixlog.hpp>
@@ -1606,21 +1606,24 @@ namespace lemon::backends {
     }  // namespace
 
     namespace {
-        constexpr const char* kRuntimeMarkerFile = "therock_runtime.txt";
-
         // OS-level lock keyed by TheRock version, held by every lemond for the
         // runtime it was built against. The kernel drops it when the process
         // exits, so a crash can never leave a runtime pinned forever.
         class RuntimeLock {
         public:
-            static std::unique_ptr<RuntimeLock> try_acquire(const std::string& version, bool exclusive) {
-                const fs::path dir = fs::path(utils::get_downloaded_bin_dir()) / "therock-locks";
+            // `contended` is set only when another process holds a conflicting lock,
+            // so callers can tell that apart from the lock file being unopenable.
+            static std::unique_ptr<RuntimeLock> try_acquire(const std::string& version, bool exclusive,
+                                                            bool* contended = nullptr) {
+                if (contended) {
+                    *contended = false;
+                }
+                const fs::path dir = utils::path_from_utf8(utils::get_downloaded_bin_dir()) / "therock-locks";
                 std::error_code ec;
                 fs::create_directories(dir, ec);
                 const fs::path file = dir / (version + ".lock");
 #ifdef _WIN32
-                HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (h == INVALID_HANDLE_VALUE) {
                     return nullptr;
@@ -1628,16 +1631,22 @@ namespace lemon::backends {
                 OVERLAPPED ov = {};
                 DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
                 if (!LockFileEx(h, flags, 0, 1, 0, &ov)) {
+                    if (contended) {
+                        *contended = GetLastError() == ERROR_LOCK_VIOLATION;
+                    }
                     CloseHandle(h);
                     return nullptr;
                 }
                 return std::unique_ptr<RuntimeLock>(new RuntimeLock(h));
 #else
-                int fd = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+                int fd = open(file.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
                 if (fd < 0) {
                     return nullptr;
                 }
                 if (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+                    if (contended) {
+                        *contended = errno == EWOULDBLOCK;
+                    }
                     close(fd);
                     return nullptr;
                 }
@@ -1665,62 +1674,27 @@ namespace lemon::backends {
             int fd_;
 #endif
         };
-
-        // Versions recorded by installed engines (see record_engine_runtime).
-        // nullopt when the engine directories could not be fully read, in which
-        // case nothing may be deleted: an unread engine might still use a runtime.
-        std::optional<std::set<std::string>> engine_runtime_versions() {
-            std::set<std::string> versions;
-            std::error_code ec;
-            const fs::path bin = utils::get_downloaded_bin_dir();
-            for (fs::directory_iterator recipes(bin, ec), end; !ec && recipes != end; recipes.increment(ec)) {
-                if (!recipes->is_directory(ec)) {
-                    ec.clear();
-                    continue;
-                }
-                for (fs::directory_iterator backends(recipes->path(), ec); !ec && backends != end;
-                     backends.increment(ec)) {
-                    std::ifstream in(backends->path() / kRuntimeMarkerFile);
-                    std::string line;
-                    if (in && std::getline(in, line)) {
-                        const auto last = line.find_last_not_of(" \t\r\n");
-                        if (last != std::string::npos) {
-                            versions.insert(line.substr(0, last + 1));
-                        }
-                    }
-                }
-                if (ec) {
-                    return std::nullopt;
-                }
-            }
-            if (ec) {
-                return std::nullopt;
-            }
-            return versions;
-        }
     }  // namespace
 
-    void BackendUtils::record_engine_runtime(const std::string& recipe, const std::string& backend,
-                                             const std::string& version) {
-        std::ofstream out(fs::path(get_install_directory(recipe, backend)) / kRuntimeMarkerFile);
-        out << version;
-    }
-
-    bool BackendUtils::ensure_runtime_pin() {
+    BackendUtils::RuntimePin BackendUtils::ensure_runtime_pin() {
         static std::mutex pin_mutex;
         static std::unique_ptr<RuntimeLock> pin_lock;
         std::lock_guard<std::mutex> guard(pin_mutex);
         if (pin_lock) {
-            return true;
+            return RuntimePin::Held;
         }
 
         const json& config = backend_versions_config();
         if (!config.contains("therock") || !config["therock"].is_object() ||
             !config["therock"].contains("version") || !config["therock"]["version"].is_string()) {
-            return true;
+            return RuntimePin::Held;
         }
-        pin_lock = RuntimeLock::try_acquire(config["therock"]["version"].get<std::string>(), false);
-        return pin_lock != nullptr;
+        bool contended = false;
+        pin_lock = RuntimeLock::try_acquire(config["therock"]["version"].get<std::string>(), false, &contended);
+        if (pin_lock) {
+            return RuntimePin::Held;
+        }
+        return contended ? RuntimePin::Contended : RuntimePin::Unavailable;
     }
 
     void BackendUtils::cleanup_old_therock_versions() {
@@ -1733,7 +1707,7 @@ namespace lemon::backends {
 
         std::string version = config["therock"]["version"].get<std::string>();
 
-        if (!ensure_runtime_pin()) {
+        if (ensure_runtime_pin() != RuntimePin::Held) {
             LOG(WARNING, "BackendUtils")
                 << "Could not lock TheRock " << version
                 << "; skipping cleanup of old runtimes" << std::endl;
@@ -1741,7 +1715,7 @@ namespace lemon::backends {
         }
 
         for (const char* subdir : {"therock", "therock-wheels"}) {
-            fs::path base = fs::path(utils::get_downloaded_bin_dir()) / subdir;
+            fs::path base = utils::path_from_utf8(utils::get_downloaded_bin_dir()) / subdir;
 
             try {
                 if (!fs::exists(base)) {
@@ -1775,19 +1749,6 @@ namespace lemon::backends {
                         if (!delete_lock) {
                             LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
                                                        << ": in use by a running server" << std::endl;
-                            continue;
-                        }
-                        // Read engine markers only after taking the exclusive lock so a
-                        // marker written by a build that just exited is not missed.
-                        const auto engine_versions = engine_runtime_versions();
-                        if (!engine_versions) {
-                            LOG(WARNING, "BackendUtils")
-                                << "Could not read installed engines; skipping TheRock cleanup" << std::endl;
-                            return;
-                        }
-                        if (engine_versions->count(old_version) > 0) {
-                            LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
-                                                       << ": an installed engine still uses it" << std::endl;
                             continue;
                         }
                     }
@@ -2115,9 +2076,16 @@ namespace lemon::backends {
         //   tarball - TheRock tarball only (no Python/pip)
         // method.txt records "wheel" or "tarball" at install time; when methods
         // disagree (e.g. user switched knobs), backend_manager triggers reinstall.
-        if (!ensure_runtime_pin()) {
-            throw std::runtime_error("TheRock runtime " + version +
-                                     " is being removed by another Lemonade process; retry shortly");
+        switch (ensure_runtime_pin()) {
+            case RuntimePin::Contended:
+                throw std::runtime_error("TheRock runtime " + version +
+                                         " is being removed by another Lemonade process; retry shortly");
+            case RuntimePin::Unavailable:
+                LOG(WARNING, "BackendUtils")
+                    << "Could not create the TheRock runtime lock; installing without protection" << std::endl;
+                break;
+            case RuntimePin::Held:
+                break;
         }
 
         const std::string method = effective_rocm_install_method();

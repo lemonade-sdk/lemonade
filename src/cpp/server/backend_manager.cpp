@@ -1077,11 +1077,6 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             }
         }
 
-        if (is_rocm_stable_backend && therock_applicable) {
-            backends::BackendUtils::record_engine_runtime(
-                recipe, resolved_backend, backend_versions_["therock"]["version"].get<std::string>());
-        }
-
         if (progress_cb && !runtime_steps.empty() && !completion_reported) {
             DownloadProgress complete_progress;
             complete_progress.file = runtime_steps.back().name;

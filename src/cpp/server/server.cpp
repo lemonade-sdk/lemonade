@@ -333,7 +333,7 @@ void Server::start_model_cache_warmup() {
     }
 
     try {
-        if (!backends::BackendUtils::ensure_runtime_pin()) {
+        if (backends::BackendUtils::ensure_runtime_pin() != backends::BackendUtils::RuntimePin::Held) {
             LOG(WARNING, "Server") << "Could not lock the pinned TheRock runtime" << std::endl;
         }
     } catch (const std::exception& e) {
