@@ -281,6 +281,7 @@ Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POS
 Backend-specific settings are nested under their backend name:
 
 **llamacpp** — LLM inference via llama.cpp:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -291,6 +292,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **whispercpp** — Audio transcription:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -299,6 +301,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **sdcpp** — Image generation:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -311,17 +314,20 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **flm** — FastFlowLM NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
 | `prefer_system` | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
 
 **ryzenai** — RyzenAI NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `server_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **kokoro** — Text-to-speech:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cpu_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
