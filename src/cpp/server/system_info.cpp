@@ -2613,6 +2613,7 @@ std::unique_ptr<SystemInfo> create_system_info() {
 struct NvidiaSmiGpuInfo {
     int index = -1;
     std::string uuid;          // e.g. "GPU-..."
+    std::string pci_bus_id;
     std::string name;
     std::string compute_cap;   // e.g. "8.6"
     std::string driver_version;
@@ -2622,7 +2623,7 @@ struct NvidiaSmiGpuInfo {
 
 // Query nvidia-smi for all GPUs. Returns one entry per GPU or an empty vector
 // if nvidia-smi is not available (e.g. drivers not installed).
-// Uses: nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used
+// Uses: nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id
 //                  --format=csv,noheader,nounits
 static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
     std::vector<NvidiaSmiGpuInfo> result;
@@ -2630,13 +2631,13 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
 
 #ifdef _WIN32
     int rc = lemon::utils::ProcessManager::run_command(
-        "nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used "
+        "nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id "
         "--format=csv,noheader,nounits 2>NUL",
         output, 10);
     if (rc != 0 || output.empty()) return result;
 #else
     static const char* smi_query =
-        " --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used"
+        " --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id"
         " --format=csv,noheader,nounits 2>/dev/null";
     for (const char* smi : {"nvidia-smi", "/usr/bin/nvidia-smi"}) {
         std::string cmd = std::string(smi) + smi_query;
@@ -2666,17 +2667,17 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
         line = trim(line);
         if (line.empty()) continue;
 
-        // The four fields after name cannot contain commas, while GPU names can.
+        // The five fields after name cannot contain commas, while GPU names can.
         // Splitting those fields from the right preserves names containing commas.
         std::string remaining = line;
         std::vector<std::string> tail;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             size_t pos = remaining.rfind(", ");
             if (pos == std::string::npos) break;
             tail.insert(tail.begin(), trim(remaining.substr(pos + 2)));
             remaining = remaining.substr(0, pos);
         }
-        if (tail.size() != 4) continue;
+        if (tail.size() != 5) continue;
 
         NvidiaSmiGpuInfo info;
         size_t first_comma = remaining.find(", ");
@@ -2705,6 +2706,7 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
         }
         info.compute_cap    = tail[0];
         info.driver_version = tail[1];
+        info.pci_bus_id     = tail[4];
         try {
             double mem_mb = std::stod(tail[2]);
             info.vram_gb = mem_mb / 1024.0;
@@ -2731,6 +2733,7 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_nvml() {
         NvidiaSmiGpuInfo info;
         info.index = device.index;
         info.uuid = device.uuid;
+        info.pci_bus_id = device.pci_bus_id;
         info.name = device.name;
         info.compute_cap = device.compute_cap;
         info.driver_version = device.driver_version;
@@ -2867,6 +2870,7 @@ std::vector<GPUInfo> WindowsSystemInfo::get_nvidia_gpu_devices() {
             GPUInfo gpu;
             gpu.index              = smi.index;
             gpu.uuid               = smi.uuid;
+            gpu.pci_bus_id         = smi.pci_bus_id;
             gpu.name               = smi.name;
             gpu.available          = true;
             gpu.compute_capability = smi.compute_cap;
@@ -3437,6 +3441,7 @@ std::vector<GPUInfo> LinuxSystemInfo::get_nvidia_gpu_devices() {
             GPUInfo gpu;
             gpu.index              = smi.index;
             gpu.uuid               = smi.uuid;
+            gpu.pci_bus_id         = smi.pci_bus_id;
             gpu.name               = smi.name;
             gpu.available          = true;
             gpu.compute_capability = smi.compute_cap;
@@ -3460,6 +3465,7 @@ std::vector<GPUInfo> LinuxSystemInfo::get_nvidia_gpu_devices() {
                 GPUInfo gpu;
                 gpu.index              = nvml.index;
                 gpu.uuid               = nvml.uuid;
+                gpu.pci_bus_id         = nvml.pci_bus_id;
                 gpu.name               = nvml.name;
                 gpu.available          = true;
                 gpu.compute_capability = nvml.compute_cap;

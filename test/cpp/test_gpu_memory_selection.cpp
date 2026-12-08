@@ -1,6 +1,10 @@
 #include <lemon/gpu_memory_selection.h>
+#include <lemon/llamacpp_multi_gpu.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
 
 using namespace lemon;
 
@@ -25,6 +29,343 @@ int main() {
     GPUInfo unavailable;
     std::vector<GPUInfo> amd{gpu(4.0, 1.0)};
     std::vector<GPUInfo> nvidia{gpu(11.0, 2.0, 0)};
+
+    // ---- llama.cpp multi-GPU layer split (llamacpp_multi_gpu.h) ----
+    // Separate from the single-pool policy above. Different GPU sizes and
+    // occupancy must both be accounted for, per API.
+    const auto total = [](const std::optional<LlamacppSplitMemory>& split) {
+        return split ? split->total_free_gib() : -1.0;
+    };
+    const auto count = [](const std::optional<LlamacppSplitMemory>& split) {
+        return split ? split->device_count() : std::size_t{0};
+    };
+
+    // CUDA: a 5090 at NVML index 1 and a 4090 at index 0, 4 + 3 GiB in use.
+    LlamacppGpuInventory cuda_inv;
+    cuda_inv.nvidia = {gpu(32.0, 4.0, 1, "GPU-5090"), gpu(24.0, 3.0, 0, "GPU-4090")};
+    const LlamacppGpuFilter all_sm = [](const GPUInfo&) { return true; };
+    const auto cuda_split = [&](const std::string& device = "",
+                                const std::optional<std::string>& mask = std::nullopt,
+                                const std::optional<std::string>& order = std::nullopt,
+                                const LlamacppGpuFilter& filter = {}) {
+        LlamacppGpuEnv env;
+        env.cuda_visible_devices = mask;
+        env.cuda_device_order = order;
+        return select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_inv, device, env, filter);
+    };
+    const auto cuda_auto = cuda_split();
+    check(total(cuda_auto) == 49.0 && count(cuda_auto) == 2 &&
+          cuda_auto->api == LlamacppGpuApi::Cuda,
+          "CUDA split: every visible GPU with its own free memory");
+    check(cuda_split("auto").has_value(), "CUDA split: auto means llama.cpp's default devices");
+    check(cuda_split("CUDA0,CUDA1").has_value() && cuda_split("cuda1,cuda0").has_value(),
+          "CUDA split: a list naming every runtime ordinal needs no order");
+    check(cuda_split("GPU-4090,GPU-5090", "-1").has_value(),
+          "CUDA split: explicit UUIDs override an inherited mask");
+    check(cuda_split("", "GPU-4090,GPU-5090").has_value(), "CUDA split: UUID mask");
+    check(cuda_split("", "0,1").has_value(), "CUDA split: a complete numeric mask");
+    check(!cuda_split("CUDA0") && !cuda_split("GPU-4090") && !cuda_split("", "0") &&
+          !cuda_split("", "") && !cuda_split("", "-1") && !cuda_split("none"),
+          "CUDA split: single, hidden or CPU devices keep the single-pool policy");
+    check(!cuda_split("", std::nullopt, std::nullopt,
+                      [](const GPUInfo& g) { return g.index == 1; }),
+          "CUDA split: a GPU the installed SM set lacks cannot be counted");
+    check(cuda_split("", std::nullopt, std::nullopt, all_sm).has_value(),
+          "CUDA split: compatible filter accepts supported GPUs");
+    check(!cuda_split("CUDA0,CUDA0") && !cuda_split("CUDA0,CUDA2") &&
+          !cuda_split("CUDA0,CUDA1,") && !cuda_split("GPU-4090,GPU-4090") &&
+          !cuda_split("ROCm0,ROCm1"),
+          "CUDA split: invalid, duplicate or foreign device names never aggregate");
+
+    auto cuda_three = cuda_inv;
+    cuda_three.nvidia.push_back(gpu(16.0, 1.0, 2, "GPU-third"));
+    // Deliberately different PCI and NVML orders, including both domain widths.
+    cuda_three.nvidia[0].pci_bus_id = "00000000:03:00.0"; // index 1
+    cuda_three.nvidia[1].pci_bus_id = "0000:01:00.0";     // index 0
+    cuda_three.nvidia[2].pci_bus_id = "00000000:02:00.0"; // index 2
+    const auto cuda3 = [&](const std::string& device,
+                           const std::optional<std::string>& mask,
+                           const std::optional<std::string>& order = std::nullopt) {
+        LlamacppGpuEnv env;
+        env.cuda_visible_devices = mask;
+        env.cuda_device_order = order;
+        return select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_three, device, env);
+    };
+    check(total(cuda3("CUDA0,CUDA2", "GPU-4090,GPU-third,GPU-5090")) == 49.0,
+          "CUDA split: a UUID mask fixes runtime ordinals");
+    check(!cuda3("CUDA0,CUDA1", std::nullopt) && !cuda3("", "0,1"),
+          "CUDA split: FASTEST_FIRST ordinal subsets are not guessed");
+    check(total(cuda3("CUDA0,CUDA1", std::nullopt, "PCI_BUS_ID")) == 36.0 &&
+          total(cuda3("", "1,2", "PCI_BUS_ID")) == 43.0 &&
+          total(cuda3("", "0,1", "PCI_BUS_ID")) == 36.0,
+          "CUDA split: PCI order uses bus IDs rather than NVML indices");
+    check(total(cuda3("", "GPU-4090,-1,GPU-5090")) < 0.0,
+          "CUDA split: CUDA stops at the first invalid mask entry");
+
+    auto missing_pci = cuda_three;
+    missing_pci.nvidia[0].pci_bus_id.clear();
+    LlamacppGpuEnv pci_env;
+    pci_env.cuda_device_order = "PCI_BUS_ID";
+    pci_env.cuda_visible_devices = "0,1";
+    check(!select_llamacpp_split_memory(LlamacppGpuApi::Cuda, missing_pci, "", pci_env),
+          "CUDA split: missing PCI IDs cannot resolve a numeric subset");
+    missing_pci.nvidia[0].pci_bus_id = missing_pci.nvidia[1].pci_bus_id;
+    check(!select_llamacpp_split_memory(LlamacppGpuApi::Cuda, missing_pci, "", pci_env),
+          "CUDA split: duplicate PCI IDs cannot establish ordinal order");
+
+    auto cuda_unknown = cuda_inv;
+    cuda_unknown.nvidia[0].vram_used_gb = -1.0;
+    check(!select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_unknown, "", {}),
+          "split: unknown per-device usage cannot be aggregated");
+    auto cuda_zero = cuda_three;
+    cuda_zero.nvidia[2].vram_gb = 0.0;
+    {
+        LlamacppGpuEnv env;
+        env.cuda_visible_devices = "0,1";
+        check(!select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_zero, "", env) &&
+              !select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_zero, "", {}),
+              "CUDA split: a GPU without a VRAM reading still counts for visibility");
+    }
+    auto cuda_full = cuda_inv;
+    cuda_full.nvidia[0].vram_used_gb = 31.5;
+    const auto nearly_full = select_llamacpp_split_memory(LlamacppGpuApi::Cuda, cuda_full, "", {});
+    check(nearly_full && nearly_full->device_free_gib[0] == 0.5 && total(nearly_full) == 21.5,
+          "split: a nearly full GPU still counts with what it has (the budget clamps it)");
+
+    // ROCm: Strix-class iGPU (HIP 0) + two RDNA4 dGPUs (HIP 2 and 1).
+    auto amd_gpu = [&](double vram, double used, int hip, const std::string& uuid,
+                       const std::string& name = "gfx1201") {
+        GPUInfo info = gpu(vram, used, -1, uuid);
+        info.hip_index = hip;
+        info.name = name;
+        return info;
+    };
+    LlamacppGpuInventory rocm_inv;
+    rocm_inv.amd_igpu = amd_gpu(0.5, 0.1, 0, "GPU-igpu", "gfx1150");
+    rocm_inv.amd_igpu.unified_memory = true;
+    rocm_inv.amd_dgpus = {amd_gpu(32.0, 2.0, 2, "GPU-r9700"), amd_gpu(16.0, 1.0, 1, "GPU-9070")};
+    const auto rocm_split = [&](const std::string& device = "", LlamacppGpuEnv env = {},
+                                const LlamacppGpuFilter& filter = {}) {
+        return select_llamacpp_split_memory(LlamacppGpuApi::Rocm, rocm_inv, device, env, filter);
+    };
+    check(total(rocm_split()) == 45.0 && count(rocm_split()) == 2,
+          "ROCm split: default uses the dGPUs only, like llama.cpp");
+    check(total(rocm_split("ROCm1,ROCm2")) == 45.0 && total(rocm_split("rocm2,rocm1")) == 45.0,
+          "ROCm split: HIP ordinals map through hip_index");
+    check(!rocm_split("ROCm0,ROCm1") && !rocm_split("ROCm1") && !rocm_split("ROCm1,ROCm3"),
+          "ROCm split: iGPU, single or missing devices keep the single-pool policy");
+    check(!rocm_split("", {}, [](const GPUInfo& g) { return g.uuid != "GPU-9070"; }),
+          "ROCm split: a dGPU of another gfx family cannot be counted");
+    {
+        LlamacppGpuEnv env;
+        env.hip_visible_devices = "1,2";
+        check(total(rocm_split("", env)) == 45.0, "ROCm split: HIP_VISIBLE_DEVICES set");
+        check(rocm_split("ROCm0,ROCm1", env).has_value() && !rocm_split("ROCm1", env),
+              "ROCm split: under a mask only a complete list is unambiguous");
+        env.hip_visible_devices = "2";
+        check(!rocm_split("", env), "ROCm split: a one-GPU mask is no split");
+        env = {};
+        env.rocr_visible_devices = "GPU-9070,GPU-r9700";
+        check(total(rocm_split("", env)) == 45.0, "ROCm split: ROCR_VISIBLE_DEVICES UUIDs");
+        env.hip_visible_devices = "0";
+        check(!rocm_split("", env), "ROCm split: stacked masks are not modeled");
+        env = {};
+        env.gpu_device_ordinal = "0,1";
+        check(!rocm_split("", env), "ROCm split: GPU_DEVICE_ORDINAL is not modeled");
+        env = {};
+        env.cuda_visible_devices = "1,2";
+        check(total(rocm_split("", env)) == 45.0, "ROCm split: HIP honors CUDA_VISIBLE_DEVICES");
+    }
+    auto windows_rocm = rocm_inv;
+    windows_rocm.hip_ordinals_are_visible = true;
+    windows_rocm.amd_igpu.hip_index = -1; // hidden by the inherited mask
+    windows_rocm.amd_dgpus[0].hip_index = 1;
+    windows_rocm.amd_dgpus[1].hip_index = 0;
+    LlamacppGpuEnv windows_env;
+    windows_env.hip_visible_devices = "1,2";
+    check(total(select_llamacpp_split_memory(LlamacppGpuApi::Rocm, windows_rocm, "", windows_env)) == 45.0 &&
+          total(select_llamacpp_split_memory(LlamacppGpuApi::Rocm, windows_rocm, "ROCm0,ROCm1", windows_env)) == 45.0,
+          "ROCm split: already-filtered HIP probe ordinals are not masked twice");
+    windows_rocm.amd_dgpus[0].hip_index = -1;
+    windows_rocm.amd_dgpus[1].hip_index = -1;
+    check(!select_llamacpp_split_memory(LlamacppGpuApi::Rocm, windows_rocm, "", windows_env),
+          "ROCm split: masked Windows inventory without probe results is ambiguous");
+    auto rocm_unprobed = rocm_inv;
+    rocm_unprobed.amd_igpu.available = false;
+    for (auto& g : rocm_unprobed.amd_dgpus) g.hip_index = -1;
+    check(total(select_llamacpp_split_memory(LlamacppGpuApi::Rocm, rocm_unprobed, "", {})) == 45.0 &&
+          select_llamacpp_split_memory(LlamacppGpuApi::Rocm, rocm_unprobed, "ROCm0,ROCm1", {}) &&
+          !select_llamacpp_split_memory(LlamacppGpuApi::Rocm, rocm_unprobed, "ROCm0", {}),
+          "ROCm split: without HSA ordinals only complete selections aggregate");
+
+    // Vulkan: every discrete GPU of every vendor; iGPU excluded by default.
+    LlamacppGpuInventory vk_inv;
+    vk_inv.nvidia = {gpu(24.0, 3.0, 0, "GPU-4090")};
+    vk_inv.amd_dgpus = {amd_gpu(16.0, 1.0, 1, "GPU-9070")};
+    vk_inv.amd_igpu = rocm_inv.amd_igpu;
+    const auto vk = [&](const LlamacppGpuInventory& inv, const std::string& device = "",
+                        LlamacppGpuEnv env = {}) {
+        return select_llamacpp_split_memory(LlamacppGpuApi::Vulkan, inv, device, env);
+    };
+    check(total(vk(vk_inv)) == 36.0 && count(vk(vk_inv)) == 2,
+          "Vulkan split: NVIDIA + AMD discrete GPUs together");
+    {
+        LlamacppGpuEnv env;
+        env.ggml_vk_visible_devices = "0,1";
+        check(!vk(vk_inv, "", env), "Vulkan split: raw GGML_VK_VISIBLE_DEVICES indices are unknown");
+    }
+    check(!vk(vk_inv, "Vulkan0,Vulkan1"),
+          "Vulkan split: explicit ordinals are ambiguous next to an iGPU");
+    auto vk_dgpu_only = vk_inv;
+    vk_dgpu_only.amd_igpu = GPUInfo{};
+    check(total(vk(vk_dgpu_only, "Vulkan1,Vulkan0")) == 36.0 && !vk(vk_dgpu_only, "Vulkan0"),
+          "Vulkan split: a complete list of the only discrete GPUs");
+    auto vk_intel = vk_dgpu_only;
+    vk_intel.other_discrete = 1;
+    check(total(vk(vk_intel)) == 36.0 && !vk(vk_intel, "Vulkan0,Vulkan1"),
+          "Vulkan split: an unmeasured Intel GPU only blocks explicit lists");
+    auto vk_no_nvidia_icd = vk_dgpu_only;
+    vk_no_nvidia_icd.vulkan_nvidia = false;
+    check(!vk(vk_no_nvidia_icd), "Vulkan split: a GPU without a Vulkan driver is not used");
+    vk_no_nvidia_icd.amd_dgpus.push_back(amd_gpu(16.0, 2.0, 2, "GPU-9070b"));
+    check(total(vk(vk_no_nvidia_icd)) == 29.0,
+          "Vulkan split: only GPUs of vendors with a Vulkan driver are counted");
+    {
+        // A fixed path would let parallel test runs delete each other's manifests.
+        const auto dir = std::filesystem::temp_directory_path() /
+            ("lemon_vk_icd_test_" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "radeon_icd.x86_64.json") << "{}";
+        const auto amd_only = llamacpp_vulkan_drivers({dir.string()}, std::nullopt, std::nullopt);
+        std::ofstream(dir / "nvidia_icd.json") << "{}";
+        const auto both = llamacpp_vulkan_drivers({dir.string(), "/nonexistent"},
+                                                  std::nullopt, std::nullopt);
+        const auto overridden = llamacpp_vulkan_drivers(
+            {dir.string()}, std::string("/opt/x/nvidia_icd.json"), std::nullopt);
+        const auto added = llamacpp_vulkan_drivers(
+            {}, std::nullopt, std::string("/a/amd_icd64.json:/b/nvidia_icd.json"));
+        check(amd_only.amd && !amd_only.nvidia && both.amd && both.nvidia &&
+              overridden.nvidia && !overridden.amd && added.amd && added.nvidia,
+              "Vulkan ICD manifests decide which vendors ggml-vulkan sees");
+        const auto override_with_add = llamacpp_vulkan_drivers(
+            {dir.string()}, std::string("/a/radeon_icd.json"), std::string("/b/nvidia_icd.json"));
+        check(override_with_add.amd && !override_with_add.nvidia,
+              "Vulkan ICD override suppresses additional driver files");
+        const auto empty_override = llamacpp_vulkan_drivers(
+            {dir.string()}, std::string(""), std::string("/b/nvidia_icd.json"));
+        check(!empty_override.amd && !empty_override.nvidia,
+              "Vulkan ICD empty override must not infer additional drivers");
+        const auto select_filtered = llamacpp_vulkan_drivers(
+            {dir.string()}, std::nullopt, std::nullopt, "radeon*");
+        const auto disable_filtered = llamacpp_vulkan_drivers(
+            {dir.string()}, std::nullopt, std::nullopt, nullptr, "nvidia*");
+        check(!select_filtered.amd && !select_filtered.nvidia &&
+              !disable_filtered.amd && !disable_filtered.nvidia,
+              "Vulkan loader filters prevent inferring a multi-GPU split");
+        std::filesystem::remove_all(dir);
+    }
+    check(!select_llamacpp_split_memory(LlamacppGpuApi::Metal, cuda_inv, "", {}) &&
+          !select_llamacpp_split_memory(LlamacppGpuApi::None, cuda_inv, "", {}),
+          "Metal and non-GPU builds never split");
+
+    check(llamacpp_gpu_api("cuda") == LlamacppGpuApi::Cuda &&
+          llamacpp_gpu_api("rocm") == LlamacppGpuApi::Rocm &&
+          llamacpp_gpu_api("rocm-nightly") == LlamacppGpuApi::Rocm &&
+          llamacpp_gpu_api("vulkan") == LlamacppGpuApi::Vulkan &&
+          llamacpp_gpu_api("metal") == LlamacppGpuApi::Metal &&
+          llamacpp_gpu_api("nathanw") == LlamacppGpuApi::None &&
+          llamacpp_gpu_api("halobox") == LlamacppGpuApi::None &&
+          llamacpp_gpu_api("system") == LlamacppGpuApi::None &&
+          llamacpp_gpu_api("cpu") == LlamacppGpuApi::None,
+          "backend to GPU API mapping (containers and system binaries excluded)");
+
+    const auto fit_mode = [](const std::string& args, const char* mode = nullptr,
+                             const char* tensor = nullptr, const char* fit = nullptr,
+                             const char* main_gpu = nullptr, const char* gpu_layers = nullptr) {
+        return llamacpp_layer_split_fit_mode(args, mode, tensor, nullptr, nullptr, fit, main_gpu,
+                                             gpu_layers);
+    };
+    check(fit_mode("") == std::optional<bool>(true) &&
+          fit_mode("--split-mode layer") == std::optional<bool>(true) &&
+          fit_mode("-sm layer", "none") == std::optional<bool>(true),
+          "layer split by default, CLI over env");
+    check(fit_mode("--fit on", nullptr, nullptr, "off") == std::optional<bool>(true) &&
+          fit_mode("--fit=on", nullptr, nullptr, "off") == std::optional<bool>(true),
+          "explicit --fit on overrides inherited fit off");
+    check(fit_mode("--fit enabled") == std::optional<bool>(true) &&
+          fit_mode("", nullptr, nullptr, "enabled") == std::optional<bool>(true),
+          "--fit enabled is truthy like llama.cpp's is_truthy");
+    check(fit_mode("--fit off") == std::optional<bool>(false) &&
+          fit_mode("-fit=off") == std::optional<bool>(false) &&
+          fit_mode("", nullptr, nullptr, "off") == std::optional<bool>(false) &&
+          fit_mode("", nullptr, nullptr, "invalid") == std::optional<bool>(false),
+          "fit off (or unknown) selects the proportional split model");
+    check(!fit_mode("--main-gpu 1") && !fit_mode("", nullptr, nullptr, nullptr, "1") &&
+          !fit_mode("--split-mode none") && !fit_mode("-sm row") &&
+          !fit_mode("--split-mode=tensor") && !fit_mode("", "none") &&
+          !fit_mode("--tensor-split 1,0") && !fit_mode("", nullptr, "1,0") &&
+          !fit_mode("--fit-target 4096") && !fit_mode("--device-draft CUDA0"),
+          "row/tensor split or user-controlled placement never aggregates");
+    check(fit_mode("-ngl 99") == std::optional<bool>(false) &&
+          fit_mode("--fit on -ngl all") == std::optional<bool>(false) &&
+          fit_mode("--n-gpu-layers=all") == std::optional<bool>(false) &&
+          fit_mode("", nullptr, nullptr, nullptr, nullptr, "99") == std::optional<bool>(false) &&
+          fit_mode("-ngl auto", nullptr, nullptr, nullptr, nullptr, "99") ==
+              std::optional<bool>(true),
+          "an explicit GPU layer count keeps fit from redistributing: proportional model");
+
+    check(fit_mode("--fit on -ngl -1") == std::optional<bool>(true) &&
+          fit_mode("", nullptr, nullptr, nullptr, nullptr, "-1") == std::optional<bool>(true) &&
+          fit_mode("--fit off -ngl -1") == std::optional<bool>(false),
+          "negative-one GPU layers select auto fitting from CLI and environment");
+
+    // vLLM: tensor-parallel workers on the first HIP devices, even shards.
+    check(vllm_parallel_world_size("") == std::optional<int>(1) &&
+          vllm_parallel_world_size("-tp 2") == std::optional<int>(2) &&
+          vllm_parallel_world_size("--tensor-parallel-size=2 -pp 1") == std::optional<int>(2) &&
+          !vllm_parallel_world_size("--max-num-seqs 8 --pipeline-parallel-size 2") &&
+          !vllm_parallel_world_size("-tp 2 -pp 2"),
+          "vLLM world size from tensor and pipeline parallelism");
+    check(!vllm_parallel_world_size("-tp x") && !vllm_parallel_world_size("-tp 0") &&
+          !vllm_parallel_world_size("-tp 2 -dp 2") &&
+          !vllm_parallel_world_size("-tp 65536 -pp 65536"),
+          "vLLM: unreadable, overflowing or data-parallel layouts keep the single pool");
+    check(!vllm_parallel_world_size("-tp 2 --device-ids 2,3 --distributed-executor-backend mp") &&
+          !vllm_parallel_world_size("--device-ids=2,3 -tp 2"),
+          "vLLM: explicit worker device IDs keep the single pool");
+    check(!vllm_parallel_world_size("-tp 2 --gpu-memory-utilization=0.5") &&
+          !vllm_parallel_world_size("-tp 2 --kv-cache-memory-bytes 2147483648"),
+          "explicit vLLM memory limits bypass the default split budget");
+    check(!vllm_parallel_world_size("-tp 2 --kv_cache_memory_bytes 2147483648") &&
+          !vllm_parallel_world_size("-tp 2 --gpu_memory_utilization=0.5") &&
+          !vllm_parallel_world_size("-tp 2 --device_ids=2,3") &&
+          !vllm_parallel_world_size("-tp 2 --pipeline_parallel_size 2") &&
+          vllm_parallel_world_size("--tensor_parallel_size 2") == std::optional<int>(2),
+          "vLLM: underscore long options use the same split eligibility rules");
+    check(!select_vllm_split_memory(rocm_inv, 2, {}),
+          "vLLM split: HIP device 0 is the iGPU, so TP=2 would not use two dGPUs");
+    auto vllm_inv = rocm_inv;
+    vllm_inv.amd_igpu = GPUInfo{};
+    const auto vllm_tp2 = select_vllm_split_memory(vllm_inv, 2, {});
+    check(vllm_tp2 && vllm_tp2->device_free_gib == std::vector<double>({14.72, 14.72}) &&
+          !vllm_tp2->fit && vllm_tp2->layer_count == 0,
+          "vLLM split: every shard is bounded by the smallest GPU");
+    auto busy = vllm_inv;
+    busy.amd_dgpus[0].vram_used_gb = 24.0;
+    const auto busy_split = select_vllm_split_memory(busy, 2, {});
+    check(busy_split && busy_split->device_free_gib == std::vector<double>({8.0, 8.0}),
+          "less free memory on a larger worker bounds every tensor shard");
+    check(!select_vllm_split_memory(vllm_inv, 3, {}) && !select_vllm_split_memory(vllm_inv, 1, {}),
+          "vLLM split: more workers than GPUs, or one worker, keep the single pool");
+    check(!select_vllm_split_memory(vllm_inv, 2, {},
+                                    [](const GPUInfo& g) { return g.uuid != "GPU-9070"; }),
+          "vLLM split: a GPU the vLLM build does not support cannot be counted");
+    {
+        LlamacppGpuEnv env;
+        env.hip_visible_devices = "2,1";
+        check(select_vllm_split_memory(vllm_inv, 2, env).has_value(),
+              "vLLM split: a mask naming exactly the workers' GPUs");
+    }
 
     auto cuda = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("cuda", ""), unavailable, amd, nvidia, unavailable);

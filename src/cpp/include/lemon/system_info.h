@@ -33,7 +33,7 @@ struct GPUInfo : DeviceInfo {
     // AMD only: the ordinal HIP gives this GPU, which need not follow the order of
     // devices.amd_gpu (iGPU first). -1 when it could not be determined.
     int hip_index = -1;
-    std::string pci_bus_id;  // AMD only: "0000:c3:00.0", when known
+    std::string pci_bus_id;  // PCI domain:bus:device.function, when known
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup

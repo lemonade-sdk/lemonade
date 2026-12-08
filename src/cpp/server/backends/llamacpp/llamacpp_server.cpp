@@ -335,6 +335,28 @@ void LlamaCppServer::load(const std::string& model_name,
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
 
+    // The Router sized an auto context before this install. The split depends on
+    // the installed build (for CUDA, its SM set) and on current free memory, so
+    // resolve it again from a fresh baseline whenever a split is known.
+    if (llamacpp_gpu_api(llamacpp_backend) != LlamacppGpuApi::None && ctx_size_is_auto()) {
+        RecipeOptions auto_options = options;
+        auto_options.set_option("ctx_size", -1);
+        const auto fresh = resolve_auto_ctx_size_detailed(auto_options, model_info);
+        const int64_t target = fresh.split
+            ? parallel::per_request_auto_context(fresh.value(), parallel_requests)
+            : fresh.value();
+        if (fresh.split && target > 0 && target != ctx_size) {
+            ctx_size = static_cast<int>((std::min)(target,
+                static_cast<int64_t>((std::numeric_limits<int>::max)())));
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                recipe_options_.set_option("ctx_size", ctx_size);
+            }
+            LOG(INFO, "LlamaCpp") << "Auto-tune ctx_size re-resolved to " << ctx_size
+                                 << " for the multi-GPU layer split" << std::endl;
+        }
+    }
+
     // Use pre-resolved GGUF path. Skipped for hf_load models because llama-server
     // sources the weights itself via -hf; those models may not have local files.
     std::string gguf_path = model_info.resolved_path();
