@@ -1259,6 +1259,9 @@ if(WIN32)
     # Reports HIP's device order to the server; it must sit beside lemond.exe
     # and LemonadeServer.exe, which look for it in their own directory.
     add_executable(lemonade-hip-probe src/cpp/hip_probe/main.cpp)
+    if(MINGW)
+        target_link_options(lemonade-hip-probe PRIVATE -municode)
+    endif()
     target_compile_definitions(lemonade-hip-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
     set_target_properties(lemonade-hip-probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"

@@ -4,17 +4,41 @@
 // would keep a HIP context (and a dGPU awake) for the server's lifetime and let a
 // driver fault take the server down.
 
+#include "runtime_dll.h"
 #include <windows.h>
 
 #include <string>
+#include <string_view>
 
-int main() {
-    // The display driver installs the HIP runtime in System32. Loading it only from
-    // there keeps a DLL beside the executable from standing in for it.
+int wmain(int argc, wchar_t** argv) {
     HMODULE hip = nullptr;
-    for (const wchar_t* dll : {L"amdhip64_7.dll", L"amdhip64_6.dll"}) {
-        hip = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (hip) break;
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--backend-dir") {
+        wchar_t system_dir[MAX_PATH] = {};
+        const UINT system_length = GetSystemDirectoryW(system_dir, MAX_PATH);
+        if (system_length == 0 || system_length >= MAX_PATH) return 2;
+
+        // The probe inherits llama-server's effective PATH (including TheRock).
+        // Resolve an absolute filename so we don't accidentally probe the app's
+        // own directory or fall back after a higher-priority DLL fails to load.
+        const DWORD path_capacity = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+        std::wstring path_env(path_capacity, L'\0');
+        if (path_capacity != 0) {
+            const DWORD length = GetEnvironmentVariableW(L"PATH", path_env.data(), path_capacity);
+            if (length >= path_capacity) return 2;
+            path_env.resize(length);
+        }
+        const auto dll = lemon::hip_probe_detail::find_runtime_dll(argv[2], system_dir, path_env);
+        if (!dll.empty()) {
+            hip = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
+    } else if (argc == 1) {
+        // For system-info, use only the display driver's System32 runtime.
+        for (const wchar_t* dll : {L"amdhip64_7.dll", L"amdhip64_6.dll"}) {
+            hip = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (hip) break;
+        }
+    } else {
+        return 1;
     }
     if (!hip) return 2;
 
