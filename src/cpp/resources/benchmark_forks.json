@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "comment": "Registry of AMD-maintained and community llama.cpp forks for nightly perf regression tracking. Add new forks by appending entries \u2014 no code changes needed. binary_url uses {version} as a placeholder substituted at runtime from the latest GitHub release tag.",
+  "comment": "Registry of AMD-maintained and community llama.cpp forks for nightly perf regression tracking. Add new forks by appending entries — no code changes needed. binary_url uses {version} as a placeholder substituted at runtime from the latest GitHub release tag.",
   "forks": [
     {
       "fork_id": "llamacpp-rocm-nightly",
@@ -54,7 +54,7 @@
       "runner_os": "linux",
       "arch": "gfx1151",
       "tracked": true,
-      "notes": "Nightly dated builds. Tag format: gfx11-rocm-nightly-YYYYMMDD. Single multiarch binary \u2014 covers all RDNA3/3.5 targets. Linux only, no Windows binary. Runs on Linux ROCm self-hosted runner."
+      "notes": "Nightly dated builds. Tag format: gfx11-rocm-nightly-YYYYMMDD. Single multiarch binary — covers all RDNA3/3.5 targets. Linux only, no Windows binary. Runs on Linux ROCm self-hosted runner."
     },
     {
       "fork_id": "llamacpp-upstream-vulkan",
@@ -89,7 +89,12 @@
       "arch": "gfx1151",
       "experimental": true,
       "tracked": true,
-      "notes": "Experimental HRX backend. Linux gfx1151 only. Auto-discovers all 'llamacpp-hrx' models from server_models.json; add an optional model_filter to pin a subset."
+      "notes": "Experimental HRX backend. Linux gfx1151 only. Runs the HRX alias of each hot GGUF listed in model_aliases; results merge into the GGUF's leaderboard row.",
+      "model_aliases": {
+        "Qwen3.8-27B-HRX": "Qwen3.8-27B-GGUF",
+        "MiniCPM-V-4.6-HRX": "MiniCPM-V-4.6-GGUF",
+        "MiniCPM5-1B-HRX": "MiniCPM5-1B-GGUF"
+      }
     },
     {
       "fork_id": "halo-box-strix",
@@ -110,21 +115,6 @@
       "tracked": true,
       "enabled": true,
       "experimental": true,
-      "model_filter": [
-        "Qwen3.5-4B-GGUF",
-        "Qwen3.6-35B-A3B-GGUF",
-        "Qwen3.6-27B-MTP-GGUF",
-        "Qwen3.8-27B-GGUF",
-        "Qwen3-Coder-30B-A3B-Instruct-GGUF",
-        "Gemma-4-26B-A4B-it-GGUF",
-        "Gemma-4-26B-A4B-it-MTP-GGUF",
-        "Gemma-4-31B-it-GGUF",
-        "Gemma-4-31B-it-MTP-GGUF",
-        "MiniCPM-V-4.6-GGUF",
-        "MiniCPM5-1B-GGUF",
-        "Muse-Glimmer-30B-GGUF",
-        "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF"
-      ],
       "notes": "Community llamacpp fork for gfx1151 (Ryzen AI Max). ROCm binary swap via llamacpp.rocm_bin, same mechanism as amd-ecosystem-gfx11."
     },
     {
@@ -135,7 +125,6 @@
       "install_as": "hrx",
       "repo": "ROCm/hrx-system",
       "version_source": "github_latest",
-      "version_fallback": "v0.2.0",
       "binary_url_windows": "",
       "binary_url_linux": "",
       "binary_exe_windows": "",
@@ -155,7 +144,7 @@
         "Qwen3.6-35B-A3B-Loom": "Qwen3.6-35B-A3B-GGUF",
         "Muse-Glimmer-30B-Loom": "Muse-Glimmer-30B-GGUF"
       },
-      "notes": "AMD HRX Loom runtime \u2014 first-class lemond backend, bundles self-manage GGUF downloads. lemond's compiled kBundleRevision (e.g. v0.2.0) controls which HF tag is fetched; bundles published only for a newer version fail at load and are skipped gracefully."
+      "notes": "AMD HRX Loom runtime, installed and run by lemond itself; no fork binary. lemond picks each model's Loom SDK release from its card, so the recorded version is the lemonade release. Results merge into the matching GGUF row."
     }
   ]
 }

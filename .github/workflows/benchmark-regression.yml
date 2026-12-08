@@ -292,6 +292,8 @@ jobs:
             start_lemond || { echo "ERROR: lemond failed to start for $FORK_ID"; return 1; }
 
             if [ -z "$LEMOND_NATIVE" ]; then
+              # Set rocm_channel and *_bin in ONE `config set`: two back-to-back
+              # calls left lemond mid-reload and the second call was dropped.
               KEY="${BENCH_CONFIG_SECTION}.${BENCH_BACKEND_KEY}_bin"
               SET_ARGS=("$KEY=$BENCH_BIN_FILE")
               [ -n "$BENCH_ROCM_CHANNEL" ] && SET_ARGS+=("rocm_channel=$BENCH_ROCM_CHANNEL")
