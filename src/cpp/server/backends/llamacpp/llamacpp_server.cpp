@@ -807,7 +807,7 @@ void LlamaCppServer::load(const std::string& model_name,
     std::string working_dir;
 #ifdef _WIN32
     // Avoid inheriting a protected launcher cwd while keeping Linux/macOS behavior unchanged.
-    fs::path executable_path = fs::absolute(path_from_utf8(executable));
+    fs::path executable_path = fs::absolute(fs::path(executable));
     if (resolve_rocm_pci) {
         const auto runtime_device = resolve_windows_rocm_pci_pin(
             llamacpp_device, executable_path.parent_path(), env_vars);
