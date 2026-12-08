@@ -93,6 +93,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run labeler tests
+        run: python .github/scripts/test_auto_label.py
+
       - name: Resolve items, dry-run, and mode
         id: resolve
         env:
