@@ -538,16 +538,28 @@ inline int hip_index_for_pci_bus_id(const std::vector<HipProbeDevice>& devices,
     return -1;
 }
 
+inline void validate_windows_rocm_pci_selector(const std::string& selection) {
+    const size_t start = selection.compare(0, 5, "0000:") == 0 ? 5 : 0;
+    const auto hex = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    };
+    // bb:dd.f has an 8-bit bus, a 5-bit device and a 3-bit function.
+    if (selection.size() != start + 7 ||
+        !hex(selection[start]) || !hex(selection[start + 1]) || selection[start + 2] != ':' ||
+        (selection[start + 3] != '0' && selection[start + 3] != '1') ||
+        !hex(selection[start + 4]) || selection[start + 5] != '.' ||
+        selection[start + 6] < '0' || selection[start + 6] > '7') {
+        throw std::invalid_argument("Expected one Windows PCI address as 0000:bb:dd.f or bb:dd.f");
+    }
+}
+
 // Unlike the telemetry hint, an explicit launch pin must not pick the first
 // match when two devices have the same bus address in different PCI domains.
 inline std::string llamacpp_rocm_device_for_pci(const std::vector<HipProbeDevice>& devices,
                                                const std::vector<std::string>& windows_pci_ids,
                                                const std::string& selection) {
+    validate_windows_rocm_pci_selector(selection);
     const auto wanted = windows_pci_address_without_domain(selection);
-    if (wanted.empty() || wanted.find(':') == std::string::npos ||
-        selection.find(',') != std::string::npos) {
-        throw std::invalid_argument("Select a single PCI address or use llama.cpp ROCm device names");
-    }
     // Windows supplies a synthetic domain. Count matches in the physical
     // inventory too: a HIP visibility filter can hide one of two PCI twins.
     const auto physical_matches = std::count_if(

@@ -117,6 +117,7 @@ static bool is_llamacpp_rocm_backend(const std::string& backend) {
 static std::string resolve_windows_rocm_pci_pin(
         const std::string& selection, const fs::path& backend_dir,
         const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    system_info_detail::validate_windows_rocm_pci_selector(selection);
     const auto windows_pci_ids = wmi::present_amd_pci_bus_ids();
     if (!windows_pci_ids) {
         throw std::runtime_error("Cannot verify the selected AMD GPU in the Windows PCI inventory; "

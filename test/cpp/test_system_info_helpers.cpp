@@ -188,6 +188,13 @@ static bool test_llamacpp_rocm_pci_binding() {
     ok &= expect_string("Windows ROCm: use backend HIP ordinal, not list order",
                         llamacpp_rocm_device_for_pci({{2, "0a:00.0", "GPU"}}, windows_pci_ids,
                                                     "0000:0A:00.0"), "ROCm2");
+    ok &= expect_string("Windows ROCm: domainless upper boundary",
+                        llamacpp_rocm_device_for_pci({{1, "0004:ff:1f.7", "GPU"}},
+                                                    {"0000:ff:1f.7"}, "FF:1F.7"), "ROCm1");
+    for (const char* invalid : {"garbage:03:00.0", ":03:00.0", "ffff:03:00.0", "0:03:00.0",
+                                "100:00.0", "03:20.0", "03:00.8", "03:0g.0", "03:00.00"}) {
+        ok &= expect_missing_rocm_device(invalid, invalid, devices, windows_pci_ids);
+    }
     ok &= expect_missing_rocm_device("Windows ROCm: unavailable iGPU is rejected",
                                     "0000:0a:00.0", devices, windows_pci_ids);
     ok &= expect_missing_rocm_device("Windows ROCm: missing PCI pin is rejected",
