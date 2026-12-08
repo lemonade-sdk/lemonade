@@ -132,7 +132,9 @@ class ScriptedRepository : public FetchableRepository {
     }
 
     std::string file_url(const RepoRef& ref) const override {
-        trace_->urls.push_back(ref.repo_id + ":" + ref.revision.id + ":" + ref.path);
+        if (script_.count(ref.repo_id) > 0) {
+            trace_->urls.push_back(ref.repo_id + ":" + ref.revision.id + ":" + ref.path);
+        }
         std::string flat = ref.repo_id;
         for (auto& c : flat) {
             if (c == '/') c = '-';
