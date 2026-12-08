@@ -9,6 +9,10 @@
 #include "lemon/backends/loom/loom_catalog.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/error_types.h"
+#include "lemon/models/artifact_source.h"
+#include "lemon/models/artifact_store.h"
+#include "lemon/models/catalog_set.h"
+#include "lemon/models/composition.h"
 #include "lemon/models/ingest.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/models/registry_id.h"
@@ -2131,6 +2135,69 @@ void check_preset_staging() {
     }
 }
 
+void check_authored_download_status() {
+    using lemon::models::CatalogAccumulator;
+    using lemon::models::CatalogSet;
+    using lemon::models::Conflict;
+    using lemon::models::DocEntry;
+    using lemon::models::make_catalog_descriptor;
+    namespace catalog_rank = lemon::models::catalog_rank;
+
+    FixtureHub hub("loom_authored_status");
+    hub.write_bundle();
+    hub.write_gguf_snapshot();
+    hub.write_ref_main(FixtureHub::kSnapshot);
+    const json registry = {{"Fixture-Loom",
+                            {{"recipe", "loom"},
+                             {"labels", {"chat"}},
+                             {"size", 1.0},
+                             {"checkpoint", FixtureHub::kBundleRepo}}}};
+    lemon::ModelInfo discovered;
+    discovered.model_name = "Discovered-Loom";
+    discovered.recipe = "loom";
+    discovered.labels = {"chat"};
+    discovered.checkpoints["main"] = "loom-fun/elsewhere-loom";
+    discovered.downloaded = true;
+
+    const fs::path cache = lemon::test::make_scratch_dir("loom_authored_status_cache");
+    lemon::models::ModelArtifactStore artifacts{lemon::models::ModelArtifactStore::Hooks{
+        [cache] { return cache.string(); },
+        [](const lemon::ModelInfo&,
+           const std::string&) -> std::unique_ptr<lemon::models::ArtifactSource> {
+            return nullptr;
+        },
+        [] { return std::string(); },
+    }};
+    lemon::models::ModelComposition::Deps deps;
+    deps.load_catalogs = [&](std::map<std::string, json>&, CatalogSet& set) {
+        set.add(std::make_shared<lemon::models::JsonCatalog>(
+            make_catalog_descriptor("test_registry", catalog_rank::builtin_registry,
+                                    Conflict::Overwrite, DocEntry{"test", "test", "test", {}, ""}),
+            std::make_shared<const json>(registry), lemon::models::RegistryRowRules{}));
+        set.add(std::make_shared<lemon::models::EnumeratedCatalog>(
+            make_catalog_descriptor("discovered:loom", catalog_rank::backend_discovery,
+                                    Conflict::KeepExisting,
+                                    DocEntry{"discovered", "discovered", "discovered", {}, ""}),
+            [discovered](const CatalogAccumulator&) {
+                return std::vector<lemon::ModelInfo>{discovered};
+            }));
+    };
+    deps.saved_options = [] { return json::object(); };
+    deps.availability = [](const std::map<std::string, lemon::ModelInfo>&) {
+        lemon::models::BackendAvailability machine;
+        machine.filtering_disabled = true;
+        return machine;
+    };
+    deps.fetch = nullptr;
+    deps.artifacts = &artifacts;
+    auto composed = lemon::models::ModelComposition(std::move(deps)).run();
+    check("A built-in Loom row reads its bundle's download status",
+          composed.models.count("Fixture-Loom") == 1 && composed.models["Fixture-Loom"].downloaded);
+    check("A discovered Loom row keeps the download status discovery gave it",
+          composed.models.count("Discovered-Loom") == 1 &&
+              composed.models["Discovered-Loom"].downloaded);
+}
+
 int main() {
     try {
         check_bundle_plan();
@@ -2151,6 +2218,7 @@ int main() {
         check_catalog_contract();
         check_cache_layout();
         check_preset_staging();
+        check_authored_download_status();
         check_bundle_modes();
         check_listed_bundles();
         check_preset_targets();

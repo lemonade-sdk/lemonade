@@ -54,8 +54,18 @@ CompositionResult ModelComposition::run() {
     CompositionResult result;
 
     CatalogAccumulator accumulated;
+    std::set<std::string> discovered;
     for (const auto& catalog : built.snapshot()) {
+        if (catalog->descriptor().rank < catalog_rank::backend_discovery) {
+            catalog->enumerate(accumulated);
+            continue;
+        }
+        std::set<std::string> before;
+        for (const auto& [name, info] : accumulated.models()) before.insert(name);
         catalog->enumerate(accumulated);
+        for (const auto& [name, info] : accumulated.models()) {
+            if (before.count(name) == 0) discovered.insert(name);
+        }
     }
 
     std::map<std::string, ModelInfo> all_models = accumulated.take();
@@ -110,9 +120,10 @@ CompositionResult ModelComposition::run() {
     composed_reasons = host.reasons;
     all_models = std::move(host.visible);
 
-    // Step 3: Check download status for all models. Dynamic-discovery backends
-    // (flm, cloud) already set downloaded during discovery; everyone else asks
-    // its backend ops (default = shared registry-cache completeness check).
+    // Step 3: Check download status for all models. A row a backend discovery or
+    // cloud listing produced already carries downloaded; every other row, a
+    // built-in row of a discovering backend included, asks its backend ops
+    // (default = shared registry-cache completeness check).
     backends::BackendOpsContext status_ctx;
     status_ctx.fetch = deps_.fetch;
     status_ctx.artifacts = deps_.artifacts;
@@ -124,7 +135,7 @@ CompositionResult ModelComposition::run() {
             continue;  // Handled in second pass after components are resolved
         }
         const auto* desc = backends::descriptor_for(info.recipe);
-        if (!(desc && desc->dynamic_models)) {
+        if (!(desc && desc->dynamic_models) || discovered.count(name) == 0) {
             info.downloaded = backends::ops_for(info.recipe)->is_downloaded(info, status_ctx);
         }
 
