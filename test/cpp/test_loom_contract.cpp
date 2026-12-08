@@ -1860,6 +1860,23 @@ void check_edit_presets() {
               registration["model"]["preset"] == "edit-256" && registration["name"] == "m-edit" &&
               registration["definition"]["kind"] == "image");
 
+    json huge_reference = card_with_presets({"image", "edit"}, kImageServices);
+    huge_reference["presets"]["edit"]["execution"] = {{"width", 256}, {"height", 256}};
+    huge_reference["presets"]["edit"]["x-reference-image"] = {{"width", 16384}, {"height", 16384}};
+    check("An edit preset with an oversized reference is not offered",
+          !loom::edit_preset_geometry(huge_reference, "edit"));
+    huge_reference["presets"]["edit"]["x-reference-image"] = {{"width", 2048}, {"height", 1024}};
+    check("An edit preset with a practical reference size is offered",
+          loom::edit_preset_geometry(huge_reference, "edit").has_value());
+    check("Packing refuses a reference size beyond the budget",
+          throws_exception([] { (void)loom::pack_edit_prompt("x", 8192, 8192, "x"); }));
+    const json image_reply = {{"data", json::array({{{"b64_json", "AA=="}}})}};
+    check("A reply without an image fails the batch",
+          loom::merge_image_responses({image_reply, json{{"data", json::array()}}})
+              .contains("error"));
+    check("Replies with one image each are merged in order",
+          loom::merge_image_responses({image_reply, image_reply})["data"].size() == 2);
+
     check("Hex encoding is lowercase",
           loom::hex_encode(reinterpret_cast<const unsigned char*>("\x00\xab\xff\x5a"), 4) == "00abff5a");
 
@@ -1923,14 +1940,52 @@ void check_edit_presets() {
                                              sizeof(kCgbiRedPixelPng)),
                                  1, 1, "x") == "ff0000x");
 
+    const std::string bomb = inflation_bomb_png(std::size_t{1} << 21);
     std::string bomb_reason;
+    loom::set_decoder_allocation_limit(std::size_t{1} << 20);
     try {
-        (void)loom::pack_edit_prompt(inflation_bomb_png(std::size_t{1} << 29), 1, 1, "x");
+        (void)loom::pack_edit_prompt(bomb, 1, 1, "x");
     } catch (const std::exception& error) {
         bomb_reason = error.what();
     }
+    loom::set_decoder_allocation_limit(std::size_t{512} * 1024 * 1024);
     check("A reference that inflates past the decoder budget rejects",
           bomb_reason.find("outofmem") != std::string::npos);
+    std::string unbounded_reason;
+    try {
+        (void)loom::pack_edit_prompt(bomb, 1, 1, "x");
+    } catch (const std::exception& error) {
+        unbounded_reason = error.what();
+    }
+    check("The same reference decodes within the default budget",
+          unbounded_reason.find("outofmem") == std::string::npos);
+
+    const auto bmp = [](int width, int height, std::size_t drop) {
+        const std::size_t row = (static_cast<std::size_t>(width) * 24 + 31) / 32 * 4;
+        const std::size_t pixels = row * static_cast<std::size_t>(height);
+        std::string out(54 + pixels, '\0');
+        const auto put = [&out](std::size_t at, std::uint32_t value, int bytes) {
+            for (int i = 0; i < bytes; ++i) {
+                out[at + i] = static_cast<char>((value >> (8 * i)) & 0xff);
+            }
+        };
+        out[0] = 'B';
+        out[1] = 'M';
+        put(2, static_cast<std::uint32_t>(out.size()), 4);
+        put(10, 54, 4);
+        put(14, 40, 4);
+        put(18, static_cast<std::uint32_t>(width), 4);
+        put(22, static_cast<std::uint32_t>(height), 4);
+        put(26, 1, 2);
+        put(28, 24, 2);
+        for (std::size_t i = 54; i < out.size(); i += 3) out[i + 2] = static_cast<char>(0xff);
+        out.resize(out.size() - drop);
+        return out;
+    };
+    check("A complete BMP reference is packed",
+          loom::pack_edit_prompt(bmp(1, 1, 0), 1, 1, "x") == "ff0000x");
+    check("A BMP reference with a truncated last row is rejected",
+          throws_exception([&] { (void)loom::pack_edit_prompt(bmp(2, 2, 2), 2, 2, "x"); }));
 
     const auto listed = [](const json& card) {
         return loom::listed_bundle("loom-fun/example-loom", card, kLock, json());
@@ -2221,11 +2276,24 @@ void check_preset_staging() {
               read(edit / "program" / "run.loom") == "edit");
         check("Staging the edit preset leaves the main preset's copy",
               read(served / "program" / "run.loom") == "staged");
-        lemon::utils::set_cache_dir(
-            fs::relative(lemon::test::state_dir(), fs::current_path()).string());
-        const fs::path relative_cache_edit =
-            loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, card, "edit-256", true);
-        lemon::utils::set_cache_dir(lemon::test::state_dir().string());
+        struct RelativeCache {
+            fs::path directory = fs::current_path();
+            RelativeCache() {
+                fs::current_path(lemon::test::state_dir().parent_path());
+                lemon::utils::set_cache_dir(lemon::test::state_dir().filename().string());
+            }
+            ~RelativeCache() {
+                lemon::utils::set_cache_dir(lemon::test::state_dir().string());
+                std::error_code ec;
+                fs::current_path(directory, ec);
+            }
+        };
+        fs::path relative_cache_edit;
+        {
+            RelativeCache relative;
+            relative_cache_edit =
+                loom::stage_preset(FixtureHub::kBundleRepo, moved_snapshot, card, "edit-256", true);
+        }
         check("A relative cache directory still stages at an absolute path",
               relative_cache_edit.is_absolute() &&
                   read(relative_cache_edit / "program" / "run.loom") == "edit");
@@ -2301,6 +2369,99 @@ void check_authored_download_status() {
               composed.models["Discovered-Loom"].downloaded);
 }
 
+void check_preset_naming() {
+    using loom::BundleMode;
+    const json services =
+        json::parse(R"({"render": {"kind": "image"}, "chat": {"kind": "text"}})");
+    json mixed = card_with_presets({"chat", "chat-gfx1151", "image-gfx1201-32gb"}, services);
+    const json recorded = info_for({"strix-halo"}, "chat-gfx1151");
+    check("A recorded suffixed chat preset is not launched for an image row",
+          !loom::can_launch_on(recorded, mixed, BundleMode::Image, loom::kStrixHaloTarget));
+    check("The same preset still launches the chat row",
+          loom::resolve_quick_start(recorded, mixed, BundleMode::Chat, loom::kStrixHaloTarget)
+                  .preset == "chat-gfx1151");
+
+    std::string long_name = "image";
+    for (int i = 0; i < 100000; ++i) long_name += "-a";
+    long_name += "-gfx1151-64gb";
+    const auto long_targets =
+        loom::preset_targets(card_with_presets({long_name}, kImageServices), "image");
+    check("A long preset name still resolves its trailing GPU",
+          long_targets.count(loom::kStrixHaloTarget) == 1);
+    const auto geometry_targets =
+        loom::preset_targets(card_with_presets({"image-2mp-gfx1201-32gb", "image-1mp-gfx1201-16gb",
+                                                "image-256-gfx1151-64gb", "image-64gb"},
+                                               kImageServices),
+                             "image");
+    check("Geometry prefixes and memory suffixes name their GPUs",
+          geometry_targets.size() == 3 && geometry_targets.count(loom::kRadeonR9700Target) == 1 &&
+              geometry_targets.count(loom::kGfx120116gbTarget) == 1 &&
+              geometry_targets.count(loom::kStrixHaloTarget) == 1);
+
+    json aliases = card_with_presets({"image"}, kImageServices);
+    aliases["programs"] = {{"image", {{"inputs", json::array({
+        {{"path", "service.loom"}, {"origin", "programs/a/service.loom"}},
+        {{"path", "service.loom"}, {"origin", "programs/a/service.loom"}}})},
+        {"libraries", json::array()}}}};
+    aliases["presets"]["image"]["programs"] = "image";
+    check("The same origin listed twice at one path is accepted",
+          loom::preset_files(aliases, "image").size() == 2);
+    aliases["programs"]["image"]["inputs"].push_back(
+        {{"path", "service.loom"}, {"origin", "programs/b/service.loom"}});
+    check("Two origins at one path are rejected",
+          throws_exception([&] { (void)loom::preset_files(aliases, "image"); }));
+}
+
+void check_downloaded_edit_label() {
+    const ShowAllModels unfiltered;
+    FixtureHub hub("loom_edit_label");
+    hub.write_bundle();
+    hub.write_gguf_snapshot();
+    hub.write_ref_main(FixtureHub::kSnapshot);
+    const fs::path cache = lemon::test::make_scratch_dir("loom_edit_label_cache");
+    const auto row = [](const std::string& repo) {
+        return json{{"sha", "s1"},
+                    {"bundle", {{"repo_id", repo},
+                                {"name", repo.substr(repo.find('/') + 1)},
+                                {"mode", "image"},
+                                {"labels", {"image"}},
+                                {"targets", {"strix-halo"}},
+                                {"edit_targets", {"strix-halo"}},
+                                {"size_gb", 1.0}}}};
+    };
+    FixtureHub::write(cache / "loom" / "bundle-catalog.json",
+                      json{{"schema", 6},
+                           {"repos",
+                            {{FixtureHub::kBundleRepo, row(FixtureHub::kBundleRepo)},
+                             {"loom-fun/remote-edit-loom", row("loom-fun/remote-edit-loom")}}}}
+                          .dump());
+    lemon::utils::set_cache_dir(cache.string());
+    const auto labels_of = [](const std::string& repo) {
+        std::map<std::string, lemon::ModelInfo> claimed;
+        lemon::backends::BackendOpsContext ctx;
+        ctx.claimed_models = &claimed;
+        for (const auto& model : loom::ops()->discover_models(ctx)) {
+            if (model.checkpoint() == repo) return model.labels;
+        }
+        return std::vector<std::string>{"missing"};
+    };
+    const auto has_edit = [](const std::vector<std::string>& labels) {
+        return std::find(labels.begin(), labels.end(), "edit") != labels.end();
+    };
+    const auto local = labels_of(FixtureHub::kBundleRepo);
+    const auto remote = labels_of("loom-fun/remote-edit-loom");
+    json editable = FixtureHub::card();
+    editable["presets"]["edit"] = {{"execution", {{"width", 256}, {"height", 256}}}};
+    FixtureHub::write(hub.snapshot() / "model.json", editable.dump());
+    const auto local_editable = labels_of(FixtureHub::kBundleRepo);
+    lemon::utils::set_cache_dir(lemon::test::state_dir().string());
+    check("A downloaded bundle whose card has no edit preset is not labelled for editing",
+          local != std::vector<std::string>{"missing"} && !has_edit(local));
+    check("A bundle that is not downloaded keeps the catalog's edit label", has_edit(remote));
+    check("A downloaded bundle whose card has an edit preset is labelled for editing",
+          has_edit(local_editable));
+}
+
 int main() {
     try {
         check_bundle_plan();
@@ -2329,6 +2490,8 @@ int main() {
         check_image_requests();
         check_bundle_catalog();
         check_discovery_names();
+        check_preset_naming();
+        check_downloaded_edit_label();
         check_background_catalog();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);

@@ -7,6 +7,7 @@
 #include "lemon/utils/version_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -24,14 +25,14 @@
 
 namespace {
 
-constexpr std::size_t kMaxDecoderAllocation = std::size_t{512} * 1024 * 1024;
+std::atomic<std::size_t> g_decoder_allocation_limit{std::size_t{512} * 1024 * 1024};
 
 void* bounded_decoder_malloc(std::size_t size) {
-    return size > kMaxDecoderAllocation ? nullptr : std::malloc(size);
+    return size > g_decoder_allocation_limit.load() ? nullptr : std::calloc(1, size);
 }
 
 void* bounded_decoder_realloc(void* pointer, std::size_t size) {
-    return size > kMaxDecoderAllocation ? nullptr : std::realloc(pointer, size);
+    return size > g_decoder_allocation_limit.load() ? nullptr : std::realloc(pointer, size);
 }
 
 }  // namespace
@@ -55,6 +56,45 @@ constexpr int kMaxImageBatchSize = 10;
 // nothing but decoder memory.
 constexpr int kMaxReferenceSide = 16384;
 constexpr std::int64_t kMaxReferencePixels = 32LL * 1024 * 1024;
+constexpr std::int64_t kMaxEditReferencePixels = 4096LL * 4096;
+
+std::uint64_t little_endian(const std::string& bytes, std::size_t offset, std::size_t width) {
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < width; ++i) {
+        const auto byte = static_cast<unsigned char>(bytes[offset + i]);
+        value |= static_cast<std::uint64_t>(byte) << (8 * i);
+    }
+    return value;
+}
+
+bool bmp_pixels_truncated(const std::string& bytes) {
+    if (bytes.size() < 30) return false;
+    const std::uint64_t offset = little_endian(bytes, 10, 4);
+    const std::uint64_t header = little_endian(bytes, 14, 4);
+    std::uint64_t width = 0;
+    std::uint64_t height = 0;
+    std::uint64_t bits = 0;
+    if (header == 12) {
+        width = little_endian(bytes, 18, 2);
+        height = little_endian(bytes, 20, 2);
+        bits = little_endian(bytes, 24, 2);
+    } else {
+        if (header < 40 || bytes.size() < 34) return false;
+        const std::uint64_t compression = little_endian(bytes, 30, 4);
+        if (compression != 0 && compression != 3) return false;
+        width = little_endian(bytes, 18, 4);
+        const auto signed_height = static_cast<std::int32_t>(little_endian(bytes, 22, 4));
+        const std::int64_t rows = signed_height;
+        height = static_cast<std::uint64_t>(rows < 0 ? -rows : rows);
+        bits = little_endian(bytes, 28, 2);
+    }
+    const auto side_limit = static_cast<std::uint64_t>(kMaxReferenceSide);
+    if (width == 0 || height == 0 || bits == 0 || width > side_limit || height > side_limit) {
+        return false;
+    }
+    const std::uint64_t row = (width * bits + 31) / 32 * 4;
+    return offset + row * height > bytes.size();
+}
 
 std::string decode_failure_reason() {
     const char* reason = stbi_failure_reason();
@@ -434,12 +474,12 @@ std::vector<PresetFile> preset_files(const json& card, const std::string& preset
                                      ", which the bundle reads");
         }
     }
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        for (std::size_t j = i + 1; j < files.size(); ++j) {
-            if (files[i].path == files[j].path && files[i].origin != files[j].origin) {
-                throw std::runtime_error("Loom card places " + files[i].origin + " and " +
-                                         files[j].origin + " at the same path " + files[i].path);
-            }
+    std::map<std::string, std::string> origin_by_path;
+    for (const auto& file : files) {
+        const auto [entry, inserted] = origin_by_path.emplace(file.path, file.origin);
+        if (!inserted && entry->second != file.origin) {
+            throw std::runtime_error("Loom card places " + entry->second + " and " + file.origin +
+                                     " at the same path " + file.path);
         }
     }
     return files;
@@ -582,7 +622,7 @@ std::optional<EditPresetGeometry> edit_preset_geometry(const json& card, const s
         geometry.bicubic_reference = true;
     }
     if (static_cast<std::int64_t>(geometry.reference_width) * geometry.reference_height >
-        std::numeric_limits<int>::max() / 3) {
+        kMaxEditReferencePixels) {
         return std::nullopt;
     }
     return geometry;
@@ -598,6 +638,17 @@ bool card_has_edit_preset(const json& card) {
     return !preset_targets(card, "edit").empty();
 }
 
+std::set<std::string> edit_targets(const json& card, const std::set<std::string>& targets) {
+    std::set<std::string> editable;
+    if (!card_has_edit_preset(card)) return editable;
+    for (const auto& target : targets) {
+        if (edit_preset_geometry(card, edit_preset_for_target(card, target))) {
+            editable.insert(target);
+        }
+    }
+    return editable;
+}
+
 std::string hex_encode(const unsigned char* data, std::size_t size) {
     static const char kDigits[] = "0123456789abcdef";
     std::string out;
@@ -611,8 +662,16 @@ std::string hex_encode(const unsigned char* data, std::size_t size) {
 
 std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
                              const std::string& instruction, bool bicubic) {
-    if (!utils::sniff_image(image_bytes).ok()) {
+    if (width <= 0 || height <= 0 ||
+        static_cast<std::int64_t>(width) * height > kMaxEditReferencePixels) {
+        throw std::runtime_error("The edit preset's reference size is out of range");
+    }
+    const utils::SniffedImage sniffed = utils::sniff_image(image_bytes);
+    if (!sniffed.ok()) {
         throw std::runtime_error("The reference image must be a PNG, JPEG, GIF or BMP");
+    }
+    if (sniffed.mime == "image/bmp" && bmp_pixels_truncated(image_bytes)) {
+        throw std::runtime_error("The reference image is truncated");
     }
     int src_width = 0;
     int src_height = 0;
@@ -944,23 +1003,24 @@ std::optional<std::string> target_for_preset_suffix(const std::string& suffix) {
     if (suffix == "16gb") return std::string(kGfx120116gbTarget);
     // Preset suffixes may lead with a geometry token ("2mp-gfx1201-32gb"); the
     // device is named by the trailing architecture[-memory] part.
-    std::string rest = suffix;
-    while (true) {
-        const std::size_t dash = rest.find('-');
-        const std::string architecture = rest.substr(0, dash);
-        const std::string memory = dash == std::string::npos ? "" : rest.substr(dash + 1);
-        if (is_architecture_token(architecture) &&
-            (dash == std::string::npos || is_memory_token(memory))) {
-            if (architecture == "gfx1151") return std::string(kStrixHaloTarget);
-            if (architecture == "gfx1201") {
-                if (memory.empty() || memory == "32gb") return std::string(kRadeonR9700Target);
-                return architecture + "-" + memory;
-            }
-            return memory.empty() ? architecture : architecture + "-" + memory;
-        }
-        if (dash == std::string::npos) return std::nullopt;
-        rest = rest.substr(dash + 1);
+    const std::size_t last_dash = suffix.rfind('-');
+    const std::string last = last_dash == std::string::npos ? suffix : suffix.substr(last_dash + 1);
+    std::string architecture = last;
+    std::string memory;
+    if (last_dash != std::string::npos && is_memory_token(last)) {
+        const std::size_t previous_dash = last_dash == 0 ? std::string::npos
+                                                         : suffix.rfind('-', last_dash - 1);
+        const std::size_t start = previous_dash == std::string::npos ? 0 : previous_dash + 1;
+        architecture = suffix.substr(start, last_dash - start);
+        memory = last;
     }
+    if (!is_architecture_token(architecture)) return std::nullopt;
+    if (architecture == "gfx1151") return std::string(kStrixHaloTarget);
+    if (architecture == "gfx1201") {
+        if (memory.empty() || memory == "32gb") return std::string(kRadeonR9700Target);
+        return architecture + "-" + memory;
+    }
+    return memory.empty() ? architecture : architecture + "-" + memory;
 }
 
 bool is_preset_name(const std::string& name) {
@@ -1021,13 +1081,13 @@ QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mo
         // A preset name is its service's whether or not that service names this GPU: an
         // unsuffixed `chat` belongs to Strix Halo alone, and a card that names no image
         // preset for this GPU must not start one in image mode either.
-        const auto other = preset_targets(
-            card, preset_base(mode == BundleMode::Image ? BundleMode::Chat : BundleMode::Image));
-        const bool recorded_is_other = std::any_of(
-            other.begin(), other.end(),
-            [&](const std::pair<const std::string, std::string>& entry) {
-                return entry.second == recorded.preset;
-            });
+        const std::string other_base =
+            preset_base(mode == BundleMode::Image ? BundleMode::Chat : BundleMode::Image);
+        const bool recorded_is_other =
+            find_preset(card, recorded.preset) != nullptr &&
+            (recorded.preset == other_base ||
+             (starts_with(recorded.preset, other_base + "-") &&
+              target_for_preset_suffix(recorded.preset.substr(other_base.size() + 1))));
         if (!recorded_is_other) {
             return recorded;
         }
@@ -1079,12 +1139,8 @@ std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json
                                                         : std::vector<std::string>{"image"};
         // Editing needs a preset that resolves for the GPU, so the catalog records
         // which GPUs have one and the row is labelled where it is listed.
-        if (bundle.mode == BundleMode::Image && card_has_edit_preset(card)) {
-            for (const auto& target : bundle.targets) {
-                if (edit_preset_geometry(card, edit_preset_for_target(card, target))) {
-                    bundle.edit_targets.insert(target);
-                }
-            }
+        if (bundle.mode == BundleMode::Image) {
+            bundle.edit_targets = edit_targets(card, bundle.targets);
         }
         bundle.size_gb = static_cast<double>(locked_bytes(lock)) / 1e9;
         return bundle;
@@ -1204,12 +1260,14 @@ int validate_image_batch(const json& request) {
     return count;
 }
 
+void set_decoder_allocation_limit(std::size_t bytes) { g_decoder_allocation_limit.store(bytes); }
+
 json merge_image_responses(const std::vector<json>& responses) {
     json data = json::array();
     for (const auto& response : responses) {
         if (!response.is_object() || response.contains("error")) return response;
         const auto entries = response.find("data");
-        if (entries == response.end() || !entries->is_array()) {
+        if (entries == response.end() || !entries->is_array() || entries->empty()) {
             return {{"error", {{"message", "loom-serve returned no image data"},
                                {"type", "server_error"}}}};
         }

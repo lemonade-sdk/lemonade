@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1140,19 +1141,31 @@ public:
             info.recipe = descriptor.recipe;
             info.suggested = true;
             info.labels = bundle.labels;
-            if (unfiltered ? !bundle.edit_targets.empty() : bundle.edit_targets.count(target) > 0) {
-                add_label_once(info.labels, "edit");
-            }
-            info.size = bundle.size_gb;
-            info.type = get_model_type_from_labels(info.labels);
-            info.device = descriptor.default_device;
+            fs::path dir;
             try {
-                const fs::path dir = bundle_dir(bundle.repo_id);
-                info.downloaded = !dir.empty();
-                if (info.downloaded) info.resolved_paths["main"] = utils::path_to_utf8(dir);
+                dir = bundle_dir(bundle.repo_id);
             } catch (const std::invalid_argument&) {
                 continue;
             }
+            info.downloaded = !dir.empty();
+            if (info.downloaded) info.resolved_paths["main"] = utils::path_to_utf8(dir);
+            const std::set<std::string> wanted =
+                unfiltered ? bundle.targets : std::set<std::string>{target};
+            std::set<std::string> editable;
+            if (!info.downloaded) {
+                std::set_intersection(bundle.edit_targets.begin(), bundle.edit_targets.end(),
+                                      wanted.begin(), wanted.end(),
+                                      std::inserter(editable, editable.begin()));
+            } else if (bundle.mode == BundleMode::Image) {
+                try {
+                    editable = edit_targets(read_json_file(dir / kCardFile), wanted);
+                } catch (const std::exception&) {
+                }
+            }
+            if (!editable.empty()) add_label_once(info.labels, "edit");
+            info.size = bundle.size_gb;
+            info.type = get_model_type_from_labels(info.labels);
+            info.device = descriptor.default_device;
             models.push_back(std::move(info));
         }
         return models;

@@ -147,6 +147,7 @@ std::string edit_preset_for_target(const json& card, const std::string& target);
 
 // Whether the card declares any "edit-*" preset.
 bool card_has_edit_preset(const json& card);
+std::set<std::string> edit_targets(const json& card, const std::set<std::string>& targets);
 
 // Lowercase hex of raw bytes — the wire encoding a reference image takes at the
 // start of an edit prompt.
@@ -251,6 +252,7 @@ json edit_registration(const std::string& name, const std::string& directory,
 int image_count(const json& request);
 int validate_image_batch(const json& request);
 json merge_image_responses(const std::vector<json>& responses);
+void set_decoder_allocation_limit(std::size_t bytes);
 
 }  // namespace loom
 }  // namespace backends
