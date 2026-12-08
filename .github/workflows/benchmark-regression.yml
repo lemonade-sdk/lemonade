@@ -99,6 +99,8 @@ jobs:
           if not models:
             models = [k for k, v in registry.items() if isinstance(v, dict)
                       and v.get("recipe") == "llamacpp" and "hot" in v.get("labels", [])]
+            extra = json.loads(Path("src/cpp/resources/benchmark_forks.json").read_text()).get("extra_models", [])
+            models += [m for m in extra if m in registry and m not in models]
           size = lambda m: (registry.get(m) or {}).get("size") or 1
           n = max(1, min(int(os.environ.get("MODEL_GROUPS") or 4), len(models)))
           bins, load = [[] for _ in range(n)], [0.0] * n
@@ -582,6 +584,7 @@ jobs:
           experimental_forks = [f["fork_id"] for f in forks_config["forks"] if f.get("experimental", False)]
           server_models = json.loads(Path("src/cpp/resources/server_models.json").read_text())
           HOT_MODELS = {k for k, v in server_models.items() if isinstance(v, dict) and "hot" in v.get("labels", [])}
+          HOT_MODELS |= set(forks_config.get("extra_models", []))
           MODEL_ALIASES = {}
           aliased_forks = set()
           for f in forks_config["forks"]:
