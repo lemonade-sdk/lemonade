@@ -1,0 +1,1383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>The Lemonade Universe</title>
+<link rel="icon" href="favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --yellow: #FCD846;
+  --bg-top: #0E0E0B;
+  --bg-bottom: #1F1A0E;
+  --surface: #1A1813;
+  --surface-low: #1F1D17;
+  --surface-mid: #25221B;
+  --surface-high: #2D2922;
+  --glass: rgba(45, 41, 33, 0.62);
+  --glass-dense: rgba(37, 34, 27, 0.92);
+  --glass-border: rgba(252, 216, 70, 0.18);
+  --text: #F2EFE5;
+  --text-2: #C7C2B5;
+  --text-3: #A8A39A;
+  --muted: #837F75;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: Manrope, system-ui, sans-serif;
+  color: var(--text);
+  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+}
+h1, h2, h3, .display { font-family: "Plus Jakarta Sans", Manrope, sans-serif; }
+button { font: inherit; color: inherit; }
+
+#stars { position: fixed; inset: 0; z-index: 0; }
+
+/* ---------- Top bar ---------- */
+header {
+  position: fixed; top: 14px; left: 14px; right: 14px; z-index: 20;
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 14px;
+  background: var(--glass); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--glass-border); border-radius: 18px;
+}
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); }
+.brand img { width: 30px; height: 30px; }
+.brand h1 { font-size: 17px; margin: 0; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; }
+.brand h1 span { color: var(--yellow); }
+.tabs { display: flex; gap: 4px; background: var(--surface-low); padding: 4px; border-radius: 12px; }
+.tab {
+  border: 0; background: transparent; padding: 7px 14px; border-radius: 9px;
+  font-weight: 600; font-size: 13px; color: var(--text-3); cursor: pointer;
+}
+.tab:hover { color: var(--text); }
+.tab.active { background: var(--yellow); color: #000; }
+.spacer { flex: 1; }
+.search { position: relative; }
+.search input {
+  width: 240px; padding: 8px 12px 8px 32px; border-radius: 10px; border: 0;
+  background: var(--surface-low); color: var(--text); font: inherit; font-size: 13px; outline: none;
+}
+.search input:focus { box-shadow: 0 0 0 2px rgba(252, 216, 70, 0.45); }
+.search svg { position: absolute; left: 10px; top: 9px; opacity: 0.6; }
+#searchResults {
+  position: absolute; top: 40px; right: 0; width: 340px; max-height: 60vh; overflow: auto;
+  background: var(--glass-dense); border: 1px solid var(--glass-border); border-radius: 12px;
+  padding: 6px; display: none;
+}
+#searchResults.open { display: block; }
+.sr { display: flex; gap: 10px; align-items: baseline; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.sr:hover, .sr.kb { background: var(--surface-high); }
+.sr b { font-weight: 600; font-size: 13px; }
+.sr small { color: var(--muted); font-size: 11px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+.btn {
+  border: 0; cursor: pointer; padding: 8px 14px; border-radius: 10px; font-weight: 700; font-size: 13px;
+  background: var(--surface-high); color: var(--text);
+}
+.btn:hover { background: #3a352b; }
+.btn.primary { background: var(--yellow); color: #000; box-shadow: 0 0 22px rgba(252, 216, 70, 0.25); }
+.btn.primary:hover { background: #ffe36b; }
+
+/* ---------- Tours menu ---------- */
+#tourMenu {
+  position: absolute; top: 64px; right: 14px; width: 380px; z-index: 25;
+  background: var(--glass-dense); backdrop-filter: blur(24px); border: 1px solid var(--glass-border);
+  border-radius: 16px; padding: 10px; display: none;
+}
+#tourMenu.open { display: block; }
+#tourMenu h3 { margin: 6px 8px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.tourItem { padding: 10px 12px; border-radius: 10px; cursor: pointer; }
+.tourItem:hover { background: var(--surface-high); }
+.tourItem b { display: block; font-size: 14px; margin-bottom: 2px; }
+.tourItem span { font-size: 12px; color: var(--text-3); }
+
+/* ---------- Universe ---------- */
+#universe { position: fixed; inset: 0; z-index: 1; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#universe.dragging { cursor: grabbing; }
+.flow { fill: none; stroke-width: 4; stroke-dasharray: 8 16; opacity: 0.4; animation: flow 2.2s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -40; } }
+.orbit { fill: none; stroke-width: 1.2; opacity: 0.16; stroke-dasharray: 2 8; }
+.hub { cursor: pointer; }
+.hub .halo { opacity: 0.12; transition: opacity 0.3s; }
+.hub:hover .halo { opacity: 0.26; }
+.hub .core { stroke-width: 2; }
+.hub text { font-family: "Plus Jakarta Sans", sans-serif; font-weight: 800; fill: var(--text); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: #14120e; stroke-width: 6px; stroke-linejoin: round; }
+.hub .count { font-family: Manrope; font-weight: 600; fill: var(--text-3); }
+.member { cursor: pointer; transition: opacity 0.3s; }
+.member circle.m { stroke-width: 2.5; transition: r 0.2s; }
+#universe:not(.lens-issues) .member:hover circle.m { r: 17; }
+.badgeG { display: none; pointer-events: none; }
+.badgeG.on { display: block; }
+.badgeG text { font-family: Manrope, sans-serif; font-weight: 800; text-anchor: middle; fill: #14120e; stroke: none; }
+.lens-issues .member.noiss:not(.sel):not(.tour) { opacity: 0.28; }
+.member .glow { opacity: 0; transition: opacity 0.25s; }
+.member:hover .glow, .member.sel .glow, .member.tour .glow { opacity: 0.55; }
+.mlabel { font-size: 17px; font-weight: 600; fill: var(--text-2); pointer-events: none; transition: opacity 0.35s; paint-order: stroke; stroke: #0E0E0B; stroke-width: 5px; stroke-linejoin: round; }
+.member:hover .mlabel, .member.sel .mlabel, .member.tour .mlabel { fill: #fff; }
+.far .mlabel { opacity: 0; }
+.far .member.sel .mlabel, .far .member.tour .mlabel, .far .member.relv .mlabel { opacity: 1; }
+.far .member.relv .mlabel, .far .member.sel .mlabel, .far .member.tour .mlabel { font-size: 26px; }
+.dim { opacity: 0.13 !important; }
+.rel { fill: none; stroke-width: 2.5; opacity: 0.85; stroke-dasharray: 4 6; animation: flow 1.2s linear infinite; pointer-events: none; }
+.sun { cursor: pointer; }
+.sun text { font-family: "Plus Jakarta Sans"; font-weight: 800; text-anchor: middle; fill: #000; pointer-events: none; }
+.sunPulse { animation: pulse 4s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+@keyframes pulse { 0%, 100% { opacity: 0.35; transform: scale(1); } 50% { opacity: 0.6; transform: scale(1.08); } }
+.bedrock { fill: url(#bedrockGrad); }
+.layerTag { font-family: "Plus Jakarta Sans"; font-weight: 800; font-size: 22px; letter-spacing: 0.3em; fill: rgba(242, 239, 229, 0.18); text-anchor: middle; pointer-events: none; }
+.comet { pointer-events: none; }
+
+/* ---------- Legend & filters ---------- */
+#legend {
+  position: fixed; left: 14px; top: 88px; z-index: 15; width: 250px; max-height: calc(100vh - 110px); overflow: auto;
+  background: var(--glass); backdrop-filter: blur(24px); border: 1px solid var(--glass-border); border-radius: 16px; padding: 12px;
+}
+#legend h3, #filters h3 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--muted); }
+.lg { display: flex; align-items: center; gap: 9px; padding: 4px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.lg:hover { background: var(--surface-high); color: var(--text); }
+.lg small { margin-left: auto; color: var(--muted); font-weight: 500; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  border: 0; cursor: pointer; padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--surface-high); color: var(--text-2);
+}
+.chip:hover { color: var(--text); }
+.chip.on { background: var(--yellow); color: #000; }
+#zoomCtl { position: fixed; right: 14px; bottom: 14px; z-index: 15; display: flex; flex-direction: column; gap: 6px; }
+#zoomCtl .btn { width: 40px; height: 40px; padding: 0; font-size: 18px; background: var(--glass); backdrop-filter: blur(24px); border: 1px solid var(--glass-border); }
+
+/* ---------- Side panel ---------- */
+#panel {
+  position: fixed; top: 80px; right: 14px; bottom: 14px; width: 430px; z-index: 18;
+  background: var(--glass-dense); backdrop-filter: blur(24px); border: 1px solid var(--glass-border); border-radius: 18px;
+  transform: translateX(470px); transition: transform 0.35s cubic-bezier(.2, .8, .2, 1);
+  display: flex; flex-direction: column;
+}
+#panel.open { transform: none; }
+#panel .close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer; background: var(--surface-high); font-size: 16px; }
+#panelBody { padding: 22px 24px 26px; overflow: auto; flex: 1; }
+.pGroup { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; font-weight: 700; color: var(--text-3); cursor: pointer; }
+.pGroup:hover { color: var(--text); }
+#panelBody h2 { font-size: 26px; margin: 10px 0 2px; letter-spacing: -0.02em; line-height: 1.15; }
+.pSub { color: var(--yellow); font-weight: 600; font-size: 13px; margin-bottom: 14px; }
+.pDesc { font-size: 14.5px; line-height: 1.6; color: var(--text-2); }
+.pSec { margin-top: 20px; }
+.pSec h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--muted); }
+.pSec ul { margin: 0; padding-left: 0; list-style: none; }
+.pSec li { position: relative; padding-left: 16px; font-size: 13.5px; line-height: 1.55; color: var(--text-2); margin-bottom: 6px; }
+.pSec li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 6px; height: 6px; border-radius: 2px; background: var(--yellow); opacity: 0.7; }
+code, .file { font-family: var(--mono); font-size: 12px; }
+code { background: var(--surface-high); padding: 1px 5px; border-radius: 5px; color: #ffe98a; }
+.file { display: block; padding: 6px 10px; margin-bottom: 4px; background: var(--surface-low); border-radius: 8px; color: var(--text-2); word-break: break-all; }
+.pChips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pChip { display: inline-flex; align-items: center; gap: 7px; border: 0; cursor: pointer; padding: 6px 11px; border-radius: 999px; background: var(--surface-high); font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.pChip:hover { color: var(--text); background: #3a352b; }
+.badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: var(--surface-high); color: var(--text-2); }
+.badge.core { background: rgba(134, 239, 172, 0.16); color: #86efac; }
+.badge.exp { background: rgba(253, 186, 116, 0.16); color: #fdba74; }
+.badge.guest { background: rgba(240, 171, 252, 0.16); color: #f0abfc; }
+table.mini { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.mini td, table.mini th { padding: 6px 8px; text-align: left; }
+table.mini th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+table.mini tr:nth-child(even) td { background: var(--surface-low); }
+
+/* ---------- Tour card ---------- */
+#tourCard {
+  position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 160%); z-index: 30; width: min(640px, calc(100vw - 40px));
+  background: var(--glass-dense); backdrop-filter: blur(24px); border: 1px solid rgba(252, 216, 70, 0.4); border-radius: 18px;
+  padding: 18px 20px 16px; transition: transform 0.4s cubic-bezier(.2, .8, .2, 1); box-shadow: 0 10px 50px rgba(0, 0, 0, 0.5);
+}
+#tourCard.open { transform: translate(-50%, 0); }
+.tcTop { display: flex; align-items: center; gap: 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--yellow); font-weight: 700; }
+.tcTop .x { margin-left: auto; cursor: pointer; color: var(--text-3); font-size: 18px; letter-spacing: 0; background: none; border: 0; }
+#tourCard h3 { margin: 8px 0 6px; font-size: 20px; }
+#tourCard p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--text-2); min-height: 44px; }
+.tcNav { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.pdots { display: flex; gap: 5px; flex: 1; flex-wrap: wrap; }
+.pdots i { width: 18px; height: 4px; border-radius: 2px; background: var(--surface-high); cursor: pointer; }
+.pdots i.on { background: var(--yellow); }
+.pdots i.done { background: rgba(252, 216, 70, 0.45); }
+
+/* ---------- Stack & Matrix views ---------- */
+.view { position: fixed; inset: 0; z-index: 5; overflow: auto; padding: 96px 30px 40px; display: none; }
+.view.active { display: block; }
+.viewInner { max-width: 1280px; margin: 0 auto; }
+.viewIntro { max-width: 780px; margin-bottom: 26px; }
+.viewIntro h2 { font-size: 32px; margin: 0 0 8px; letter-spacing: -0.02em; }
+.viewIntro p { color: var(--text-2); font-size: 15px; line-height: 1.6; margin: 0; }
+.layer { display: grid; grid-template-columns: 200px 1fr; gap: 18px; margin-bottom: 14px; }
+.layerHead { padding: 18px; border-radius: 16px; background: var(--surface-low); }
+.layerHead .n { font-family: var(--mono); color: var(--yellow); font-size: 12px; }
+.layerHead h3 { margin: 6px 0 6px; font-size: 18px; }
+.layerHead p { margin: 0; color: var(--text-3); font-size: 12.5px; line-height: 1.5; }
+.layerBody { display: flex; flex-wrap: wrap; gap: 12px; }
+.gCard { flex: 1 1 280px; padding: 14px 16px 16px; border-radius: 16px; background: var(--glass); border: 1px solid rgba(255, 255, 255, 0.06); }
+.gCard h4 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; font-size: 15px; cursor: pointer; font-family: "Plus Jakarta Sans"; }
+.gCard h4:hover { color: var(--yellow); }
+.gCard p { margin: 0 0 10px; font-size: 12.5px; color: var(--text-3); line-height: 1.5; }
+.arrowDown { text-align: center; color: rgba(252, 216, 70, 0.5); font-size: 13px; margin: -4px 0 10px 218px; letter-spacing: 0.1em; font-weight: 700; }
+table.matrix { width: 100%; border-collapse: separate; border-spacing: 0 4px; font-size: 13px; }
+table.matrix th { position: sticky; top: 0; background: var(--surface); text-align: center; padding: 10px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); z-index: 1; }
+table.matrix th:first-child, table.matrix td:first-child { text-align: left; }
+table.matrix td { background: var(--surface-low); padding: 9px 8px; text-align: center; }
+table.matrix tr td:first-child { border-radius: 10px 0 0 10px; }
+table.matrix tr td:last-child { border-radius: 0 10px 10px 0; }
+table.matrix tbody tr { cursor: pointer; }
+table.matrix tbody tr:hover td { background: var(--surface-high); }
+.mName { display: flex; align-items: center; gap: 9px; font-weight: 700; }
+.mName code { font-size: 11px; }
+.cell { display: inline-block; width: 26px; height: 26px; line-height: 26px; border-radius: 7px; font-size: 11px; font-weight: 800; }
+.cell.c { background: rgba(134, 239, 172, 0.18); color: #86efac; }
+.cell.e { background: rgba(253, 186, 116, 0.18); color: #fdba74; }
+.cell.g { background: rgba(240, 171, 252, 0.18); color: #f0abfc; }
+.modes { display: flex; gap: 4px; flex-wrap: wrap; }
+.mode { font-size: 10.5px; padding: 2px 7px; border-radius: 5px; background: var(--surface-high); color: var(--text-2); font-weight: 600; }
+.mLegend { display: flex; gap: 18px; margin: 14px 0 6px; font-size: 12.5px; color: var(--text-3); align-items: center; flex-wrap: wrap; }
+
+/* ---------- Issues lens ---------- */
+#lensSeg button:disabled { opacity: 0.4; cursor: not-allowed; }
+#issueBar {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px; z-index: 15; display: none; align-items: center; gap: 14px;
+  background: var(--glass); backdrop-filter: blur(24px); border: 1px solid var(--glass-border); border-radius: 14px; padding: 9px 16px;
+  font-size: 13px; color: var(--text-2);
+}
+#issueBar.on { display: flex; }
+#issueBar b { color: var(--text); font-size: 15px; }
+#issueBar button { border: 0; background: var(--surface-high); color: var(--text); font: inherit; font-weight: 700; padding: 5px 10px; border-radius: 8px; cursor: pointer; }
+#issueBar button:hover { background: #3a352b; }
+.iss { display: block; padding: 8px 10px; border-radius: 8px; background: var(--surface-low); margin-bottom: 4px; text-decoration: none; color: var(--text-2); font-size: 13px; line-height: 1.45; }
+.iss:hover { background: var(--surface-high); color: var(--text); }
+.iss .num { font-family: var(--mono); color: var(--muted); font-size: 12px; margin-right: 6px; }
+.tag { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 5px; margin-left: 6px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+.tag.hot { background: rgba(248, 113, 113, 0.18); color: #f87171; }
+.tag.warm { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
+.tag.bug { background: var(--surface-high); color: var(--text-3); }
+a.more { display: inline-block; margin: 6px 0 10px; color: var(--yellow); font-size: 13px; font-weight: 700; text-decoration: none; }
+a.more:hover { text-decoration: underline; }
+.pNote { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0 0 8px; }
+
+/* ---------- Release paths ---------- */
+.rCard { background: var(--glass); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 18px; padding: 18px 20px 14px; margin-bottom: 18px; }
+.rCard h3 { margin: 0 0 4px; font-size: 18px; }
+.rCard > p { margin: 0 0 12px; color: var(--text-3); font-size: 13px; line-height: 1.55; }
+.rCard svg { width: 100%; height: auto; display: block; }
+.rToolbar { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; margin: 0 0 18px; }
+.seg { display: inline-flex; background: var(--surface-low); padding: 4px; border-radius: 12px; gap: 3px; }
+.seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 9px; font-weight: 700; font-size: 12.5px; color: var(--text-3); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.seg button.on { background: var(--surface-high); color: var(--text); box-shadow: inset 0 0 0 1px rgba(252, 216, 70, 0.35); }
+.segLabel { font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin-right: 6px; }
+.rbox { cursor: pointer; transition: opacity 0.25s; }
+.rbox > rect.bg { fill: #1F1D17; stroke: rgba(255, 255, 255, 0.10); stroke-width: 1.5; transition: stroke 0.2s; }
+.rbox:hover > rect.bg { stroke: rgba(252, 216, 70, 0.6); }
+.rbox.cn > rect.bg { fill: #231b17; stroke: rgba(248, 113, 113, 0.45); }
+.rbox.on > rect.bg { stroke: #FCD846; stroke-width: 2.5; }
+.rbox .t { font-family: "Plus Jakarta Sans"; font-weight: 800; font-size: 15px; fill: var(--text); }
+.rbox .s { font-size: 12.5px; fill: var(--text-3); }
+.rbox .li { font-size: 12.5px; fill: var(--text-2); }
+.rbox .pill { font-size: 10.5px; font-weight: 700; }
+.redge { fill: none; stroke-width: 2.6; stroke-dasharray: 7 9; animation: flow 1.8s linear infinite; opacity: 0.75; transition: opacity 0.25s; }
+.redge.hot { opacity: 1; stroke-width: 3.6; }
+.rdim { opacity: 0.08 !important; }
+.elabel { font-size: 11px; font-weight: 700; fill: var(--text-3); paint-order: stroke; stroke: #1a1813; stroke-width: 4px; }
+.colHead { font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; fill: var(--muted); }
+table.cheat { width: 100%; border-collapse: separate; border-spacing: 0 4px; font-size: 12.5px; }
+table.cheat th { text-align: left; padding: 8px 10px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+table.cheat td { background: var(--surface-low); padding: 9px 10px; color: var(--text-2); vertical-align: top; }
+table.cheat td:first-child { border-radius: 10px 0 0 10px; font-weight: 700; color: var(--text); cursor: pointer; }
+table.cheat td:first-child:hover { color: var(--yellow); }
+table.cheat td:last-child { border-radius: 0 10px 10px 0; }
+table.cheat td.none { color: #5C594F; }
+.cnSteps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.cnStep { background: var(--surface-low); border-radius: 14px; padding: 14px 16px; border-left: 3px solid #f87171; }
+.cnStep b { display: block; margin-bottom: 6px; font-size: 14px; }
+.cnStep span { font-size: 12.5px; color: var(--text-2); line-height: 1.6; }
+.cnStep code { font-size: 11.5px; }
+@media (max-width: 1100px) { .cnSteps { grid-template-columns: 1fr; } }
+
+/* ---------- Intro ---------- */
+#intro { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(8, 8, 6, 0.6); backdrop-filter: blur(6px); }
+#intro.hide { display: none; }
+.introCard { width: min(620px, calc(100vw - 40px)); padding: 34px 36px 30px; border-radius: 22px; background: var(--glass-dense); border: 1px solid var(--glass-border); box-shadow: 0 20px 80px rgba(0, 0, 0, 0.6); }
+.introCard img { width: 56px; }
+.introCard h2 { font-size: 34px; margin: 12px 0 10px; letter-spacing: -0.03em; }
+.introCard h2 span { color: var(--yellow); }
+.introCard p { color: var(--text-2); line-height: 1.65; font-size: 15px; margin: 0 0 12px; }
+.howto { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0 22px; }
+.howto div { background: var(--surface-low); padding: 12px 14px; border-radius: 12px; font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.howto b { color: var(--text); display: block; margin-bottom: 2px; }
+.introBtns { display: flex; gap: 10px; flex-wrap: wrap; }
+
+@media (max-width: 1100px) {
+  .search input { width: 160px; }
+  #legend { display: none; }
+}
+</style>
+</head>
+<body>
+<canvas id="stars"></canvas>
+
+<header>
+  <a class="brand" href="index.html"><img src="assets/logo.png" alt=""><h1>The Lemonade <span>Universe</span></h1></a>
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-view="map">Universe</button>
+    <button class="tab" data-view="stack">Stack</button>
+    <button class="tab" data-view="matrix">Backend Matrix</button>
+    <button class="tab" data-view="release">Release Paths</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="search">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F2EFE5" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    <input id="q" placeholder="Search the universe…  ( / )" autocomplete="off">
+    <div id="searchResults"></div>
+  </div>
+  <button class="btn primary" id="toursBtn">Guided tours ▾</button>
+</header>
+<div id="tourMenu"></div>
+
+<svg id="universe" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="sunGrad" cx="40%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#FFF6B8"/>
+      <stop offset="45%" stop-color="#FCD846"/>
+      <stop offset="100%" stop-color="#E0A800"/>
+    </radialGradient>
+    <radialGradient id="sunGlow">
+      <stop offset="0%" stop-color="#FCD846" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FCD846" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bedrockGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="blur12"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="blur6"><feGaussianBlur stdDeviation="6"/></filter>
+  </defs>
+  <g id="world">
+    <g id="lBack"></g>
+    <g id="lFlows"></g>
+    <g id="lRel"></g>
+    <g id="lNodes"></g>
+    <g id="lFx"></g>
+  </g>
+</svg>
+
+<section class="view" id="view-stack"><div class="viewInner" id="stackInner"></div></section>
+<section class="view" id="view-matrix"><div class="viewInner" id="matrixInner"></div></section>
+<section class="view" id="view-release"><div class="viewInner" id="releaseInner"></div></section>
+
+<div id="legend">
+  <h3>Lens</h3>
+  <div class="seg" id="lensSeg" style="margin-bottom:14px">
+    <button data-v="arch" class="on">Architecture</button>
+    <button data-v="issues" disabled title="No issue snapshot is available here">Open issues</button>
+  </div>
+  <div id="filters">
+    <h3>Filter engines by modality</h3><div class="chips" id="fMode"></div>
+    <h3 style="margin-top:12px">…or by silicon</h3><div class="chips" id="fDev"></div>
+  </div>
+  <h3 style="margin-top:16px">Planets</h3><div id="legendList"></div>
+</div>
+<div id="issueBar"><span><b id="ibTotal"></b> open issues</span><button id="ibUnmapped"></button><span id="ibAge"></span></div>
+<div id="zoomCtl">
+  <button class="btn" id="zin" title="Zoom in">+</button>
+  <button class="btn" id="zout" title="Zoom out">−</button>
+  <button class="btn" id="zfit" title="Show everything">⤢</button>
+</div>
+
+<aside id="panel"><button class="close" id="pClose" aria-label="Close">✕</button><div id="panelBody"></div></aside>
+
+<div id="tourCard">
+  <div class="tcTop"><span id="tcTitle"></span><span id="tcCount" style="color:var(--muted)"></span><button class="x" id="tcClose" aria-label="End tour">✕</button></div>
+  <h3 id="tcHead"></h3>
+  <p id="tcText"></p>
+  <div class="tcNav">
+    <div class="pdots" id="tcDots"></div>
+    <button class="btn" id="tcDetails">Details</button>
+    <button class="btn" id="tcPrev">← Back</button>
+    <button class="btn primary" id="tcNext">Next →</button>
+  </div>
+</div>
+
+<div id="intro">
+  <div class="introCard">
+    <img src="assets/logo.png" alt="">
+    <h2>Welcome to the Lemonade <span>Universe</span></h2>
+    <p>Lemonade started as a local LLM server and now spans a desktop app, four API dialects, a policy router, a job engine, twenty-plus inference engines (native, Python and OCI containers) and silicon from NPUs to Instinct GPUs. This map shows how the pieces fit together.</p>
+    <div class="howto">
+      <div><b>Click a planet</b>to fly in and see its moons. <code>lemond</code> is the sun they all orbit.</div>
+      <div><b>Click a moon</b>for what it does, key facts, open issues and where it lives in the code.</div>
+      <div><b>Take a guided tour</b>to follow a request, a Loom model or a container through the system.</div>
+      <div><b>Switch views</b>for the layered Stack, the backend × silicon Matrix, or every Release Path including the China mirror.</div>
+    </div>
+    <div class="introBtns">
+      <button class="btn primary" id="introTour">Start: Life of a chat request →</button>
+      <button class="btn" id="introExplore">Explore freely</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/universe-data.js"></script>
+<script src="assets/universe-backends.js"></script>
+<script>
+// ============================================================================
+// DATA: hand-written content in assets/universe-data.js, backend facts in the generated
+// assets/universe-backends.js, open issues in a universe-issues.json snapshot fetched at runtime.
+// ============================================================================
+const U = window.UNIVERSE_DATA, BACKENDS = window.UNIVERSE_BACKENDS || {};
+const GROUPS = U.groups, NODES = U.nodes, FLOWS = U.flows, LAYERS = U.layers, CH = U.channels, RG = U.regions;
+const TOURS = U.tours.map(t => ({ ...t, steps: t.steps.map(st => [st.node, st.title, st.text]) }));
+const RNODES = U.releaseNodes;
+const REDGES = U.releaseEdges.map(e => ({ from: e.from, to: e.to, chans: e.channels || [], region: e.region || "both", label: e.label }));
+
+const MODES = { chat: "Chat", embeddings: "Embeddings", reranking: "Rerank", transcription: "Speech→text", tts: "Text→speech", image: "Image", video: "Video", "audio-generation": "Music/SFX", "3d": "3D", classification: "Classify" };
+const DEVS = { cpu: "CPU", vulkan: "Vulkan", rocm: "ROCm", cuda: "CUDA", metal: "Metal", npu: "NPU", hrx: "HRX", sycl: "SYCL", container: "OCI" };
+const TIER = { core: "c", experimental: "e", guest: "g" }, TIER_RANK = { c: 3, e: 2, g: 1 };
+const OS_NAMES = { windows: "Win", linux: "Linux", macos: "macOS" };
+const BACKEND_COLUMN = { cuda12: "cuda", system: "cpu" };
+
+// A backend moon names its recipe; everything else about it comes from the generated descriptors.
+function hydrateBackend(n) {
+  const b = BACKENDS[n.recipe];
+  if (!b) return;
+  const rows = b.support.filter(r => !n.backend || r.backend === n.backend);
+  n.be = true; n.rows = rows; n.modes = b.modes; n.slot = b.slot_policy; n.dev = {};
+  for (const r of rows) {
+    const t = TIER[r.tier] || "e";
+    const cols = [DEVS[r.backend] ? r.backend : BACKEND_COLUMN[r.backend], r.format === "container" ? "container" : null];
+    for (const c of cols) if (c && (!n.dev[c] || TIER_RANK[t] > TIER_RANK[n.dev[c]])) n.dev[c] = t;
+  }
+  if (rows.length) {
+    n.os = Object.keys(OS_NAMES).filter(o => rows.some(r => r.os.includes(o))).map(o => OS_NAMES[o]).join(" · ");
+    n.fmt = [...new Set(rows.map(r => r.format))].join(" / ");
+  }
+  n.code = n.recipe + (n.backend ? ":" + n.backend : "");
+  n.sub = "recipe: " + n.code + (n.sub ? " · " + n.sub : "");
+}
+NODES.filter(n => n.recipe).forEach(hydrateBackend);
+// A recipe nobody has written up yet still gets a moon, so a new backend shows up on its own.
+const described = new Set(NODES.filter(n => n.recipe && !n.backend).map(n => n.recipe));
+for (const [recipe, b] of Object.entries(BACKENDS)) {
+  if (described.has(recipe)) continue;
+  const guest = b.support.length && b.support.every(r => r.tier === "guest");
+  const n = { id: "auto-" + recipe, g: guest ? "guest" : b.modes.includes("chat") ? "llm" : "media", name: b.name, recipe, links: [],
+    desc: `The <code>${recipe}</code> backend. It was placed here automatically from the backend descriptors and has no hand-written description yet. Add one in <code>docs/assets/universe-data.js</code>.` };
+  hydrateBackend(n); NODES.push(n);
+}
+
+// ============================================================================
+// LAYOUT
+// ============================================================================
+const WORLD = { w: 4000, h: 3150 };
+const G = Object.fromEntries(GROUPS.map(g => [g.id, g]));
+const N = Object.fromEntries(NODES.map(n => [n.id, n]));
+for (const r of RNODES) { r.g = "rel"; N[r.id] = r; }
+G.rel = { id: "rel", name: "Release Paths", color: "#FCD846" };
+const ALLNODES = NODES.concat(RNODES);
+const svgNS = "http://www.w3.org/2000/svg";
+const el = (tag, attrs = {}, parent) => {
+  const e = document.createElementNS(svgNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+
+function layout() {
+  for (const g of GROUPS) {
+    const members = NODES.filter(n => n.g === g.id && !n.sun);
+    g.members = members;
+    const hasSun = NODES.some(n => n.g === g.id && n.sun);
+    // One ring grows with its moon count; past RING_MAX every other moon moves to an outer ring.
+    const RING_MAX = 14, perRing = members.length > RING_MAX ? Math.ceil(members.length / 2) : members.length;
+    g.r = Math.max(hasSun ? 330 : 230, 80 + 20 * perRing);
+    g.r2 = members.length > RING_MAX ? g.r + 110 : 0;
+    if (g.layout === "line") {
+      const x0 = g.x - g.span / 2, step = g.span / (members.length - 1);
+      members.forEach((n, i) => {
+        n.x = x0 + i * step; n.y = g.y + (i % 2 ? 40 : -40);
+        n.lx = n.x; n.ly = n.y + 44; n.anchor = "middle";
+      });
+    } else {
+      const a0 = -Math.PI / 2 + (g.id === "core" ? Math.PI / members.length : 0);
+      members.forEach((n, i) => {
+        const a = a0 + (i / members.length) * Math.PI * 2;
+        const c = Math.cos(a), s = Math.sin(a);
+        const rad = g.r2 && i % 2 ? g.r2 : g.r;
+        n.x = g.x + rad * c; n.y = g.y + rad * s;
+        const off = 32;
+        n.lx = n.x + off * c; n.ly = n.y + off * s + 6;
+        n.anchor = c > 0.25 ? "start" : c < -0.25 ? "end" : "middle";
+        if (n.anchor === "middle") n.ly = n.y + (s > 0 ? 40 : -24);
+      });
+    }
+  }
+  const sun = N.lemond; sun.x = G.core.x; sun.y = G.core.y;
+}
+
+// ============================================================================
+// RENDER UNIVERSE
+// ============================================================================
+const svg = document.getElementById("universe");
+const lBack = document.getElementById("lBack"), lFlows = document.getElementById("lFlows"),
+      lRel = document.getElementById("lRel"), lNodes = document.getElementById("lNodes"), lFx = document.getElementById("lFx");
+const nodeEls = {}, hubEls = {};
+
+function hubPos(g) { return g.layout === "line" ? { x: g.x, y: g.y - 260 } : { x: g.x, y: g.y }; }
+
+function render() {
+  // bedrock band for silicon
+  const hw = G.hw;
+  el("rect", { x: hw.x - hw.span / 2 - 200, y: hw.y - 200, width: hw.span + 400, height: 420, rx: 60, class: "bedrock" }, lBack);
+  el("text", { x: hw.x, y: hw.y + 175, class: "layerTag" }, lBack).textContent = "S I L I C O N";
+
+  // flows between hubs
+  for (const [a, b] of FLOWS) {
+    const A = hubPos(G[a]), B = hubPos(G[b]);
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1;
+    const bend = 0.12 * len;
+    const cx = mx - (dy / len) * bend, cy = my + (dx / len) * bend;
+    const p = el("path", { d: `M${A.x},${A.y} Q${cx},${cy} ${B.x},${B.y}`, class: "flow", stroke: G[a].color }, lFlows);
+    p.dataset.a = a; p.dataset.b = b;
+  }
+
+  for (const g of GROUPS) {
+    if (g.layout !== "line") {
+      el("circle", { cx: g.x, cy: g.y, r: g.r, class: "orbit", stroke: g.color }, lBack);
+      if (g.r2) el("circle", { cx: g.x, cy: g.y, r: g.r2, class: "orbit", stroke: g.color }, lBack);
+    }
+    if (g.id !== "core") {
+      const P = hubPos(g);
+      const hub = el("g", { class: "hub", "data-g": g.id }, lNodes);
+      el("circle", { cx: P.x, cy: P.y, r: 175, fill: g.color, class: "halo", filter: "url(#blur12)" }, hub);
+      el("circle", { cx: P.x, cy: P.y, r: 128, fill: "rgba(20,18,14,0.9)", stroke: g.color, class: "core", "stroke-width": 3 }, hub);
+      const lines = [];
+      for (const w of g.name.split(" ")) {
+        if (lines.length && (lines[lines.length - 1] + " " + w).length <= 11) lines[lines.length - 1] += " " + w;
+        else lines.push(w);
+      }
+      lines.forEach((ln, i) => {
+        const t = el("text", { x: P.x, y: P.y + (i - (lines.length - 1) / 2) * 46 + 4, "font-size": 42 }, hub);
+        t.textContent = ln;
+      });
+      const c = el("text", { x: P.x, y: P.y + (lines.length * 23) + 30, "font-size": 22, class: "count" }, hub);
+      c.textContent = `${g.members.length} moons`;
+      g.countEl = c;
+      const hb = el("g", { class: "badgeG" }, hub);
+      el("circle", { cx: P.x, cy: P.y - 128, r: 50 }, hb);
+      el("text", { x: P.x, y: P.y - 114, "font-size": 40 }, hb);
+      g.badgeEl = hb;
+      hub.addEventListener("click", e => { e.stopPropagation(); focusGroup(g.id); });
+      hubEls[g.id] = hub;
+    }
+  }
+
+  // sun
+  const s = N.lemond;
+  const sun = el("g", { class: "sun member", "data-id": "lemond" }, lNodes);
+  el("circle", { cx: s.x, cy: s.y, r: 230, fill: "url(#sunGlow)", class: "sunPulse" }, sun);
+  el("circle", { cx: s.x, cy: s.y, r: 118, fill: "url(#sunGrad)" }, sun);
+  el("text", { x: s.x, y: s.y + 4, "font-size": 40 }, sun).textContent = "lemond";
+  el("text", { x: s.x, y: s.y + 38, "font-size": 16, "font-weight": 600, style: "font-family:Manrope;fill:#3a3000", id: "sunSub" }, sun).textContent = ":13305";
+  sun.addEventListener("click", e => { e.stopPropagation(); select("lemond"); });
+  nodeEls.lemond = sun;
+
+  for (const n of NODES) {
+    if (n.sun) continue;
+    const col = G[n.g].color;
+    const g = el("g", { class: "member", "data-id": n.id }, lNodes);
+    el("circle", { cx: n.x, cy: n.y, r: 30, fill: col, class: "glow", filter: "url(#blur6)" }, g);
+    el("circle", { cx: n.x, cy: n.y, r: 13, fill: "#14120e", stroke: col, class: "m" }, g);
+    el("circle", { cx: n.x, cy: n.y, r: 5, fill: col }, g);
+    const t = el("text", { x: n.lx, y: n.ly, "text-anchor": n.anchor, class: "mlabel" }, g);
+    t.textContent = n.name;
+    const bd = el("g", { class: "badgeG" }, g);
+    el("circle", { r: 19 }, bd);
+    el("text", { "font-size": 19 }, bd);
+    g.addEventListener("click", e => { e.stopPropagation(); select(n.id); });
+    nodeEls[n.id] = g;
+  }
+}
+
+// ============================================================================
+// CAMERA
+// ============================================================================
+let cam = { x: 0, y: 0, w: WORLD.w, h: WORLD.h };
+let camAnim = null;
+function applyCam() {
+  svg.setAttribute("viewBox", `${cam.x} ${cam.y} ${cam.w} ${cam.h}`);
+  const scale = svg.clientWidth / cam.w;
+  svg.classList.toggle("far", Math.min(scale, svg.clientHeight / cam.h) < 0.5);
+}
+function fitBox(x, y, w, h) {
+  const ar = svg.clientWidth / svg.clientHeight;
+  if (w / h < ar) { const nw = h * ar; x -= (nw - w) / 2; w = nw; }
+  else { const nh = w / ar; y -= (nh - h) / 2; h = nh; }
+  return { x, y, w, h };
+}
+function flyTo(target, ms = 700) {
+  cancelAnimationFrame(camAnim);
+  const from = { ...cam }, t0 = performance.now();
+  const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const step = now => {
+    const t = Math.min(1, (now - t0) / ms), k = ease(t);
+    for (const key of ["x", "y", "w", "h"]) cam[key] = from[key] + (target[key] - from[key]) * k;
+    applyCam();
+    if (t < 1) camAnim = requestAnimationFrame(step);
+  };
+  camAnim = requestAnimationFrame(step);
+}
+function rightInset() { return document.getElementById("panel").classList.contains("open") ? 460 : 20; }
+// Fit a world-space box into the part of the screen not covered by header, legend, filters and panel.
+function fitInset(x, y, w, h, ins) {
+  const W = svg.clientWidth, H = svg.clientHeight;
+  const aw = Math.max(200, W - ins.l - ins.r), ah = Math.max(200, H - ins.t - ins.b);
+  const k = Math.min(aw / w, ah / h);
+  const cw = W / k, ch = H / k;
+  return { x: x - ins.l / k - (aw / k - w) / 2, y: y - ins.t / k - (ah / k - h) / 2, w: cw, h: ch };
+}
+function chromeInsets() {
+  const big = innerWidth > 1100;
+  return { t: 84, b: 16, l: big ? 280 : 20, r: rightInset() };
+}
+function worldBox() { return [-180, 110, WORLD.w + 360, WORLD.h - 100]; }
+function fitAll() { flyTo(fitInset(...worldBox(), chromeInsets())); }
+function focusGroup(gid) {
+  const g = G[gid];
+  let box;
+  if (g.layout === "line") box = { x: g.x - g.span / 2 - 220, y: g.y - 330, w: g.span + 440, h: 560 };
+  else { const R = (g.r2 || g.r) + 260; box = { x: g.x - R, y: g.y - R, w: R * 2, h: R * 2 }; }
+  openGroupPanel(gid);
+  flyTo(fitInset(box.x, box.y, box.w, box.h, { ...chromeInsets(), b: 20 }));
+  highlight(new Set(NODES.filter(n => n.g === gid).map(n => n.id)), gid);
+}
+function centerOn(n, zoomW) {
+  const w = zoomW || Math.min(cam.w, 1500);
+  const ins = { ...chromeInsets(), b: 20 };
+  flyTo(fitInset(n.x - w / 2, n.y - w * 0.3, w, w * 0.6, ins));
+}
+
+// pan & zoom
+let drag = null;
+svg.addEventListener("pointerdown", e => {
+  drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false, id: e.pointerId };
+});
+svg.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+    // Capture only once a real drag starts; capturing on pointerdown retargets clicks away from moons.
+    drag.moved = true; svg.classList.add("dragging"); svg.setPointerCapture(drag.id);
+  }
+  if (!drag.moved) return;
+  const k = cam.w / svg.clientWidth;
+  cam.x = drag.cx - dx * k; cam.y = drag.cy - dy * k; applyCam();
+});
+svg.addEventListener("pointerup", e => {
+  svg.classList.remove("dragging");
+  if (drag && !drag.moved && e.target === svg) clearSelection();
+  drag = null;
+});
+svg.addEventListener("click", e => { if (drag && drag.moved) e.stopPropagation(); }, true);
+svg.addEventListener("wheel", e => {
+  e.preventDefault(); cancelAnimationFrame(camAnim);
+  const f = Math.exp(e.deltaY * 0.0012);
+  zoomAt(f, e.clientX, e.clientY);
+}, { passive: false });
+function zoomAt(f, sx, sy) {
+  const r = svg.getBoundingClientRect();
+  const px = cam.x + (sx - r.left) / r.width * cam.w, py = cam.y + (sy - r.top) / r.height * cam.h;
+  const nw = Math.min(WORLD.w * 1.6, Math.max(500, cam.w * f)), k = nw / cam.w;
+  cam.x = px - (px - cam.x) * k; cam.y = py - (py - cam.y) * k; cam.w = nw; cam.h *= k; applyCam();
+}
+document.getElementById("zin").onclick = () => { const w = cam.w / 1.5; flyTo({ x: cam.x + (cam.w - w) / 2, y: cam.y + (cam.h - cam.h / 1.5) / 2, w, h: cam.h / 1.5 }, 350); };
+document.getElementById("zout").onclick = () => { const w = cam.w * 1.5; flyTo({ x: cam.x - (w - cam.w) / 2, y: cam.y - (cam.h * 1.5 - cam.h) / 2, w, h: cam.h * 1.5 }, 350); };
+document.getElementById("zfit").onclick = () => { clearSelection(); fitAll(); };
+
+// ============================================================================
+// SELECTION / HIGHLIGHT
+// ============================================================================
+let selected = null;
+function highlight(set, gid) {
+  for (const id in nodeEls) nodeEls[id].classList.toggle("dim", set && !set.has(id));
+  for (const id in hubEls) hubEls[id].classList.toggle("dim", set && id !== gid && !(set.hasGroup && set.hasGroup(id)));
+  document.querySelectorAll(".flow").forEach(p => p.classList.toggle("dim", !!set));
+}
+function clearSelection() {
+  selected = null; lRel.innerHTML = "";
+  for (const id in nodeEls) nodeEls[id].classList.remove("sel", "relv");
+  highlight(null); closePanel(); applyFilters();
+  if (location.hash) history.replaceState(null, "", location.pathname);
+}
+function drawRel(n) {
+  lRel.innerHTML = "";
+  for (const lid of n.links || []) {
+    const m = N[lid]; if (!m) continue;
+    const mx = (n.x + m.x) / 2, my = (n.y + m.y) / 2, dx = m.x - n.x, dy = m.y - n.y, len = Math.hypot(dx, dy) || 1;
+    const cx = mx - dy / len * len * 0.15, cy = my + dx / len * len * 0.15;
+    el("path", { d: `M${n.x},${n.y} Q${cx},${cy} ${m.x},${m.y}`, class: "rel", stroke: G[m.g].color }, lRel);
+  }
+}
+function select(id, opts = {}) {
+  const n = N[id]; if (!n) return;
+  if (n.g === "rel") { focusRel(id); return; }
+  selected = id;
+  for (const k in nodeEls) { nodeEls[k].classList.toggle("sel", k === id); nodeEls[k].classList.toggle("relv", (n.links || []).includes(k)); }
+  const set = new Set([id, ...(n.links || [])]);
+  set.hasGroup = gid => gid === n.g || (n.links || []).some(l => N[l] && N[l].g === gid);
+  highlight(set, n.g);
+  drawRel(n);
+  openNodePanel(id);
+  if (!opts.noFly) centerOn(n, opts.zoomW);
+  if (!opts.noHash) history.replaceState(null, "", "#" + id);
+}
+
+// ============================================================================
+// PANEL
+// ============================================================================
+const panel = document.getElementById("panel"), pBody = document.getElementById("panelBody");
+function closePanel() { panel.classList.remove("open"); }
+document.getElementById("pClose").onclick = () => clearSelection();
+const chipFor = id => { const n = N[id]; return n ? `<button class="pChip" data-go="${id}"><span class="dot" style="background:${G[n.g].color}"></span>${n.name}</button>` : ""; };
+function devBadges(n) {
+  if (!n.be) return "";
+  const tierName = { c: "core", e: "exp", g: "guest" };
+  const devs = Object.entries(n.dev || {}).map(([d, t]) => `<span class="badge ${tierName[t]}">${DEVS[d]} · ${tierName[t] === "exp" ? "experimental" : tierName[t]}</span>`).join("");
+  const modes = (n.modes || []).map(m => `<span class="badge">${MODES[m] || m}</span>`).join("");
+  const rows = (n.rows || []).map(r => `<tr><td><b>${r.backend}</b></td><td>${r.tier}</td><td>${r.format}</td><td>${r.os.join(", ")}</td><td>${r.devices.map(d => d.families.length ? d.families.join(", ") : d.device).join("; ")}</td></tr>`).join("");
+  return `<div class="pSec"><h4>Modalities</h4><div class="badges">${modes}</div></div>
+          <div class="pSec"><h4>Runs on</h4><div class="badges">${devs || '<span class="badge">Remote provider</span>'}</div>
+          <div class="badges" style="margin-top:8px"><span class="badge">OS: ${n.os}</span><span class="badge">Format: ${n.fmt}</span>${n.slot ? `<span class="badge">Slot policy: ${n.slot}</span>` : ""}</div></div>
+          ${rows ? `<div class="pSec"><h4>Support matrix</h4><table class="mini"><tr><th>Backend</th><th>Tier</th><th>Format</th><th>OS</th><th>Devices</th></tr>${rows}</table></div>` : ""}`;
+}
+function relBadges(n) {
+  if (n.g !== "rel") return "";
+  const ch = (n.chans || []).map(c => `<span class="badge" style="color:${CH[c].color};background:${CH[c].color}22">${CH[c].name}${n.tags && n.tags[c] ? ` · ${n.tags[c]}` : ""}</span>`).join("");
+  const rg = RG[n.region || "both"];
+  return `<div class="pSec"><h4>Path</h4><div class="badges">${ch}<span class="badge" style="color:${rg.color};background:${rg.color}22">Region: ${rg.name}</span></div></div>`;
+}
+function openNodePanel(id) {
+  const n = N[id], g = G[n.g];
+  const incoming = NODES.filter(m => m.id !== id && (m.links || []).includes(id) && !(n.links || []).includes(m.id)).map(m => m.id);
+  pBody.innerHTML = `
+    <span class="pGroup" data-group="${g.id}"><span class="dot" style="background:${g.color}"></span>${g.name}</span>
+    <h2>${n.name}</h2>
+    <div class="pSub">${n.sub || ""}</div>
+    <div class="pDesc">${n.desc}</div>
+    ${issueSection("nodes", id)}
+    ${devBadges(n)}
+    ${relBadges(n)}
+    ${n.view ? `<div class="pSec"><button class="btn primary" data-view-open="${n.view}">Open the Release Paths view →</button></div>` : ""}
+    ${n.list ? `<div class="pSec"><h4>Builds</h4><ul>${n.list.map(f => `<li>${f}</li>`).join("")}</ul></div>` : ""}
+    ${n.table ? `<div class="pSec"><table class="mini">${n.table.map(r => `<tr>${r.map((c, i) => `<td>${i === 0 ? `<b>${c}</b>` : c}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}
+    ${n.facts ? `<div class="pSec"><h4>Key facts</h4><ul>${n.facts.map(f => `<li>${f}</li>`).join("")}</ul></div>` : ""}
+    ${n.files && n.files.length ? `<div class="pSec"><h4>Where it lives</h4>${n.files.map(f => `<span class="file">${f}</span>`).join("")}</div>` : ""}
+    ${n.links && n.links.length ? `<div class="pSec"><h4>Connected to</h4><div class="pChips">${n.links.map(chipFor).join("")}</div></div>` : ""}
+    ${incoming.length ? `<div class="pSec"><h4>Referenced by</h4><div class="pChips">${incoming.map(chipFor).join("")}</div></div>` : ""}
+    ${toursFor(id)}`;
+  wirePanel();
+  panel.classList.add("open");
+  pBody.scrollTop = 0;
+}
+function toursFor(id) {
+  const ts = TOURS.filter(t => t.steps.some(s => s[0] === id));
+  if (!ts.length) return "";
+  return `<div class="pSec"><h4>Appears in tours</h4><div class="pChips">${ts.map(t => `<button class="pChip" data-tour="${t.id}" data-at="${id}">▶ ${t.title}</button>`).join("")}</div></div>`;
+}
+function openGroupPanel(gid) {
+  const g = G[gid];
+  const members = NODES.filter(n => n.g === gid);
+  const inbound = FLOWS.filter(f => f[1] === gid).map(f => f[0]), outbound = FLOWS.filter(f => f[0] === gid).map(f => f[1]);
+  const gchip = x => `<button class="pChip" data-group="${x}"><span class="dot" style="background:${G[x].color}"></span>${G[x].name}</button>`;
+  pBody.innerHTML = `
+    <span class="pGroup"><span class="dot" style="background:${g.color}"></span>Planet</span>
+    <h2>${g.name}</h2>
+    <div class="pSub">${g.blurb}</div>
+    <div class="pDesc">${g.desc}</div>
+    ${issueSection("groups", gid)}
+    <div class="pSec"><h4>Moons of this planet</h4><div class="pChips">${members.map(n => chipFor(n.id)).join("")}</div></div>
+    ${inbound.length ? `<div class="pSec"><h4>Fed by</h4><div class="pChips">${inbound.map(gchip).join("")}</div></div>` : ""}
+    ${outbound.length ? `<div class="pSec"><h4>Feeds into</h4><div class="pChips">${outbound.map(gchip).join("")}</div></div>` : ""}`;
+  wirePanel();
+  panel.classList.add("open");
+  pBody.scrollTop = 0;
+}
+function wirePanel() {
+  pBody.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
+    const id = b.dataset.go;
+    if (N[id].g === "rel") focusRel(id); else if (view === "map") select(id); else openNodePanel(id);
+  });
+  pBody.querySelectorAll("[data-group]").forEach(b => b.onclick = () => {
+    const gid = b.dataset.group;
+    if (gid === "rel") { closePanel(); switchView("release"); }
+    else if (view === "map") focusGroup(gid); else openGroupPanel(gid);
+  });
+  pBody.querySelectorAll("[data-view-open]").forEach(b => b.onclick = () => { if (tour) endTour(); switchView(b.dataset.viewOpen); });
+  pBody.querySelectorAll("[data-tour]").forEach(b => b.onclick = () => {
+    const t = TOURS.find(x => x.id === b.dataset.tour);
+    startTour(t.id, t.steps.findIndex(s => s[0] === b.dataset.at));
+  });
+}
+
+// ============================================================================
+// TOURS
+// ============================================================================
+let tour = null;
+const tc = document.getElementById("tourCard");
+const tourMenu = document.getElementById("tourMenu");
+tourMenu.innerHTML = `<h3>Guided tours</h3>` + TOURS.map(t => `<div class="tourItem" data-t="${t.id}"><b>▶ ${t.title}</b><span>${t.desc} · ${t.steps.length} steps</span></div>`).join("");
+tourMenu.querySelectorAll(".tourItem").forEach(d => d.onclick = () => { tourMenu.classList.remove("open"); startTour(d.dataset.t); });
+document.getElementById("toursBtn").onclick = e => { e.stopPropagation(); tourMenu.classList.toggle("open"); };
+document.addEventListener("click", e => { if (!tourMenu.contains(e.target)) tourMenu.classList.remove("open"); });
+
+function startTour(id, at = 0) {
+  switchView("map");
+  closePanel();
+  tour = { t: TOURS.find(x => x.id === id), i: Math.max(0, at), prev: null };
+  tc.classList.add("open");
+  document.getElementById("legend").style.visibility = "hidden";
+  document.getElementById("issueBar").classList.remove("on");
+  showStep();
+}
+function endTour() {
+  tour = null; tc.classList.remove("open"); lFx.innerHTML = "";
+  document.getElementById("legend").style.visibility = "";
+  for (const k in nodeEls) nodeEls[k].classList.remove("tour", "relv");
+  clearSelection();
+  paintIssues();
+}
+function showStep() {
+  const { t, i } = tour, [id, head, text] = t.steps[i], n = N[id];
+  document.getElementById("tcTitle").textContent = t.title;
+  document.getElementById("tcCount").textContent = `Step ${i + 1} / ${t.steps.length}`;
+  document.getElementById("tcHead").textContent = head;
+  document.getElementById("tcText").innerHTML = text;
+  document.getElementById("tcPrev").disabled = i === 0;
+  document.getElementById("tcNext").textContent = i === t.steps.length - 1 ? "Finish ✓" : "Next →";
+  const dots = document.getElementById("tcDots");
+  dots.innerHTML = t.steps.map((_, k) => `<i class="${k === i ? "on" : k < i ? "done" : ""}" data-k="${k}"></i>`).join("");
+  dots.querySelectorAll("i").forEach(d => d.onclick = () => { tour.i = +d.dataset.k; showStep(); });
+
+  const visited = new Set(t.steps.slice(0, i + 1).map(s => s[0]));
+  for (const k in nodeEls) { nodeEls[k].classList.toggle("tour", k === id); nodeEls[k].classList.remove("sel"); }
+  for (const k in nodeEls) { nodeEls[k].classList.toggle("dim", !visited.has(k)); nodeEls[k].classList.toggle("relv", visited.has(k)); }
+  for (const k in hubEls) hubEls[k].classList.add("dim");
+  document.querySelectorAll(".flow").forEach(p => p.classList.add("dim"));
+  lRel.innerHTML = "";
+  drawTrail(t.steps.slice(0, i + 1).map(s => N[s[0]]));
+  const prevN = tour.prev ? N[tour.prev] : null;
+  if (prevN && prevN !== n) comet(prevN, n);
+  tour.prev = id;
+  // frame current and previous nodes together
+  const pts = [n, prevN || n];
+  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x));
+  const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+  const pad = 420;
+  const bw = Math.max(maxX - minX + pad * 2, 1400), bh = Math.max(maxY - minY + pad * 2, 900);
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  flyTo(fitInset(cx - bw / 2, cy - bh / 2, bw, bh, { t: 88, b: 250, l: 20, r: 20 }), 800);
+}
+function drawTrail(pts) {
+  lFx.querySelectorAll(".trail").forEach(e => e.remove());
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k];
+    el("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "trail rel", stroke: "#FCD846", opacity: k === pts.length - 1 ? 0.9 : 0.35 }, lFx);
+  }
+}
+function comet(a, b) {
+  const c = el("circle", { r: 14, fill: "#FFF6B8", class: "comet", filter: "url(#blur6)" }, lFx);
+  const c2 = el("circle", { r: 7, fill: "#FCD846", class: "comet" }, lFx);
+  const t0 = performance.now(), ms = 800;
+  const step = now => {
+    const t = Math.min(1, (now - t0) / ms), k = t * t * (3 - 2 * t);
+    const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
+    for (const e of [c, c2]) { e.setAttribute("cx", x); e.setAttribute("cy", y); }
+    if (t < 1) requestAnimationFrame(step); else { c.remove(); c2.remove(); }
+  };
+  requestAnimationFrame(step);
+}
+document.getElementById("tcNext").onclick = () => { if (!tour) return; if (tour.i < tour.t.steps.length - 1) { tour.i++; showStep(); } else endTour(); };
+document.getElementById("tcPrev").onclick = () => { if (tour && tour.i > 0) { tour.i--; showStep(); } };
+document.getElementById("tcClose").onclick = endTour;
+document.getElementById("tcDetails").onclick = () => openNodePanel(tour.t.steps[tour.i][0]);
+
+// ============================================================================
+// FILTERS
+// ============================================================================
+const active = { mode: null, dev: null };
+function buildChips(container, dict, key) {
+  container.innerHTML = Object.entries(dict).map(([k, v]) => `<button class="chip" data-k="${k}">${v}</button>`).join("");
+  container.querySelectorAll(".chip").forEach(c => c.onclick = () => {
+    active[key] = active[key] === c.dataset.k ? null : c.dataset.k;
+    container.querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.k === active[key]));
+    if (selected) { selected = null; lRel.innerHTML = ""; closePanel(); for (const id in nodeEls) nodeEls[id].classList.remove("sel"); }
+    applyFilters();
+    if (active.mode || active.dev) flyTo(fitInset(500, 1760, 3000, 1350, chromeInsets()));
+  });
+}
+function applyFilters() {
+  if (!active.mode && !active.dev) { if (!selected && !tour) highlight(null); return; }
+  const match = n => n.be && (!active.mode || (n.modes || []).includes(active.mode)) && (!active.dev || (n.dev || {})[active.dev]);
+  const set = new Set(NODES.filter(match).map(n => n.id));
+  const devHw = { npu: ["npu"], rocm: ["halo", "rdna4", "rdna3", "instinct"], hrx: ["halo", "rdna4", "rdna3"], cuda: ["nvidia"], metal: ["apple"], vulkan: ["vulkan"], cpu: ["cpu"], container: ["halo"] };
+  if (active.dev) (devHw[active.dev] || []).forEach(h => set.add(h));
+  highlight(set, null);
+}
+buildChips(document.getElementById("fMode"), MODES, "mode");
+buildChips(document.getElementById("fDev"), DEVS, "dev");
+
+// ============================================================================
+// ISSUES LENS
+// ============================================================================
+let ISSUES = null, lens = "arch";
+const ISSUE_SOURCES = ["universe-issues.json", "https://lemonade-sdk.github.io/lemonade-triage/universe-issues.json"];
+const HEAT = { hot: "#f87171", warm: "#fbbf24", "": "#F2EFE5" };
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const issueNums = (kind, id) => (ISSUES && ISSUES[kind][id]) || [];
+const heatOf = nums => nums.some(n => ISSUES.issues[n].priority === "hot") ? "hot" : nums.some(n => ISSUES.issues[n].priority === "warm") ? "warm" : "";
+const issueRepo = () => (ISSUES && /^[\w.-]+\/[\w.-]+$/.test(ISSUES.repo) ? ISSUES.repo : "lemonade-sdk/lemonade");
+function issueList(nums, limit) {
+  const rank = { hot: 0, warm: 1, "": 2 };
+  return [...nums].sort((a, b) => {
+    const A = ISSUES.issues[a], B = ISSUES.issues[b];
+    return rank[A.priority] - rank[B.priority] || (A.created_at < B.created_at ? 1 : -1);
+  }).slice(0, limit).map(num => {
+    const it = ISSUES.issues[num];
+    return `<a class="iss" href="https://github.com/${issueRepo()}/issues/${num}" target="_blank" rel="noopener"><span class="num">#${num}</span>${esc(it.title)}` +
+      (it.priority ? `<span class="tag ${it.priority}">${it.priority}</span>` : "") + (it.bug ? `<span class="tag bug">bug</span>` : "") + `</a>`;
+  }).join("");
+}
+function issueSection(kind, id) {
+  const labels = (kind === "nodes" ? N[id] : G[id]).labels || [];
+  const nums = issueNums(kind, id);
+  if (!labels.length && !nums.length) return "";
+  const query = encodeURIComponent("is:issue is:open label:" + labels.map(l => `"${l}"`).join(","));
+  const tracked = labels.length ? `<div class="badges">${labels.map(l => `<span class="badge">${esc(l)}</span>`).join("")}</div>` : "";
+  if (!ISSUES) return `<div class="pSec"><h4>Issues tracked by</h4>${tracked}</div>`;
+  return `<div class="pSec"><h4>Open issues (${nums.length})</h4>
+    ${kind === "groups" ? `<p class="pNote">Each issue is counted once, across this planet's own labels and its moons.</p>` : ""}
+    ${issueList(nums, 8)}
+    ${labels.length && nums.length ? `<a class="more" href="https://github.com/${issueRepo()}/issues?q=${query}" target="_blank" rel="noopener">${kind === "groups" ? "Planet-level issues" : `All ${nums.length}`} on GitHub →</a>` : ""}
+    ${tracked ? `<p class="pNote" style="margin-top:8px">Tracked by label:</p>${tracked}` : ""}</div>`;
+}
+function openUnmappedPanel() {
+  const nums = ISSUES.unmapped;
+  pBody.innerHTML = `<span class="pGroup"><span class="dot" style="background:var(--muted)"></span>Issues lens</span>
+    <h2>Not on the map</h2><div class="pSub">${nums.length} of ${ISSUES.open_issues} open issues</div>
+    <div class="pDesc">These issues carry no label that a planet or moon tracks, so they are missing from every count. Labelling them, or adding a label to a moon in <code>docs/assets/universe-data.js</code>, puts them on the map.</div>
+    <div class="pSec"><h4>Most recent</h4>${issueList(nums, 40)}</div>`;
+  panel.classList.add("open"); pBody.scrollTop = 0;
+}
+function timeAgo(iso) {
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  return mins < 2 ? "just now" : mins < 90 ? `${mins} min ago` : mins < 2880 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} days ago`;
+}
+function paintBadge(badge, count, heat, x, y) {
+  badge.classList.toggle("on", count > 0);
+  if (!count) return;
+  const c = badge.querySelector("circle"), t = badge.querySelector("text");
+  c.setAttribute("fill", HEAT[heat]); t.textContent = count;
+  if (x !== undefined) { c.setAttribute("cx", x); c.setAttribute("cy", y); t.setAttribute("x", x); t.setAttribute("y", y + 7); }
+}
+function paintIssues() {
+  const on = lens === "issues" && !!ISSUES;
+  svg.classList.toggle("lens-issues", on);
+  for (const n of NODES) {
+    const g = nodeEls[n.id];
+    if (!g || n.sun) continue;
+    const nums = on ? issueNums("nodes", n.id) : [];
+    const r = nums.length ? 13 + Math.min(13, Math.sqrt(nums.length) * 1.3) : 13;
+    g.classList.toggle("noiss", on && !nums.length);
+    g.querySelector("circle.m").setAttribute("r", r);
+    // Keep the badge on the side of the moon its label is not on.
+    const off = r * 0.8 + 10, bx = n.anchor === "start" ? n.x - off : n.x + off, by = n.ly < n.y ? n.y + off : n.y - off;
+    paintBadge(g.querySelector(".badgeG"), nums.length, nums.length ? heatOf(nums) : "", bx, by);
+  }
+  for (const g of GROUPS) {
+    const nums = on ? issueNums("groups", g.id) : [];
+    if (g.countEl) g.countEl.textContent = on ? `${nums.length} open` : `${g.members.length} moons`;
+    if (g.badgeEl) paintBadge(g.badgeEl, nums.length, nums.length ? heatOf(nums) : "");
+    const small = document.querySelector(`.lg[data-g="${g.id}"] small`);
+    if (small) small.textContent = on ? nums.length : NODES.filter(n => n.g === g.id).length;
+  }
+  document.getElementById("sunSub").textContent = on ? `${ISSUES.open_issues} open issues` : ":13305";
+  const bar = document.getElementById("issueBar");
+  bar.classList.toggle("on", on && view === "map" && !tour);
+  if (on) {
+    document.getElementById("ibTotal").textContent = ISSUES.open_issues;
+    document.getElementById("ibUnmapped").textContent = `${ISSUES.unmapped.length} not on the map`;
+    document.getElementById("ibAge").textContent = "updated " + timeAgo(ISSUES.generated_at);
+  }
+}
+function setLens(l) {
+  lens = l;
+  document.querySelectorAll("#lensSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === l));
+  paintIssues();
+}
+document.querySelectorAll("#lensSeg button").forEach(b => b.onclick = () => setLens(b.dataset.v));
+document.getElementById("ibUnmapped").onclick = openUnmappedPanel;
+async function loadIssues() {
+  for (const url of ISSUE_SOURCES) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && data.issues && data.nodes && data.groups) { ISSUES = data; break; }
+    } catch (e) { /* try the next source */ }
+  }
+  if (!ISSUES) return;
+  const btn = document.querySelector('#lensSeg button[data-v="issues"]');
+  btn.disabled = false; btn.title = "";
+  renderMatrix();
+  if (location.hash === "#issues") { document.getElementById("intro").classList.add("hide"); setLens("issues"); }
+}
+
+// ============================================================================
+// LEGEND & SEARCH
+// ============================================================================
+document.getElementById("legendList").innerHTML = GROUPS.map(g =>
+  `<div class="lg" data-g="${g.id}"><span class="dot" style="background:${g.color}"></span>${g.name}<small>${NODES.filter(n => n.g === g.id).length}</small></div>`).join("");
+document.querySelectorAll(".lg").forEach(d => d.onclick = () => { switchView("map"); focusGroup(d.dataset.g); });
+
+const q = document.getElementById("q"), sr = document.getElementById("searchResults");
+let kb = 0, hits = [];
+const strip = s => (s || "").replace(/<[^>]+>/g, "").toLowerCase();
+q.addEventListener("input", () => {
+  const s = q.value.trim().toLowerCase();
+  if (!s) { sr.classList.remove("open"); return; }
+  hits = ALLNODES.map(n => {
+    const name = n.name.toLowerCase(), sub = strip(n.sub), body = strip(n.desc) + " " + strip((n.facts || []).join(" ")) + " " + (n.files || []).join(" ").toLowerCase();
+    const score = name.startsWith(s) ? 4 : name.includes(s) ? 3 : sub.includes(s) ? 2 : body.includes(s) ? 1 : 0;
+    return { n, score };
+  }).filter(h => h.score).sort((a, b) => b.score - a.score).slice(0, 12);
+  kb = 0;
+  sr.innerHTML = hits.length ? hits.map((h, i) => `<div class="sr ${i === 0 ? "kb" : ""}" data-id="${h.n.id}"><span class="dot" style="background:${G[h.n.g].color}"></span><div><b>${h.n.name}</b><br><small>${G[h.n.g].name} · ${strip(h.n.sub)}</small></div></div>`).join("")
+                         : `<div class="sr"><small>Nothing matches “${q.value}”</small></div>`;
+  sr.classList.add("open");
+  sr.querySelectorAll("[data-id]").forEach(d => d.onclick = () => go(d.dataset.id));
+});
+q.addEventListener("keydown", e => {
+  if (!hits.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); kb = (kb + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+    sr.querySelectorAll(".sr").forEach((d, i) => d.classList.toggle("kb", i === kb));
+  }
+  if (e.key === "Enter") go(hits[kb].n.id);
+});
+function go(id) {
+  sr.classList.remove("open"); q.value = ""; q.blur(); if (tour) endTour();
+  if (N[id].g === "rel") { focusRel(id); return; }
+  switchView("map"); select(id, { zoomW: 1700 });
+}
+document.addEventListener("click", e => { if (!e.target.closest(".search")) sr.classList.remove("open"); });
+
+// ============================================================================
+// STACK VIEW
+// ============================================================================
+function renderStack() {
+  const box = document.getElementById("stackInner");
+  box.innerHTML = `<div class="viewIntro"><h2>The stack, top to bottom</h2><p>The same universe as a layer cake. A request enters at the top, flows through the brain and lands on an engine running on your silicon. Shipping and verification wrap the whole thing. Click any chip for details.</p></div>` +
+    LAYERS.map((L, i) => `
+      ${i > 0 && i < 6 ? `<div class="arrowDown">▼ ${["", "HTTP · WebSocket · JSON-RPC", "route → load → forward", "recipes · checkpoints · pins", "subprocess · local HTTP", "kernels"][i]}</div>` : i === 6 ? `<div class="arrowDown" style="margin-top:22px">◆ WRAPS EVERYTHING ◆</div>` : ""}
+      <div class="layer">
+        <div class="layerHead"><span class="n">L${i}</span><h3>${L.name}</h3><p>${L.desc}</p></div>
+        <div class="layerBody">${L.groups.map(gid => { const g = G[gid]; return `
+          <div class="gCard" style="border-top:3px solid ${g.color}">
+            <h4 data-group="${gid}"><span class="dot" style="background:${g.color}"></span>${g.name}</h4>
+            <p>${g.blurb}</p>
+            <div class="pChips">${NODES.filter(n => n.g === gid).map(n => chipFor(n.id)).join("")}</div>
+          </div>`; }).join("")}</div>
+      </div>`).join("");
+  box.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { openNodePanel(b.dataset.go); });
+  box.querySelectorAll("[data-group]").forEach(b => b.onclick = () => openGroupPanel(b.dataset.group));
+}
+
+// ============================================================================
+// MATRIX VIEW
+// ============================================================================
+function renderMatrix() {
+  const be = NODES.filter(n => n.be);
+  const cols = Object.keys(DEVS);
+  const box = document.getElementById("matrixInner");
+  const groupsOrder = ["llm", "media", "guest"];
+  box.innerHTML = `<div class="viewIntro"><h2>Backend × silicon</h2><p>Every inference engine Lemonade can launch, what it does, and which accelerators it runs on. Tiers come from the generated support matrix in <code>docs/dev/backends-reference.md</code>: <b>core</b> is fully supported, <b>experimental</b> is early access, and <b>guest</b> is a community or partner engine.</p></div>
+    <div class="mLegend"><span><span class="cell c">●</span> core</span><span><span class="cell e">●</span> experimental</span><span><span class="cell g">●</span> guest</span><span style="color:var(--muted)">HRX = AMD's experimental HRX runtime · OCI = runs as a container image</span></div>
+    <table class="matrix"><thead><tr><th>Engine</th><th>Modalities</th>${cols.map(c => `<th>${DEVS[c]}</th>`).join("")}<th>Format</th><th>OS</th>${ISSUES ? "<th>Open issues</th>" : ""}</tr></thead><tbody>
+    ${groupsOrder.map(gid => be.filter(n => n.g === gid).map(n => `
+      <tr data-id="${n.id}">
+        <td><div class="mName"><span class="dot" style="background:${G[n.g].color}"></span>${n.name}</div><code>${n.code || n.recipe || ""}</code></td>
+        <td><div class="modes">${(n.modes || []).map(m => `<span class="mode">${MODES[m] || m}</span>`).join("")}</div></td>
+        ${cols.map(c => { const t = (n.dev || {})[c]; return `<td>${t ? `<span class="cell ${t}">${t === "c" ? "✓" : t === "e" ? "β" : "G"}</span>` : ""}</td>`; }).join("")}
+        <td style="color:var(--text-3);font-size:12px">${n.fmt}</td>
+        <td style="color:var(--text-3);font-size:12px">${n.os}</td>
+        ${ISSUES ? `<td style="font-weight:700">${issueNums("nodes", n.id).length || ""}</td>` : ""}
+      </tr>`).join("")).join("")}
+    </tbody></table>`;
+  box.querySelectorAll("tr[data-id]").forEach(r => r.onclick = () => openNodePanel(r.dataset.id));
+}
+
+// ============================================================================
+// RELEASE PATHS VIEW
+// ============================================================================
+const rf = { region: "all", chan: "all" };
+let relSel = null;
+const RCOLS = {
+  build: { x: [20, 300, 618, 930, 1290], w: [222, 262, 254, 300, 220], heads: ["Trigger", "Pipeline", "Gate", "Published to", "Who installs"], width: 1530 },
+  run: { x: [20, 450, 860, 1250], w: [330, 300, 300, 260], heads: ["Fetched from", "Chosen by", "Verified by", "Lands in"], width: 1530 }
+};
+function wrapText(t, max) {
+  const out = []; let cur = "";
+  const words = [];
+  for (const w of (t || "").split(" ")) {
+    if (w.length <= max) { words.push(w); continue; }
+    let rest = w;
+    while (rest.length > max) {
+      const k = rest.lastIndexOf("/", max - 1);
+      const at = k > 0 ? k + 1 : max;
+      words.push(rest.slice(0, at)); rest = rest.slice(at);
+    }
+    if (rest) words.push(rest);
+  }
+  for (const w of words) {
+    const joined = cur.endsWith("/") ? cur + w : (cur + " " + w).trim();
+    if (joined.length > max && cur) { out.push(cur); cur = w; } else cur = joined;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function layoutRel(d) {
+  const cfg = RCOLS[d], ys = cfg.x.map(() => 46);
+  const boxes = RNODES.filter(n => n.d === d);
+  for (const b of boxes) {
+    b.w = cfg.w[b.col]; b.x = cfg.x[b.col];
+    b.titleLines = wrapText(b.name, Math.floor((b.w - (b.region === "cn" ? 72 : 28)) / 8.8));
+    b.subLines = wrapText(b.sub, Math.floor((b.w - 28) / 6.6));
+    let h = 20 + 18 * b.titleLines.length + b.subLines.length * 17;
+    if (b.list) h += 8 + b.list.length * 20;
+    b.pills = [];
+    let px = 14, py = 0;
+    for (const c of (b.chans || [])) {
+      const label = b.tags && b.tags[c] ? b.tags[c] : CH[c].name;
+      const pw = label.length * 6.2 + 18;
+      if (px + pw > b.w - 10) { px = 14; py += 24; }
+      b.pills.push({ c, label, x: px, y: py, w: pw }); px += pw + 6;
+    }
+    if (b.pills.length) h += 12 + py + 20;
+    b.h = h + 14;
+    b.y = ys[b.col]; ys[b.col] += b.h + 20;
+  }
+  const tallest = Math.max(...ys);
+  cfg.x.forEach((_, ci) => {
+    const slack = tallest - ys[ci];
+    if (slack > 0) boxes.filter(b => b.col === ci).forEach(b => b.y += slack / 2);
+  });
+  cfg.height = tallest + 6;
+  return boxes;
+}
+function edgePath(a, b, k, n) {
+  const off = (k - (n - 1) / 2) * 6;
+  if (a.col === b.col) {
+    const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
+    const between = RNODES.some(o => o.d === a.d && o.col === a.col && o !== a && o !== b && o.y > lo && o.y < hi);
+    if (between) {
+      const xr = a.x + a.w, ay = a.y + a.h / 2 + off, by = b.y + b.h / 2 + off, bulge = xr + 34;
+      return { d: `M${xr},${ay} C${bulge},${ay} ${bulge},${by} ${xr},${by}`, mx: bulge + 4, my: (ay + by) / 2 + 4, side: true };
+    }
+    const x = a.x + a.w / 2 + off;
+    const [y1, y2] = a.y < b.y ? [a.y + a.h, b.y] : [a.y, b.y + b.h];
+    return { d: `M${x},${y1} L${x},${y2}`, mx: x + 38, my: (y1 + y2) / 2 + 4 };
+  }
+  const x1 = a.x + a.w, x2 = b.x;
+  const clampY = (box, y) => Math.max(box.y + 24, Math.min(box.y + box.h - 24, y));
+  const y1 = clampY(a, b.y + b.h / 2) + off, y2 = clampY(b, a.y + a.h / 2) + off;
+  const mx = (x1 + x2) / 2, t = 0.3, u = 1 - t;
+  // label sits 30% along the curve so labels of edges converging on one box don't collide
+  const lx = u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2;
+  const ly = y1 + (y2 - y1) * (3 * t * t - 2 * t * t * t);
+  return { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, mx: lx, my: ly };
+}
+function drawRelDiagram(d, holder) {
+  const boxes = layoutRel(d), cfg = RCOLS[d];
+  const B = Object.fromEntries(boxes.map(b => [b.id, b]));
+  const svgEl = document.createElementNS(svgNS, "svg");
+  svgEl.setAttribute("viewBox", `0 0 ${cfg.width} ${cfg.height}`);
+  holder.appendChild(svgEl);
+  cfg.heads.forEach((h, i) => { el("text", { x: cfg.x[i] + 2, y: 22, class: "colHead" }, svgEl).textContent = h; });
+  const gE = el("g", {}, svgEl), gB = el("g", {}, svgEl), gL = el("g", {}, svgEl);
+  for (const e of REDGES) {
+    const a = B[e.from], b = B[e.to]; if (!a || !b) continue;
+    const lanes = e.chans.length ? e.chans : [null];
+    lanes.forEach((c, k) => {
+      const p = edgePath(a, b, k, lanes.length);
+      const path = el("path", { d: p.d, class: "redge", stroke: c ? CH[c].color : RG[e.region].color }, gE);
+      Object.assign(path.dataset, { from: e.from, to: e.to, chan: c || "", region: e.region });
+      if (e.label && k === 0) {
+        const t = el("text", { x: p.mx, y: p.my - 7, "text-anchor": p.side ? "start" : "middle", class: "elabel" }, gL);
+        t.textContent = e.label;
+        Object.assign(t.dataset, { from: e.from, to: e.to, chan: e.chans.join(""), region: e.region });
+      }
+    });
+  }
+  for (const b of boxes) {
+    const g = el("g", { class: "rbox" + (b.region === "cn" ? " cn" : ""), "data-id": b.id, transform: `translate(${b.x},${b.y})` }, gB);
+    el("rect", { width: b.w, height: b.h, rx: 14, class: "bg" }, g);
+    if (b.region === "cn") {
+      el("rect", { x: b.w - 44, y: 12, width: 32, height: 18, rx: 5, fill: "rgba(248,113,113,0.18)" }, g);
+      el("text", { x: b.w - 28, y: 25, "text-anchor": "middle", class: "pill", fill: "#f87171" }, g).textContent = "CN";
+    }
+    let y = 12;
+    for (const ln of b.titleLines) { y += 18; el("text", { x: 14, y, class: "t" }, g).textContent = ln; }
+    for (const ln of b.subLines) { y += 17; el("text", { x: 14, y, class: "s" }, g).textContent = ln; }
+    if (b.list) { y += 8; for (const li of b.list) { y += 20; el("text", { x: 14, y, class: "li" }, g).textContent = "▸ " + li; } }
+    if (b.pills.length) {
+      const base = y + 14;
+      for (const p of b.pills) {
+        el("rect", { x: p.x, y: base + p.y, width: p.w, height: 19, rx: 6, fill: CH[p.c].color + "26" }, g);
+        el("text", { x: p.x + p.w / 2, y: base + p.y + 13.5, "text-anchor": "middle", class: "pill", fill: CH[p.c].color }, g).textContent = p.label;
+      }
+    }
+    g.addEventListener("click", () => focusRel(b.id));
+  }
+}
+function applyRelFilters() {
+  const okRegion = r => rf.region === "all" || !r || r === "both" || r === rf.region;
+  const okChan = cs => rf.chan === "all" || !cs || !cs.length || cs.includes(rf.chan);
+  document.querySelectorAll("#releaseInner .rbox").forEach(g => {
+    const n = N[g.dataset.id];
+    g.classList.toggle("rdim", !(okRegion(n.region) && okChan(n.chans)));
+    g.classList.toggle("on", g.dataset.id === relSel);
+  });
+  document.querySelectorAll("#releaseInner .redge, #releaseInner .elabel").forEach(p => {
+    const chans = p.dataset.chan ? p.dataset.chan.split("") : [];
+    const vis = okRegion(p.dataset.region) && okChan(chans) && okRegion(N[p.dataset.from].region) && okRegion(N[p.dataset.to].region);
+    const hot = !!relSel && (p.dataset.from === relSel || p.dataset.to === relSel);
+    p.classList.toggle("rdim", !vis || (!!relSel && !hot));
+    p.classList.toggle("hot", hot && vis);
+  });
+}
+function clearRelSel() { relSel = null; if (document.querySelector("#releaseInner .rbox")) applyRelFilters(); }
+function focusRel(id) {
+  if (view !== "release") switchView("release");
+  relSel = id; applyRelFilters();
+  openNodePanel(id);
+  const g = document.querySelector(`#releaseInner .rbox[data-id="${id}"]`);
+  if (g) g.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function renderRelease() {
+  const box = document.getElementById("releaseInner");
+  const seg = (key, opts) => `<div class="seg" data-key="${key}">${opts.map(([v, label, color]) =>
+    `<button data-v="${v}" class="${rf[key] === v ? "on" : ""}">${color ? `<span class="dot" style="background:${color}"></span>` : ""}${label}</button>`).join("")}</div>`;
+  const cheatRows = [
+    ["r-gh", "GitHub Releases", "—", "prerelease <code>candidate-v&lt;ver&gt;</code> (unsigned)", "<code>v&lt;yr&gt;.&lt;wk&gt;.&lt;n&gt;</code>, marked <b>latest</b>; Windows signed"],
+    ["r-ppa", "Launchpad PPA", "<code>ppa:lemonade-team/bleeding-edge</code>", "<code>ppa:lemonade-team/candidate</code>", "<code>ppa:lemonade-team/stable</code>"],
+    ["r-ghcr", "GHCR image", "<code>edge</code>, <code>sha-&lt;hash&gt;</code>", "<code>candidate</code>, <code>candidate-v&lt;ver&gt;</code>", "<code>latest</code>, <code>v&lt;ver&gt;</code>"],
+    ["r-snap", "Snap Store", "—", "<code>candidate</code>", "<code>stable</code>"],
+    ["r-ms", "ModelScope mirror (CN)", "— (main's backend pins only)", "newest candidate's release files", "latest stable's release files, plus a daily sync"],
+    ["r-arch", "Arch Linux", "—", "—", "<code>extra</code> repo (downstream)"]
+  ];
+  box.innerHTML = `
+    <div class="viewIntro"><h2>Release paths</h2><p>How a commit becomes something a user can install, across three channels and two regions. A second diagram shows what <code>lemond</code> downloads at runtime, and how the mainland China path through the ModelScope mirror replaces GitHub and Hugging Face. Click any box for details.</p></div>
+    <div class="rToolbar">
+      <span><span class="segLabel">Region</span>${seg("region", [["all", "All"], ["global", "Global", RG.global.color], ["cn", "Mainland China", RG.cn.color]])}</span>
+      <span><span class="segLabel">Channel</span>${seg("chan", [["all", "All"], ["e", "Bleeding edge", CH.e.color], ["c", "Candidate", CH.c.color], ["s", "Stable", CH.s.color]])}</span>
+    </div>
+    <div class="rCard"><h3>From commit to install</h3><p>Weekly cadence: a candidate is cut every Wednesday at 16:00 UTC and tested for a week, and a human tags it to promote it to stable. Line color shows the channel.</p><div id="relBuild"></div></div>
+    <div class="rCard"><h3>What lemond downloads at runtime</h3><p>Installing Lemonade is only the start: engines and models are fetched on demand. Two settings choose the source, and every byte is checked against a pin before it is used. Line color shows the region.</p><div id="relRun"></div></div>
+    <div class="rCard"><h3>Mainland China in three steps</h3><p>Everything here is official and checksum-verified, not a third-party mirror.</p>
+      <div class="cnSteps">
+        <div class="cnStep"><b>1 · Get the installer</b><span>Download the Lemonade release files from the ModelScope dataset <code>lemonade-sdk/backends</code>, under <code>github/lemonade-sdk/lemonade/&lt;tag&gt;/</code>. They are byte-for-byte the GitHub release.</span></div>
+        <div class="cnStep"><b>2 · Point lemond at ModelScope</b><span><code>lemonade config set backend_source=modelscope</code><br><code>lemonade config set default_model_source=modelscope</code><br>or set <code>LEMONADE_BACKEND_SOURCE</code> for one process.</span></div>
+        <div class="cnStep"><b>3 · Know the exceptions</b><span>Not on the mirror: <code>thinksound</code>, <code>acestep</code>, <code>trellis</code>, <code>openmoss</code> and datacenter GPU builds; vLLM (always from AMD); guest container images (their own registries); and Loom bundles (Hugging Face only).</span></div>
+      </div></div>
+    <div class="rCard"><h3>Channel cheat sheet</h3><p>Where each channel is published. Click a destination for details.</p>
+      <table class="cheat"><thead><tr><th>Destination</th><th style="color:${CH.e.color}">Bleeding edge</th><th style="color:${CH.c.color}">Candidate</th><th style="color:${CH.s.color}">Stable</th></tr></thead><tbody>
+      ${cheatRows.map(r => `<tr><td data-rel="${r[0]}">${r[1]}</td>${r.slice(2).map(c => `<td class="${c.startsWith("—") ? "none" : ""}">${c}</td>`).join("")}</tr>`).join("")}
+      </tbody></table></div>`;
+  drawRelDiagram("build", document.getElementById("relBuild"));
+  drawRelDiagram("run", document.getElementById("relRun"));
+  box.querySelectorAll(".seg").forEach(sg => sg.querySelectorAll("button").forEach(b => b.onclick = () => {
+    rf[sg.dataset.key] = b.dataset.v;
+    sg.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    applyRelFilters();
+  }));
+  box.querySelectorAll("[data-rel]").forEach(td => td.onclick = () => focusRel(td.dataset.rel));
+  applyRelFilters();
+}
+
+// ============================================================================
+// VIEW SWITCHING & BOOT
+// ============================================================================
+let view = "map";
+function switchView(v) {
+  if (v === view) return;
+  view = v;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.view === v));
+  document.querySelectorAll(".view").forEach(s => s.classList.toggle("active", s.id === "view-" + v));
+  const onMap = v === "map";
+  for (const id of ["universe", "legend", "zoomCtl"]) document.getElementById(id).style.display = onMap ? "" : "none";
+  if (!onMap && tour) endTour();
+  document.getElementById("issueBar").classList.toggle("on", onMap && lens === "issues" && !!ISSUES);
+  closePanel();
+  if (v !== "release") clearRelSel();
+}
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => switchView(t.dataset.view));
+
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && document.activeElement !== q) { e.preventDefault(); q.focus(); }
+  if (e.key === "Escape") { if (tour) endTour(); else clearSelection(); }
+  if (tour && document.activeElement !== q) {
+    if (e.key === "ArrowRight") document.getElementById("tcNext").click();
+    if (e.key === "ArrowLeft") document.getElementById("tcPrev").click();
+  }
+});
+
+// starfield
+(function stars() {
+  const c = document.getElementById("stars"), ctx = c.getContext("2d");
+  let pts = [];
+  const resize = () => {
+    c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
+    pts = Array.from({ length: 260 }, () => ({ x: Math.random() * c.width, y: Math.random() * c.height, r: Math.random() * 1.3 * devicePixelRatio + 0.2, p: Math.random() * 6.28, s: 0.4 + Math.random() * 1.2, warm: Math.random() < 0.25 }));
+  };
+  resize(); addEventListener("resize", () => { resize(); applyCam(); });
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const draw = t => {
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (const s of pts) {
+      const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(s.p + t * 0.001 * s.s));
+      ctx.fillStyle = s.warm ? `rgba(252,216,70,${a})` : `rgba(242,239,229,${a * 0.8})`;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.28); ctx.fill();
+    }
+    if (!reduced) requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+})();
+
+layout();
+render();
+renderStack();
+renderMatrix();
+renderRelease();
+loadIssues();
+applyCam();
+cam = fitInset(...worldBox(), chromeInsets());
+applyCam();
+
+const intro = document.getElementById("intro");
+document.getElementById("introExplore").onclick = () => intro.classList.add("hide");
+document.getElementById("introTour").onclick = () => { intro.classList.add("hide"); startTour("request"); };
+const hashId = location.hash.slice(1);
+if (hashId === "release") { intro.classList.add("hide"); switchView("release"); }
+else if (hashId && N[hashId]) {
+  intro.classList.add("hide");
+  setTimeout(() => N[hashId].g === "rel" ? focusRel(hashId) : select(hashId, { zoomW: 1700, noHash: true }), 50);
+}
+</script>
+</body>
+</html>

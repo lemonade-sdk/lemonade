@@ -14,6 +14,8 @@ name: Triage dashboard
 #      suggestions file for the "Suggested reviewer" chip and filter, and
 #      fetching RFCs + weekly pulse data.
 #   3. triage_dashboard.py — generates index.html (community-facing view).
+#   4. gen_universe.py — publishes the Lemonade Universe page (universe.html)
+#      with universe-issues.json, the open issues behind each moon and planet.
 #
 # One-time setup (admin):
 #   1. lemonade-sdk/lemonade-triage exists with Pages set to "Deploy from a
@@ -37,6 +39,10 @@ on:
       - ".github/scripts/auto_assign.py"
       - ".github/scripts/test_triage_dashboard.py"
       - ".github/workflows/triage-dashboard.yml"
+      - "docs/universe.html"
+      - "docs/assets/universe-data.js"
+      - "docs/assets/universe-backends.js"
+      - "docs/tools/gen_universe.py"
 
 # Only one publish run at a time — concurrent pushes to lemonade-triage
 # race on the expected SHA and fail. Queue; never cancel in progress.
@@ -91,6 +97,15 @@ jobs:
           python .github/scripts/triage_dashboard.py \
             --repo "${{ github.repository }}" \
             --output _site/index.html
+
+      - name: Generate the Lemonade Universe with a fresh issue snapshot
+        run: |
+          mkdir -p _site/assets
+          cp docs/universe.html docs/favicon.ico _site/
+          cp docs/assets/universe-data.js docs/assets/universe-backends.js docs/assets/logo.png _site/assets/
+          python docs/tools/gen_universe.py \
+            --repo "${{ github.repository }}" \
+            --issues _site/universe-issues.json
 
       - name: Publish to triage dashboard repo
         env:
