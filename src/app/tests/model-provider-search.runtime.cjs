@@ -101,17 +101,17 @@ assert.match(manager, /\}, \[searchQuery, providerEnabled\.modelscope\]\);/,
   'ModelScope search must only depend on query/provider state');
 assert.ok(manager.includes('REMOTE_SEARCH_CACHE'), 'search results must be cached');
 assert.ok(manager.includes('REMOTE_VARIANT_CACHE'), 'variant/capability metadata must be cached');
-assert.match(manager, /remoteVariantCheckpoint\(modelId, variantName, recipe\)/,
+assert.match(manager, /remoteVariantCheckpoint\(modelId, variantName, recipe, vdata\)/,
   'remote pulls must keep the selected GGUF variant in the registration checkpoint');
 assert.match(manager, /String\(recipe \|\| ''\)\.toLowerCase\(\) !== 'llamacpp' \|\| !variantName/,
-  'only llama.cpp registrations should receive a variant suffix');
+  'existing llama.cpp registrations must retain their variant suffix');
 assert.match(manager, /const fallbackBase = safeOwner \? `\$\{defaultName\}-\$\{safeOwner\}` : defaultName/,
   'colliding remote model names must fall back to the repository owner');
 assert.match(manager, /existingCandidate && !matchesCheckpoint\(existingCandidate\)/,
   'collision suffixes must remain idempotent for the same checkpoint');
 assert.match(manager, /findRegisteredRemoteModel\(allModels, provider, modelId, variantName, recipe, vdata\)/,
   'online downloads must check server-owned registrations before generating user.* names');
-assert.match(manager, /if \(registeredModel\) \{\s*await handlePull\(registeredModel\);\s*return;/,
+assert.match(manager, /if \(registeredModel\) \{[^}]*await handlePull\(registeredModel\);\s*return;/,
   'known models must use the existing name-only download flow without re-registration');
 
 const { findRegisteredRemoteModel } = loadTypeScriptModule(
@@ -157,6 +157,16 @@ assert.equal(find([], 'huggingface'), undefined,
 assert.equal(find([builtin], 'huggingface', 'Q8_0', variants, 'flm'), undefined,
   'non-llamacpp recipes must not be matched with GGUF rules');
 
+const loomRepo = 'loom-fun/bartowski-Qwen2.5-0.5B-Instruct-loom';
+const loomBuiltin = { id: 'Qwen2.5-0.5B-Instruct-Loom', recipe: 'loom', checkpoint: loomRepo, source: 'huggingface' };
+const findLoom = (models, repository = loomRepo, provider = 'huggingface') =>
+  findRegisteredRemoteModel(models, provider, repository, 'default', 'loom', undefined);
+assert.equal(findLoom([loomBuiltin])?.id, loomBuiltin.id, 'a catalog Loom bundle must preserve its server ID');
+assert.equal(findLoom([loomBuiltin], 'loom-fun-staging/bartowski-Qwen2.5-0.5B-Instruct-loom'), undefined,
+  'a Loom bundle from another repository must keep the normal registration flow');
+assert.equal(findLoom([{ ...loomBuiltin, recipe: 'llamacpp' }]), undefined,
+  'only Loom registrations can stand in for a Loom bundle');
+
 assert.match(manager, /active\.downloadId \|\| `model:\$\{active\.modelName\}`/,
   'remote cancellation must address the exact resolved download id');
 assert.ok(remoteCapabilitiesSource.includes('remoteCapabilityEvidence'), 'remote capabilities must use structured evidence');
@@ -177,7 +187,7 @@ assert.match(styles, /\.hf-detail__gguf-list \{[\s\S]*?display: flex;[\s\S]*?fle
   'remote variants must remain one vertical list at every detail-pane width');
 assert.match(detailPanelSource, /role="radiogroup"[\s\S]*?onClick=\{\(\) => setSelectedVariantName\(v\.name\)\}/,
   'variant rows must select a quantization instead of starting a download');
-assert.match(detailPanelSource, /appearance="primary"[\s\S]*?onClick=\{\(\) => onHfPull\?\.\(hfModel\.id, selectedVariant\.name, hfVariants\.recipe\)\}/,
+assert.match(detailPanelSource, /appearance="primary"[\s\S]*?onClick=\{\(\) => onHfPull\?\.\(hfModel\.id, selectedVariant\.name, recipe\)\}/,
   'the selected quantization must have one explicit primary download action');
 assert.ok(detailPanelSource.indexOf('hf-detail__gguf-primary-action') < detailPanelSource.indexOf('role="radiogroup"'),
   'the primary download action must stay above the variant list so long lists cannot hide it');

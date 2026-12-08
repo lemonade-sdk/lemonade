@@ -13,15 +13,36 @@ namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
 
 namespace lemon::backends {
+    struct BackendAsset {
+        std::string filename;
+        std::string directory;
+        std::vector<std::string> required_files;
+
+        bool is_complete(const std::string& root) const {
+            for (const auto& file : required_files) {
+                if (!fs::is_regular_file(fs::path(root) / directory / file)) return false;
+            }
+            return !required_files.empty();
+        }
+    };
+
     struct InstallParams {
         std::string repo;      // GitHub "org/repo"
         std::string filename;  // Release asset filename
         std::string version_override;  // If set, use this as the release tag instead of backend_versions.json value
+        // If set, only this directory of the extracted archive is installed, as
+        // the install root (e.g. a wheel's <name>.data/scripts).
+        std::string archive_subdir;
+        // Set instead of `repo` for an artifact published outside GitHub. It is
+        // fetched from this URL for every backend_source and must have a pinned SHA-256.
+        // Kept last so positional initializers of the fields above stay valid.
+        std::string url;
     };
 
     struct BackendSpec {
@@ -36,11 +57,19 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
+                                                               const std::string& version);
+        AdditionalAssetsFn additional_assets_fn = nullptr;
+        using AssetHashFn = std::string(*)(const std::string& version, const std::string& filename);
+        AssetHashFn asset_hash_fn = nullptr;
+
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -53,6 +82,20 @@ namespace lemon::backends {
         static const BackendSpec kSpec(d.recipe, d.binary, T::get_install_params, split);
         return &kSpec;
     }
+
+    // A container backend's pin in backend_versions.json, "<tag>@<digest>": the
+    // digest is what gets pulled, and the tag records where it came from.
+    struct ContainerPin {
+        std::string tag;
+        std::string digest;  // sha256:<64 hex digits>
+    };
+
+    // Splits a pin, or nullopt when `pin` is not "<tag>@sha256:<64 hex digits>".
+    std::optional<ContainerPin> parse_container_pin(const std::string& pin);
+
+    // A pin as people read it: "<tag>@<first 12 hex digits>", the short form
+    // Podman and Docker print. Returns `pin` unchanged when it is not a pin.
+    std::string short_container_pin(const std::string& pin);
 
     // Return the backend spec for recipes that use the standard BackendSpec flow.
     // Returns nullptr for recipes that require custom handling (e.g., flm) or unknown recipes.
@@ -103,7 +146,15 @@ namespace lemon::backends {
                                         const std::string& repo,
                                         const std::string& filename,
                                         const std::string& backend,
-                                        DownloadProgressCallback progress_cb = nullptr);
+                                        DownloadProgressCallback progress_cb = nullptr,
+                                        const std::string& archive_subdir = "",
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
+
+        /** Replace `staging_dir` with its `subdir`, so only that part of an
+         *  extracted archive is installed. Throws when `subdir` escapes the
+         *  tree or is not a directory in it. */
+        static void keep_archive_subdir(const std::string& staging_dir, const std::string& subdir);
 
         /** Get the latest version number for the given recipe/backend */
         static std::string get_backend_version(const std::string& recipe, const std::string& backend);
@@ -205,11 +256,29 @@ namespace lemon::backends {
                                             std::string& filename,
                                             size_t& bytes_total);
 
+        /** rocm_install_method for a new install. Under modelscope, "auto" means
+         *  "tarball": the mirror has no wheel index. */
+        static std::string effective_rocm_install_method();
+
+        /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
+        static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
+
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
 
-        /** Clean up stale TheRock versions, keeping only the pinned ones */
+        enum class RuntimePin { Held, Contended, Unavailable };
+
+        /** Take (once per process) the shared lock on the pinned TheRock version so no other
+         *  Lemonade process can delete it. Retries on each call after a failure. Contended
+         *  means another process is removing it right now; Unavailable means the lock file
+         *  could not be opened. */
+        static RuntimePin ensure_runtime_pin();
+
+        /** Remove TheRock runtimes that are neither the pinned version nor locked by a
+         *  running lemond. */
         static void cleanup_old_therock_versions();
 
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */
@@ -238,8 +307,28 @@ namespace lemon::backends {
         /** Get the path to the backend's binary. Gives precedence to the path set through environment variables, if set. Throws if not found. */
         static std::string get_backend_binary_path(const BackendSpec& spec, const std::string& backend);
 
+        /** The backend's container policy, or nullptr when it does not run from an image. */
+        static const ContainerPolicy* get_container_policy(const std::string& recipe, const std::string& backend);
+
+        /** "<image>@<digest>" for a container backend: its descriptor's image and the digest its backend_versions.json pin names. Throws when the backend has no container policy or no valid pin. */
+        static std::string get_backend_image(const std::string& recipe, const std::string& backend);
+
+        /** The image get_backend_image() gave at install time, or "" when none is installed. */
+        static std::string get_installed_backend_image(const std::string& recipe, const std::string& backend);
+
+        /** Every image the installed pin can name: its digest under the descriptor's image, then under each of its former_images. Empty when none is installed. */
+        static std::vector<std::string> get_installed_backend_images(const std::string& recipe, const std::string& backend);
+
+        /** The get_installed_backend_images() the manager's container tool holds. */
+        static std::vector<std::string> get_present_installed_images(const utils::ContainerManager& manager,
+                                                                     const std::string& recipe,
+                                                                     const std::string& backend);
+
         /** Get the path where the version indicator is installed. Does not check existence. */
         static std::string get_installed_version_file(const BackendSpec& spec, const std::string& backend);
+
+        // Managed llama.cpp CUDA archive's SM target, or "" for legacy/external binaries.
+        static std::string get_installed_llamacpp_cuda_asset_arch();
 
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
@@ -271,9 +360,9 @@ namespace lemon::backends {
         /**
          * Append shared CUDA environment variables to env_vars.
          *
-         * Sets CUDA_VISIBLE_DEVICES to device indices matching the installed CUDA arch
-         * (unless skip_visible_devices is true or the variable is already set in the
-         * environment). On Linux, always sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
+         * Restricts CUDA_VISIBLE_DEVICES to GPUs compatible with installed_cuda_arch
+         * (default: highest supported single SM) only when needed, unless skipped or
+         * overridden by the user. On Linux, sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
          * dGPU is activated on Optimus/PRIME systems in On-Demand mode.
          *
          * Call this for every CUDA backend subprocess launch. Pass
@@ -283,7 +372,70 @@ namespace lemon::backends {
         static void apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices = false);
+            bool skip_visible_devices = false,
+            const std::string& installed_cuda_arch = "");
+
+        // Parse a single physical GPU selection like CUDA1 or ROCm0. Reject lists and
+        // invalid indices: these backends run on a single selected device.
+        static int parse_gpu_device_index(const std::string& selection,
+                                          const std::string& prefix);
+
+        // Pure mapping for deterministic tests. CUDA_VISIBLE_DEVICES accepts UUIDs;
+        // using the detected NVIDIA index directly can select a different CUDA GPU.
+        // Always returns an explicit mask: numeric 0 for the sole GPU (avoids
+        // driver-specific UUID filtering failures), UUID on multi-GPU hosts.
+        static std::string cuda_visible_device_for_selection(
+            const std::string& selection,
+            const std::vector<std::pair<int, std::string>>& detected_gpus);
+
+        // Reject a CUDA device incompatible with an architecture-specific asset.
+        // An empty required_arch skips validation (e.g. TheNoise portable CUDA).
+        static void validate_cuda_device_arch_for_selection(
+            const std::string& selection,
+            const std::string& required_arch,
+            const std::vector<std::pair<int, std::string>>& detected_archs);
+
+        // Environment that pins a ROCm subprocess to the GPU HIP numbers N for a
+        // selection like rocmN. `hip_gpus` holds {hip_index, uuid} per detected AMD
+        // GPU.
+        static std::vector<std::pair<std::string, std::string>> rocm_device_env_for_selection(
+            const std::string& selection,
+            const std::vector<std::pair<int, std::string>>& hip_gpus,
+            int available_gpu_count);
+
+        // Parses ggml `--list-devices` output: one "name<TAB>description" line per
+        // device, in the order the backend's own runtime enumerates them.
+        static std::vector<std::pair<std::string, std::string>> parse_ggml_device_list(
+            const std::string& output);
+
+        static std::string ggml_device_for_selection(
+            const std::string& selection,
+            const std::string& prefix,
+            const std::vector<std::pair<std::string, std::string>>& devices);
+
+        // A GPU may be named by its index (cuda1, rocm0) or by a stable id that
+        // system-info reports for it: an NVIDIA or ROCr `uuid`, or an AMD
+        // `pci_bus_id`. An id still names the same card after cards are added or
+        // removed, and names no card on another server. `gpus` holds each GPU's
+        // index and ids. Returns the index form (prefix + index); a selection
+        // that is already an index, or not an id, is returned unchanged.
+        static std::string canonical_gpu_selection(
+            const std::string& selection,
+            const std::string& prefix,
+            const std::vector<std::pair<int, std::vector<std::string>>>& gpus);
+
+        static std::string resolve_gpu_selection(const std::string& selection,
+                                                 const std::string& backend);
+
+        // A single-device selection for CUDA/ROCm subprocesses. For CUDA, an
+        // explicit device takes precedence over the inherited CUDA_VISIBLE_DEVICES;
+        // with no selection, retain the standard architecture-based auto filter.
+        static void apply_accelerator_device_env_vars(
+            std::vector<std::pair<std::string, std::string>>& env_vars,
+            const std::string& log_tag,
+            const std::string& backend,
+            const std::string& selection,
+            const std::string& required_cuda_arch = "");
 
         /**
          * Validates that the device selection string prefix matches the selected backend.

@@ -60,8 +60,7 @@ DownloadPlan registry_download_plan(const FetchableRepository& repository, const
         }
         wanted.push_back(ref.variant);
     } else {
-        wanted = registry_files::select_main_repo_files(ref.repo_id, repository.recipe(),
-                                                        ref.variant, available);
+        wanted = registry_files::select_main_repo_files(ref.repo_id, ref.variant, available);
     }
 
     DownloadPlan plan;
@@ -159,8 +158,8 @@ class RegistryBackedRepository : public FetchableRepository {
     }
 
     RegistrySearchResponse search(const std::string& query, std::size_t limit,
-                                  bool gguf_only) const override {
-        return search_registry_models(host(), query, limit, gguf_only);
+                                  RegistrySearchFormat format) const override {
+        return search_registry_models(host(), query, limit, format);
     }
 
     Revision active_revision(const LocalRef& local) const override {

@@ -4,9 +4,12 @@
 #include <filesystem>
 #include "lemon/backends/backend_descriptor.h"
 #include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/backends/backend_registry.h"
+#include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_store.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/utils/path_utils.h"
 
 namespace fs = std::filesystem;
@@ -16,6 +19,31 @@ namespace backends {
 
 using lemon::utils::path_from_utf8;
 using lemon::utils::path_to_utf8;
+
+std::string validate_companion_directory(const ModelInfo& info,
+                                         const std::string& directory,
+                                         const std::vector<std::string>& roles) {
+    // Also called during collection registration, before artifacts are fetched.
+    // Missing files are handled by the artifact store and download/load path.
+    if (directory.empty()) return "";
+    const auto model_dir = path_from_utf8(directory);
+    if (!hf_cache::exists(model_dir)) return "";
+
+    for (const auto& role : roles) {
+        if (info.checkpoint(role).empty()) continue;
+        const std::string path = info.resolved_path(role);
+        if (path.empty()) continue;
+        const auto companion = path_from_utf8(path);
+        if (!hf_cache::exists(companion)) continue;
+        std::error_code ec;
+        if (!fs::equivalent(model_dir, companion.parent_path(), ec) || ec) {
+            return "model '" + info.model_name + "' checkpoint '" + role +
+                   "' must be in the model directory scanned by " + info.recipe +
+                   " (" + directory + "). Select a colocated companion.";
+        }
+    }
+    return "";
+}
 
 // Default checkpoint resolution: the shared remote-registry cache behavior. Locate the
 // requested variant (or auxiliary file like mmproj) within the active snapshot,
@@ -127,6 +155,11 @@ DownloadPolicy BackendOps::plan_download(const ModelInfo& info,
     return DownloadPolicy::Repository;
 }
 
+models::RepoListing BackendOps::latest_listing(const models::FetchableRepository& repository,
+                                              const std::string& repo_id) const {
+    return repository.list(repo_id, "");
+}
+
 void BackendOps::download_model(const ModelInfo& info, bool do_not_upgrade,
                                 DownloadProgressCallback progress, const BackendOpsContext& ctx) const {
     (void)do_not_upgrade;
@@ -139,6 +172,36 @@ void BackendOps::download_model(const ModelInfo& info, bool do_not_upgrade,
 const BackendOps* default_backend_ops() {
     static const BackendOps kDefault;
     return &kDefault;
+}
+
+std::optional<utils::SetupReport> container_setup_failure() {
+    const auto& manager = utils::ContainerManager::global();
+    // check_podman() first, so check_host() sees Podman's actual rootless mode.
+    const std::optional<utils::SetupFailure> podman = manager.check_podman();
+    utils::SetupReport report;
+    report.failures = manager.check_host();
+    if (report.empty() && podman) report.failures.push_back(*podman);
+    if (report.empty()) return std::nullopt;
+    return report;
+}
+
+std::optional<utils::SetupReport> container_setup_failure(
+    const std::string& recipe, const std::string& backend,
+    const std::optional<utils::SetupReport>& host) {
+    utils::SetupReport report = host.value_or(utils::SetupReport{});
+    if (auto failure = ops_for(recipe)->check_container_host(backend)) {
+        report.failures.push_back(*failure);
+    }
+    const ContainerPolicy* policy = BackendUtils::get_container_policy(recipe, backend);
+    if (report.empty() && policy &&
+        std::find(policy->devices.begin(), policy->devices.end(), "/dev/kfd") !=
+            policy->devices.end()) {
+        if (auto failure = utils::ContainerManager::global().check_selinux()) {
+            report.failures.push_back(*failure);
+        }
+    }
+    if (report.empty()) return std::nullopt;
+    return report;
 }
 
 } // namespace backends

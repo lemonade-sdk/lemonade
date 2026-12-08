@@ -1,4 +1,5 @@
 #include <lemon/wrapped_server.h>
+#include <lemon/backends/backend_utils.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
@@ -407,7 +408,16 @@ bool WrappedServer::has_backend_process_exited() const {
 
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
-    const std::string host = process->start(command);
+    ServerCommand launch = command;
+    if (descriptor_ && descriptor_->common_gpu_visibility) {
+        const std::string& recipe = descriptor_->recipe;
+        const std::string backend = recipe_options_.get_option(recipe + "_backend");
+        const std::string device = recipe_options_.get_option(recipe + "_device");
+        const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
+        backends::BackendUtils::apply_accelerator_device_env_vars(
+            launch.env, server_name_, runtime, device);
+    }
+    const std::string host = process->start(launch);
     std::unique_ptr<ServerProcess> previous;
     {
         std::lock_guard<std::mutex> lock(process_mutex_);
@@ -428,7 +438,13 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
 }
 
 void WrappedServer::stop_server() {
+    // Concurrent recovery callers must wait for both the watchdog join and
+    // process termination, not merely for the process handle to be moved out.
+    std::lock_guard<std::mutex> stop_lock(stop_server_mutex_);
     stop_backend_watchdog();
+    // The watchdog may itself need process_stop_mutex_. Only acquire it after
+    // joining, and keep it until the detached process is fully stopped.
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     if (auto process = take_process()) {
         process->stop();
     }
@@ -444,6 +460,8 @@ void WrappedServer::request_backend_reset_from_watchdog(const std::string& reaso
         watchdog_reset_reason_ = reason;
     }
 
+    // Also serialize resets initiated by request threads with stop_server().
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     // take_process() moves the process out under process_mutex_, so a
     // concurrent unload() cannot stop it a second time, and /health stops
     // reporting its PID and port before the stop below finishes.
@@ -618,7 +636,6 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 }
 
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {
-    (void)timeout_seconds;
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -635,7 +652,7 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     std::map<std::string, std::string> headers;
 
     try {
-        auto response = utils::HttpClient::get(url, headers, 0,
+        auto response = utils::HttpClient::get(url, headers, timeout_seconds,
                                                utils::HttpSecurityPolicy::TrustedLoopback);
         note_backend_activity();
 
@@ -665,9 +682,10 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
     }
 }
 
-json WrappedServer::forward_request(const std::string& endpoint,
-                                     const json& request,
-                                     long timeout_seconds) {
+template <typename Json>
+Json WrappedServer::forward_body(const std::string& endpoint,
+                                 const std::string& body,
+                                 long timeout_seconds) {
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {
             if (!was_watchdog_triggered()) {
@@ -692,7 +710,7 @@ json WrappedServer::forward_request(const std::string& endpoint,
     try {
         auto response = utils::HttpClient::post(
             url,
-            request.dump(),
+            body,
             headers,
             timeout_seconds,
             utils::HttpSecurityPolicy::TrustedLoopback,
@@ -700,7 +718,7 @@ json WrappedServer::forward_request(const std::string& endpoint,
         note_backend_activity();
 
         if (response.status_code == 200) {
-            return json::parse(response.body);
+            return Json::parse(response.body);
         } else {
             // Try to parse error response from backend
             json error_details;
@@ -731,6 +749,19 @@ json WrappedServer::forward_request(const std::string& endpoint,
         }
         return ErrorResponse::from_exception(NetworkException(e.what()));
     }
+}
+
+json WrappedServer::forward_request(const std::string& endpoint,
+                                     const json& request,
+                                     long timeout_seconds) {
+    return forward_body<json>(endpoint, request.dump(), timeout_seconds);
+}
+
+nlohmann::ordered_json WrappedServer::forward_ordered_request(
+    const std::string& endpoint,
+    const nlohmann::ordered_json& request,
+    long timeout_seconds) {
+    return forward_body<nlohmann::ordered_json>(endpoint, request.dump(), timeout_seconds);
 }
 
 json WrappedServer::forward_multipart_request(const std::string& endpoint,
@@ -836,6 +867,7 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
         note_backend_activity();
     };
 
+    const auto cancel = current_request_cancel_context();
     try {
         if (sse) {
             // Use StreamingProxy to forward the SSE stream with telemetry callback
@@ -847,11 +879,14 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
                     }
                 },
                 timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                1000,
+                cancel
             );
         } else {
             StreamingProxy::forward_byte_stream(url, request_body, sink, timeout_seconds,
-                mark_stream_progress
+                mark_stream_progress,
+                cancel
             );
         }
     } catch (const std::exception& e) {

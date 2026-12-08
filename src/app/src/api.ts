@@ -6,6 +6,15 @@
 
 import type { RecipeOptions } from './modelConfiguration';
 import { COLLECTION_IMAGE_SIZE } from './features/collections/collectionImageConfig';
+import {
+  resumeVideoJob,
+  runVideoJob,
+  videoFileExtension,
+  type VideoJobOptions,
+  type VideoJobRecord,
+  type VideoJobTransport,
+} from './features/videoGeneration/videoJob';
+import { buildChatContextUsage, collectChatTokenCounts, estimateChatContextUsage, newChatTokenCounts, withGeneratedContextUsage, type ChatContextUsage } from './features/chat/contextUsage';
 
 function detectDefaultBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location) {
@@ -199,7 +208,7 @@ function modelInfoKey(model: ModelInfo | null | undefined): string {
 }
 
 
-function blobFromDataUrl(dataUrl: string): Blob {
+export function blobFromDataUrl(dataUrl: string): Blob {
   const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
   if (!match) throw new Error('Expected an image data URL for editing.');
   const mime = match[1] || 'image/png';
@@ -212,6 +221,7 @@ function blobFromDataUrl(dataUrl: string): Blob {
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected';
+export type ModelLoadArgumentSource = 'local-overrides' | 'server-config';
 
 export interface HealthData {
   status: string;
@@ -259,6 +269,8 @@ export interface ModelInfo {
   name?: string;
   display_name?: string;
   labels?: string[];
+  supported_backends?: string[];
+  user_registered?: boolean;
   size?: number;
   recipes?: Record<string, unknown>[];
   [key: string]: unknown;
@@ -341,15 +353,19 @@ export interface ChatCompletionStats {
   finishReason?: string | null;
   id: string | null;
   tps: string;
+  tpsEstimated?: boolean;
   ttft: string | null;
   tokens: number;
   reasoningTokens: number;
   reasoningElapsedMs: number | null;
+  context?: ChatContextUsage;
   route?: Record<string, unknown> | null;
 }
 
 export interface LiveStreamStats {
+  context?: ChatContextUsage;
   tps: number;
+  tpsEstimated?: boolean;
   tokens: number;
   reasoningTokens: number;
   reasoningElapsedMs: number | null;
@@ -362,6 +378,8 @@ export interface ChatCompletionCallbacks {
   onReasoning?: (token: string, fullReasoning: string) => void;
   onStats?: (stats: LiveStreamStats) => void;
   onDone?: (stats: ChatCompletionStats) => void;
+  /** Request backend token usage. */
+  includeUsage?: boolean;
   onToolCalls?: (toolCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>) => void;
   onError?: (err: Error) => void;
   params?: Record<string, unknown>;
@@ -504,12 +522,24 @@ export interface StatsData {
   };
 }
 
+export interface SystemGpuStats {
+  id: string;
+  vendor: string;
+  name: string;
+  memory_type: 'dedicated' | 'shared' | 'unknown';
+  gpu_percent: number | null;
+  memory_total_gb: number | null;
+  memory_used_gb: number | null;
+}
+
 export interface SystemStatsData {
   cpu_percent: number | null;
   memory_gb: number | null;
   gpu_percent: number | null;
   vram_gb: number | null;
   npu_percent: number | null;
+  primary_gpu_id?: string | null;
+  gpus?: SystemGpuStats[];
 }
 
 export interface SlotTimings {
@@ -558,7 +588,7 @@ export interface SlotData {
   temperature: number;
   top_k: number;
   top_p: number;
-  cache_tokens: number[] | number;
+  cache_tokens?: number[] | number;
   n_cache_tokens?: number;
   timings?: SlotTimings;
   prompt: string;
@@ -566,13 +596,6 @@ export interface SlotData {
   stopped_eos: boolean;
   stopped_word: boolean;
   stopped_limit: boolean;
-}
-
-/** Get usable cache token count — prefers n_cache_tokens (number) over cache_tokens array length */
-export function getCacheTokenCount(s: SlotData): number {
-  if (typeof s.n_cache_tokens === 'number') return s.n_cache_tokens;
-  if (typeof s.cache_tokens === 'number') return s.cache_tokens;
-  return Array.isArray(s.cache_tokens) ? s.cache_tokens.length : 0;
 }
 
 export interface LogEntry {
@@ -670,7 +693,36 @@ export type LemonadeRequestInit = Omit<RequestInit, 'body'> & {
   includeSessionHeaders?: boolean;
   /** Select which Lemonade credential is sent. Internal control routes use admin auth. */
   auth?: 'api' | 'admin' | 'none';
+  /** Send the request to this server instead of the current connection settings. */
+  server?: LemonadeServerTarget;
 };
+
+export interface LemonadeServerTarget {
+  baseUrl: string;
+  apiKey: string;
+}
+
+/** Enough to find a video job again on the server that created it. */
+export interface VideoJobRef {
+  id: string;
+  baseUrl: string;
+  model: string;
+}
+
+export type VideoGenerationControl = Pick<VideoJobOptions, 'signal' | 'onStatus'> & {
+  onJob?: (job: VideoJobRef) => void;
+};
+
+export interface VideoGenerationResult {
+  url: string;
+  blob: Blob;
+  filename: string;
+  record: VideoJobRecord;
+}
+
+function videoJobKey(baseUrl: string, id: string): string {
+  return `${baseUrl}\n${id}`;
+}
 
 export type LemonadeContextDefault = number | 'auto';
 
@@ -801,6 +853,8 @@ class LemonadeAPI {
   private _systemInfoListeners = new Set<(info: Record<string, unknown>) => void>();
   private _systemInfoInFlight: Promise<Record<string, unknown>> | null = null;
   private _systemInfoGeneration = 0;
+  private _systemInfoServer: string | null = null;
+  private _serverChangeListeners = new Set<() => void>();
   private _modelStateSnapshot: ModelStateSnapshot = {
     status: 'disconnected',
     health: null,
@@ -822,6 +876,7 @@ class LemonadeAPI {
   private _sessionApiKey = '';
   private _sessionAdminApiKey = '';
   private _apiKeyPersisted = false;
+  private _videoJobKeys = new Map<string, string>();
   private _hostBaseUrl: string | null = null;
   private _connectionSettingsPromise: Promise<void> | null = null;
   public readonly clientSessionId: string = createSecureClientSessionId();
@@ -857,9 +912,24 @@ class LemonadeAPI {
   }
 
   set baseUrl(url: string) {
+    const previous = this.baseUrl;
     const normalized = normalizeBaseUrl(url);
     this._hostBaseUrl = normalized;
     safeSetLocalStorage(LS_BASE_URL, normalized);
+    this._noteServerChange(previous);
+  }
+
+  onServerChange(fn: () => void): () => void {
+    this._serverChangeListeners.add(fn);
+    return () => { this._serverChangeListeners.delete(fn); };
+  }
+
+  private _noteServerChange(previous: string): void {
+    if (this.baseUrl === previous) return;
+    this._systemInfoGeneration++;
+    this._systemInfoInFlight = null;
+    this._systemInfoFetchedAt = 0;
+    this._serverChangeListeners.forEach(fn => { try { fn(); } catch {} });
   }
 
   get apiKey(): string {
@@ -929,8 +999,10 @@ class LemonadeAPI {
           : '';
         const resolvedUrl = baseUrl.trim() || fallbackUrl;
         if (resolvedUrl) {
+          const previous = this.baseUrl;
           this._hostBaseUrl = normalizeBaseUrl(resolvedUrl);
           safeSetLocalStorage(LS_BASE_URL, this._hostBaseUrl);
+          this._noteServerChange(previous);
         }
         // The lemond browser shim stores settings in localStorage. Remove any
         // key saved by an earlier GUI version, but preserve non-secret settings.
@@ -947,8 +1019,10 @@ class LemonadeAPI {
       if (hostApi.getServerBaseUrl) {
         const baseUrl = await hostApi.getServerBaseUrl();
         if (typeof baseUrl === 'string' && baseUrl.trim()) {
+          const previous = this.baseUrl;
           this._hostBaseUrl = normalizeBaseUrl(baseUrl);
           safeSetLocalStorage(LS_BASE_URL, this._hostBaseUrl);
+          this._noteServerChange(previous);
         }
       }
       if (hostApi.getServerAPIKey && !hostApi.isWebApp) {
@@ -965,10 +1039,12 @@ class LemonadeAPI {
   }
 
   async saveConnectionSettings(baseUrl: string, apiKey: string, rememberApiKey: boolean): Promise<ConnectionSettingsSaveResult> {
+    const previous = this.baseUrl;
     const normalized = normalizeBaseUrl(baseUrl);
     this._hostBaseUrl = normalized;
     this._sessionApiKey = apiKey;
     safeSetLocalStorage(LS_BASE_URL, normalized);
+    this._noteServerChange(previous);
 
     const hostApi = await waitForHostSettingsApi();
     if (!hostApi || hostApi.isWebApp) {
@@ -1001,12 +1077,14 @@ class LemonadeAPI {
   }
 
   async clearConnectionSettings(): Promise<void> {
+    const previous = this.baseUrl;
     this._hostBaseUrl = null;
     this._sessionApiKey = '';
     this._sessionAdminApiKey = '';
     this._apiKeyPersisted = false;
     safeRemoveLocalStorage(LS_BASE_URL);
     safeRemoveLocalStorage(LS_API_KEY);
+    this._noteServerChange(previous);
 
     const hostApi = await waitForHostSettingsApi();
     if (hostApi?.getSettings && hostApi?.saveSettings) {
@@ -1053,7 +1131,9 @@ class LemonadeAPI {
   get healthData(): HealthData | null { return this._healthData; }
   get highSecurity(): boolean | undefined { return this._healthData?.high_security; }
   get modelsData(): ModelsData | null { return this._modelsData; }
-  get systemInfoData(): Record<string, unknown> | null { return this._systemInfoData; }
+  get systemInfoData(): Record<string, unknown> | null {
+    return this._systemInfoServer === this.baseUrl ? this._systemInfoData : null;
+  }
   get modelStateSnapshot(): ModelStateSnapshot { return this._modelStateSnapshot; }
 
   get loadedModels(): LoadedModel[] {
@@ -1136,9 +1216,11 @@ class LemonadeAPI {
     extra?: Record<string, string>,
     includeSessionHeaders?: boolean,
     auth: 'api' | 'admin' | 'none' = 'api',
+    server?: LemonadeServerTarget,
   ): Record<string, string> {
     const h: Record<string, string> = { ...(extra || {}) };
-    const credential = auth === 'admin' ? this.adminApiKey : auth === 'api' ? this.apiKey : '';
+    const apiKey = server ? server.apiKey : this.apiKey;
+    const credential = auth === 'admin' ? this.adminApiKey : auth === 'api' ? apiKey : '';
     if (credential) h['Authorization'] = `Bearer ${credential}`;
 
     if (includeSessionHeaders && this.sessionHeadersEnabled) {
@@ -1151,12 +1233,12 @@ class LemonadeAPI {
 
   private async _fetch(path: string, opts: LemonadeRequestInit = {}): Promise<Response> {
     const endpoint = path.startsWith('/') ? path : `/${path}`;
-    const url = `${this.baseUrl}${endpoint}`;
-    const { includeSessionHeaders, auth = 'api', ...requestOpts } = opts;
+    const { includeSessionHeaders, auth = 'api', server, ...requestOpts } = opts;
+    const url = `${server ? server.baseUrl : this.baseUrl}${endpoint}`;
     const extraHeaders = requestOpts.headers instanceof Headers
       ? Object.fromEntries(requestOpts.headers.entries())
       : (Array.isArray(requestOpts.headers) ? Object.fromEntries(requestOpts.headers) : (requestOpts.headers as Record<string, string> | undefined));
-    const headers = this._headers(extraHeaders, includeSessionHeaders, auth);
+    const headers = this._headers(extraHeaders, includeSessionHeaders, auth, server);
     const method = (requestOpts.method || 'GET').toUpperCase();
 
     let processedOpts: Omit<LemonadeRequestInit, 'includeSessionHeaders' | 'auth'> = { ...requestOpts };
@@ -1178,7 +1260,7 @@ class LemonadeAPI {
       if (includeSessionHeaders && this.sessionHeadersEnabled
           && (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')) {
         try {
-          const fallbackHeaders = this._headers(extraHeaders, false, auth);
+          const fallbackHeaders = this._headers(extraHeaders, false, auth, server);
           if (processedOpts.body && headers['Content-Type'] === 'application/json') {
             fallbackHeaders['Content-Type'] = 'application/json';
           }
@@ -1210,7 +1292,7 @@ class LemonadeAPI {
       const errorBody = await resp.clone().text().catch(() => '');
       if (/x[-_]client[-_]session[-_]id|client[-_]session[-_]id/i.test(errorBody)) {
         try {
-          const fallbackHeaders = this._headers(extraHeaders, false, auth);
+          const fallbackHeaders = this._headers(extraHeaders, false, auth, server);
           if (processedOpts.body && headers['Content-Type'] === 'application/json') {
             fallbackHeaders['Content-Type'] = 'application/json';
           }
@@ -1256,10 +1338,20 @@ class LemonadeAPI {
     url.pathname = path.startsWith('/') ? path : `/${path}`;
 
     const params = new URLSearchParams(query);
-    if (this.apiKey) params.set('api_key', this.apiKey);
     params.set('client_session_id', this.clientSessionId);
     url.search = params.toString();
     return url.toString();
+  }
+
+  private _webSocketProtocols(): string[] | undefined {
+    const apiKey = this.apiKey;
+    if (!apiKey) return undefined;
+    let binary = '';
+    for (const byte of new TextEncoder().encode(apiKey)) {
+      binary += String.fromCharCode(byte);
+    }
+    const credential = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return ['lemonade-realtime', `bearer.${credential}`];
   }
 
   private _openRealtimeSocket(
@@ -1271,7 +1363,7 @@ class LemonadeAPI {
     return new Promise((resolve, reject) => {
       let opened = false;
       let settled = false;
-      const socket = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl, this._webSocketProtocols());
       const send = (msg: object) => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
       };
@@ -1360,7 +1452,7 @@ class LemonadeAPI {
     return new Promise((resolve, reject) => {
       let opened = false;
       let settled = false;
-      const socket = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl, this._webSocketProtocols());
       const timer = window.setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -1418,6 +1510,62 @@ class LemonadeAPI {
   }
 
   // ── Endpoints ───────────────────────────────────────────────────
+
+  async webSearch(
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ query: string; search_type?: 'web' | 'news'; results: Array<{
+    title: string; url: string; snippet: string; source?: string; published_at?: string;
+  }>; truncated: boolean }> {
+    const envelope = await this._json<Record<string, unknown>>('/mcp', {
+      method: 'POST',
+      body: {
+        jsonrpc: '2.0', id: 'web-search', method: 'tools/call',
+        params: { name: 'lemonade_web_search', arguments: args },
+      },
+      signal,
+    });
+    const rpcError = isObject(envelope?.error) ? envelope.error : null;
+    if (rpcError) throw new Error(String(rpcError.message || 'Web search MCP request failed.'));
+    const result = isObject(envelope?.result) ? envelope.result : null;
+    if (!result) throw new Error('Web search returned no MCP result.');
+    const blocks = Array.isArray(result.content) ? result.content : [];
+    const texts = blocks.filter(isObject).filter(block => block.type === 'text' && typeof block.text === 'string')
+      .map(block => String(block.text));
+    if (result.isError === true) throw new Error(texts.join('\n').trim() || 'Web search failed.');
+    let payload: unknown = result.structuredContent;
+    if (payload === undefined) {
+      // Older servers may only provide JSON text blocks, not structuredContent.
+      for (const text of texts) {
+        try { payload = JSON.parse(text); break; } catch { /* try the next block */ }
+      }
+    }
+    if (!isObject(payload) || typeof payload.query !== 'string' ||
+        !Array.isArray(payload.results) || typeof payload.truncated !== 'boolean' || payload.results.length > 5) {
+      throw new Error('Web search returned an invalid result format.');
+    }
+    if (payload.search_type !== undefined && payload.search_type !== 'web' && payload.search_type !== 'news') {
+      throw new Error('Web search returned an invalid search type.');
+    }
+    const results = payload.results.map((entry: unknown) => {
+      if (!isObject(entry) || typeof entry.title !== 'string' ||
+          typeof entry.url !== 'string' || typeof entry.snippet !== 'string') {
+        throw new Error('Web search returned an invalid result entry.');
+      }
+      try {
+        if (new URL(entry.url).protocol !== 'https:') throw new Error();
+      } catch { throw new Error('Web search returned a non-HTTPS result URL.'); }
+      if ((entry.source !== undefined && typeof entry.source !== 'string') ||
+          (entry.published_at !== undefined && typeof entry.published_at !== 'string')) {
+        throw new Error('Web search returned invalid article metadata.');
+      }
+      return { title: entry.title, url: entry.url, snippet: entry.snippet,
+        ...(entry.source ? { source: entry.source } : {}),
+        ...(entry.published_at ? { published_at: entry.published_at } : {}) };
+    });
+    return { query: payload.query, search_type: payload.search_type as 'web' | 'news' | undefined,
+      results, truncated: payload.truncated };
+  }
 
   async health(): Promise<HealthData> {
     const data = normalizeHealth(await this._json<unknown>('/api/v1/health'));
@@ -1525,7 +1673,24 @@ class LemonadeAPI {
     return result;
   }
 
-  async loadModel(modelName: string, recipeOptions?: Record<string, unknown>, modelInfo?: ModelInfo | null): Promise<unknown> {
+  async loadModel(
+    modelName: string,
+    recipeOptions?: Record<string, unknown>,
+    modelInfo?: ModelInfo | null,
+    argumentSource: ModelLoadArgumentSource = 'local-overrides',
+    expectedBaseUrl?: string,
+  ): Promise<unknown> {
+    return this._loadModel(modelName, recipeOptions, modelInfo, argumentSource, false, expectedBaseUrl);
+  }
+
+  private async _loadModel(
+    modelName: string,
+    recipeOptions: Record<string, unknown> | undefined,
+    modelInfo: ModelInfo | null | undefined,
+    argumentSource: ModelLoadArgumentSource,
+    restart: boolean,
+    expectedBaseUrl?: string,
+  ): Promise<unknown> {
     await this._assertModelNotDownloading(modelName);
     const target = modelName.trim().toLowerCase();
     const cachedModelInfo = modelInfo || this.allModels.find(model => modelInfoKey(model).toLowerCase() === target) || null;
@@ -1538,7 +1703,16 @@ class LemonadeAPI {
     const { recipeOptionsForModel } = await import(
       /* webpackChunkName: "model-configuration" */ './modelConfiguration'
     );
-    const stagedOptions = recipeOptionsForModel(modelName, cachedModelInfo, recipeOptions as RecipeOptions | undefined, this._systemInfoData);
+    const stagedOptions = recipeOptionsForModel(modelName, cachedModelInfo, recipeOptions as RecipeOptions | undefined, this.systemInfoData);
+    if (argumentSource === 'server-config' && stagedOptions) {
+      // An explicit panel payload must not regain hidden privileged overrides.
+      for (const key of Object.keys(stagedOptions)) {
+        if ((key.endsWith('_args') || key === 'merge_args')
+          && !Object.prototype.hasOwnProperty.call(recipeOptions ?? {}, key)) {
+          delete (stagedOptions as Record<string, unknown>)[key];
+        }
+      }
+    }
     // A load carries whatever the panel currently shows, saved or not, so it must
     // not write those options back as the model's stored defaults.
     const body: Record<string, unknown> = {
@@ -1557,6 +1731,24 @@ class LemonadeAPI {
       console.warn('Could not watch model load progress:', error);
     }
     try {
+      if (restart) {
+        if (Object.keys(body).some(key => key.endsWith('_args'))) {
+          // Use the load credential to check admin access before stopping the
+          // model. HEAD checks the route without transferring the configuration.
+          const server = this.baseUrl;
+          const credential = this.apiKey;
+          await this._fetch('/internal/config', { method: 'HEAD', cache: 'no-store' });
+          if (this.baseUrl !== server || this.apiKey !== credential) {
+            throw new Error('Connection changed while authorizing the model reload');
+          }
+        }
+        await this.unloadModel(modelName);
+      }
+      // The awaits above can span a connection change, so the server is checked
+      // again right before the load is sent.
+      if (expectedBaseUrl !== undefined && this.baseUrl !== expectedBaseUrl) {
+        throw new Error('Connection changed before the model load was sent');
+      }
       const result = await this._json('/api/v1/load', { method: 'POST', body });
       this._notifyModelsChanged();
       return result;
@@ -1567,7 +1759,7 @@ class LemonadeAPI {
   }
 
   private _refreshBackendStatusAfterLoad(recipe: string, options: Record<string, unknown>): void {
-    const recipes = (this._systemInfoData as any)?.recipes;
+    const recipes = (this.systemInfoData as any)?.recipes;
     if (!isObject(recipes)) return;
     const recipeInfo = recipes[recipe];
     if (!isObject(recipeInfo) || !isObject(recipeInfo.backends)) return;
@@ -1626,15 +1818,9 @@ class LemonadeAPI {
     modelName: string,
     recipeOptions?: Record<string, unknown>,
     modelInfo?: ModelInfo | null,
+    argumentSource: ModelLoadArgumentSource = 'local-overrides',
   ): Promise<unknown> {
-    const target = modelName.trim().toLowerCase();
-    const info = modelInfo || this.allModels.find(model => modelInfoKey(model).toLowerCase() === target) || null;
-    const recipe = String((info as any)?.recipe || '').trim().toLowerCase();
-    if (recipe === 'collection.router' || recipe.startsWith('collection.router.')) {
-      return this.loadModel(modelName, undefined, info);
-    }
-    await this.unloadModel(modelName);
-    return this.loadModel(modelName, recipeOptions, info);
+    return this._loadModel(modelName, recipeOptions, modelInfo, argumentSource, true);
   }
 
   async deleteModel(modelName: string): Promise<unknown> {
@@ -1650,11 +1836,13 @@ class LemonadeAPI {
     // Several views use the same expensive system-info endpoint. A workspace
     // preload and the view's first effect can overlap, so share the in-flight
     // request instead of making the server do the same discovery twice.
-    if (options.maxAgeMs !== undefined && this._systemInfoData
+    const cached = this.systemInfoData;
+    if (options.maxAgeMs !== undefined && cached
       && Date.now() - this._systemInfoFetchedAt < options.maxAgeMs) {
-      return this._systemInfoData;
+      return cached;
     }
     const generation = this._systemInfoGeneration;
+    const server = this.baseUrl;
     if (options.afterPending && this._systemInfoInFlight) {
       await this._systemInfoInFlight.catch(() => undefined);
       if (generation !== this._systemInfoGeneration) {
@@ -1667,8 +1855,9 @@ class LemonadeAPI {
       '/api/v1/system-info',
       { cache: 'no-store' } as LemonadeRequestInit,
     ).then(data => {
-      if (generation !== this._systemInfoGeneration) return data;
+      if (generation !== this._systemInfoGeneration || server !== this.baseUrl) return data;
       this._systemInfoData = data;
+      this._systemInfoServer = server;
       this._systemInfoFetchedAt = Date.now();
       this._systemInfoListeners.forEach(fn => { try { fn(data); } catch {} });
       return data;
@@ -1891,11 +2080,94 @@ class LemonadeAPI {
     return { blob, url: URL.createObjectURL(blob), filename: `${model}.glb` };
   }
 
-  async imageUpscale(model: string, imageUrl: string): Promise<string> {
+  private _videoTransport(server: LemonadeServerTarget): VideoJobTransport {
+    const videoPath = (id: string) => `/api/v1/videos/${encodeURIComponent(id)}`;
+    return {
+      create: body => this._json<VideoJobRecord>('/api/v1/videos', {
+        method: 'POST',
+        body,
+        includeSessionHeaders: true,
+        server,
+      }),
+      get: (id, signal) => this._json<VideoJobRecord>(videoPath(id), {
+        cache: 'no-store',
+        signal,
+        server,
+      }),
+      content: async (id, signal) => (await this._fetch(`${videoPath(id)}/content`, { signal, server })).blob(),
+      cancel: async (id, signal) => {
+        await this._fetch(`${videoPath(id)}/cancel`, { method: 'POST', signal, server });
+      },
+    };
+  }
+
+  private _videoResult(model: string, record: VideoJobRecord, blob: Blob): VideoGenerationResult {
+    return {
+      record,
+      blob,
+      url: URL.createObjectURL(blob),
+      filename: `${model}.${videoFileExtension(record)}`,
+    };
+  }
+
+  async videoGeneration(
+    model: string,
+    prompt: string,
+    opts: Record<string, unknown> = {},
+    control: VideoGenerationControl = {},
+  ): Promise<VideoGenerationResult> {
+    // A job lives on the server that created it, so a later change to the
+    // connection settings must not send its polls or cancel elsewhere.
+    const server: LemonadeServerTarget = { baseUrl: this.baseUrl, apiKey: this.apiKey };
+    const transport = this._videoTransport(server);
+    let jobKey = '';
+    const { record, blob } = await runVideoJob({
+      ...transport,
+      create: async body => {
+        const created = await transport.create(body);
+        jobKey = videoJobKey(server.baseUrl, created.id);
+        this._videoJobKeys.set(jobKey, server.apiKey);
+        control.onJob?.({ id: created.id, baseUrl: server.baseUrl, model });
+        return created;
+      },
+    }, { ...opts, model, prompt }, control);
+    this._videoJobKeys.delete(jobKey);
+    return this._videoResult(model, record, blob);
+  }
+
+  // The current key is sent only to the server it belongs to, and wins there
+  // so a key fixed in Settings after a 401 is used. Another server gets the
+  // key the job was created with, which stays in memory only.
+  private _videoJobServer(job: VideoJobRef): LemonadeServerTarget {
+    const apiKey = job.baseUrl === this.baseUrl
+      ? this.apiKey
+      : (this._videoJobKeys.get(videoJobKey(job.baseUrl, job.id)) ?? '');
+    return { baseUrl: job.baseUrl, apiKey };
+  }
+
+  async resumeVideoGeneration(
+    job: VideoJobRef,
+    control: VideoGenerationControl = {},
+  ): Promise<VideoGenerationResult> {
+    const { record, blob } = await resumeVideoJob(
+      this._videoTransport(this._videoJobServer(job)),
+      { id: job.id, status: 'running' },
+      control,
+    );
+    this._videoJobKeys.delete(videoJobKey(job.baseUrl, job.id));
+    return this._videoResult(job.model, record, blob);
+  }
+
+  async cancelVideoJob(job: VideoJobRef): Promise<void> {
+    await this._videoTransport(this._videoJobServer(job)).cancel(job.id, AbortSignal.timeout?.(15000));
+    this._videoJobKeys.delete(videoJobKey(job.baseUrl, job.id));
+  }
+
+  async imageUpscale(model: string, imageUrl: string, upscaleFactor?: number): Promise<string> {
     const image = imageUrl.replace(/^data:image\/[^;]+;base64,/, '');
     const data = await this._json<Record<string, any>>('/api/v1/images/upscale', {
       method: 'POST',
-      body: { model, image },
+      body: { model, image, ...(upscaleFactor === undefined ? {} : { upscale_factor: upscaleFactor }) },
     });
     const item = Array.isArray(data.data) ? data.data[0] : null;
     const url = item?.b64_json ? `data:image/png;base64,${item.b64_json}` : item?.url;
@@ -1916,9 +2188,13 @@ class LemonadeAPI {
     return { blob, url: URL.createObjectURL(blob) };
   }
 
-  async imageEdit(model: string, prompt: string, imageDataUrl: string, opts: Record<string, unknown> = {}): Promise<string[]> {
+  async imageEdit(
+    model: string, prompt: string, source: string | Blob | readonly (string | Blob)[],
+    opts: Record<string, unknown> = {},
+  ): Promise<string[]> {
     const requestedSize = typeof opts.size === 'string' && opts.size.trim() ? opts.size.trim() : '';
-    const imageBlob = blobFromDataUrl(imageDataUrl);
+    const sources: readonly (string | Blob)[] = typeof source === 'string' || source instanceof Blob ? [source] : source;
+    if (sources.length === 0) throw new Error('Image edit requires at least one source image.');
     const form = new FormData();
     form.append('model', model);
     form.append('prompt', prompt);
@@ -1931,7 +2207,25 @@ class LemonadeAPI {
         form.append(key, String(value));
       }
     });
-    form.append('image', imageBlob, 'image.png');
+    const maxRequestBytes = 128 * 1024 * 1024;
+    let requestBytes = 0;
+    const fieldName = sources.length === 1 ? 'image' : 'image[]';
+    sources.forEach((sourceImage, index) => {
+      const blob = typeof sourceImage === 'string' ? blobFromDataUrl(sourceImage) : sourceImage;
+      if (!(blob instanceof Blob) || !blob.type.startsWith('image/') || blob.size === 0) {
+        throw new Error(`Invalid image edit reference ${index + 1}.`);
+      }
+      requestBytes += blob.size;
+      if (requestBytes > maxRequestBytes) {
+        throw new Error('Image edit source images exceed the 128 MiB per-request limit.');
+      }
+      const extension = ({
+        'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+        'image/gif': 'gif', 'image/bmp': 'bmp', 'image/avif': 'avif',
+      } as Record<string, string>)[blob.type.toLowerCase()] || 'img';
+      const filename = blob instanceof File && blob.name ? blob.name : `reference-${index + 1}.${extension}`;
+      form.append(fieldName, blob, filename);
+    });
 
     const data = await this._json<Record<string, any>>('/api/v1/images/edits', {
       method: 'POST',
@@ -1970,8 +2264,8 @@ class LemonadeAPI {
     return this._json<SystemStatsData>('/api/v1/system-stats');
   }
 
-  async slots(): Promise<SlotData[]> {
-    const data = await this._json<unknown>('/api/v1/slots');
+  async slots(signal?: AbortSignal): Promise<SlotData[]> {
+    const data = await this._json<unknown>('/api/v1/slots', { signal });
     if (Array.isArray(data)) return data as SlotData[];
     if (isObject(data) && Array.isArray(data.slots)) return data.slots as SlotData[];
     return [];
@@ -2362,13 +2656,18 @@ class LemonadeAPI {
     limit = 14,
     signal?: AbortSignal,
   ): Promise<RegistrySearchResponse> {
-    const params = new URLSearchParams({
-      source,
-      query,
-      limit: String(limit),
-      format: 'gguf',
-    });
-    return this._json(`/api/v1/registry/search?${params}`, { signal });
+    const search = (format: 'gguf' | 'loom') => this._json<RegistrySearchResponse>(
+      `/api/v1/registry/search?${new URLSearchParams({ source, query, limit: String(limit), format })}`,
+      { signal },
+    );
+    if (source !== 'huggingface') return search('gguf');
+
+    // Loom bundles are a separate Hugging Face tag; a failure there must not
+    // take the GGUF results down with it.
+    const [gguf, loom] = await Promise.all([search('gguf'), search('loom').catch(() => null)]);
+    const seen = new Set((gguf.results || []).map(result => result.repository_id));
+    const extra = (loom?.results || []).filter(result => !seen.has(result.repository_id));
+    return { ...gguf, results: [...(gguf.results || []), ...extra] };
   }
 
   // ── Model registration / pull ───────────────────────────────────
@@ -2520,16 +2819,69 @@ class LemonadeAPI {
     messages: ChatMessage[],
     callbacks: ChatCompletionCallbacks = {}
   ): Promise<void> {
-    const { onToken, onReasoning, onStats, onDone, onToolCalls, onError, params, tools, signal } = callbacks;
+    const { onToken, onReasoning, onStats, onDone, onToolCalls, onError, params, tools, signal, includeUsage } = callbacks;
     const t0 = performance.now();
     let firstTokenTime: number | null = null;
-    let tokenCount = 0;
-    let reasoningTokenCount = 0;
+    let lastTokenTime: number | null = null;
     let reasoningStartTime: number | null = null;
     let reasoningEndTime: number | null = null;
     let reasoningClosed = false;
     let routeDecision: Record<string, unknown> | null = null;
     let finishReason: string | null = null;
+    const tokenCounts = newChatTokenCounts();
+    const initialContext = estimateChatContextUsage(messages, tools);
+    let streamedAnswerLength = 0;
+    let streamedThinkingLength = 0;
+    let firstReadLength = 0;
+    const completionCount = () => {
+      const { usageCompletion, timingCompletion } = tokenCounts;
+      if (usageCompletion !== null && usageCompletion > 0) return usageCompletion;
+      if (timingCompletion !== null && timingCompletion > 0) return timingCompletion;
+      return streamedAnswerLength + streamedThinkingLength > 0 ? null : usageCompletion ?? timingCompletion;
+    };
+    let measuredContext: ChatContextUsage | null = null;
+    let lastMeasuredPrompt: number | null = null;
+    let lastMeasuredCache: number | null = null;
+    const currentContext = (): ChatContextUsage => {
+      // llama.cpp prompt_n excludes cached tokens; usage.prompt_tokens does not.
+      const timingPrompt = tokenCounts.timingProcessed === null
+        ? null : tokenCounts.timingProcessed + (tokenCounts.timingCache ?? 0);
+      const prompt = tokenCounts.usagePrompt ?? timingPrompt;
+      const cached = tokenCounts.usageCache ?? tokenCounts.timingCache;
+      if (prompt !== null && (prompt !== lastMeasuredPrompt || cached !== lastMeasuredCache)) {
+        measuredContext = buildChatContextUsage(messages, tools, prompt, null, cached);
+        lastMeasuredPrompt = prompt;
+        lastMeasuredCache = cached;
+      }
+      return withGeneratedContextUsage(
+        measuredContext ?? initialContext,
+        streamedAnswerLength,
+        streamedThinkingLength,
+        completionCount(),
+        tokenCounts.usageReasoning,
+      );
+    };
+
+    const streamStats = () => {
+      const context = currentContext();
+      const reportedTps = tokenCounts.timingDecodeTps ?? tokenCounts.usageDecodeTps;
+      const timedTokens = tokenCounts.timingCompletion || completionCount() || 0;
+      const timedTps = tokenCounts.timingDecodeMs !== null && timedTokens > 0
+        ? timedTokens * 1000 / tokenCounts.timingDecodeMs : null;
+      const backendTps = reportedTps ?? timedTps;
+      const decodeMs = firstTokenTime !== null && lastTokenTime !== null ? lastTokenTime - firstTokenTime : 0;
+      const outputLength = streamedAnswerLength + streamedThinkingLength;
+      const tokensAfterFirst = outputLength > firstReadLength
+        ? (context.completionTokens ?? 0) * (outputLength - firstReadLength) / outputLength : 0;
+      return {
+        tps: backendTps ?? (decodeMs >= 1 ? tokensAfterFirst * 1000 / decodeMs : 0),
+        tpsEstimated: backendTps === null,
+        ttft: firstTokenTime !== null ? firstTokenTime - t0 : null,
+        tokens: context.answerTokens ?? 0,
+        reasoningTokens: context.thinkingTokens ?? 0,
+        context,
+      };
+    };
 
     const reasoningElapsedMs = (now: number): number | null => {
       if (reasoningStartTime == null) return null;
@@ -2541,17 +2893,15 @@ class LemonadeAPI {
         reasoningEndTime = now;
         reasoningClosed = true;
       }
-      const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
-      const totalTokens = tokenCount + reasoningTokenCount;
+      const stats = streamStats();
       return {
+        ...stats,
         content: full,
         reasoning,
         finishReason,
         id: respId,
-        tps: totalTokens > 0 && decodeTime > 0 ? (totalTokens / decodeTime).toFixed(1) : '0',
-        ttft: firstTokenTime ? (firstTokenTime - t0).toFixed(0) : null,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        tps: stats.tps > 0 ? stats.tps.toFixed(1) : '0',
+        ttft: stats.ttft?.toFixed(0) ?? null,
         reasoningElapsedMs: reasoningElapsedMs(now),
         route: routeDecision,
       };
@@ -2559,17 +2909,10 @@ class LemonadeAPI {
 
     const emitStats = () => {
       const now = performance.now();
-      const elapsed = now - t0;
-      const total = tokenCount + reasoningTokenCount;
-      // TPS = decode rate from first token, not from request start
-      const decodeTime = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
       onStats?.({
-        tps: total > 0 && decodeTime > 0 ? total / decodeTime : 0,
-        tokens: tokenCount,
-        reasoningTokens: reasoningTokenCount,
+        ...streamStats(),
         reasoningElapsedMs: reasoningElapsedMs(now),
-        elapsed,
-        ttft: firstTokenTime ? firstTokenTime - t0 : null,
+        elapsed: now - t0,
       });
     };
 
@@ -2583,9 +2926,13 @@ class LemonadeAPI {
       const requestModelInfo = this.allModels.find(candidate => modelInfoKey(candidate).toLowerCase() === model.trim().toLowerCase()) || null;
       const requestRecipe = String((requestModelInfo as any)?.recipe || '').trim().toLowerCase();
       const isRouterRequest = requestRecipe === 'collection.router' || requestRecipe.startsWith('collection.router.');
-      const body: Record<string, unknown> = { model, messages, stream: true, ...samplingForModel(model, requestModelInfo), ...(params || {}) };
+      const body: Record<string, unknown> = { model, messages, ...samplingForModel(model, requestModelInfo), ...(params || {}), stream: true };
       if (isRouterRequest && body.route_trace === undefined) body.route_trace = true;
       if (tools && tools.length > 0) body.tools = tools;
+      if (includeUsage) {
+        const options = isObject(body.stream_options) ? body.stream_options : {};
+        body.stream_options = { ...options, include_usage: true };
+      }
       const resp = await this._fetch('/api/v1/chat/completions', {
         method: 'POST',
         body,
@@ -2604,14 +2951,15 @@ class LemonadeAPI {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        const receivedAt = performance.now();
         buf += dec.decode(value, { stream: true });
         const lines = buf.split('\n');
         buf = lines.pop()!;
 
         for (const line of lines) {
           const t = line.trim();
-          if (!t || !t.startsWith('data: ')) continue;
-          const payload = t.slice(6);
+          if (!t.startsWith('data:')) continue;
+          const payload = t.slice(5).trimStart();
           if (payload === '[DONE]') {
             clearInterval(statsInterval);
             // A length-limited stream may contain an incomplete function call.
@@ -2626,6 +2974,7 @@ class LemonadeAPI {
           }
           try {
             const chunk = JSON.parse(payload);
+            collectChatTokenCounts(tokenCounts, chunk);
             if (isObject(chunk.x_lemonade_route)) routeDecision = { ...chunk.x_lemonade_route };
             // If the Router already selected a candidate, keep that attribution in surfaced errors.
             if (chunk.error) {
@@ -2639,25 +2988,22 @@ class LemonadeAPI {
             const choice = chunk.choices?.[0];
             if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
             const delta = choice?.delta;
+            const before = streamedAnswerLength + streamedThinkingLength;
             // Handle reasoning/thinking tokens (Qwen3.5, etc.)
             if (delta?.reasoning_content) {
-              const now = performance.now();
-              if (!firstTokenTime) firstTokenTime = now;
-              if (reasoningStartTime == null) reasoningStartTime = now;
-              reasoningEndTime = now;
+              reasoningStartTime ??= receivedAt;
+              reasoningEndTime = receivedAt;
               reasoningClosed = false;
-              reasoningTokenCount++;
+              streamedThinkingLength += delta.reasoning_content.length;
               reasoning += delta.reasoning_content;
               onReasoning?.(delta.reasoning_content, reasoning);
             }
             if (delta?.content) {
-              const now = performance.now();
-              if (!firstTokenTime) firstTokenTime = now;
               if (reasoningStartTime != null && !reasoningClosed) {
-                reasoningEndTime = now;
+                reasoningEndTime = receivedAt;
                 reasoningClosed = true;
               }
-              tokenCount++;
+              streamedAnswerLength += delta.content.length;
               full += delta.content;
               onToken?.(delta.content, full);
             }
@@ -2669,20 +3015,33 @@ class LemonadeAPI {
                   pendingToolCalls.set(idx, {
                     id: tc.id || '',
                     type: 'function',
-                    function: { name: tc.function?.name || '', arguments: '' },
+                    function: { name: '', arguments: '' },
                   });
                 }
                 const entry = pendingToolCalls.get(idx)!;
                 if (tc.id) entry.id = tc.id;
-                if (tc.function?.name) entry.function.name = tc.function.name;
-                if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+                if (tc.function?.name) {
+                  streamedAnswerLength += tc.function.name.length - entry.function.name.length;
+                  entry.function.name = tc.function.name;
+                }
+                if (tc.function?.arguments) {
+                  streamedAnswerLength += tc.function.arguments.length;
+                  entry.function.arguments += tc.function.arguments;
+                }
               }
             }
+            const addedLength = streamedAnswerLength + streamedThinkingLength - before;
+            if (addedLength > 0) {
+              firstTokenTime ??= receivedAt;
+              if (firstTokenTime === receivedAt) firstReadLength += addedLength;
+              lastTokenTime = receivedAt;
+            }
+            if (onStats && (isObject(chunk.usage) || isObject(chunk.timings))) emitStats();
           } catch {}
         }
       }
       // Accept an explicit final [DONE] even without the usual trailing newline.
-      if (buf.trim() === 'data: [DONE]') {
+      if (/^data: *\[DONE\]$/.test(buf.trim())) {
         clearInterval(statsInterval);
         if (pendingToolCalls.size > 0 && finishReason !== 'length') {
           onToolCalls?.(Array.from(pendingToolCalls.values()));
@@ -2705,7 +3064,9 @@ class LemonadeAPI {
     model: string,
     messages: ChatMessage[],
     params: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<string> {
+    if (signal?.aborted) throw new DOMException('Chat completion was cancelled.', 'AbortError');
     const { samplingForModel } = await import(
       /* webpackChunkName: "model-configuration" */ './modelConfiguration'
     );
@@ -2713,6 +3074,7 @@ class LemonadeAPI {
       method: 'POST',
       body: { model, messages, stream: false, ...samplingForModel(model, this.allModels.find(candidate => modelInfoKey(candidate).toLowerCase() === model.trim().toLowerCase()) || null), ...params },
       includeSessionHeaders: true,
+      signal,
     });
     if (data.error) {
       throw new Error(data.error?.message || 'Chat completion failed');

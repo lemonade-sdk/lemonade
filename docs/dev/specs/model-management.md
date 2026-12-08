@@ -373,7 +373,7 @@ The catalogs lemond ships, built by `product_catalogs()` (`catalog_set.cpp`) in 
 | `JsonCatalog` `server_models.json` | the built-in registry shipped with lemond | 0 | Overwrite | false | a pinned document |
 | `JsonCatalog` `user_models.json` | `lemonade pull` and `POST /pull` | 10 | Overwrite | false | a pinned document |
 | `make_configured_catalog(record, …)` | a file or an HTTP URL naming a document of the same shape | 15 | per record | per record | a `CatalogLocator` |
-| `EnumeratedCatalog` `extra_models_dir` | `ScanCatalog`, an `--extra-models-dir` scan plus GGUF identification | 20 | KeepExisting | false | a `std::function` |
+| `EnumeratedCatalog` `extra_models_dir` | `ScanCatalog`, an `--extra-models-dir` scan plus GGUF identification; a Loom bundle's weights stay with the bundle beside its card | 20 | KeepExisting | false | a `std::function` |
 | `EnumeratedCatalog` `discovered:<recipe>` | one per dynamic recipe, from `BackendOps::discover_models()` | 30 | KeepExisting | false | a `std::function` |
 | `ListedCatalog` `<provider>` | one per configured cloud provider, not one for all of them, so one provider's failure costs only its own entries | 40 | KeepExisting | false | a `std::function` |
 
@@ -1445,7 +1445,7 @@ class RecipeOptionsStore {
 public:
     json entry(const std::string& canonical_id) const;      // the user's own entry
     json resolved(const std::string& canonical_id,
-                  const ModelInfo&) const;                  // three-layer merge
+                  const ModelInfo&) const;                  // authored row + saved entry
     json registry_defaults(const std::string& canonical_id) const;
     json replace(const std::string& canonical_id, const json& entry);
     json merge(const std::string& canonical_id, const json& changes);
@@ -1487,7 +1487,7 @@ This section places each component in the tree and states how it is built.
 
 ```text
 src/cpp/include/lemon/models/     PUBLIC to consumers — exactly four:
-  model_info.h            ModelInfo, GgufMetadata, ImageDefaults, ModelFileInfo
+  model_info.h            ModelInfo, GgufMetadata, ModelFileInfo
   store_snapshot.h        StoreSnapshot, ResolvedModel, CheckpointStatus
   registry_types.h        wire facts that persist on disk or cross HTTP
   model_errors.h          what a refused call throws

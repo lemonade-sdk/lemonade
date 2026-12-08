@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, getCacheTokenCount, friendlyErrorMessage } from '../api';
-import { decodedTokensInSlot, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
+import api, { HealthData, StatsData, SystemStatsData, SlotData, LoadedModel, LogStreamHandle, friendlyErrorMessage } from '../api';
+import { decodedTokensInSlot, getCacheTokenCount, isSlotProcessing, sampledSlotTps, selectGenerationTps } from '../features/monitor/throughput';
 
 /* ── History ring buffer ───────────────────────────────────── */
 
@@ -22,6 +22,7 @@ export interface HistoryPoint {
   cpu: number | null;
   ram: number | null;
   gpu: number | null;
+  gpuById: Record<string, number | null>;
   vram: number | null;
   npu: number | null;
   aggregateTps: number;
@@ -164,12 +165,15 @@ export function useMonitorData(isActive = true): MonitorData {
   const countersRef = useRef<SessionCounters>(initCounters());
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const failureCountRef = useRef(0);
+  const pollGenerationRef = useRef(0);
+  const lastAppliedPollGenerationRef = useRef(0);
   const previousRequestCountRef = useRef<number | null>(null);
   const slotWindowRef = useRef(new Map<number, { ts: number; decoded: number; prompted: number }[]>());
   const targetAggRef = useRef({
     tps: 0, ppTps: 0,
     cpu: null as number | null, ram: null as number | null,
     gpu: null as number | null, vram: null as number | null, npu: null as number | null,
+    gpuById: {} as Record<string, number | null>,
     activeSlots: 0, totalSlots: 0, cacheUtil: null as number | null,
   });
   const targetSlotRef = useRef(new Map<number, SlotTarget>());
@@ -244,6 +248,7 @@ export function useMonitorData(isActive = true): MonitorData {
   /* ── Polling ─────────────────────────────────────────────── */
 
   const poll = useCallback(async () => {
+    const pollGeneration = ++pollGenerationRef.current;
     try {
       let healthError: unknown = null;
       const [h, st, ss] = await Promise.all([
@@ -252,12 +257,8 @@ export function useMonitorData(isActive = true): MonitorData {
         api.systemStats().catch(() => null),
       ]);
 
+      if (pollGeneration < lastAppliedPollGenerationRef.current) return;
       if (!h) throw healthError || new Error(api.lastConnectionError || 'Server health endpoint is unavailable.');
-      failureCountRef.current = 0;
-
-      setHealth(h);
-      if (st) setStats(st);
-      if (ss) setSysStats(ss);
 
       let slotData: SlotData[] = [];
       const loaded = Array.isArray(h.all_models_loaded) ? h.all_models_loaded : [];
@@ -269,25 +270,41 @@ export function useMonitorData(isActive = true): MonitorData {
       // active model. Gate the request on the active health entry rather than
       // merely on stale/all-model metadata that can briefly outlive an unload.
       const supportsSlots = Boolean(
-        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm'),
+        activeModel && (activeModel.recipe === 'llamacpp' || activeModel.recipe === 'vllm' || activeModel.recipe === 'strata'),
       );
+      let nextSlotsUnsupported = Boolean(activeModel);
+      let nextSlotStatus = '';
+      if (activeModel && !supportsSlots) {
+        nextSlotStatus = 'Current backend does not expose llama.cpp/vLLM slot telemetry.';
+      } else if (!activeModel) {
+        nextSlotStatus = 'Load a llama.cpp, vLLM or Strata chat model to see slot telemetry.';
+      }
       if (supportsSlots) {
+        const slotsAbortController = new AbortController();
+        const slotsTimeout = setTimeout(() => slotsAbortController.abort(), POLL_INTERVAL);
         try {
-          const response = await api.slots();
+          const response = await api.slots(slotsAbortController.signal);
           slotData = Array.isArray(response) ? response : [];
-          setSlotsUnsupported(false);
-          setSlotStatus(slotData.length > 0 ? 'Slot telemetry is live.' : 'Compatible backend loaded, but no slot activity is currently reported.');
+          nextSlotsUnsupported = false;
+          if (slotData.length === 0) {
+            nextSlotStatus = 'Compatible backend loaded, but no slot activity is currently reported.';
+          }
         } catch (err) {
           slotData = [];
-          setSlotsUnsupported(true);
-          setSlotStatus(`Slot telemetry unavailable: ${friendlyErrorMessage(err)}`);
+          nextSlotsUnsupported = true;
+          nextSlotStatus = `Slot telemetry unavailable: ${friendlyErrorMessage(err)}`;
+        } finally {
+          clearTimeout(slotsTimeout);
         }
-      } else {
-        setSlotsUnsupported(Boolean(activeModel));
-        setSlotStatus(activeModel
-          ? 'Current backend does not expose llama.cpp/vLLM slot telemetry.'
-          : 'Load a llama.cpp or vLLM chat model to see slot telemetry.');
       }
+      if (pollGeneration < lastAppliedPollGenerationRef.current) return;
+      lastAppliedPollGenerationRef.current = pollGeneration;
+      failureCountRef.current = 0;
+      setHealth(h);
+      if (st) setStats(st);
+      if (ss) setSysStats(ss);
+      setSlotsUnsupported(nextSlotsUnsupported);
+      setSlotStatus(nextSlotStatus);
       setSlots(slotData);
 
       const { aggTps, aggPromptTps, perSlotLive } = computeAggregates(slotData);
@@ -349,6 +366,7 @@ export function useMonitorData(isActive = true): MonitorData {
       tgt.cpu = ss?.cpu_percent ?? null;
       tgt.ram = ss?.memory_gb ?? null;
       tgt.gpu = ss?.gpu_percent ?? null;
+      tgt.gpuById = Object.fromEntries((ss?.gpus ?? []).map(gpu => [gpu.id, gpu.gpu_percent]));
       tgt.vram = ss?.vram_gb ?? null;
       tgt.npu = ss?.npu_percent ?? null;
       tgt.activeSlots = Math.max(activeSlots, st?.live?.active_requests ?? 0);
@@ -357,6 +375,8 @@ export function useMonitorData(isActive = true): MonitorData {
 
       setLastError(null);
     } catch (err) {
+      if (pollGeneration < lastAppliedPollGenerationRef.current) return;
+      lastAppliedPollGenerationRef.current = pollGeneration;
       failureCountRef.current += 1;
       setLastError(`${friendlyErrorMessage(err)}${failureCountRef.current >= 3 ? ' Polling paused after repeated failures.' : ''}`);
       setSlots([]);
@@ -391,8 +411,8 @@ export function useMonitorData(isActive = true): MonitorData {
       return;
     }
 
-    poll();
     if (!paused) {
+      poll();
       pollRef.current = setInterval(poll, POLL_INTERVAL);
     }
     return () => {
@@ -503,6 +523,7 @@ export function useMonitorData(isActive = true): MonitorData {
           cpu: aTarget.cpu,
           ram: aTarget.ram,
           gpu: aTarget.gpu,
+          gpuById: aTarget.gpuById,
           vram: aTarget.vram,
           npu: aTarget.npu,
           aggregateTps: aI.tps,
@@ -593,7 +614,12 @@ export function useMonitorData(isActive = true): MonitorData {
   }, [slots, slotHistory, history.length]);
 
   const sysChartData = useMemo(() =>
-    history.map(h => ({ cpu: h.cpu ?? 0, gpu: h.gpu ?? 0 })),
+    history.map(h => ({
+      cpu: h.cpu ?? 0,
+      gpu: h.gpu ?? 0,
+      ...Object.fromEntries(Object.entries(h.gpuById).map(([id, value]) =>
+        [`gpu:${id}`, value ?? Number.NaN])),
+    })),
     [history]
   );
 

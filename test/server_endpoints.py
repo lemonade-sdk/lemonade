@@ -44,6 +44,7 @@ from utils.server_base import (
 )
 from utils.test_models import (
     PORT,
+    DELETE_TEST_MODEL,
     ENDPOINT_TEST_MODEL,
     MULTI_MODEL_QUATERNARY,
     MULTI_MODEL_TERTIARY,
@@ -147,9 +148,23 @@ def _running_lemond(config=None, cache_prefix="lemond_test_", extra_env=None):
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
+                _print_log_tail(log_path, "lemond did not exit within 10s of terminate")
                 proc.kill()
-                proc.wait(timeout=10)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    print(f"WARNING: lemond (pid {proc.pid}) not reaped 10s after kill")
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+def _print_log_tail(log_path, reason, lines=40):
+    print(f"WARNING: {reason}; last {lines} lines of {log_path}:")
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            for line in f.readlines()[-lines:]:
+                print(f"    {line.rstrip()}")
+    except OSError as e:
+        print(f"    (could not read log: {e})")
 
 
 def _wait_until_healthy(proc, port, headers, timeout_s=60):
@@ -333,13 +348,67 @@ class EndpointTests(ServerTestBase):
             )
             self.assertEqual(models_response.status_code, 200, models_response.text)
             entry = next(
-                model
-                for model in models_response.json()["data"]
-                if model["id"] == public_name
+                (
+                    model
+                    for model in models_response.json()["data"]
+                    if model["id"] == public_name
+                ),
+                None,
             )
+            self.assertIsNotNone(entry, f"{public_name} missing from /models")
             self.assertEqual(entry.get("checkpoint"), checkpoint)
             self.assertEqual(entry.get("recipe"), "llamacpp")
             self.assertFalse(entry.get("downloaded"))
+        finally:
+            try:
+                requests.post(
+                    f"{self.base_url}/delete",
+                    json={"model_name": canonical_name},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+            except Exception:
+                pass
+
+    def test_000b_register_keeps_cost_metadata(self):
+        """Cost fields sent at registration are saved and listed on /models.
+        /pull registers through the same path before it downloads."""
+        canonical_name = f"user.CostMetadata-{uuid.uuid4().hex[:8]}"
+        cost = {
+            "cost_tier": "low",
+            "cost_input_per_million": 0.25,
+            "cost_output_per_million": 1.5,
+            "latency_ms_hint": 120,
+        }
+        try:
+            response = requests.post(
+                f"{self.base_url}/models/register",
+                json={
+                    "model_name": canonical_name,
+                    "recipe": "llamacpp",
+                    "checkpoint": "example/cost-metadata-test:Q4_K_M",
+                    **cost,
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            public_name = response.json()["model_name"]
+
+            models_response = requests.get(
+                f"{self.base_url}/models?show_all=true",
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(models_response.status_code, 200, models_response.text)
+            entry = next(
+                (
+                    model
+                    for model in models_response.json()["data"]
+                    if model["id"] == public_name
+                ),
+                None,
+            )
+            self.assertIsNotNone(entry, f"{public_name} missing from /models")
+            for key, value in cost.items():
+                self.assertEqual(entry.get(key), value, f"{key} in {entry}")
         finally:
             try:
                 requests.post(
@@ -1029,7 +1098,7 @@ class EndpointTests(ServerTestBase):
         # First delete model if it exists to ensure we're actually testing pull
         delete_response = requests.post(
             f"{self.base_url}/delete",
-            json={"model_name": ENDPOINT_TEST_MODEL},
+            json={"model_name": DELETE_TEST_MODEL},
             timeout=TIMEOUT_DEFAULT,
         )
         # 200 = deleted, 422 = not found (both are acceptable)
@@ -1042,13 +1111,13 @@ class EndpointTests(ServerTestBase):
         models_data = models_response.json()
         model_ids = [m["id"] for m in models_data["data"]]
         self.assertNotIn(
-            ENDPOINT_TEST_MODEL, model_ids, "Model should be deleted before pull test"
+            DELETE_TEST_MODEL, model_ids, "Model should be deleted before pull test"
         )
 
         # Now pull the model
         response = requests.post(
             f"{self.base_url}/pull",
-            json={"model_name": ENDPOINT_TEST_MODEL, "stream": False},
+            json={"model_name": DELETE_TEST_MODEL, "stream": False},
             timeout=TIMEOUT_MODEL_OPERATION,
         )
         self.assertEqual(response.status_code, 200)
@@ -1064,17 +1133,62 @@ class EndpointTests(ServerTestBase):
         models_data = models_response.json()
         model_ids = [m["id"] for m in models_data["data"]]
         self.assertIn(
-            ENDPOINT_TEST_MODEL, model_ids, "Model should be downloaded after pull"
+            DELETE_TEST_MODEL, model_ids, "Model should be downloaded after pull"
         )
 
-        print(f"[OK] Pull (non-streaming): model={ENDPOINT_TEST_MODEL}")
+        print(f"[OK] Pull (non-streaming): model={DELETE_TEST_MODEL}")
+
+    def test_007a_pull_keeps_cost_metadata(self):
+        """Cost fields sent with /pull are saved with the model it registers."""
+        canonical_name = f"user.CostPull-{uuid.uuid4().hex[:8]}"
+        cost = {
+            "cost_tier": "medium",
+            "cost_input_per_million": 0.5,
+            "cost_output_per_million": 2.0,
+            "latency_ms_hint": 300,
+        }
+        try:
+            response = requests.post(
+                f"{self.base_url}/pull",
+                json={
+                    "model_name": canonical_name,
+                    "recipe": "llamacpp",
+                    "checkpoint": USER_MODEL_TE_CHECKPOINT,
+                    "stream": False,
+                    **cost,
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+            models_response = requests.get(
+                f"{self.base_url}/models?show_all=true",
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(models_response.status_code, 200, models_response.text)
+            entry = next(
+                model
+                for model in models_response.json()["data"]
+                if model["id"] in (canonical_name, canonical_name.removeprefix("user."))
+            )
+            for key, value in cost.items():
+                self.assertEqual(entry.get(key), value, f"{key} in {entry}")
+        finally:
+            try:
+                requests.post(
+                    f"{self.base_url}/delete",
+                    json={"model_name": canonical_name},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+            except Exception:
+                pass
 
     def test_008_pull_model_streaming(self):
         """Test pulling a model with streaming progress events."""
         # First delete model to ensure we're actually testing pull
         delete_response = requests.post(
             f"{self.base_url}/delete",
-            json={"model_name": ENDPOINT_TEST_MODEL},
+            json={"model_name": DELETE_TEST_MODEL},
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertIn(delete_response.status_code, [200, 422])
@@ -1082,7 +1196,7 @@ class EndpointTests(ServerTestBase):
         # Pull with streaming
         response = requests.post(
             f"{self.base_url}/pull",
-            json={"model_name": ENDPOINT_TEST_MODEL, "stream": True},
+            json={"model_name": DELETE_TEST_MODEL, "stream": True},
             timeout=TIMEOUT_MODEL_OPERATION,
             stream=True,
         )
@@ -1116,7 +1230,7 @@ class EndpointTests(ServerTestBase):
         models_data = models_response.json()
         model_ids = [m["id"] for m in models_data["data"]]
         self.assertIn(
-            ENDPOINT_TEST_MODEL,
+            DELETE_TEST_MODEL,
             model_ids,
             "Model should be downloaded after streaming pull",
         )
@@ -1229,6 +1343,31 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(recipe_options["ctx_size"], custom_ctx_size)
 
         print(f"[OK] Loaded model with ctx_size={custom_ctx_size}")
+
+    def test_010b_load_model_with_no_mmproj(self):
+        """--no-mmproj is accepted in llamacpp_args and suppresses --mmproj."""
+        self.addCleanup(
+            requests.post,
+            f"{self.base_url}/load",
+            json={"model_name": ENDPOINT_TEST_MODEL, "llamacpp_args": None},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={
+                "model_name": ENDPOINT_TEST_MODEL,
+                "llamacpp_args": "--no-mmproj",
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        loaded_model = self._get_loaded_model_info(ENDPOINT_TEST_MODEL)
+        self._assert_loaded_model_launch_command(loaded_model)
+        command = loaded_model["launch_command"]
+        self.assertIn("--no-mmproj", command)
+        self.assertNotIn("--mmproj", command)
+        print("[OK] Loaded model with --no-mmproj")
 
     def test_011_load_model_save_options(self):
         """Test save_options=true saves settings to recipe_options.json."""
@@ -3121,20 +3260,20 @@ class EndpointTests(ServerTestBase):
 
     def test_016_delete_model(self):
         """Test deleting a model removes it from local storage."""
-        # Model should already be pulled from setUpClass or pull tests
+        pull_model_with_retry(DELETE_TEST_MODEL)
         models_response = requests.get(
             f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
         )
         models_data = models_response.json()
         model_ids = [m["id"] for m in models_data["data"]]
         self.assertIn(
-            ENDPOINT_TEST_MODEL, model_ids, "Model should exist before delete test"
+            DELETE_TEST_MODEL, model_ids, "Model should exist before delete test"
         )
 
         # Delete the model
         response = requests.post(
             f"{self.base_url}/delete",
-            json={"model_name": ENDPOINT_TEST_MODEL},
+            json={"model_name": DELETE_TEST_MODEL},
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(response.status_code, 200)
@@ -3148,16 +3287,9 @@ class EndpointTests(ServerTestBase):
         )
         models_data = models_response.json()
         model_ids = [m["id"] for m in models_data["data"]]
-        self.assertNotIn(ENDPOINT_TEST_MODEL, model_ids)
+        self.assertNotIn(DELETE_TEST_MODEL, model_ids)
 
-        # Re-pull for subsequent tests (stats test needs a model)
-        requests.post(
-            f"{self.base_url}/pull",
-            json={"model_name": ENDPOINT_TEST_MODEL},
-            timeout=TIMEOUT_MODEL_OPERATION,
-        )
-
-        print(f"[OK] Deleted and re-pulled model: {ENDPOINT_TEST_MODEL}")
+        print(f"[OK] Deleted model: {DELETE_TEST_MODEL}")
 
     def test_017_delete_nonexistent_model(self):
         """Test that deleting a non-existent model returns error."""
@@ -3464,12 +3596,10 @@ class EndpointTests(ServerTestBase):
         print(f"[OK] Pull (multicheckpoint): model={USER_MODEL_NAME}")
 
     def test_021a_pull_sdcpp_import_preserves_merged_recipe_options(self):
-        """Test /pull keeps image_defaults + recipe_options visible immediately.
+        """Test /pull folds a retired image_defaults block into recipe_options.
 
-        This exercises the import/warm-cache path for user models:
-        add_model_to_cache() builds merged recipe options from image_defaults and
-        JSON recipe_options, and download_model() must not overwrite that merged
-        state with only the import recipe_options payload.
+        A payload naming the same key in both blocks resolves to the
+        recipe_options one, and the persisted row carries only recipe_options.
         """
         if platform.system() == "Darwin":
             self.skipTest("sd-cpp pull tests are skipped on macOS in this suite")
@@ -3486,6 +3616,7 @@ class EndpointTests(ServerTestBase):
             "flow_shift": 1.25,
         }
         recipe_options = {
+            "steps": 40,
             "sd-cpp_backend": "cpu",
             "sdcpp_args": "--diffusion-fa 1 --offload-to-cpu 1",
         }
@@ -3522,12 +3653,19 @@ class EndpointTests(ServerTestBase):
             self.assertIn("recipe_options", model_data)
 
             actual_options = model_data["recipe_options"]
+            self.assertNotIn(
+                "image_defaults",
+                model_data,
+                "A pull should persist only the recipe_options key",
+            )
             for key, value in image_defaults.items():
                 self.assertIn(
                     key,
                     actual_options,
                     f"Expected image_defaults key '{key}' in recipe_options after pull",
                 )
+                if key in recipe_options:
+                    continue
                 self.assertEqual(
                     actual_options[key],
                     value,
@@ -3783,7 +3921,8 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            model_ids = set(listed)
 
             self.assertIn(
                 ENDPOINT_TEST_MODEL,
@@ -3801,7 +3940,10 @@ class EndpointTests(ServerTestBase):
                 "Winning user model should NOT also appear under user.<name>",
             )
 
-            # All four input forms must resolve.
+            self.assertIs(listed[ENDPOINT_TEST_MODEL]["user_registered"], True)
+            self.assertIs(listed[shadowed_id]["user_registered"], False)
+
+            # All three input forms must resolve.
             for input_id in [ENDPOINT_TEST_MODEL, user_canonical, shadowed_id]:
                 r = requests.get(
                     f"{self.base_url}/models/{input_id}",
@@ -3828,6 +3970,9 @@ class EndpointTests(ServerTestBase):
             ).json()
             self.assertEqual(builtin_info["id"], shadowed_id)
             self.assertNotEqual(builtin_info["checkpoint"], bare_info["checkpoint"])
+            self.assertIs(bare_info["user_registered"], True)
+            self.assertIs(user_info["user_registered"], True)
+            self.assertIs(builtin_info["user_registered"], False)
 
             print(f"[OK] user.{ENDPOINT_TEST_MODEL} shadows built-in cleanly")
         finally:
@@ -4940,6 +5085,44 @@ class EndpointTests(ServerTestBase):
         )
         print("[OK] /routing/validate matched a deterministic keyword rule")
 
+    def test_021zsa_routing_validate_applies_turns(self):
+        """The turns argument reaches min_turns: 1 turn falls through, 3 turns
+        match, and a count above LLONG_MAX, or a float above 2^64, is not
+        wrapped down to 1."""
+        policy = {
+            "version": "1",
+            "recipe": "collection.router",
+            "components": ["Qwen3-8B-GGUF", "vllm.qwen3-32b"],
+            "routing": {
+                "candidates": ["Qwen3-8B-GGUF", "vllm.qwen3-32b"],
+                "default_model": "Qwen3-8B-GGUF",
+                "rules": [
+                    {
+                        "id": "deep-to-big",
+                        "match": {"min_turns": 3},
+                        "route_to": "vllm.qwen3-32b",
+                    }
+                ],
+            },
+        }
+        for turns, expected_rule in (
+            (1, ""),
+            (3, "deep-to-big"),
+            (9223372036854775808, "deep-to-big"),
+            (1e20, "deep-to-big"),
+        ):
+            with self.subTest(turns=turns):
+                response = requests.post(
+                    f"{self.base_url}/routing/validate",
+                    json={"policy": policy, "prompt": "hello", "turns": turns},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(
+                    response.json()["decision"]["matched_rule"], expected_rule
+                )
+        print("[OK] /routing/validate applies turns to min_turns")
+
     def test_021zt_routing_validate_default_fallthrough(self):
         """A prompt matching no rule falls through to the declared default_model."""
         policy = {
@@ -5155,6 +5338,125 @@ class EndpointTests(ServerTestBase):
         print(
             "[OK] /routing/validate ran an llm router live and failed open to the default model"
         )
+
+    def test_021zma_routing_validate_runs_transient_llm_router(self):
+        """An unregistered policy can load and run its LLM judge temporarily."""
+
+        suffix = uuid.uuid4().hex[:8]
+        provider = f"routervalidate{suffix}"
+        upstream_id = "mock/transient-judge"
+        helper_model = f"{provider}.{upstream_id}"
+        default_model = "validate-default"
+        routed_model = "validate-routed"
+        captured = {}
+
+        def chat_response(req):
+            captured["request"] = req
+            return {
+                "id": "cmpl-transient-router-judge",
+                "object": "chat.completion",
+                "created": 1,
+                "model": req.get("model", upstream_id),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "model": routed_model,
+                                    "rationale": "The mock judge selected the non-default candidate.",
+                                }
+                            ),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+
+        base_url, stop_provider = self._start_mock_cloud_provider(
+            [upstream_id], chat_handler=chat_response
+        )
+        try:
+            install = requests.post(
+                f"{self.base_url}/install",
+                json={"backend": "cloud", "provider": provider, "base_url": base_url},
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(install.status_code, 200, install.text)
+            auth = requests.post(
+                f"{self.base_url}/cloud/auth",
+                json={
+                    "provider": provider,
+                    "api_key": "dummy-key",
+                    "allow_insecure_http": True,
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(auth.status_code, 200, auth.text)
+            self.assertEqual(auth.json()["models_discovered"], 1)
+
+            policy = {
+                "version": "1",
+                "recipe": "collection.router",
+                "components": [helper_model, default_model, routed_model],
+                "routing": {
+                    "candidates": [default_model, routed_model],
+                    "default_model": default_model,
+                    "router": {
+                        "type": "llm",
+                        "model": helper_model,
+                        "prompt": "Choose the best candidate for the prompt.",
+                    },
+                },
+            }
+            response = requests.post(
+                f"{self.base_url}/routing/validate",
+                json={"policy": policy, "prompt": "analyze this request"},
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            decision = response.json()["decision"]
+            self.assertFalse(decision["default_used"], decision)
+            self.assertEqual(decision["route_to"], routed_model)
+            self.assertIsNotNone(captured.get("request"), "the judge was not called")
+
+            health_response = requests.get(
+                f"{self.base_url}/health", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(health_response.status_code, 200, health_response.text)
+            health = health_response.json()
+            self.assertIn("all_models_loaded", health)
+            self.assertIsInstance(health["all_models_loaded"], list)
+            loaded = health["all_models_loaded"]
+            self.assertNotIn(
+                helper_model,
+                {model.get("model_name") for model in loaded},
+                "a transient validation helper must be released after evaluation",
+            )
+        finally:
+            try:
+                requests.post(
+                    f"{self.base_url}/unload",
+                    json={"model_name": helper_model},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+            except requests.RequestException:
+                pass
+            try:
+                requests.post(
+                    f"{self.base_url}/uninstall",
+                    json={"backend": "cloud", "provider": provider},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+            except requests.RequestException:
+                pass
+            stop_provider()
 
     def test_021zn_routing_validate_has_images_flag(self):
         """The has_images request flag flows through to a has_images match
@@ -6613,10 +6915,18 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
-            self.assertIn(bare, model_ids)
-            self.assertNotIn(canonical, model_ids)
-            self.assertNotIn(f"builtin.{bare}", model_ids)
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            self.assertIn(bare, listed)
+            self.assertNotIn(canonical, listed)
+            self.assertNotIn(f"builtin.{bare}", listed)
+            self.assertIs(listed[bare]["user_registered"], True)
+
+            downloaded = requests.get(
+                f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(downloaded.status_code, 200)
+            downloaded_models = {m["id"]: m for m in downloaded.json()["data"]}
+            self.assertIs(downloaded_models[bare]["user_registered"], True)
 
             # Bare and user.* both resolve; builtin.* must 404.
             for ok_id in [bare, canonical]:
@@ -6626,6 +6936,7 @@ class EndpointTests(ServerTestBase):
                 )
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["id"], bare)
+                self.assertIs(r.json()["user_registered"], True)
 
             builtin_response = requests.get(
                 f"{self.base_url}/models/builtin.{bare}",
@@ -7042,13 +7353,17 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(files_response.status_code, 200)
             files = files_response.json()["files"]
             main_files = [f for f in files if f["role"] == "main"]
-            self.assertEqual(len(main_files), 1)
-            self.assertEqual(main_files[0]["name"], os.path.basename(shard1))
             self.assertEqual(
-                main_files[0]["size_bytes"],
-                shard1_bytes,
-                "/files must report the individual file size, not the shard total",
+                [file["name"] for file in main_files],
+                [os.path.basename(shard1), os.path.basename(shard2)],
             )
+            for file, expected_bytes in zip(main_files, [shard1_bytes, shard2_bytes]):
+                self.assertTrue(file["exists"])
+                self.assertEqual(
+                    file["size_bytes"],
+                    expected_bytes,
+                    "/files must report the individual file size, not the shard total",
+                )
 
             print("[OK] sharded size sums shards while /files stays per-file")
 
@@ -8076,6 +8391,164 @@ class EndpointTests(ServerTestBase):
         self.assertEqual(response.status_code, 400)
         print("[OK] /install returns 400 for missing 'backend' parameter")
 
+    MIRROR_PATH = (
+        "/api/v1/datasets/lemonade-sdk/backends/repo?Revision=master&FilePath="
+    )
+
+    def _skip_if_unhashed(self, response):
+        # A pin bump can reach the mirror before its checksums merge; lemond
+        # rightly refuses the file until then.
+        if (
+            response.status_code != 200
+            and "so it will not be installed from the ModelScope mirror"
+            in response.text
+        ):
+            self.skipTest(
+                "this build has no ModelScope checksum for the pinned backend yet"
+            )
+
+    def _dry_run(self, recipe, backend, source):
+        response = requests.post(
+            f"{self.base_url}/install/dry-run",
+            json={"recipe": recipe, "backend": backend, "source": source},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_028a_backend_source_dry_run_urls(self):
+        """A request's backend source picks GitHub or the ModelScope mirror URL."""
+        from urllib.parse import quote
+
+        mirror = self._dry_run("onnxruntime", "cpu", "modelscope")
+        path = f"github/{mirror['repo']}/{mirror['version']}/{mirror['filename']}"
+        # The host follows MODELSCOPE_ENDPOINT, so only the dataset path is fixed.
+        self.assertTrue(
+            mirror["url"].endswith(self.MIRROR_PATH + quote(path, safe="")),
+            mirror["url"],
+        )
+
+        github = self._dry_run("onnxruntime", "cpu", "github")
+        self.assertEqual(
+            github["url"],
+            f"https://github.com/{github['repo']}/releases/download/"
+            f"{github['version']}/{github['filename']}",
+        )
+        print("[OK] dry-run URL follows the request's backend source")
+
+    def test_028b_backend_source_rejects_unknown(self):
+        """Only github and modelscope are accepted as a request's backend source."""
+        for path, body in (
+            ("install", {"recipe": "onnxruntime", "backend": "cpu", "source": "x"}),
+            (
+                "install/dry-run",
+                {"recipe": "onnxruntime", "backend": "cpu", "source": "x"},
+            ),
+            ("load", {"model_name": ENDPOINT_TEST_MODEL, "backend_source": "x"}),
+        ):
+            response = requests.post(
+                f"{self.base_url}/{path}", json=body, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(response.status_code, 400, f"{path}: {response.text}")
+        print("[OK] unknown backend sources are rejected with 400")
+
+    def test_028c_install_from_modelscope_mirror(self):
+        """A backend installs from the ModelScope mirror, verified by its pinned SHA-256."""
+        import sys
+
+        if not sys.platform.startswith(("linux", "win32")):
+            self.skipTest("ort-server is only mirrored for Linux and Windows here")
+        recipe, backend = "onnxruntime", "cpu"
+        url = self._dry_run(recipe, backend, "modelscope")["url"]
+        try:
+            with requests.get(url, stream=True, timeout=30) as probe:
+                if probe.status_code == 404:
+                    self.skipTest("the mirror does not have this pin yet")
+        except requests.RequestException as e:
+            self.skipTest(f"ModelScope is not reachable from this runner: {e}")
+
+        uninstall = requests.post(
+            f"{self.base_url}/uninstall",
+            json={"recipe": recipe, "backend": backend},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        # An installed copy would make the install succeed without downloading.
+        self.assertEqual(uninstall.status_code, 200, uninstall.text)
+        try:
+            response = requests.post(
+                f"{self.base_url}/install",
+                json={
+                    "recipe": recipe,
+                    "backend": backend,
+                    "source": "modelscope",
+                    "stream": False,
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self._skip_if_unhashed(response)
+            # Unpinned or mismatched files are refused, so success proves the hash.
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "success")
+        finally:
+            requests.post(
+                f"{self.base_url}/uninstall",
+                json={"recipe": recipe, "backend": backend},
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+        print("[OK] onnxruntime:cpu installed from the ModelScope mirror")
+
+    def test_028d_modelscope_backend_then_inference(self):
+        """Install a llamacpp backend from ModelScope, then run real inference.
+
+        Tests the full path: backend downloaded and hash-verified from the mirror,
+        model loaded, chat completion returns a non-empty response.
+        Skips if ModelScope is unreachable or the backend pin is not mirrored yet.
+        """
+        import sys
+
+        backend = "metal" if sys.platform == "darwin" else "cpu"
+
+        url = self._dry_run("llamacpp", backend, "modelscope")["url"]
+        try:
+            with requests.get(url, stream=True, timeout=30) as probe:
+                if probe.status_code == 404:
+                    self.skipTest(f"llamacpp:{backend} not mirrored yet")
+        except requests.RequestException as e:
+            self.skipTest(f"ModelScope not reachable: {e}")
+
+        uninstall = requests.post(
+            f"{self.base_url}/uninstall",
+            json={"recipe": "llamacpp", "backend": backend},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(uninstall.status_code, 200, uninstall.text)
+
+        load = requests.post(
+            f"{self.base_url}/load",
+            json={
+                "model_name": ENDPOINT_TEST_MODEL,
+                "llamacpp_backend": backend,
+                "backend_source": "modelscope",
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self._skip_if_unhashed(load)
+        self.assertEqual(load.status_code, 200, load.text)
+
+        response = self.get_openai_client().chat.completions.create(
+            model=ENDPOINT_TEST_MODEL,
+            messages=[{"role": "user", "content": "Say hello."}],
+            max_tokens=16,
+        )
+        self.assertTrue(
+            response.choices[0].message.content.strip(),
+            "Expected a non-empty response",
+        )
+        print(
+            f"[OK] llamacpp:{backend} from ModelScope mirror ran inference: "
+            f"{response.choices[0].message.content.strip()[:60]!r}"
+        )
+
     def test_029_system_info_release_url(self):
         """Test that system-info includes release_url for backends."""
         response = requests.get(f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT)
@@ -8292,6 +8765,29 @@ class EndpointTests(ServerTestBase):
         self.assertIn("not compatible with llama.cpp", error)
         self.assertIn("does not declare a model architecture", error)
         print("[OK] Incompatible GGUF checkpoint was rejected before download")
+
+    @unittest.skipUnless(
+        os.environ.get("LEMONADE_INTEGRATION_TESTS") == "1",
+        "Skipped: set LEMONADE_INTEGRATION_TESTS=1 to run live HuggingFace tests",
+    )
+    def test_033_pull_variants_rejects_repo_without_supported_files(self):
+        """A repository with no GGUF, ONNX or Omni files is a 400, not a server error."""
+        checkpoint = "Qwen/Qwen1.5-0.5B-Chat"
+        response = requests.get(
+            f"{self.base_url}/pull/variants",
+            params={"checkpoint": checkpoint, "source": "huggingface"},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(
+            response.status_code,
+            400,
+            f"Expected 400 for a repository without supported files, got "
+            f"{response.status_code}: {response.text}",
+        )
+        self.assertIn(
+            "No supported model files found", response.json().get("error", "")
+        )
+        print("[OK] Repository without supported files was rejected with 400")
 
     def test_035_second_lemond_on_busy_port_exits_nonzero(self):
         """A second lemond on an in-use port must refuse to start and exit non-zero.

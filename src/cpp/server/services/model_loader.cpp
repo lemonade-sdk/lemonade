@@ -7,7 +7,6 @@
 
 #include "lemon/backends/backend_ops.h"
 #include "lemon/model_manager.h"
-#include "lemon/models/registry_types.h"
 #include "lemon/system_info.h"
 
 namespace lemon {
@@ -26,11 +25,11 @@ json ModelLoader::load_options(const json& ctx_size) {
 }
 
 void ModelLoader::ensure_loaded(const std::string& requested_model, const json& load_options,
-                                LoadPurpose load_purpose) {
+                                LoadPurpose load_purpose, std::atomic<bool>* cancel) {
     // A live process follows its current use without a reload: routing work
     // promotes it to RoutingHelper, while direct inference demotes it into the
     // counted Standard pool. Destination-pool admission remains authoritative.
-    if (router_->ensure_loaded_model_residency(requested_model, load_purpose)) {
+    if (router_->ensure_loaded_model_residency(requested_model, load_purpose, cancel)) {
         LOG(DEBUG, "Server")
             << "Model already loaded: " << requested_model
             << " (residency="
@@ -63,12 +62,11 @@ void ModelLoader::ensure_loaded(const std::string& requested_model, const json& 
     // Passes do_not_upgrade: only /pull checks the registry for a newer revision.
     if (model_manager_->download_policy(info) != lemon::backends::DownloadPolicy::SelfManaged &&
         !model_manager_->is_model_downloaded(requested_model)) {
-        LOG(INFO, "Server") << "Model not cached, downloading from "
-                            << remote_registry_display_name(
-                                   parse_remote_registry_source(info.registry_source))
-                            << "..." << std::endl;
+        LOG(INFO, "Server") << "Model not cached, downloading..." << std::endl;
         LOG(INFO, "Server") << "This may take several minutes for large models." << std::endl;
-        model_manager_->download_registered_model(info, true);
+        utils::CancelToken download_cancel;
+        download_cancel.flag = cancel;
+        model_manager_->download_registered_model(info, true, nullptr, download_cancel);
         LOG(INFO, "Server") << "Model download complete: " << requested_model << std::endl;
 
         // resolved_path is computed from the filesystem, so refresh it now that the
@@ -80,7 +78,7 @@ void ModelLoader::ensure_loaded(const std::string& requested_model, const json& 
                         RecipeOptions(info.recipe, load_options), true,
                         /*allow_reload_on_option_change=*/false,
                         /*pinned=*/std::nullopt,
-                        load_purpose);
+                        load_purpose, cancel);
     LOG(INFO, "Server") << "Model loaded successfully: " << requested_model << std::endl;
 }
 
@@ -189,6 +187,17 @@ json ModelLoader::model_error(const std::string& requested_model,
         return error_response;
     }
 
+    if (exception_msg.rfind("Model load refused:", 0) == 0) {
+        error_response["error"] = {
+            {"message", exception_msg},
+            {"type", "model_load_refused"},
+            {"param", "model"},
+            {"code", "model_load_refused"},
+            {"requested_model", requested_model}
+        };
+        return error_response;
+    }
+
     if (exception_msg.find("are pinned") != std::string::npos) {
         error_response["error"] = {
             {"message", exception_msg},
@@ -224,6 +233,10 @@ const RouteError ModelLoader::kSlotsPinned{
     409, "slots_pinned_error",
     "Every loaded model of the requested model's type is pinned, so none can be unloaded to make "
     "room"};
+const RouteError ModelLoader::kModelLoadRefused{
+    400, "model_load_refused",
+    "The backend refuses the requested model as it is registered, before it starts anything, "
+    "such as a decision model whose GGUF type the bundled llama.cpp does not support"};
 const RouteError ModelLoader::kModelLoadError{
     500, "model_load_error",
     "Loading the requested model fails for another reason, such as a failed download or a backend "
@@ -231,12 +244,12 @@ const RouteError ModelLoader::kModelLoadError{
 
 std::vector<RouteError> ModelLoader::errors() {
     return {kModelNotSupported, kModelNotFound, kRouterResidencyConflict, kSlotsPinned,
-            kModelLoadError};
+            kModelLoadRefused, kModelLoadError};
 }
 
 const RouteError& ModelLoader::load_error(const std::string& error_code) {
     for (const RouteError* error : {&kModelNotSupported, &kRouterResidencyConflict,
-                                    &kSlotsPinned, &kModelLoadError}) {
+                                    &kSlotsPinned, &kModelLoadRefused, &kModelLoadError}) {
         if (error->code == error_code) {
             return *error;
         }

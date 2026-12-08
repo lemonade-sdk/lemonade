@@ -26,8 +26,14 @@ inline const BackendDescriptor descriptor = {
     /*support*/ {
         {"npu", BackendTier::Core, BackendFormat::Native, {"windows"}, {{"amd_npu", {"XDNA2"}}}, "XDNA2 NPU"},
     },
+    /*about*/ {
+        {"npu", {"AMD's Ryzen AI software stack running ONNX Runtime GenAI LLMs on the NPU.",
+                 "AMD", "lemonade-sdk", "MIT (server) and AMD EULA (Ryzen AI libraries)",
+                 "https://github.com/lemonade-sdk/ryzenai-server"}},
+    },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "Ryzen AI SW NPU",
     /*rocm_channels*/   {},

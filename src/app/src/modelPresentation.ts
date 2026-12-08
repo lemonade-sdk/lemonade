@@ -1,9 +1,11 @@
 const BACKEND_PRESENTATION: Record<string, { compact: string; label: string; color: string }> = {
   llamacpp: { compact: 'llama.cpp', label: 'llama.cpp', color: 'var(--backend-llamacpp)' },
+  strata: { compact: 'Strata', label: 'Strata', color: 'var(--backend-strata)' },
   vllm: { compact: 'vLLM', label: 'vLLM', color: 'var(--backend-vllm)' },
   flm: { compact: 'FLM', label: 'FastFlowLM', color: 'var(--backend-flm)' },
   'ryzenai-llm': { compact: 'RyzenAI', label: 'RyzenAI', color: 'var(--backend-ryzenai)' },
   'sd-cpp': { compact: 'SD.cpp', label: 'Stable Diffusion', color: 'var(--backend-sd-cpp)' },
+  thenoise: { compact: 'TheNoise', label: 'TheNoise', color: 'var(--backend-other)' },
   whispercpp: { compact: 'Whisper', label: 'Whisper', color: 'var(--backend-whispercpp)' },
   moonshine: { compact: 'Moonshine', label: 'Moonshine', color: 'var(--backend-moonshine)' },
   kokoro: { compact: 'Kokoro', label: 'Kokoro TTS', color: 'var(--backend-kokoro)' },
@@ -11,6 +13,7 @@ const BACKEND_PRESENTATION: Record<string, { compact: string; label: string; col
   thinksound: { compact: 'ThinkSound', label: 'ThinkSound', color: 'var(--backend-thinksound)' },
   openmoss: { compact: 'OpenMOSS', label: 'OpenMOSS TTS', color: 'var(--backend-openmoss)' },
   trellis: { compact: 'TRELLIS.2', label: 'TRELLIS.2', color: 'var(--backend-trellis)' },
+  loom: { compact: 'Loom', label: 'Loom', color: 'var(--backend-other)' },
   'collection.omni': { compact: 'Omni', label: 'Omni Collection', color: 'var(--backend-collection-omni)' },
   'collection.router': { compact: 'Router', label: 'Router', color: 'var(--backend-collection-router)' },
   collection: { compact: 'Collection', label: 'Collection', color: 'var(--backend-collection)' },
@@ -36,7 +39,7 @@ export function backendColor(recipe: string): string {
 /** Capability targets that carry a --cap-* identity token in both themes. */
 const CAPABILITY_COLOR_TOKENS = new Set([
   'chat', 'omni', 'router', 'vision', 'code', 'embedding', 'reranking',
-  'image', 'image-edit', 'audio', 'audio-generation', 'tts', 'model3d',
+  'image', 'image-edit', 'audio', 'audio-generation', 'tts', 'model3d', 'video',
 ]);
 
 /** Undefined for targets with no identity token, so the glyph stays neutral. */

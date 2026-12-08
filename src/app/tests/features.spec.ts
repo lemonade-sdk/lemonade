@@ -1,4 +1,6 @@
 import { test, expect, Page, type Route } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const realServerRequired = /@real-server\b/;
 
@@ -803,6 +805,192 @@ test.describe('Lemonade UI — Feature Parity', () => {
     }
   });
 
+  test('13c1 — built-in and custom image engine variants stay independently selectable', async ({ page }) => {
+    const catalog: Record<string, { recipe: string; recipe_options: Record<string, unknown> }> =
+      JSON.parse(readFileSync(resolve(__dirname, '../../cpp/resources/server_models.json'), 'utf8'));
+    const names = [
+      'Z-Image-Turbo', 'Z-Image-Turbo-TheNoise',
+      'Flux-2-Klein-4B', 'Flux-2-Klein-4B-TheNoise',
+      'Flux-2-Klein-9B-GGUF', 'Flux-2-Klein-9B-TheNoise',
+    ];
+    const models = names.map(name => ({
+      ...catalog[name], id: name, name, source: 'huggingface', registry_source: 'huggingface', downloaded: true,
+      user_registered: false,
+    }));
+    // Two matching built-ins are not a parent for either custom registration.
+    const customSd = { ...models[0], id: 'Z-Image-Turbo-SD', name: 'Z-Image-Turbo-SD', user_registered: true, labels: ['custom', 'image'] };
+    const customNoise = { ...models[1], id: 'Z-Image-Turbo-CustomNoise', name: 'Z-Image-Turbo-CustomNoise', user_registered: true, labels: ['custom', 'image'] };
+    const krea = { ...catalog['Krea-2-Turbo'], id: 'Krea-2-Turbo', name: 'Krea-2-Turbo',
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: false };
+    const kreaVariant = { ...krea, id: 'Krea-2-Turbo-variant', name: 'Krea-2-Turbo-variant',
+      recipe: 'sd-cpp', user_registered: true, labels: ['custom', 'edit', 'image'] };
+    models.push(customSd, customNoise, krea, kreaVariant);
+    const loads: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: Object.fromEntries(['sd-cpp', 'thenoise'].map(recipe => [recipe, {
+        default_backend: 'cpu', modality: 'Image', uses_ctx_size: false,
+        backends: { cpu: { state: 'installed', version: 'test' } },
+        options: [{ name: 'steps', type_name: 'SIZE', default: 4, cli_flag: '--steps' }],
+      }])) },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: models } });
+      const match = pathname.match(/\/api\/v1\/models\/([^/]+)\/options$/);
+      const model = match && models.find(item => item.id === decodeURIComponent(match[1]));
+      if (model) return route.fulfill({ json: {
+        model_name: model.id, recipe: model.recipe,
+        saved: {}, effective: model.recipe_options, defaults: model.recipe_options,
+        resolved_ctx_size: 0, load_command: '',
+      } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/load', route => {
+      loads.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { status: 'ok' } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+    const row = (id: string) => page.locator(`.model-list-panel__list [data-model-id="${id}"]`);
+    await expect(rows).toHaveCount(models.length);
+    for (const id of names) {
+      await expect(row(id)).toHaveCount(1);
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'false');
+    }
+    for (const id of [customSd.id, customNoise.id, krea.id, kreaVariant.id]) {
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'true');
+    }
+    await expect(page.locator('.model-list-panel__engine-group-heading')).toHaveCount(2);
+
+    await row(krea.id).click();
+    const kreaEngines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(kreaEngines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await kreaEngines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(kreaVariant.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: `Load ${kreaVariant.id}`, exact: true })).toBeVisible();
+
+    for (const id of names) {
+      const model = models.find(m => m.id === id)!;
+      await row(id).click();
+      await expect(row(id)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('.model-list-panel__list [data-model-id][aria-selected="true"]')).toHaveCount(1);
+      await expect(page.getByRole('button', { name: `Load ${id}`, exact: true })).toBeVisible();
+      await expect(page.locator(`#config-${id}-steps`)).toHaveValue(String(model.recipe_options.steps));
+    }
+
+    // The creation action is separate from the primary model actions and only
+    // available in Configuration, for both grouped and standalone models.
+    const addVariant = page.getByRole('button', { name: 'Add engine variant', exact: true });
+    await expect(page.locator('.workspace-detail-panel__header').getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    const loadSettings = page.locator('#detail-panel-config').getByRole('region', { name: 'Load settings', exact: true });
+    await expect(loadSettings.locator('.detail-configuration__section-head').getByRole('button', { name: 'Add engine variant', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await expect(addVariant).toHaveCount(0);
+
+    // Grouped rows are individual model selections, not representative rows.
+    await row(customNoise.id).hover();
+    await expect(row(customNoise.id).locator('.workspace-list-row__anchor')).toBeVisible();
+    await row(customNoise.id).click();
+    const engines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(addVariant).toBeVisible();
+    await expect(engines.getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    await expect(engines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await engines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(customSd.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(row(customNoise.id)).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('button', { name: `Load ${customSd.id}`, exact: true })).toBeVisible();
+    await row('Flux-2-Klein-4B-TheNoise').click();
+    expect(loads).toHaveLength(0);
+    await page.getByRole('button', { name: 'Load Flux-2-Klein-4B-TheNoise', exact: true }).click();
+    await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
+  });
+
+  test('13c2 — engine variants preserve declared companion checkpoints', async ({ page }) => {
+    const main = 'org/Qwen4-GGUF:UD-Q4_K_XL';
+    const mmproj = 'org/Qwen4-GGUF:mmproj-BF16.gguf';
+    const draft = 'org/Qwen4-Draft-GGUF:Q4_K_M';
+    const model = {
+      id: 'user.Qwen4-Vision', name: 'user.Qwen4-Vision', recipe: 'llamacpp',
+      checkpoint: main, mmproj, checkpoints: { main, mmproj, draft }, labels: ['chat', 'vision'],
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: true,
+    };
+    const registrations: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    const roles = (optional_checkpoints: string[]) => ({ required_checkpoints: ['main'], optional_checkpoints });
+    const chatRecipe = (optional: string[]) => ({
+      default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
+      supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
+      options: [], ...roles(optional),
+    });
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: {
+        llamacpp: { ...llamacppRecipe(), ...roles(['mmproj', 'draft', 'lora']) },
+        gufo: chatRecipe(['mmproj', 'draft']),
+        rocmfpx: chatRecipe(['mmproj', 'draft']),
+        vllm: chatRecipe([]),
+      } },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: [model] } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/models/register', route => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      registrations.push(body);
+      return route.fulfill({ json: { model_name: body.model_name } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator(`.model-list-panel__list [data-model-id="${model.id}"]`).click();
+    await page.getByRole('tab', { name: 'Configuration', exact: true }).click();
+    await page.getByRole('button', { name: 'Add engine variant', exact: true }).click();
+    const form = page.locator('#custom-model-editor-form');
+    const projector = form.locator('[data-checkpoint-role="mmproj"] input');
+    const drafter = form.locator('[data-checkpoint-role="draft"] input');
+    const recipe = form.getByLabel('Recipe/backend');
+    const save = page.locator('button[form="custom-model-editor-form"]');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    const lora = form.locator('[data-checkpoint-role="lora"] input');
+    await lora.fill('org/Qwen4-Adapter:adapter.gguf');
+    await recipe.selectOption('gufo');
+    await expect(lora).toHaveValue('org/Qwen4-Adapter:adapter.gguf');
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('lora');
+    expect(registrations).toHaveLength(0);
+    await lora.clear();
+    await expect(lora).toHaveCount(0);
+    await recipe.selectOption('vllm');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('Selected recipe does not support checkpoint roles:');
+    expect(registrations).toHaveLength(0);
+    for (const target of ['rocmfpx', 'gufo']) {
+      await recipe.selectOption(target);
+      await expect(projector).toHaveValue(mmproj);
+      await expect(drafter).toHaveValue(draft);
+      await expect(projector).toHaveAttribute('aria-invalid', 'false');
+    }
+    await save.click();
+    await expect.poll(() => registrations[0]).toMatchObject({
+      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj, draft },
+      labels: expect.arrayContaining(['vision']), vision: true,
+    });
+  });
+
   test('13c — Configuration tab shows runtime controls for a downloaded model', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {
@@ -1154,8 +1342,8 @@ test.describe('Lemonade UI — Feature Parity', () => {
       scrollHeight: element.scrollHeight,
     }));
     expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
-    await graphScroller.hover();
-    await page.mouse.wheel(0, 200);
+    // Test the scroll container itself, not wheel routing to a child under the cursor.
+    await graphScroller.evaluate(element => { element.scrollTop = 200; });
     await expect.poll(() => graphScroller.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
 
     await page.screenshot({ path: 'screenshots/15-monitor.png', fullPage: true });
@@ -1806,13 +1994,17 @@ test.describe('Lemonade UI — Feature Parity', () => {
     expect(loadRequestBody).not.toHaveProperty('llamacpp_args');
     expect(loadRequestBody).not.toHaveProperty('ctx_size');
 
-    // Loading switches to Chat, so come back before reading the panel again.
+    // Loading switches to Chat once the load and a refresh finish. Wait for that
+    // before coming back, or the late switch hides the panel again mid-test.
     releaseB?.();
+    await expect(page.locator('.titlebar__nav button.is-active')).toContainText('Chat');
     await page.locator('.titlebar__nav').getByText('Models').click();
     await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
     loadRequestBody = null;
     await page.getByRole('button', { name: `Load ${modelB}` }).click();
-    await expect.poll(() => loadRequestBody?.llamacpp_args).toBeNull();
+    await expect.poll(() => loadRequestBody?.model_name).toBe(modelB);
+    expect(loadRequestBody).not.toHaveProperty('llamacpp_args');
+    expect(loadRequestBody).not.toHaveProperty('merge_args');
   });
 
   test('25b — the form holds the resolved options and Load sends them verbatim', async ({ page }) => {
@@ -1989,7 +2181,10 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await freeformArgs.pressSequentially('2048');
     await expect(freeformArgs).toHaveValue('--spec-draft-n-max 3 -b 2048 -ub 1024');
 
-    await freeformArgs.press('End');
+    await freeformArgs.evaluate(element => {
+      const args = element as HTMLTextAreaElement;
+      args.setSelectionRange(args.value.length, args.value.length);
+    });
     await freeformArgs.press('Space');
     await expect(freeformArgs).toHaveValue('--spec-draft-n-max 3 -b 2048 -ub 1024 ');
 
@@ -2003,8 +2198,10 @@ test.describe('Lemonade UI — Feature Parity', () => {
       .toBe('--temp 1.05 --top-k 20 --presence-penalty 0.05 --zeta 1 --no-mmap');
     expect(loadRequestBody?.merge_args).toBe(false);
 
-    // Loading swaps the view, so come back before editing the form again. The
-    // section stays open across the trip, which is the point of remembering it.
+    // Loading swaps the view once the load and a refresh finish, so wait for it
+    // and come back before editing the form again.
+    // The section stays open across the trip, which is the point of remembering it.
+    await expect(page.locator('.titlebar__nav button.is-active')).toContainText('Chat');
     await page.locator('.titlebar__nav').getByText('Models').click();
     await expect(field('Temperature')).toBeVisible();
     await expect(details).toHaveAttribute('aria-expanded', 'true');
@@ -2037,11 +2234,15 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect(field('Top-k')).toHaveValue('20');
     await expect(panel.locator('.detail-configuration__args-fallback')).toHaveCount(0);
 
+    loadRequestBody = null;
     await page.getByRole('button', { name: `Load ${modelName}` }).click();
-    await expect.poll(() => loadRequestBody?.llamacpp_args).toBe(defaultArgs);
+    await expect.poll(() => loadRequestBody?.model_name).toBe(modelName);
+    expect(loadRequestBody).not.toHaveProperty('llamacpp_args');
+    expect(loadRequestBody).not.toHaveProperty('merge_args');
 
     // The axis says where the advised range ends, so a value outside it reads as
     // a choice rather than a surprise.
+    await expect(page.locator('.titlebar__nav button.is-active')).toContainText('Chat');
     await page.locator('.titlebar__nav').getByText('Models').click();
     await expect(panel.locator('.detail-configuration__axis-caution')).toHaveCount(0);
     await field('Temperature').fill('1.6');
@@ -2051,6 +2252,54 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect(panel.locator('.detail-configuration__axis-caution'))
       .toHaveText('Below 0.2 the model tends to repeat itself.');
   });
+
+  for (const recipe of ['llamacpp', 'gufo']) {
+    test(`backend args preserve typed spaces for ${recipe}`, async ({ page }) => {
+      const modelName = `${recipe}-spaces-model`;
+      const argsKey = `${recipe}_args`;
+      let loadRequestBody: Record<string, unknown> | null = null;
+      await page.route('**/api/v1/health**', route => route.fulfill({
+        json: { status: 'ok', version: 'test', all_models_loaded: [] },
+      }));
+      await page.route('**/api/v1/system-info**', route => route.fulfill({
+        json: { recipes: { [recipe]: {
+          modality: 'Text generation',
+          uses_ctx_size: true,
+          options: [{ name: argsKey, type_name: 'ARGS' }],
+        } } },
+      }));
+      await page.route('**/api/v1/models**', route => route.fulfill({
+        json: new URL(route.request().url()).pathname.endsWith('/options') ? {
+          model_name: modelName, recipe, saved: {}, effective: {}, defaults: {},
+          resolved_ctx_size: 4096,
+        } : {
+          data: [{ id: modelName, name: modelName, recipe, labels: ['chat'], downloaded: true }],
+        },
+      }));
+      await page.route('**/api/v1/load', route => {
+        loadRequestBody = route.request().postDataJSON() as Record<string, unknown>;
+        return route.fulfill({ json: { status: 'ok' } });
+      });
+
+      await page.goto('/');
+      await page.locator('.titlebar__nav').getByText('Models').click();
+      await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: modelName }).click();
+      await page.locator('#detail-tab-config').click();
+      const panel = page.locator('#detail-panel-config');
+      const args = panel.locator('textarea');
+      await args.pressSequentially('--sessions');
+      await args.press('Space');
+      await expect(args).toHaveValue('--sessions ');
+      await args.press('Space');
+      await expect(args).toHaveValue('--sessions  ');
+      await args.pressSequentially('4 --path "my model"');
+      await expect(args).toHaveValue('--sessions  4 --path "my model"');
+      await args.blur();
+      await expect(args).toHaveValue('--sessions 4 --path "my model"');
+      await page.getByRole('button', { name: `Load ${modelName}` }).click();
+      await expect.poll(() => loadRequestBody?.[argsKey]).toBe('--sessions  4 --path "my model"');
+    });
+  }
 
   test('25e — Reset names the backend Load will use, and Reload is only offered when it would change one', async ({ page }) => {
     const modelName = 'live-model';
@@ -2257,6 +2506,269 @@ test.describe('Lemonade UI — Feature Parity', () => {
           .toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  const routeLoadUnloadModels = async (
+    page: Page,
+    names: string[],
+    initiallyLoaded: string[],
+    handlers: { load?: (route: Route, name: string) => Promise<void>; unload?: (route: Route, name: string) => Promise<void> } = {},
+  ) => {
+    const state = { loaded: [...initiallyLoaded] };
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: {
+        status: 'ok',
+        version: 'test',
+        all_models_loaded: state.loaded.map(name => ({
+          model_name: name,
+          checkpoint: 'test/checkpoint',
+          recipe: 'llamacpp',
+          device: 'cpu',
+          backend_url: 'http://127.0.0.1:8081',
+          pid: 4242,
+          type: 'llm',
+          recipe_options: {},
+        })),
+      },
+    }));
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: { llamacpp: llamacppRecipe() } },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const segments = new URL(route.request().url()).pathname.split('/');
+      if (segments.at(-1) === 'options') {
+        return route.fulfill({
+          json: {
+            model_name: decodeURIComponent(segments.at(-2) || ''),
+            recipe: 'llamacpp',
+            saved: {},
+            effective: { ctx_size: -1 },
+            defaults: { ctx_size: -1 },
+            resolved_ctx_size: 4096,
+            load_command: '',
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          data: names.map(name => ({
+            id: name, name, labels: ['chat'], recipe: 'llamacpp',
+            downloaded: true, max_context_window: 65536,
+          })),
+        },
+      });
+    });
+    await page.route('**/api/v1/load', async route => {
+      const name = String((route.request().postDataJSON() as { model_name?: string }).model_name);
+      if (handlers.load) return handlers.load(route, name);
+      state.loaded = [...state.loaded, name];
+      return route.fulfill({ json: { status: 'ok' } });
+    });
+    await page.route('**/api/v1/unload', async route => {
+      const name = String((route.request().postDataJSON() as { model_name?: string }).model_name);
+      if (handlers.unload) return handlers.unload(route, name);
+      state.loaded = state.loaded.filter(loadedName => loadedName !== name);
+      return route.fulfill({ json: { status: 'ok' } });
+    });
+    return state;
+  };
+
+  test('25h — unloading another model keeps an in-flight load showing Loading…', async ({ page }) => {
+    const slowName = 'slow-load-model';
+    const otherName = 'already-loaded-model';
+    let releaseLoads: (() => void) | null = null;
+    const heldLoads = new Promise<void>(resolve => { releaseLoads = resolve; });
+    const state = await routeLoadUnloadModels(page, [slowName, otherName], [otherName], {
+      load: async (route, name) => {
+        await heldLoads;
+        state.loaded = [...state.loaded, name];
+        await route.fulfill({ json: { status: 'ok' } });
+      },
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+
+    await rows.filter({ hasText: slowName }).click();
+    await page.getByRole('button', { name: `Load ${slowName}`, exact: true }).click();
+    await expect(page.getByRole('button', { name: `Loading ${slowName}…` })).toBeVisible();
+
+    await rows.filter({ hasText: otherName }).click();
+    await page.getByRole('button', { name: `Unload ${otherName}` }).click();
+    await expect(page.getByRole('button', { name: `Load ${otherName}`, exact: true })).toBeVisible();
+
+    // lemond queues loads, so a second model's Load must not be swallowed by the first.
+    await page.getByRole('button', { name: `Load ${otherName}`, exact: true }).click();
+    await expect(page.getByRole('button', { name: `Loading ${otherName}…` })).toBeVisible();
+
+    await rows.filter({ hasText: slowName }).click();
+    await expect(page.getByRole('button', { name: `Loading ${slowName}…` })).toBeVisible();
+
+    releaseLoads!();
+    await expect.poll(() => [...state.loaded].sort()).toEqual([otherName, slowName].sort());
+  });
+
+  test('25j — a reload stays with its model when another model is selected mid-reload', async ({ page }) => {
+    await page.route('**/internal/config', route => route.request().method() === 'HEAD'
+      ? route.fulfill({ status: 200 })
+      : route.fallback());
+    const reloadName = 'reloading-model';
+    const otherName = 'bystander-model';
+    let releaseLoads: (() => void) | null = null;
+    const heldLoads = new Promise<void>(resolve => { releaseLoads = resolve; });
+    const state = await routeLoadUnloadModels(page, [reloadName, otherName], [reloadName, otherName], {
+      load: async (route, name) => {
+        await heldLoads;
+        state.loaded = [...state.loaded, name];
+        await route.fulfill({ json: { status: 'ok' } });
+      },
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+    const panel = page.locator('#detail-panel-config');
+    // Mid-reload the model may still be listed (Unload variant) or already gone (Load variant).
+    const reloadBusy = page.getByRole('button', { name: new RegExp(`^(Working on|Loading) ${reloadName}…$`) });
+
+    await rows.filter({ hasText: reloadName }).click();
+    await page.locator('#detail-tab-config').click();
+    await panel.getByLabel('Temperature', { exact: true }).fill('1.2');
+    await panel.getByRole('button', { name: 'Reload model' }).click();
+    await expect(reloadBusy).toBeVisible();
+    // Chat's fallback to another loaded model must not navigate away from Models.
+    await expect(page.locator('.titlebar__nav').getByRole('button', { name: 'Models' })).toHaveClass(/is-active/);
+
+    await rows.filter({ hasText: otherName }).click();
+    await expect(page.getByRole('button', { name: `Unload ${otherName}` })).toBeEnabled();
+    await expect(panel.getByRole('button', { name: /Reloading/ })).toHaveCount(0);
+
+    await rows.filter({ hasText: reloadName }).click();
+    await expect(reloadBusy).toBeVisible();
+
+    await rows.filter({ hasText: otherName }).click();
+    releaseLoads!();
+    await expect.poll(() => [...state.loaded].sort()).toEqual([otherName, reloadName].sort());
+    await expect(page.getByRole('button', { name: `Unload ${otherName}` })).toBeEnabled();
+    await expect(panel.getByText('Model reloaded with the settings shown here', { exact: false })).toHaveCount(0);
+  });
+
+  test('25i — a failed unload reports the error and frees the button', async ({ page }) => {
+    const modelName = 'stubborn-model';
+    await routeLoadUnloadModels(page, [modelName], [modelName], {
+      unload: route => route.fulfill({ status: 500, json: { error: { message: 'backend refused to stop' } } }),
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: modelName }).click();
+
+    await page.getByRole('button', { name: `Unload ${modelName}` }).click();
+    await expect(page.locator('.model-detail-panel__error')).toBeVisible();
+    await expect(page.getByRole('button', { name: `Unload ${modelName}` })).toBeEnabled();
+  });
+
+  test('25k — an earlier load that finishes last does not replace the newer chat selection', async ({ page }) => {
+    const firstName = 'first-requested-model';
+    const latestName = 'latest-requested-model';
+    const releases: Record<string, () => void> = {};
+    const held = (name: string) => new Promise<void>(resolve => { releases[name] = resolve; });
+    const gates: Record<string, Promise<void>> = { [firstName]: held(firstName), [latestName]: held(latestName) };
+    const state = await routeLoadUnloadModels(page, [firstName, latestName], [], {
+      load: async (route, name) => {
+        await gates[name];
+        state.loaded = [...state.loaded, name];
+        await route.fulfill({ json: { status: 'ok' } });
+      },
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+
+    await rows.filter({ hasText: firstName }).click();
+    await page.getByRole('button', { name: `Load ${firstName}`, exact: true }).click();
+    await rows.filter({ hasText: latestName }).click();
+    await page.getByRole('button', { name: `Load ${latestName}`, exact: true }).click();
+
+    releases[latestName]();
+    await expect(page.getByRole('button', { name: new RegExp(`^Chat ${latestName}\\b`) })).toBeVisible();
+
+    releases[firstName]();
+    await expect.poll(() => [...state.loaded].sort()).toEqual([firstName, latestName].sort());
+    // The load handler clears its busy mark only after the point where it would
+    // select the model, so an enabled Unload proves that step has already run.
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await rows.filter({ hasText: firstName }).click();
+    await expect(page.getByRole('button', { name: `Unload ${firstName}` })).toBeEnabled();
+    await page.locator('.titlebar__nav').getByText('Chat').click();
+    await expect(page.getByRole('button', { name: new RegExp(`^Chat ${latestName}\\b`) })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp(`^Chat ${firstName}\\b`) })).toHaveCount(0);
+  });
+
+  test('25l — overlapping load failures keep an error for each model', async ({ page }) => {
+    const names = ['fails-first-model', 'fails-second-model'];
+    const releases: Record<string, () => void> = {};
+    const gates = Object.fromEntries(names.map(name => [name, new Promise<void>(resolve => { releases[name] = resolve; })]));
+    await routeLoadUnloadModels(page, names, [], {
+      load: async (route, name) => {
+        await gates[name];
+        await route.fulfill({ status: 500, json: { error: { message: `${name} could not start` } } });
+      },
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+    const error = page.locator('.model-detail-panel__error');
+
+    for (const name of names) {
+      await rows.filter({ hasText: name }).click();
+      await page.getByRole('button', { name: `Load ${name}`, exact: true }).click();
+    }
+    releases[names[0]]();
+    await rows.filter({ hasText: names[0] }).click();
+    await expect(error).toContainText(`${names[0]} could not start`);
+    releases[names[1]]();
+    await rows.filter({ hasText: names[1] }).click();
+    await expect(error).toContainText(`${names[1]} could not start`);
+
+    await rows.filter({ hasText: names[0] }).click();
+    await expect(error).toContainText(`${names[0]} could not start`);
+  });
+
+  test('25m — an older error timer does not clear a newer error for the same model', async ({ page }) => {
+    const modelName = 'flaky-unload-model';
+    await page.clock.install();
+    await routeLoadUnloadModels(page, [modelName], [modelName], {
+      unload: route => route.fulfill({ status: 500, json: { error: { message: 'backend refused to stop' } } }),
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.waitForSelector('.model-list-panel__list .workspace-list-row', { timeout: 5000 });
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: modelName }).click();
+    const unload = page.getByRole('button', { name: `Unload ${modelName}` });
+    const error = page.locator('.model-detail-panel__error');
+
+    await unload.click();
+    await expect(error).toBeVisible();
+    await page.clock.fastForward(4000);
+    await expect(unload).toBeEnabled();
+    await unload.click();
+    await expect(error).toBeVisible();
+
+    // The first error's 6 s timer has now fired; the retry's error must survive it.
+    await page.clock.fastForward(2500);
+    await expect(error).toBeVisible();
+    await page.clock.fastForward(4000);
+    await expect(error).toHaveCount(0);
   });
 
 });

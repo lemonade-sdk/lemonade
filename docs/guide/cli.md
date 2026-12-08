@@ -284,7 +284,6 @@ The JSON file must contain the following fields:
 |-------|------|-------------|
 | `labels` | array | Array of label strings (e.g., `["reasoning", "coding"]`) |
 | `recipe_options` | object | Recipe-specific options (e.g., `{"ctx-size": 8192, "llamacpp": "vulkan"}`) |
-| `image_defaults` | object | Image generation defaults for image models |
 | `size` | string | Model size description |
 
 **Notes:**
@@ -367,6 +366,7 @@ The following options apply to all model loads:
 | `--pinned` | Pin the model in memory to prevent auto-eviction under capacity limits. | `false` |
 | `--save-options` | Persist the supplied recipe options in `recipe_options.json` for future loads. | `false` |
 | `--merge-args` / `--no-merge-args` | Merge global and model arguments when loading the model (if `false`, per-model replaces global entirely). | `true` |
+| `--backend-source SOURCE` | If this load installs a backend, download it from `github` or `modelscope`. Not saved. | the server's `backend_source` |
 
 ### Recipe-Specific Options
 
@@ -389,6 +389,21 @@ The following options are available depending on the recipe being used:
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--hrx-args ARGS` | Custom arguments to pass to the HRX llama-server | `""` |
 
+#### Loom (`loom` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+
+#### Strata (`strata` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--strata BACKEND` | Strata backend to use | Auto-detected |
+| `--strata-parallel SIZE` | Concurrent Strata slots (1-8); each slot allocates its own context | `1` |
+| `--strata-args ARGS` | Additional Strata engine arguments; model, context and serving mode are managed by Lemonade | `""` |
+
 #### Whisper.cpp (`whispercpp` recipe)
 
 | Option | Description | Default |
@@ -407,6 +422,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--sdcpp BACKEND` | SD.cpp backend to use | Auto-detected |
+| `--sdcpp-device DEVICES` | GPU to use: ROCm0, CUDA1, Vulkan0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 | `--sdcpp-args ARGS` | Custom arguments to pass to sd-server (must not conflict with managed args) | `""` |
 
 #### FastFlowLM NPU (`flm` recipe)
@@ -430,11 +446,12 @@ The following options are available depending on the recipe being used:
 | `--vllm BACKEND` | vLLM backend to use | Auto-detected |
 | `--vllm-args ARGS` | Custom arguments to pass to vllm-server | `""` |
 
-#### TheNoise ROCm (`thenoise` recipe)
+#### TheNoise (`thenoise` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--thenoise BACKEND` | TheNoise backend to use | Auto-detected |
+| `--thenoise-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 
 #### DwarfStar4 (`ds4` recipe)
 
@@ -443,16 +460,38 @@ The following options are available depending on the recipe being used:
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--ds4-args ARGS` | Custom arguments to pass to ds4-server | `""` |
 
+#### ROCm FPX (`rocmfpx` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--rocmfpx-args ARGS` | Custom arguments to pass to the ROCm FPX llama-server | `""` |
+
+#### Halogen (`halogen` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+
+#### Gufo (`gufo` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+
 #### ThinkSound (`thinksound` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--thinksound-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--thinksound BACKEND` | ThinkSound backend to use | Auto-detected |
 
 #### ACE-Step (`acestep` recipe)
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--acestep-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--acestep BACKEND` | ACE-Step backend to use | Auto-detected |
 
 #### ONNX Runtime (`onnxruntime` recipe)
@@ -465,6 +504,7 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--trellis-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; auto selects automatically | `""` |
 | `--trellis BACKEND` | Trellis backend to use | Auto-detected |
 | `--trellis-args ARGS` | Custom arguments to pass to trellis-server | `""` |
 
@@ -472,6 +512,7 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--openmoss-device DEVICES` | GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically | `""` |
 | `--openmoss BACKEND` | OpenMOSS TTS backend to use | Auto-detected |
 <!-- END GENERATED: cli-recipe-options -->
 **Notes:**
@@ -575,6 +616,9 @@ lemonade export Qwen3-0.6B-GGUF --output model.json && cat model.json
 The `update-models` command checks and updates downloaded models against upstream repositories. By default, model synchronization runs in the background.
 
 > [!NOTE]
+> **Loom models:** each Loom model runs on the Loom SDK release its card names. If an update moves a card to another SDK release, Lemonade downloads that release the next time it loads the model. If a card moves to a card format newer than your Lemonade reads, Lemonade keeps the newest revision it can read (from the card's SDK tags) until you update Lemonade.
+
+> [!NOTE]
 > Because model synchronization operates as an administrative control routing, executing `lemonade update-models` requires appropriate credentials when server-side API authentication is enabled. The client will automatically propagate the `LEMONADE_ADMIN_API_KEY` (or the standard `LEMONADE_API_KEY` if no distinct administrative key is configured) as a bearer token.
 
 ```bash
@@ -607,12 +651,13 @@ lemonade update-models Gemma-4-E4B-it -w
 
 ## Options for backends
 
-The `backends` command lists supported recipes and their backends. Use `--all` to list all available backends or use the `install` and `uninstall` subcommands to manage them:
+The `backends` command lists supported recipes and their backends. Use `--all` to list all available backends, `info` to learn what one is and who made it, or the `install` and `uninstall` subcommands to manage them:
 
 ```bash
 lemonade backends
 lemonade backends --all
-lemonade backends install SPEC [--force]
+lemonade backends info SPEC
+lemonade backends install SPEC [--force] [--source SOURCE]
 lemonade backends uninstall SPEC
 ```
 
@@ -620,14 +665,17 @@ lemonade backends uninstall SPEC
 |--------|-------------|
 | `lemonade backends` | List supported recipes and backends |
 | `lemonade backends --all` | List all available recipes and backends |
+| `lemonade backends info SPEC` | Show a backend's description, author, publisher, license, project page and status. Format: `recipe:backend` (e.g., `llamacpp:nathanw`) |
 | `lemonade backends install SPEC` | Install a backend. Format: `recipe:backend` (e.g., `llamacpp:vulkan`) |
 | `lemonade backends uninstall SPEC` | Uninstall a backend. Format: `recipe:backend` (e.g., `llamacpp:cpu`) |
 | `lemonade backends install SPEC --force` | Bypass hardware filtering and attempt the install anyway |
+| `lemonade backends install SPEC --source SOURCE` | Download this install from `github` or `modelscope`, overriding the server's `backend_source` for this install only |
 
 **Notes:**
 - Supported backends depend on your system and the recipe
 - Use `lemonade backends --all` to list all available recipes and backends
 - Each backend lists its tier and format. See [Backend Tiers and Formats](../api/lemonade.md#backend-tiers-and-formats) for what each value means.
+- A backend's author wrote the engine; its publisher builds what Lemonade installs. They differ when, for example, `lemonade-sdk` builds ggml-org's llama.cpp for ROCm, or Donato Capitella (kyuz0) packages NathanW's llama.cpp fork as a container image.
 
 **Examples:**
 
@@ -637,6 +685,9 @@ lemonade backends
 
 # List all available recipes and backends
 lemonade backends --all
+
+# See what the nathanw llamacpp backend is and who made it
+lemonade backends info llamacpp:nathanw
 
 # Install Vulkan backend for llamacpp
 lemonade backends install llamacpp:vulkan
@@ -649,6 +700,9 @@ lemonade backends install flm:npu
 
 # Install an otherwise filtered backend
 lemonade backends install llamacpp:rocm --force
+
+# Install a backend from the ModelScope mirror without changing the config
+lemonade backends install llamacpp:vulkan --source modelscope
 ```
 
 ## Options for launch
@@ -1059,12 +1113,17 @@ chat-long-output    48.7     46.5     51.2     1330.5  142.6    138.4    147.8  
 code-short          46.1     44.3     47.8     1296.8  168.9    162.3    175.4    1.2
 ```
 
-**Note:** `PP t/s` is prefill throughput — the prompt tokens divided by TTFT. Backends that report a prompt-eval time (`timings.prompt_ms`, as llama.cpp does) yield the backend's own prefill rate; backends that only report a wall-clock TTFT (`usage.prefill_duration_ttft`, as cloud models do) include request routing and transfer overhead, so their `PP t/s` reads lower than raw compute speed. Workloads without a prefill timing, such as embedding and image generation, show `-`.
+For text generation, bench requests a stream with token usage and prefers the backend's phase rates. Without a backend prefill rate, `PP t/s` uses the number of uncached prompt tokens when known and the available prefill time or time to first output. Wall-clock time includes routing and network time. Without a backend decode rate or duration, bench estimates how many reported completion tokens arrived after the first read from the share of output bytes in later reads. It divides that estimate by the time from first to last output, excluding trailing metadata. Bench marks estimated rates with `~` and unavailable rates with `-`.
+
+Embedding TPS divides the reported total token count by the end-to-end request time (`request_duration`). Neither embedding nor image generation reports prefill or decode rates.
+
+For text streams, `--timeout` caps the request even if heartbeat messages keep arriving.
 
 #### JSON Output
 
 With `--json`, results are emitted as structured JSON. Use `--output FILE` to save them for later comparison with `--compare`.
 The top-level JSON always includes a `models` array, even for single-model runs, so downstream tooling can handle a single schema for all benchmark results.
+Each model result includes a `metrics_version`. Rate summaries omit unavailable samples and record the `method` and number of `samples` used. `--compare` reports a timing or throughput change only when both results use the same metric version and the same method for that metric.
 Each scenario includes `duration_ms` stats (`mean`, `min`, `max`, `p50`, `p95`) representing end-to-end request time per run, and `pp_tps` stats with the same keys when the workload reported a prefill timing.
 
 With `--response-log FILE`, the actual model output will be saved to the named destination as JSONL (one JSON object per line),

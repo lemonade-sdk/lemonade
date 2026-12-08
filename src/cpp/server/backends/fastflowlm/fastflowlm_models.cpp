@@ -1,7 +1,9 @@
 #include "lemon/backends/fastflowlm/fastflowlm_models.h"
+#include "lemon/backends/fastflowlm/fastflowlm.h"
+#include "lemon/backends/fastflowlm/fastflowlm_server.h"
+#include "lemon/backends/fastflowlm/flm_model_labels.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <stdexcept>
 #include <vector>
@@ -34,12 +36,6 @@ using lemon::utils::path_to_utf8;
 bool safe_exists(const fs::path& p) {
     std::error_code ec;
     return fs::exists(p, ec);
-}
-
-std::string to_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 // Candidate roots that FLM may use to store models. FLM resolves its model
@@ -234,7 +230,8 @@ std::vector<std::string> flm_installed_checkpoints() {
 
 std::vector<ModelInfo> flm_discover_models() {
     std::vector<ModelInfo> flm_models;
-    if (!SystemInfoCache::get_flm_status().is_ready()) {
+    const auto status = SystemInfoCache::get_flm_status();
+    if (!status.is_ready() && status.state != "update_required") {
         return flm_models;
     }
 
@@ -311,26 +308,7 @@ std::vector<ModelInfo> flm_discover_models() {
                         }
                     }
 
-                    // `flm list --json` reports characteristics and input
-                    // modalities, never a deployment mode: FLM's chat models
-                    // report no label at all (llama3.2:3b, lfm2:1.2b, ...) or
-                    // only "reasoning"/"vision"/"tool-calling", and the
-                    // any-to-text ones add "audio"/"chat-transcription". The
-                    // catalog's only two non-chat models name their mode
-                    // ("embeddings" on embed-gemma:300m, "transcription" on
-                    // whisper-v3:turbo) and both are identifiable from the
-                    // checkpoint name, so classify from the name and treat the
-                    // rest as chat.
-                    // https://github.com/ROCm/FastFlowLM/issues/668 would let
-                    // FLM report the mode and remove this workaround.
-                    const std::string id = to_lower(checkpoint);
-                    if (id.find("whisper") != std::string::npos) {
-                        add_label_once(info.labels, "transcription");
-                    } else if (id.find("embed") != std::string::npos) {
-                        add_label_once(info.labels, "embeddings");
-                    } else {
-                        add_label_once(info.labels, "chat");
-                    }
+                    add_flm_mode_labels(checkpoint, info.labels);
 
                     info.type = get_model_type_from_labels(info.labels);
                     const BackendDescriptor* flm_desc = backends::descriptor_for("flm");
@@ -692,6 +670,39 @@ std::string find_flm_executable() {
         }
     }
     return "";
+}
+
+bool flm_runtime_matches() {
+    if (!BackendUtils::find_external_backend_binary("flm", "npu").empty() ||
+        !find_flm_in_path().empty()) {
+        return true;
+    }
+    const std::string install_dir = BackendUtils::get_install_directory("flm", "npu");
+    if (BackendUtils::find_executable_in_install_dir(install_dir, descriptor.binary).empty()) {
+        return true;
+    }
+    return flm_build_matches(install_dir, FastFlowLMServer::get_install_params("npu", "").filename);
+}
+
+bool flm_build_matches(const fs::path& install_dir, const std::string& asset) {
+    bool installed_hrx = false;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(install_dir, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const auto& entry = *it;
+        const std::string filename = entry.path().filename().string();
+#ifdef _WIN32
+        const bool hrx_library = filename == "hrx.dll";
+#else
+        const bool hrx_library = filename == "libhrx.so" || filename.rfind("libhrx.so.", 0) == 0;
+#endif
+        if (hrx_library && entry.is_regular_file(ec)) {
+            installed_hrx = true;
+            break;
+        }
+    }
+    if (ec) return false;
+    return installed_hrx == (asset.rfind("HRX_", 0) == 0);
 }
 
 bool run_flm_validate(const std::string& flm_path, std::string& error_message) {

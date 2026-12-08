@@ -224,6 +224,8 @@ set(LEMON_BACKENDS
     # "<recipe>|<stem>"
     "llamacpp|llamacpp"
     "llamacpp-hrx|hrx"
+    "loom|loom"
+    "strata|strata"
     "whispercpp|whispercpp"
     "moonshine|moonshine"
     "kokoro|kokoro"
@@ -233,6 +235,9 @@ set(LEMON_BACKENDS
     "vllm|vllm"
     "thenoise|thenoise"
     "ds4|ds4"
+    "rocmfpx|rocmfpx"
+    "halogen|halogen"
+    "gufo|gufo"
     "cloud|cloud"
     "thinksound|thinksound"
     "acestep|acestep"
@@ -543,70 +548,52 @@ if(NOT USE_SYSTEM_HTTPLIB)
 endif()
 
 # ============================================================
-# Download digest verification dependency (mbedTLS)
+# TLS and digest verification dependency (OpenSSL)
 # ============================================================
 if(NOT TARGET lemonade-digest-crypto)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(MBEDTLS QUIET mbedtls mbedx509 mbedcrypto)
+    if(WIN32)
+        set(OPENSSL_USE_STATIC_LIBS TRUE)
+        set(OPENSSL_MSVC_STATIC_RT TRUE)
+        # FindOpenSSL (CMake 3.28) ignores CMAKE_LIBRARY_PATH when OPENSSL_ROOT_DIR is set and
+        # does not search lib/VC/x64/MT, so pre-seed the libraries from that layout.
+        if(NOT OPENSSL_ROOT_DIR AND DEFINED ENV{OPENSSL_ROOT_DIR})
+            set(OPENSSL_ROOT_DIR "$ENV{OPENSSL_ROOT_DIR}")
+        endif()
+        if(OPENSSL_ROOT_DIR)
+            set(_ossl_mt "${OPENSSL_ROOT_DIR}/lib/VC/x64/MT")
+            set(_ossl_mtd "${OPENSSL_ROOT_DIR}/lib/VC/x64/MTd")
+            if(EXISTS "${_ossl_mt}/libcrypto_static.lib" AND EXISTS "${_ossl_mt}/libssl_static.lib")
+                set(LIB_EAY_RELEASE "${_ossl_mt}/libcrypto_static.lib" CACHE FILEPATH "" FORCE)
+                set(SSL_EAY_RELEASE "${_ossl_mt}/libssl_static.lib" CACHE FILEPATH "" FORCE)
+            endif()
+            # Never fall back to the release (MT) libraries for Debug: that mixes MSVC runtimes.
+            if(EXISTS "${_ossl_mtd}/libcrypto_static.lib" AND EXISTS "${_ossl_mtd}/libssl_static.lib")
+                set(LIB_EAY_DEBUG "${_ossl_mtd}/libcrypto_static.lib" CACHE FILEPATH "" FORCE)
+                set(SSL_EAY_DEBUG "${_ossl_mtd}/libssl_static.lib" CACHE FILEPATH "" FORCE)
+            endif()
+        endif()
+    elseif(APPLE)
+        set(OPENSSL_USE_STATIC_LIBS TRUE)
+        if(NOT OPENSSL_ROOT_DIR)
+            foreach(_brew_openssl
+                "/opt/homebrew/opt/openssl@3"
+                "/usr/local/opt/openssl@3"
+                "/opt/homebrew/opt/openssl"
+                "/usr/local/opt/openssl"
+            )
+                if(EXISTS "${_brew_openssl}")
+                    set(OPENSSL_ROOT_DIR "${_brew_openssl}")
+                    break()
+                endif()
+            endforeach()
+        endif()
     endif()
+
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
+    message(STATUS "Using OpenSSL ${OPENSSL_VERSION} for HTTPS and digest verification")
 
     add_library(lemonade-digest-crypto INTERFACE)
-
-    if(MBEDTLS_FOUND)
-        message(STATUS "Using system mbedtls for CLI HTTPS and digest verification")
-        if(MBEDTLS_INCLUDE_DIRS)
-            target_include_directories(lemonade-digest-crypto INTERFACE ${MBEDTLS_INCLUDE_DIRS})
-        endif()
-        if(MBEDTLS_LIBRARY_DIRS)
-            target_link_directories(lemonade-digest-crypto INTERFACE ${MBEDTLS_LIBRARY_DIRS})
-        endif()
-        target_link_libraries(lemonade-digest-crypto INTERFACE ${MBEDTLS_LIBRARIES})
-        if(MBEDTLS_CFLAGS_OTHER)
-            target_compile_options(lemonade-digest-crypto INTERFACE ${MBEDTLS_CFLAGS_OTHER})
-        endif()
-    else()
-        find_path(MBEDTLS_INCLUDE_DIR NAMES mbedtls/ssl.h)
-        find_library(MBEDTLS_LIBRARY NAMES mbedtls)
-        find_library(MBEDX509_LIBRARY NAMES mbedx509)
-        find_library(MBEDCRYPTO_LIBRARY NAMES mbedcrypto)
-
-        if(MBEDTLS_INCLUDE_DIR AND MBEDTLS_LIBRARY AND MBEDX509_LIBRARY AND MBEDCRYPTO_LIBRARY)
-            message(STATUS "Using system mbedtls libraries for CLI HTTPS and digest verification")
-            target_include_directories(lemonade-digest-crypto INTERFACE ${MBEDTLS_INCLUDE_DIR})
-            target_link_libraries(lemonade-digest-crypto INTERFACE ${MBEDTLS_LIBRARY} ${MBEDX509_LIBRARY} ${MBEDCRYPTO_LIBRARY})
-        else()
-            if(FETCHCONTENT_FULLY_DISCONNECTED AND NOT FETCHCONTENT_SOURCE_DIR_MBEDTLS)
-                message(FATAL_ERROR
-                    "System mbedtls was not found and FetchContent is fully disconnected. "
-                    "Install the distro development package (for Debian/Ubuntu: libmbedtls-dev) "
-                    "or provide FETCHCONTENT_SOURCE_DIR_MBEDTLS.")
-            endif()
-
-            message(STATUS "System mbedtls not found; fetching mbedTLS for CLI HTTPS and digest verification")
-            include(FetchContent)
-            FetchContent_Declare(mbedtls
-                GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls.git
-                GIT_TAG 107ea89daaefb9867ea9121002fbbdf926780e98
-                EXCLUDE_FROM_ALL
-            )
-            set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-            set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-            set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-            set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
-            set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
-            FetchContent_MakeAvailable(mbedtls)
-
-            target_include_directories(lemonade-digest-crypto INTERFACE ${mbedtls_SOURCE_DIR}/include)
-            if(TARGET MbedTLS::mbedtls AND TARGET MbedTLS::mbedx509 AND TARGET MbedTLS::mbedcrypto)
-                target_link_libraries(lemonade-digest-crypto INTERFACE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto)
-            elseif(TARGET mbedtls AND TARGET mbedx509 AND TARGET mbedcrypto)
-                target_link_libraries(lemonade-digest-crypto INTERFACE mbedtls mbedx509 mbedcrypto)
-            else()
-                message(FATAL_ERROR "mbedTLS FetchContent did not create expected targets")
-            endif()
-        endif()
-    endif()
+    target_link_libraries(lemonade-digest-crypto INTERFACE OpenSSL::Crypto)
 endif()
 
 if(UNIX AND NOT APPLE)
@@ -619,13 +606,14 @@ endif()
 add_library(lemonade-httplib INTERFACE)
 
 if(NOT USE_SYSTEM_HTTPLIB)
-    # Bundled cpp-httplib path: MbedTLS support goes on the compiled httplib library,
-    # which passes it on to every target that includes httplib.h
-    target_compile_definitions(httplib PUBLIC CPPHTTPLIB_MBEDTLS_SUPPORT)
-    target_link_libraries(httplib PUBLIC lemonade-digest-crypto)
+    target_compile_definitions(httplib PUBLIC CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(httplib PUBLIC OpenSSL::SSL OpenSSL::Crypto)
     if(APPLE)
+        find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
         find_library(SECURITY_FRAMEWORK Security REQUIRED)
-        target_link_libraries(httplib PUBLIC ${SECURITY_FRAMEWORK})
+        target_link_libraries(httplib PUBLIC ${COREFOUNDATION_FRAMEWORK} ${SECURITY_FRAMEWORK})
+    elseif(WIN32)
+        target_link_libraries(httplib PUBLIC crypt32 ws2_32)
     endif()
     target_link_libraries(lemonade-httplib INTERFACE httplib::httplib)
 else()
@@ -652,10 +640,15 @@ else()
         target_compile_options(lemonade-httplib INTERFACE ${HTTPLIB_CFLAGS_OTHER})
     endif()
 
+    if(HTTPLIB_IS_USING_MBEDTLS OR HTTPLIB_CFLAGS_OTHER MATCHES "CPPHTTPLIB_MBEDTLS_SUPPORT")
+        message(FATAL_ERROR
+            "System cpp-httplib is configured with mbedTLS, which is no longer supported. "
+            "Use a system cpp-httplib built with OpenSSL, WolfSSL, or SChannel, or build with bundled cpp-httplib.")
+    endif()
+
     # Determine and propagate the TLS backend configured on system httplib
     set(SYSTEM_HTTPLIB_HAS_TLS FALSE)
     set(SYSTEM_HTTPLIB_USES_OPENSSL FALSE)
-    set(SYSTEM_HTTPLIB_USES_MBEDTLS FALSE)
     set(SYSTEM_HTTPLIB_USES_WOLFSSL FALSE)
     set(SYSTEM_HTTPLIB_USES_SCHANNEL FALSE)
 
@@ -663,9 +656,6 @@ else()
     if(HTTPLIB_IS_USING_OPENSSL)
         set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
         set(SYSTEM_HTTPLIB_USES_OPENSSL TRUE)
-    elseif(HTTPLIB_IS_USING_MBEDTLS)
-        set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
-        set(SYSTEM_HTTPLIB_USES_MBEDTLS TRUE)
     elseif(HTTPLIB_IS_USING_WOLFSSL)
         set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
         set(SYSTEM_HTTPLIB_USES_WOLFSSL TRUE)
@@ -676,9 +666,6 @@ else()
         if(HTTPLIB_CFLAGS_OTHER MATCHES "CPPHTTPLIB_OPENSSL_SUPPORT")
             set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
             set(SYSTEM_HTTPLIB_USES_OPENSSL TRUE)
-        elseif(HTTPLIB_CFLAGS_OTHER MATCHES "CPPHTTPLIB_MBEDTLS_SUPPORT")
-            set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
-            set(SYSTEM_HTTPLIB_USES_MBEDTLS TRUE)
         elseif(HTTPLIB_CFLAGS_OTHER MATCHES "CPPHTTPLIB_WOLFSSL_SUPPORT")
             set(SYSTEM_HTTPLIB_HAS_TLS TRUE)
             set(SYSTEM_HTTPLIB_USES_WOLFSSL TRUE)
@@ -691,14 +678,13 @@ else()
     # 3. Propagate definitions and link requirements
     if(SYSTEM_HTTPLIB_USES_OPENSSL)
         target_compile_definitions(lemonade-httplib INTERFACE CPPHTTPLIB_OPENSSL_SUPPORT)
-        find_package(OpenSSL REQUIRED)
         target_link_libraries(lemonade-httplib INTERFACE OpenSSL::SSL OpenSSL::Crypto)
-    elseif(SYSTEM_HTTPLIB_USES_MBEDTLS)
-        target_compile_definitions(lemonade-httplib INTERFACE CPPHTTPLIB_MBEDTLS_SUPPORT)
-        target_link_libraries(lemonade-httplib INTERFACE lemonade-digest-crypto)
         if(APPLE)
+            find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
             find_library(SECURITY_FRAMEWORK Security REQUIRED)
-            target_link_libraries(lemonade-httplib INTERFACE ${SECURITY_FRAMEWORK})
+            target_link_libraries(lemonade-httplib INTERFACE ${COREFOUNDATION_FRAMEWORK} ${SECURITY_FRAMEWORK})
+        elseif(WIN32)
+            target_link_libraries(lemonade-httplib INTERFACE crypt32 ws2_32)
         endif()
     elseif(SYSTEM_HTTPLIB_USES_WOLFSSL)
         target_compile_definitions(lemonade-httplib INTERFACE CPPHTTPLIB_WOLFSSL_SUPPORT)
@@ -709,15 +695,16 @@ else()
         endif()
     endif()
 
-    # 4. If neither target nor pkg-config explicitly defined a TLS backend, configure MbedTLS fallback for header-only
+    # 4. If neither target nor pkg-config explicitly defined a TLS backend, configure OpenSSL fallback for header-only
     if(NOT SYSTEM_HTTPLIB_HAS_TLS AND NOT HTTPLIB_IS_COMPILED)
-        if(HTTPLIB_VERSION AND NOT HTTPLIB_VERSION VERSION_LESS "0.31.0")
-            target_compile_definitions(lemonade-httplib INTERFACE CPPHTTPLIB_MBEDTLS_SUPPORT)
-            target_link_libraries(lemonade-httplib INTERFACE lemonade-digest-crypto)
-            if(APPLE)
-                find_library(SECURITY_FRAMEWORK Security REQUIRED)
-                target_link_libraries(lemonade-httplib INTERFACE ${SECURITY_FRAMEWORK})
-            endif()
+        target_compile_definitions(lemonade-httplib INTERFACE CPPHTTPLIB_OPENSSL_SUPPORT)
+        target_link_libraries(lemonade-httplib INTERFACE OpenSSL::SSL OpenSSL::Crypto)
+        if(APPLE)
+            find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
+            find_library(SECURITY_FRAMEWORK Security REQUIRED)
+            target_link_libraries(lemonade-httplib INTERFACE ${COREFOUNDATION_FRAMEWORK} ${SECURITY_FRAMEWORK})
+        elseif(WIN32)
+            target_link_libraries(lemonade-httplib INTERFACE crypt32 ws2_32)
         endif()
     endif()
 endif()
@@ -1121,10 +1108,12 @@ set(SOURCES_CORE
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
     src/cpp/server/telemetry.cpp
+    src/cpp/server/usage_log.cpp
     src/cpp/server/logging_config.cpp
     src/cpp/server/log_stream.cpp
     src/cpp/server/api_docs.cpp
     src/cpp/server/prometheus_metrics.cpp
+    src/cpp/server/utils/container_manager.cpp
     src/cpp/server/utils/http_client.cpp
     src/cpp/server/utils/json_file.cpp
     src/cpp/server/utils/json_utils.cpp
@@ -1138,6 +1127,7 @@ set(SOURCES_CORE
     src/cpp/server/utils/network_beacon.cpp
     src/cpp/server/utils/tcp_jsonl_client.cpp
     src/cpp/server/backends/backend_utils.cpp
+    src/cpp/server/backends/systemone_classify.cpp
     src/cpp/server/backend_manager.cpp
     src/cpp/server/mcp_server.cpp
     src/cpp/server/streaming_audio_buffer.cpp
@@ -1265,6 +1255,17 @@ if(WIN32)
             LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest\""
         )
     endif()
+
+    # Reports HIP's device order to the server; it must sit beside lemond.exe
+    # and LemonadeServer.exe, which look for it in their own directory.
+    add_executable(lemonade-hip-probe src/cpp/hip_probe/main.cpp)
+    target_compile_definitions(lemonade-hip-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+    set_target_properties(lemonade-hip-probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/Debug"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/Release"
+    )
+    add_dependencies(${EXECUTABLE_NAME} lemonade-hip-probe)
 endif()
 
 
@@ -1349,6 +1350,36 @@ if(BUILD_TESTING AND EXISTS "${LLAMACPP_REQUEST_TEST_SOURCE}")
     )
     target_link_libraries(test_llamacpp_request PRIVATE nlohmann_json::nlohmann_json)
     add_cpp_ci_test(llamacpp_request CI OFF COMMAND test_llamacpp_request)
+endif()
+
+set(LLAMACPP_SYSTEMONE_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_systemone.cpp")
+if(BUILD_TESTING AND EXISTS "${LLAMACPP_SYSTEMONE_TEST_SOURCE}")
+    add_executable(test_llamacpp_systemone
+        ${LLAMACPP_SYSTEMONE_TEST_SOURCE}
+        src/cpp/server/backends/llamacpp/llamacpp_systemone.cpp
+        src/cpp/server/backends/systemone_classify.cpp
+    )
+    target_link_libraries(test_llamacpp_systemone PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(llamacpp_systemone CI ON COMMAND test_llamacpp_systemone)
+endif()
+
+set(LLAMACPP_RULEHEAD_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_rulehead.cpp")
+if(BUILD_TESTING AND EXISTS "${LLAMACPP_RULEHEAD_TEST_SOURCE}")
+    add_executable(test_llamacpp_rulehead
+        ${LLAMACPP_RULEHEAD_TEST_SOURCE}
+        src/cpp/server/backends/llamacpp/llamacpp_rulehead.cpp
+    )
+    target_link_libraries(test_llamacpp_rulehead PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(llamacpp_rulehead CI ON COMMAND test_llamacpp_rulehead)
+endif()
+
+set(FLM_MODEL_LABELS_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_flm_model_labels.cpp")
+if(BUILD_TESTING AND EXISTS "${FLM_MODEL_LABELS_TEST_SOURCE}")
+    add_executable(test_flm_model_labels
+        ${FLM_MODEL_LABELS_TEST_SOURCE}
+        src/cpp/server/backends/fastflowlm/flm_model_labels.cpp
+    )
+    add_cpp_ci_test(flm_model_labels CI ON COMMAND test_flm_model_labels)
 endif()
 
 # libwebsockets for the realtime and log-stream WebSocket server
@@ -1859,6 +1890,9 @@ if(WIN32 AND WIX_EXECUTABLE)
     if(TARGET ${EXECUTABLE_NAME})
         list(APPEND WIX_PACKAGED_TARGETS ${EXECUTABLE_NAME})
     endif()
+    if(TARGET lemonade-hip-probe)
+        list(APPEND WIX_PACKAGED_TARGETS lemonade-hip-probe)
+    endif()
 
     if(TARGET wix_installer_minimal)
         if(TARGET web-app)
@@ -2338,6 +2372,14 @@ else()
         "${EMBEDDABLE_DIR_NAME}")
 endif()
 
+set(EMBEDDABLE_HIP_PROBE_COPY)
+set(EMBEDDABLE_EXTRA_DEPENDS)
+if(TARGET lemonade-hip-probe)
+    set(EMBEDDABLE_HIP_PROBE_COPY
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:lemonade-hip-probe>" "${EMBEDDABLE_STAGING_DIR}/")
+    set(EMBEDDABLE_EXTRA_DEPENDS lemonade-hip-probe)
+endif()
+
 add_custom_target(embeddable
     # Clean and create staging directory
     COMMAND ${CMAKE_COMMAND} -E remove_directory "${EMBEDDABLE_STAGING_DIR}"
@@ -2346,6 +2388,7 @@ add_custom_target(embeddable
     # Copy binaries
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:lemond>" "${EMBEDDABLE_STAGING_DIR}/"
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:lemonade>" "${EMBEDDABLE_STAGING_DIR}/"
+    ${EMBEDDABLE_HIP_PROBE_COPY}
 
     # Copy LICENSE
     COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${EMBEDDABLE_STAGING_DIR}/"
@@ -2368,12 +2411,13 @@ add_custom_target(embeddable
         "${EMBEDDABLE_STAGING_DIR}/resources/"
     COMMAND ${CMAKE_COMMAND} -E copy
         "$<TARGET_FILE_DIR:lemond>/resources/toolDefinitions.json"
+        "$<TARGET_FILE_DIR:lemond>/resources/strata_prepare.py"
         "${EMBEDDABLE_STAGING_DIR}/resources/"
 
     # Create archive
     COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_BINARY_DIR}" ${EMBEDDABLE_TAR_CMD}
 
-    DEPENDS lemond lemonade
+    DEPENDS lemond lemonade ${EMBEDDABLE_EXTRA_DEPENDS}
     COMMENT "Assembling embeddable archive: ${EMBEDDABLE_ARCHIVE_NAME}"
     VERBATIM
 )
@@ -2436,7 +2480,7 @@ if(BUILD_TESTING AND EXISTS "${_FLM_ARG_RESOLVER_TEST_SRC}" AND EXISTS "${_FLM_A
         ${CMAKE_CURRENT_BINARY_DIR}/include
     )
 
-    add_cpp_ci_test(FlmArgResolverTest CI OFF COMMAND test_flm_arg_resolver)
+    add_cpp_ci_test(FlmArgResolverTest CI ON COMMAND test_flm_arg_resolver)
 endif()
 
 # Pure SystemInfo mapping/matching helpers. The production server calls the same
@@ -2465,6 +2509,31 @@ if(BUILD_TESTING AND EXISTS "${_BENCH_CONTEXT_TEST_SRC}")
     add_cpp_ci_test(BenchContextTest CI ON COMMAND test_bench_context)
 endif()
 
+set(_BENCH_STREAM_TIMING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_bench_stream_timing.cpp")
+if(BUILD_TESTING AND EXISTS "${_BENCH_STREAM_TIMING_TEST_SRC}")
+    add_executable(test_bench_stream_timing ${_BENCH_STREAM_TIMING_TEST_SRC})
+    target_include_directories(test_bench_stream_timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    add_cpp_ci_test(BenchStreamTimingTest CI ON COMMAND test_bench_stream_timing)
+endif()
+
+set(_BENCH_REGRESSION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_regression.py")
+if(BUILD_TESTING AND EXISTS "${_BENCH_REGRESSION_TEST_SRC}" AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.github/scripts/validate_backend_bench.py")
+    add_cpp_ci_test(BenchRegressionTest CI ON
+        COMMAND ${Python3_EXECUTABLE} "${_BENCH_REGRESSION_TEST_SRC}"
+        DEPENDS lemonade
+    )
+endif()
+
+set(_BENCH_TIMING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/test_bench_timing.py")
+if(BUILD_TESTING AND EXISTS "${_BENCH_TIMING_TEST_SRC}")
+    add_cpp_ci_test(BenchTimingTest CI ON
+        COMMAND ${Python3_EXECUTABLE} "${_BENCH_TIMING_TEST_SRC}"
+            --cli-binary "$<TARGET_FILE:lemonade>"
+        DEPENDS lemonade
+    )
+endif()
+
 # Custom arg parsing helpers (header-only utility shared by all arg resolvers).
 set(_CUSTOM_ARGS_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_custom_args.cpp"
@@ -2475,6 +2544,15 @@ if(BUILD_TESTING AND EXISTS "${_CUSTOM_ARGS_TEST_SRC}")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
     )
     add_cpp_ci_test(CustomArgsTest CI ON COMMAND test_custom_args)
+endif()
+
+if(BUILD_TESTING)
+    add_cpp_ci_test(BackendArgsAuthorizationTest CI ON
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/server_backend_args_auth.py"
+            --server-binary "$<TARGET_FILE:lemond>"
+        DEPENDS lemond
+    )
 endif()
 
 # Recipe custom-argument scope resolution.
@@ -2734,10 +2812,38 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_MODE_CONTRACT_TEST_SRC}")
     add_cpp_ci_test(BackendModeContractTest CI ON COMMAND test_backend_mode_contract)
 endif()
 
+# The container backends spec's Command Contract and setup checks, against a fake
+# Podman/Docker host, plus every container backend's policy and pin.
+set(_CONTAINER_MANAGER_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_container_manager.cpp")
+if(BUILD_TESTING AND EXISTS "${_CONTAINER_MANAGER_TEST_SRC}")
+    add_executable(test_container_manager test/cpp/test_container_manager.cpp)
+    target_link_libraries(test_container_manager PRIVATE lemonade-server-core)
+    target_compile_definitions(test_container_manager PRIVATE
+        BACKEND_VERSIONS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json"
+    )
+    add_cpp_ci_test(ContainerManagerTest CI ON COMMAND test_container_manager)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_strata_contract.cpp")
+    add_executable(test_strata_contract test/cpp/test_strata_contract.cpp)
+    target_link_libraries(test_strata_contract PRIVATE lemonade-server-core)
+    add_cpp_ci_test(StrataContractTest CI ON COMMAND test_strata_contract)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_hrx_contract.cpp")
     add_executable(test_hrx_contract test/cpp/test_hrx_contract.cpp)
     target_link_libraries(test_hrx_contract PRIVATE lemonade-server-core)
+    target_compile_definitions(test_hrx_contract PRIVATE
+        HRX_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
     add_cpp_ci_test(HrxContractTest CI ON COMMAND test_hrx_contract)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_contract.cpp")
+    add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
+    target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
+    target_compile_definitions(test_loom_contract PRIVATE
+        LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
+    add_cpp_ci_test(LoomContractTest CI ON COMMAND test_loom_contract)
 endif()
 
 # Job engine pure core: the `when`/`branch` expression evaluator + reference
@@ -2755,6 +2861,22 @@ if(BUILD_TESTING AND EXISTS "${_JOB_EXPR_TEST_SRC}")
     add_cpp_ci_test(JobExprTest CI ON COMMAND test_job_expr)
 endif()
 
+# Where video clips are kept, and the file names allowed to reach the disk.
+set(_VIDEO_STORE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_video_store.cpp")
+if(BUILD_TESTING AND EXISTS "${_VIDEO_STORE_TEST_SRC}")
+    add_executable(test_video_store test/cpp/test_video_store.cpp)
+    target_link_libraries(test_video_store PRIVATE lemonade-server-core)
+    add_cpp_ci_test(VideoStoreTest CI ON COMMAND test_video_store)
+endif()
+
+# A load that stops waiting for a shared backend install leaves the install running.
+set(_DOWNLOAD_WAIT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_download_wait.cpp")
+if(BUILD_TESTING AND EXISTS "${_DOWNLOAD_WAIT_TEST_SRC}")
+    add_executable(test_download_wait test/cpp/test_download_wait.cpp)
+    target_link_libraries(test_download_wait PRIVATE lemonade-server-core)
+    add_cpp_ci_test(DownloadWaitTest CI ON COMMAND test_download_wait)
+endif()
+
 set(_JOB_GRAPH_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_job_graph.cpp")
 if(BUILD_TESTING AND EXISTS "${_JOB_GRAPH_TEST_SRC}")
     add_executable(test_job_graph test/cpp/test_job_graph.cpp)
@@ -2765,6 +2887,30 @@ if(BUILD_TESTING AND EXISTS "${_JOB_GRAPH_TEST_SRC}")
     target_link_libraries(test_job_graph PRIVATE nlohmann_json::nlohmann_json)
     include(CTest)
     add_cpp_ci_test(JobGraphTest CI ON COMMAND test_job_graph)
+endif()
+
+set(_JOB_MEDIA_LIMITS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_job_media_limits.cpp")
+if(BUILD_TESTING AND EXISTS "${_JOB_MEDIA_LIMITS_TEST_SRC}")
+    add_executable(test_job_media_limits test/cpp/test_job_media_limits.cpp)
+    target_include_directories(test_job_media_limits PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+    target_link_libraries(test_job_media_limits PRIVATE nlohmann_json::nlohmann_json)
+    include(CTest)
+    add_cpp_ci_test(JobMediaLimitsTest CI ON COMMAND test_job_media_limits)
+endif()
+
+set(_JOB_MEDIA_IO_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_job_media_io.cpp")
+if(BUILD_TESTING AND EXISTS "${_JOB_MEDIA_IO_TEST_SRC}")
+    add_executable(test_job_media_io test/cpp/test_job_media_io.cpp)
+    target_include_directories(test_job_media_io PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+    target_link_libraries(test_job_media_io PRIVATE nlohmann_json::nlohmann_json)
+    include(CTest)
+    add_cpp_ci_test(JobMediaIoTest CI ON COMMAND test_job_media_io)
 endif()
 
 # Backend install atomicity (staging + verified atomic swap).
@@ -2894,6 +3040,28 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_LLM_ROUTER_TEST_SRC}")
 
     include(CTest)
     add_cpp_ci_test(RoutingPolicyLlmRouterTest CI ON COMMAND test_routing_policy_llm_router)
+endif()
+
+# Cost classifier + routing.router "cost_select" desugaring (Phase B): the
+# L0b on-ramp. Unit + parser + end-to-end tests against a fake CostServices.
+set(_ROUTING_COST_ROUTER_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_routing_policy_cost_router.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_ROUTING_COST_ROUTER_TEST_SRC}")
+    add_executable(test_routing_policy_cost_router
+        test/cpp/test_routing_policy_cost_router.cpp
+        src/cpp/server/routing_policy.cpp
+        src/cpp/server/routing_policy_parser.cpp
+    )
+    target_include_directories(test_routing_policy_cost_router PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+    target_link_libraries(test_routing_policy_cost_router PRIVATE nlohmann_json::nlohmann_json)
+
+    include(CTest)
+    add_cpp_ci_test(RoutingPolicyCostRouterTest CI ON COMMAND test_routing_policy_cost_router)
 endif()
 
 # Routing deterministic leaf conditions (issue #2380): keywords/regex/min_chars/
@@ -3092,6 +3260,25 @@ if(BUILD_TESTING AND EXISTS "${_MODEL_MANAGER_COLLECTION_VALIDATION_TEST_SRC}")
     add_cpp_ci_test(ModelManagerCollectionValidationTest CI ON COMMAND test_model_manager_collection_validation)
 endif()
 
+# Cost/latency hints must survive user-model registration and `lemonade import`:
+# they travel in ModelInfo::extras, so a key missing from either allowlist is
+# dropped silently and the router prices the model as free.
+set(_MODEL_MANAGER_COST_PROPS_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_model_manager_cost_props.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_MODEL_MANAGER_COST_PROPS_TEST_SRC}")
+    add_executable(test_model_manager_cost_props
+        test/cpp/test_model_manager_cost_props.cpp
+        src/cpp/cli/lemonade_client.cpp
+        src/cpp/cli/recipe_import.cpp
+    )
+    target_link_libraries(test_model_manager_cost_props PRIVATE lemonade-server-core)
+    add_dependencies(test_model_manager_cost_props copy_resources)
+
+    include(CTest)
+    add_cpp_ci_test(ModelManagerCostPropsTest CI ON COMMAND test_model_manager_cost_props)
+endif()
+
 set(_EXTRA_MODEL_DISCOVERY_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_extra_model_discovery.cpp"
 )
@@ -3200,6 +3387,19 @@ if(BUILD_TESTING AND EXISTS "${_PULL_REGISTRY_TEST_SRC}")
     add_cpp_ci_test(PullRegistryTest CI ON COMMAND test_pull_registry)
 endif()
 
+set(_EXTRA_DIR_UPDATES_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_extra_dir_updates.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_EXTRA_DIR_UPDATES_TEST_SRC}")
+    add_executable(test_extra_dir_updates
+        test/cpp/test_extra_dir_updates.cpp
+    )
+    target_link_libraries(test_extra_dir_updates PRIVATE lemonade-server-core)
+
+    include(CTest)
+    add_cpp_ci_test(ExtraDirUpdatesTest CI ON COMMAND test_extra_dir_updates)
+endif()
+
 set(_REGISTRY_PROVENANCE_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_registry_provenance.cpp"
 )
@@ -3290,6 +3490,7 @@ if(BUILD_TESTING AND EXISTS "${_BACKEND_CONTRACTS_TEST_SRC}")
         test/cpp/test_backend_contracts.cpp
     )
     target_link_libraries(test_backend_contracts PRIVATE lemonade-server-core)
+    add_dependencies(test_backend_contracts copy_resources)
     include(CTest)
     add_cpp_ci_test(BackendContractsTest CI ON COMMAND test_backend_contracts)
 endif()
@@ -3612,6 +3813,12 @@ if(BUILD_TESTING AND EXISTS "${_AUTO_TUNE_TEST_SRC}")
     add_cpp_ci_test(AutoTuneTest CI ON COMMAND test_auto_tune)
 endif()
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_auto_context_flow.cpp")
+    add_executable(test_auto_context_flow test/cpp/test_auto_context_flow.cpp)
+    target_link_libraries(test_auto_context_flow PRIVATE lemonade-server-core)
+    add_cpp_ci_test(AutoContextFlowTest CI ON COMMAND test_auto_context_flow)
+endif()
+
 set(_GPU_MEMORY_SELECTION_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_gpu_memory_selection.cpp"
 )
@@ -3631,6 +3838,14 @@ if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     target_include_directories(test_telemetry_helpers PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
     target_link_libraries(test_telemetry_helpers PRIVATE lemonade-server-core)
     add_cpp_ci_test(TelemetryHelpersTest CI ON COMMAND test_telemetry_helpers)
+endif()
+
+set(_USAGE_LOG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_usage_log.cpp")
+if(BUILD_TESTING AND EXISTS "${_USAGE_LOG_TEST_SRC}")
+    add_executable(test_usage_log test/cpp/test_usage_log.cpp)
+    target_include_directories(test_usage_log PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server")
+    target_link_libraries(test_usage_log PRIVATE lemonade-server-core)
+    add_cpp_ci_test(UsageLogTest CI ON COMMAND test_usage_log)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_live_throughput.cpp")
@@ -3741,6 +3956,13 @@ if(BUILD_TESTING AND EXISTS "${_CONFIG_DEFAULT_SOURCE_TEST_SRC}")
     add_cpp_ci_test(ConfigDefaultSourceTest CI ON COMMAND test_config_default_source)
 endif()
 
+set(_BACKEND_SOURCE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_source.cpp")
+if(BUILD_TESTING AND EXISTS "${_BACKEND_SOURCE_TEST_SRC}")
+    add_executable(test_backend_source test/cpp/test_backend_source.cpp)
+    target_link_libraries(test_backend_source PRIVATE lemonade-server-core)
+    add_cpp_ci_test(BackendSourceTest CI ON COMMAND test_backend_source)
+endif()
+
 set(_CLI_RUNTIME_OVERRIDE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cli_runtime_override.cpp")
 if(BUILD_TESTING AND EXISTS "${_CLI_RUNTIME_OVERRIDE_TEST_SRC}")
     add_executable(test_cli_runtime_override test/cpp/test_cli_runtime_override.cpp)
@@ -3786,6 +4008,14 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_LLAMACPP_
     add_cpp_ci_test(LlamaCppSystemBackendTest CI ON COMMAND test_llamacpp_system_backend)
 endif()
 
+set(_NVIDIA_DRIVER_GATING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_nvidia_driver_gating.cpp")
+if(BUILD_TESTING AND EXISTS "${_NVIDIA_DRIVER_GATING_TEST_SRC}")
+    add_executable(test_nvidia_driver_gating test/cpp/test_nvidia_driver_gating.cpp)
+    target_link_libraries(test_nvidia_driver_gating PRIVATE lemonade-server-core)
+    add_dependencies(test_nvidia_driver_gating copy_resources)
+    add_cpp_ci_test(NvidiaDriverGatingTest CI ON COMMAND test_nvidia_driver_gating)
+endif()
+
 set(_DLL_VERSION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_utils_dll_version.cpp")
 if(BUILD_TESTING AND EXISTS "${_DLL_VERSION_TEST_SRC}")
     add_executable(test_backend_utils_dll_version test/cpp/test_backend_utils_dll_version.cpp)
@@ -3812,6 +4042,14 @@ if(BUILD_TESTING AND EXISTS "${_ROCM_PATH_MEASURE_TEST_SRC}")
     add_executable(test_rocm_path_measure test/cpp/test_rocm_path_measure.cpp)
     target_link_libraries(test_rocm_path_measure PRIVATE lemonade-server-core)
     add_cpp_ci_test(RocmPathMeasureTest CI ON COMMAND test_rocm_path_measure)
+endif()
+
+set(_THEROCK_CLEANUP_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_therock_cleanup.cpp")
+if(BUILD_TESTING AND EXISTS "${_THEROCK_CLEANUP_TEST_SRC}")
+    add_executable(test_therock_cleanup test/cpp/test_therock_cleanup.cpp)
+    target_link_libraries(test_therock_cleanup PRIVATE lemonade-server-core)
+    add_dependencies(test_therock_cleanup copy_resources)
+    add_cpp_ci_test(TherockCleanupTest CI ON COMMAND test_therock_cleanup)
 endif()
 
 set(_NETWORK_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_network_utils.cpp")
@@ -3849,17 +4087,12 @@ set(_VLLM_CDNA_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_vllm_cdna_gat
 if(BUILD_TESTING AND EXISTS "${_VLLM_CDNA_TEST_SRC}")
     add_executable(test_vllm_cdna_gating test/cpp/test_vllm_cdna_gating.cpp)
     target_link_libraries(test_vllm_cdna_gating PRIVATE lemonade-server-core)
-    add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
-endif()
-
-# ds4 install params: upstream ds4 ships no binaries, so assets come from
-# lemonade-sdk/ds4-rocm and the filename must be derivable from the pinned tag
-# plus the detected ISA. Only gfx1151 is validated upstream.
-set(_DS4_INSTALL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ds4_install_params.cpp")
-if(BUILD_TESTING AND EXISTS "${_DS4_INSTALL_TEST_SRC}")
-    add_executable(test_ds4_install_params test/cpp/test_ds4_install_params.cpp)
-    target_link_libraries(test_ds4_install_params PRIVATE lemonade-server-core)
-    add_cpp_ci_test(Ds4InstallParamsTest CI ON COMMAND test_ds4_install_params)
+    # vLLM is Linux-only, so only Linux CI runs it.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_cpp_ci_test(VllmCdnaGatingTest CI ON COMMAND test_vllm_cdna_gating)
+    else()
+        add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
+    endif()
 endif()
 
 # llamacpp gfx950 (MI350) install gate: only the Linux + stable-channel asset is
@@ -3879,6 +4112,14 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_SECURITY_TEST_SRC}")
     add_cpp_ci_test(HttpClientSecurityTest CI OFF COMMAND test_http_client_security)
 endif()
 
+# Network-free fixtures for the built-in web search result parser.
+set(_WEB_SEARCH_PARSER_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_web_search_parser.cpp")
+if(BUILD_TESTING AND EXISTS "${_WEB_SEARCH_PARSER_TEST_SRC}")
+    add_executable(test_web_search_parser test/cpp/test_web_search_parser.cpp)
+    target_link_libraries(test_web_search_parser PRIVATE lemonade-server-core)
+    add_cpp_ci_test(WebSearchParserTest CI ON COMMAND test_web_search_parser)
+endif()
+
 set(_HTTP_CLIENT_TIMEOUT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_client_timeout.cpp")
 if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_TIMEOUT_TEST_SRC}")
     add_executable(test_http_client_timeout test/cpp/test_http_client_timeout.cpp)
@@ -3889,11 +4130,46 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_TIMEOUT_TEST_SRC}")
     add_cpp_ci_test(HttpClientTimeoutTest CI ON TIMEOUT 300 COMMAND test_http_client_timeout)
 endif()
 
+set(_HTTP_DOWNLOAD_RETRY_FORBIDDEN_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_retry_forbidden.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_RETRY_FORBIDDEN_TEST_SRC}")
+    add_executable(test_http_download_retry_forbidden test/cpp/test_http_download_retry_forbidden.cpp)
+    target_link_libraries(test_http_download_retry_forbidden PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadRetryForbiddenTest CI ON COMMAND test_http_download_retry_forbidden)
+endif()
+
+set(_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_partial_cleanup.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC}")
+    add_executable(test_http_download_partial_cleanup test/cpp/test_http_download_partial_cleanup.cpp)
+    target_link_libraries(test_http_download_partial_cleanup PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadPartialCleanupTest CI ON COMMAND test_http_download_partial_cleanup)
+endif()
+
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")
 if(BUILD_TESTING AND EXISTS "${_REQUEST_CANCELLATION_TEST_SRC}")
     add_executable(test_request_cancellation test/cpp/test_request_cancellation.cpp)
     target_link_libraries(test_request_cancellation PRIVATE lemonade-server-core)
     add_cpp_ci_test(RequestCancellationTest CI ON COMMAND test_request_cancellation)
+endif()
+
+set(_SDCPP_BACKEND_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_sdcpp_backend.cpp")
+if(BUILD_TESTING AND EXISTS "${_SDCPP_BACKEND_TEST_SRC}")
+    add_executable(test_sdcpp_backend test/cpp/test_sdcpp_backend.cpp)
+    target_link_libraries(test_sdcpp_backend PRIVATE lemonade-server-core)
+    add_cpp_ci_test(SdcppBackendTest CI ON COMMAND test_sdcpp_backend)
+endif()
+
+set(_THENOISE_VIDEO_POLL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_video_poll.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_VIDEO_POLL_TEST_SRC}")
+    add_executable(test_thenoise_video_poll test/cpp/test_thenoise_video_poll.cpp)
+    target_link_libraries(test_thenoise_video_poll PRIVATE lemonade-server-core)
+    add_cpp_ci_test(TheNoiseVideoPollTest CI ON COMMAND test_thenoise_video_poll)
+endif()
+
+set(_THENOISE_MESH_TRANSPORT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_mesh_transport.cpp")
+if(BUILD_TESTING AND EXISTS "${_THENOISE_MESH_TRANSPORT_TEST_SRC}")
+    add_executable(test_thenoise_mesh_transport test/cpp/test_thenoise_mesh_transport.cpp)
+    target_link_libraries(test_thenoise_mesh_transport PRIVATE lemonade-server-core)
+    add_cpp_ci_test(TheNoiseMeshTransportTest CI ON COMMAND test_thenoise_mesh_transport)
 endif()
 
 set(_STREAMING_HEARTBEAT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_streaming_heartbeat.cpp")
@@ -3908,6 +4184,13 @@ if(BUILD_TESTING AND EXISTS "${_STREAMING_SILENT_STREAM_TEST_SRC}")
     add_executable(test_streaming_silent_stream test/cpp/test_streaming_silent_stream.cpp)
     target_link_libraries(test_streaming_silent_stream PRIVATE lemonade-server-core)
     add_cpp_ci_test(StreamingSilentStreamTest CI ON COMMAND test_streaming_silent_stream)
+endif()
+
+set(_OLLAMA_STREAM_ERROR_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_stream_error.cpp")
+if(BUILD_TESTING AND EXISTS "${_OLLAMA_STREAM_ERROR_TEST_SRC}")
+    add_executable(test_ollama_stream_error test/cpp/test_ollama_stream_error.cpp)
+    target_link_libraries(test_ollama_stream_error PRIVATE lemonade-server-core)
+    add_cpp_ci_test(OllamaStreamErrorTest CI ON COMMAND test_ollama_stream_error)
 endif()
 
 set(_CLOUD_DISCOVERY_POLICY_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cloud_discovery_policy.cpp")
@@ -3938,11 +4221,39 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_ERROR_TEST_SRC}")
     add_cpp_ci_test(AnthropicErrorTest CI ON COMMAND test_anthropic_error)
 endif()
 
+set(_ANTHROPIC_THINKING_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_anthropic_thinking_stream.cpp")
+if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_THINKING_TEST_SRC}")
+    add_executable(test_anthropic_thinking_stream test/cpp/test_anthropic_thinking_stream.cpp)
+    target_link_libraries(test_anthropic_thinking_stream PRIVATE lemonade-server-core)
+    add_cpp_ci_test(AnthropicThinkingStreamTest CI ON COMMAND test_anthropic_thinking_stream)
+endif()
+
+set(_OLLAMA_OUTPUT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_output.cpp")
+if(BUILD_TESTING AND EXISTS "${_OLLAMA_OUTPUT_TEST_SRC}")
+    add_executable(test_ollama_output test/cpp/test_ollama_output.cpp)
+    target_link_libraries(test_ollama_output PRIVATE lemonade-server-core)
+    add_cpp_ci_test(OllamaOutputTest CI ON COMMAND test_ollama_output)
+endif()
+
+set(_OLLAMA_GENERATE_CHUNK_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_generate_chunk.cpp")
+if(BUILD_TESTING AND EXISTS "${_OLLAMA_GENERATE_CHUNK_TEST_SRC}")
+    add_executable(test_ollama_generate_chunk test/cpp/test_ollama_generate_chunk.cpp)
+    target_link_libraries(test_ollama_generate_chunk PRIVATE lemonade-server-core)
+    add_cpp_ci_test(OllamaGenerateChunkTest CI ON COMMAND test_ollama_generate_chunk)
+endif()
+
 set(_ANTHROPIC_RELAY_HEADERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_anthropic_relay_headers.cpp")
 if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_RELAY_HEADERS_TEST_SRC}")
     add_executable(test_anthropic_relay_headers test/cpp/test_anthropic_relay_headers.cpp)
     target_link_libraries(test_anthropic_relay_headers PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicRelayHeadersTest CI ON COMMAND test_anthropic_relay_headers)
+endif()
+
+set(_MESSAGE_CONTENT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_message_content.cpp")
+if(BUILD_TESTING AND EXISTS "${_MESSAGE_CONTENT_TEST_SRC}")
+    add_executable(test_message_content test/cpp/test_message_content.cpp)
+    target_link_libraries(test_message_content PRIVATE lemonade-server-core)
+    add_cpp_ci_test(MessageContentTest CI ON COMMAND test_message_content)
 endif()
 
 set(_ORIGIN_UTILS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_origin_utils.cpp")
@@ -4010,7 +4321,7 @@ if(BUILD_TESTING)
     add_cpp_ci_test(HttplibDetection_compiled_no_tls CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_compiled_no_tls -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=compiled_no_tls -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
     add_cpp_ci_test(HttplibDetection_too_old_config_multiarch CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_too_old_config_multiarch -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=too_old_config_multiarch -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
     add_cpp_ci_test(HttplibDetection_header_only_pkgconfig CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_header_only_pkgconfig -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=header_only_pkgconfig -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
-    add_cpp_ci_test(HttplibDetection_cli_composition_mbedtls_isolation CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_cli_composition_mbedtls_isolation -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=cli_composition_mbedtls_isolation -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
+    add_cpp_ci_test(HttplibDetection_cli_composition_openssl_isolation CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_cli_composition_openssl_isolation -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=cli_composition_openssl_isolation -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
     add_cpp_ci_test(HttplibDetection_custom_httplib_dir_precheck CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_custom_httplib_dir_precheck -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=custom_httplib_dir_precheck -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
     add_cpp_ci_test(HttplibDetection_polluted_target_fatal CI OFF COMMAND ${CMAKE_COMMAND} -B ${CMAKE_CURRENT_BINARY_DIR}/test_httplib_polluted_target_fatal -S ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake -DTEST_CASE=polluted_target_fatal -DDETECTION_MACRO_PATH=${CMAKE_SOURCE_DIR}/cmake/DetectSystemHttplib.cmake)
     set_tests_properties(HttplibDetection_polluted_target_fatal PROPERTIES WILL_FAIL TRUE)

@@ -122,13 +122,9 @@ assert.match(styles, /\.detail-configuration__context-row\s*\{[^}]*display:\s*fl
 assert.match(detailSource, /loadOptionsRef\.current = serverOptionsLoaded \? buildLoadOptions : null;/);
 assert.match(detailSource, /onClick=\{\(\) => loadWithShownConfiguration\(onLoad, model\)\}/);
 assert.match(detailSource, /onClick=\{\(\) => loadWithShownConfiguration\(onPullAndLoad, model\)\}/);
-// A load states every option the panel shows, sending null where a field is
-// empty so lemond skips the saved value instead of falling back to it.
+// Non-argument options still state the shown value or explicitly clear it.
 assert.match(detailSource, /options\[key\] = Object\.prototype\.hasOwnProperty\.call\(configured, key\) \? configured\[key\] : null;/);
 assert.match(detailSource, /if \(supportsContextSize\) options\.ctx_size = configured\.ctx_size \?\? -1;/);
-// The form already carries the merged args, so lemond must take them verbatim
-// rather than merging the defaults in a second time underneath them.
-assert.match(detailSource, /if \(sendsArgs\) options\.merge_args = false;/);
 assert.match(detailSource, /await onReloadModel\(loadedModel, buildLoadOptions\(\)\)/,
   'reload must apply the settings on screen');
 
@@ -140,7 +136,6 @@ assert.match(detailSource, /api\.saveModelOptions\(name, patch\)/, 'save must se
 
 // Nothing offers to un-apply lemond's defaults, because nothing can: an unset
 // args key resolves back to them, so the control could only ever mislead.
-assert.match(detailSource, /const sendsArgs = argsKeys\.length > 0;/);
 assert.doesNotMatch(detailSource, /mergeArgs/,
   'the merge_args toggle is gone: the form shows the resolved args outright');
 assert.doesNotMatch(styles, /detail-configuration__merge-args/);
@@ -157,7 +152,7 @@ assert.match(detailSource, /const split = useMemo\(\(\) => splitSamplerArgs\(spe
 // Which flags a command line spells this way belongs to the recipe, not to the
 // renderer: the panel asks for the schema and draws whatever comes back, so a
 // backend gains typed fields without this file naming it.
-assert.match(detailSource, /specs=\{samplerFieldsForRecipe\(activeRecipeForModel\(model\)\)\}/);
+assert.match(detailSource, /specs=\{samplerFieldsForRecipe\(activeRecipeForModel\(model\), optionalDisplayValue\(model\.checkpoint\)\)\}/);
 assert.doesNotMatch(detailSource, /=== 'llamacpp_args'/,
   'the args renderer must not single out a recipe by name');
 assert.match(samplerSource, /const SAMPLER_FIELDS_BY_RECIPE: Record<string, ArgFieldSpec\[\]> = \{/);
@@ -224,7 +219,9 @@ assert.doesNotMatch(detailSource, /const baseValue = serverEffectiveRecipeOption
 // The draft is seeded once, into the fields the recipe's option list names, so
 // the options fetch waits for the system-info that carries that list.
 assert.match(detailSource, /if \(!systemInfoSettled\) return;/);
-assert.match(detailSource, /\}, \[name, systemInfoSettled\]\);/);
+assert.match(detailSource, /\}, \[name, systemInfoSettled, serverUrl\]\);/);
+assert.match(detailSource, /\}, \[isActive, serverUrl\]\);/);
+assert.match(detailSource, /api\.onServerChange\(/);
 assert.match(detailSource, /\.finally\(\(\) => \{ if \(alive\) setSystemInfoSettled\(true\); \}\);/);
 assert.doesNotMatch(detailSource, /seededRef/,
   'a late option list must not be reconciled into a draft that was seeded without it');
@@ -282,7 +279,7 @@ assert.match(backendManagerSource,
   'final #3183 per-backend args safety rule must remain intact');
 assert.doesNotMatch(detailSource, /IMAGE_RECIPE_KEYS|recipeKeysForRecipe\(|fallbackBackendsForRecipe\(/,
   'Model Configuration must not map an unknown recipe onto a frontend recipe table');
-assert.match(detailSource, /recipeOptionNames\(info, recipe\)/,
+assert.match(detailSource, /recipe(?:Configurable)?OptionNames\(info, recipe[),]/,
   'Model Configuration fields must come from recipes[].options[]');
 assert.match(detailSource, /recipeBackendOptionName\(systemInfo, activeRecipe\)/,
   'device options must resolve their owning backend field from recipe metadata');

@@ -2,11 +2,13 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "lemon/models/artifact_fetch.h"  // ArtifactFetchService
 #include "lemon/models/download_progress.h"
 #include "lemon/models/model_info.h"
 #include "lemon/utils/cancel_token.h"     // CancelToken
+#include "lemon/utils/container_manager.h"
 
 namespace lemon {
 
@@ -15,6 +17,8 @@ class CloudProviderRegistry;
 namespace models {
 struct CheckpointRef;
 class ArtifactLayout;
+class FetchableRepository;
+struct RepoListing;
 class ModelArtifactStore;
 }  // namespace models
 
@@ -65,11 +69,33 @@ class BackendOps {
 public:
     virtual ~BackendOps() = default;
 
+    virtual std::string device_family(const std::string& family, const std::string& name) const {
+        (void)name;
+        return family;
+    }
+
     // Populate model-specific metadata (context window, capability labels, …)
     // for a downloaded model. Default: nothing.
     virtual void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const {
         (void)info;
         (void)ctx;
+    }
+
+    // Auto-tune sizes ctx_size from the memory a model's weights leave free,
+    // which is wrong for a backend that streams weights and sizes its own
+    // caches. Such a backend returns the GiB of `available_gib` its context may
+    // use. Default: nullopt, the weights decide.
+    virtual std::optional<double> auto_context_kv_budget_gib(const ModelInfo& info,
+                                                             double available_gib) const {
+        (void)info;
+        (void)available_gib;
+        return std::nullopt;
+    }
+
+    // Add the checkpoints a registry row implies but does not name, before its
+    // paths resolve and before it downloads. Default: none.
+    virtual void add_implied_checkpoints(ModelInfo& info) const {
+        (void)info;
     }
 
     // Add automatic overridable options before exposing/passing to a backend.
@@ -121,17 +147,6 @@ public:
         return "";
     }
 
-    // Select the repo-relative files to download for the main checkpoint
-    // `main_variant`, for backends whose artifact layout isn't a GGUF file.
-    // Return nullopt to use the default GGUF selection. (Direct single-file
-    // variants — .safetensors/.pth/.ckpt — are handled generically upstream.)
-    virtual std::optional<std::vector<std::string>> select_checkpoint_files(
-        const std::string& main_variant, const std::vector<std::string>& repo_files) const {
-        (void)main_variant;
-        (void)repo_files;
-        return std::nullopt;
-    }
-
     // Models supplied at runtime rather than from server_models.json (descriptor
     // dynamic_models = true). Default: none.
     virtual std::vector<ModelInfo> discover_models(const BackendOpsContext& ctx) const {
@@ -142,6 +157,29 @@ public:
     // Whether a model's local artifacts are present. Default: the artifact
     // store's checkpoint-completeness check.
     virtual bool is_downloaded(const ModelInfo& info, const BackendOpsContext& ctx) const;
+    virtual std::string validate_load(const ModelInfo& info) const {
+        (void)info;
+        return "";
+    }
+
+    virtual std::optional<std::vector<std::string>> model_backends(const ModelInfo& info) const {
+        (void)info;
+        return std::nullopt;
+    }
+
+    virtual std::string checkpoint_revision(const ModelInfo& info, const std::string& type) const {
+        (void)info;
+        (void)type;
+        return "";
+    }
+
+    virtual std::optional<double> streaming_memory_pool_gb(
+        const ModelInfo& info, double system_ram_gb, double device_pool_gb) const {
+        (void)info;
+        (void)system_ram_gb;
+        (void)device_pool_gb;
+        return std::nullopt;
+    }
 
     virtual DownloadPolicy plan_download(const ModelInfo& info,
                                          const BackendOpsContext& ctx) const;
@@ -152,6 +190,11 @@ public:
         (void)resolved_path;
         return "";
     }
+
+    // The revision a download would fetch now, which update checks compare the
+    // local snapshot against. Default: the repository's default branch.
+    virtual models::RepoListing latest_listing(const models::FetchableRepository& repository,
+                                               const std::string& repo_id) const;
 
     // Download a model's artifacts. Default: the shared remote-registry download.
     virtual void download_model(const ModelInfo& info, bool do_not_upgrade,
@@ -192,6 +235,14 @@ public:
         return {binary_found, ""};
     }
 
+    // Optional device discovery for an installed backend. A missing value means
+    // the backend does not expose device discovery; an empty list means none found.
+    virtual std::optional<std::vector<std::pair<std::string, std::string>>> runtime_devices(
+        const std::string& backend) const {
+        (void)backend;
+        return std::nullopt;
+    }
+
     // The /system-info state for a backend variant that is supported but not
     // currently available (install probe failed).
     struct UnavailableState {
@@ -213,10 +264,34 @@ public:
         (void)default_install_command;
         return std::nullopt;
     }
+
+    // An extra host requirement of `backend`, as the failure and its fix, or
+    // nullopt when met. Default: none.
+    virtual std::optional<utils::SetupFailure> check_container_host(
+        const std::string& backend) const {
+        (void)backend;
+        return std::nullopt;
+    }
 };
+
+// Validate explicitly named files for backends that discover companions by
+// scanning a directory rather than accepting individual paths. Compare the
+// parent directories, not the symlink targets of cached checkpoint files.
+std::string validate_companion_directory(const ModelInfo& info,
+                                         const std::string& directory,
+                                         const std::vector<std::string>& roles);
 
 // Shared default ops instance for backends that override nothing.
 const BackendOps* default_backend_ops();
+
+// nullopt when the host is ready to run container backends.
+std::optional<utils::SetupReport> container_setup_failure();
+
+// `host`, the report container_setup_failure() returned, plus the checks
+// `recipe:backend` needs on top of it.
+std::optional<utils::SetupReport> container_setup_failure(
+    const std::string& recipe, const std::string& backend,
+    const std::optional<utils::SetupReport>& host);
 
 } // namespace backends
 } // namespace lemon

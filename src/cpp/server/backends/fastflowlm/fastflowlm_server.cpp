@@ -5,8 +5,10 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/systemone_classify.h"
 #include "lemon/audio_types.h"
 #include "lemon/model_manager.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/error_types.h"
 #include "lemon/utils/process_manager.h"
@@ -17,6 +19,7 @@
 #include <filesystem>
 #include <cstdlib>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <chrono>
 #include <fstream>
@@ -58,6 +61,9 @@ InstallParams FastFlowLMServer::get_install_params(const std::string& backend, c
     params.filename = "fastflowlm_" + bare_version + "_linux.tar.gz";
 #endif
 
+    if (auto* cfg = RuntimeConfig::global(); cfg && cfg->backend_string("flm", "runtime") == "hrx") {
+        params.filename = "HRX_" + params.filename;
+    }
     return params;
 }
 
@@ -154,14 +160,7 @@ void FastFlowLMServer::load(const std::string& model_name,
     // We use checkpoint_ (base class field) for FLM API calls
 
     if (fastflowlm::find_flm_in_path().empty()) {
-        try {
-            backend_manager_->install_backend(fastflowlm::spec()->recipe, "npu");
-        } catch (const std::exception&) {
-            if (fastflowlm::find_flm_executable().empty()) {
-                throw;
-            }
-            LOG(DEBUG, "FastFlowLM") << "Using system FLM from PATH" << std::endl;
-        }
+        backend_manager_->install_backend(fastflowlm::spec()->recipe, "npu");
     }
 
     std::string flm_path = get_flm_path();
@@ -171,44 +170,23 @@ void FastFlowLMServer::load(const std::string& model_name,
             "\nVisit " + DRIVER_INSTALL_URL + " for driver installation instructions.");
     }
 
-    if (model_manager_ == nullptr) {
-        throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
-                                 model_info.checkpoint());
+    // Resolving the source can wait on a registry probe in auto mode, so an installed
+    // model must load without it.
+    const auto installed = fastflowlm::flm_installed_checkpoints();
+    if (!do_not_upgrade ||
+        std::find(installed.begin(), installed.end(), model_info.checkpoint()) == installed.end()) {
+        if (model_manager_ == nullptr) {
+            throw std::runtime_error("Model manager is unavailable while resolving the download source for: " +
+                                     model_info.checkpoint());
+        }
+        const RegistryId source = model_manager_->download_source_for(model_info);
+        download_model(model_info.checkpoint(), do_not_upgrade, source);
     }
-    const RegistryId source = model_manager_->download_source_for(model_info);
-
-    download_model(model_info.checkpoint(), do_not_upgrade, source);
 
     port_ = choose_port();
 
-    // Bind to localhost only for security
-    std::vector<std::string> args;
-    if (model_type_ == ModelType::TRANSCRIPTION) {
-        args = {
-            "serve",
-            "--asr", "1",
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    } else if (model_type_ == ModelType::EMBEDDING) {
-        args = {
-            "serve",
-            "--embed", "1",
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    } else {
-        args = {
-            "serve",
-            model_info.checkpoint(),
-            "--ctx-len", std::to_string(ctx_size),
-            "--port", std::to_string(port_),
-            "--host", "127.0.0.1"
-        };
-    }
-
-    args.insert(args.end(), flm_arg_resolution.args.begin(), flm_arg_resolution.args.end());
-    args.push_back("--quiet");
+    auto args = build_flm_serve_args(model_type_, model_info.checkpoint(),
+                                      ctx_size, port_, flm_arg_resolution);
 
     LOG(INFO, "FastFlowLM") << "Starting flm-server..." << std::endl;
     LOG(INFO, "ProcessManager") << "Starting process: \"" << flm_path << "\"";
@@ -222,7 +200,8 @@ void FastFlowLMServer::load(const std::string& model_name,
     command.args = std::move(args);
     command.port = port_;
     // FLM has no /health route.
-    command.ready_endpoint = "/api/tags";
+    command.ready_endpoint = model_type_ == ModelType::CLASSIFICATION ? "/v1/systemone/models"
+                                                                      : "/api/tags";
     try {
         // 5 minutes: large models can take time to load
         start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), true}), command, 300);
@@ -237,7 +216,7 @@ void FastFlowLMServer::load(const std::string& model_name,
 }
 
 json FastFlowLMServer::chat_completion(const json& request) {
-    if (model_type_ == ModelType::TRANSCRIPTION || model_type_ == ModelType::EMBEDDING) {
+    if (!serves_text()) {
         return ErrorResponse::from_exception(
             UnsupportedOperationException("Chat completion", "FLM " + model_type_to_string(model_type_) + " model")
         );
@@ -252,7 +231,7 @@ json FastFlowLMServer::chat_completion(const json& request) {
 }
 
 json FastFlowLMServer::completion(const json& request) {
-    if (model_type_ == ModelType::TRANSCRIPTION || model_type_ == ModelType::EMBEDDING) {
+    if (!serves_text()) {
         return ErrorResponse::from_exception(
             UnsupportedOperationException("Text completion", "FLM " + model_type_to_string(model_type_) + " model")
         );
@@ -267,12 +246,18 @@ json FastFlowLMServer::completion(const json& request) {
 }
 
 json FastFlowLMServer::embeddings(const json& request) {
-    if (model_type_ == ModelType::TRANSCRIPTION) {
+    if (model_type_ == ModelType::TRANSCRIPTION || model_type_ == ModelType::CLASSIFICATION) {
         return ErrorResponse::from_exception(
             UnsupportedOperationException("Embeddings", "FLM " + model_type_to_string(model_type_) + " model")
         );
     }
-    return forward_request("/v1/embeddings", request);
+    // FLM validates the requested model tag (and older versions reject any name
+    // other than the loaded one), so forward the flm checkpoint (e.g.
+    // "embed-gemma:300m") rather than lemonade's model id ("...-FLM"), exactly
+    // like chat_completions/completions above. Fixes #3889.
+    json modified_request = request;
+    modified_request["model"] = checkpoint_;
+    return forward_request("/v1/embeddings", modified_request);
 }
 
 json FastFlowLMServer::audio_transcriptions(const json& request) {
@@ -282,15 +267,15 @@ json FastFlowLMServer::audio_transcriptions(const json& request) {
         );
     }
 
-    // FLM's transcription endpoint ignores response_format and always answers with
-    // the compact {model, text} JSON. Plain text can be derived from that; SRT and
-    // VTT cannot, because they need the per-segment timestamps FLM never returns.
+    // FLM sends text, SRT and VTT as text/plain, but forward_multipart_request reads
+    // only JSON. handle_audio_transcriptions() renders text from a JSON reply's "text"
+    // field; a JSON reply cannot carry SRT or VTT.
     const std::string requested_format = request.value("response_format", audio::ResponseFormat::JSON);
     if (requested_format == audio::ResponseFormat::SRT ||
         requested_format == audio::ResponseFormat::VTT) {
         return ErrorResponse::from_exception(
             UnsupportedOperationException("response_format '" + requested_format + "'",
-                                          "FLM transcription models (no segment timestamps)")
+                                          "FLM transcription models")
         );
     }
 
@@ -329,15 +314,14 @@ json FastFlowLMServer::audio_transcriptions(const json& request) {
         if (request.contains("prompt")) {
             fields.push_back({"prompt", request["prompt"].get<std::string>(), "", ""});
         }
-        if (request.contains("response_format")) {
-            fields.push_back({"response_format", request["response_format"].get<std::string>(), "", ""});
+        if (request.contains("response_format") &&
+            requested_format != audio::ResponseFormat::TEXT) {
+            fields.push_back({"response_format", requested_format, "", ""});
         }
         if (request.contains("temperature")) {
             fields.push_back({"temperature", std::to_string(request["temperature"].get<double>()), "", ""});
         }
 
-        // FLM always replies with JSON here, so the strict shared helper is correct:
-        // handle_audio_transcriptions() renders the "text" field for plain-text formats.
         return forward_multipart_request("/v1/audio/transcriptions", fields);
 
     } catch (const std::exception& e) {
@@ -348,6 +332,78 @@ json FastFlowLMServer::audio_transcriptions(const json& request) {
             }}
         };
     }
+}
+
+json FastFlowLMServer::classify(const json& request) {
+    if (model_type_ != ModelType::CLASSIFICATION) {
+        return unsupported_decision_request("Classification");
+    }
+    const json text = request.contains("text") ? request["text"] : request.value("input", json());
+    if (!text.is_string()) {
+        return systemone::invalid_decision_request(
+            "Missing 'input' (or 'text') string in classify request");
+    }
+    if (!request.contains("labels") || request["labels"].is_null()) {
+        return systemone::invalid_decision_request(
+            "this model scores a label list supplied per request; include a \"labels\" "
+            "array in the request body");
+    }
+
+    nlohmann::ordered_json body;
+    try {
+        body = systemone::build_classify_request(text.get<std::string>(), request["labels"]);
+    } catch (const std::invalid_argument& e) {
+        return systemone::invalid_decision_request(e.what());
+    }
+
+    const json response(decide(body));
+    if (response.contains("error")) {
+        return response;
+    }
+    const int top_k = request.contains("top_k") && request["top_k"].is_number_integer()
+                          ? request["top_k"].get<int>()
+                          : 0;
+    try {
+        return systemone::classify_response(response, request["labels"], top_k);
+    } catch (const std::exception& e) {
+        return ErrorResponse::create(e.what(), ErrorType::BACKEND_ERROR);
+    }
+}
+
+nlohmann::ordered_json FastFlowLMServer::systemone(const nlohmann::ordered_json& request) {
+    if (model_type_ != ModelType::CLASSIFICATION) {
+        return unsupported_decision_request("SystemOne");
+    }
+    // FLM ignores the request's `model` and answers with its own model id.
+    nlohmann::ordered_json response = decide(request);
+    if (response.is_object() && response.contains("model")) {
+        response["model"] = request.value("model", get_model_name());
+    }
+    return response;
+}
+
+nlohmann::ordered_json FastFlowLMServer::decide(const nlohmann::ordered_json& body) {
+    nlohmann::ordered_json response = forward_ordered_request("/v1/systemone", body);
+    if (response.contains("error")) {
+        return response;
+    }
+    if (const auto refusal = systemone::context_length_refusal(json(response))) {
+        return nlohmann::ordered_json(*refusal);
+    }
+    // FLM refuses a question that does not fit instead of cutting it, so every
+    // answer it gives read the whole state.
+    systemone::set_answers_truncated(response, false);
+    return response;
+}
+
+bool FastFlowLMServer::serves_text() const {
+    return model_type_ != ModelType::TRANSCRIPTION && model_type_ != ModelType::EMBEDDING &&
+           model_type_ != ModelType::CLASSIFICATION;
+}
+
+json FastFlowLMServer::unsupported_decision_request(const std::string& operation) const {
+    return ErrorResponse::from_exception(UnsupportedOperationException(
+        operation, "FLM model '" + get_model_name() + "', which is not a d3 decision model"));
 }
 
 json FastFlowLMServer::responses(const json& request) {
@@ -362,7 +418,7 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
                                                   bool sse,
                                                   long timeout_seconds,
                                                   TelemetryCallback telemetry_callback) {
-    if (model_type_ == ModelType::TRANSCRIPTION || model_type_ == ModelType::EMBEDDING) {
+    if (!serves_text()) {
         std::string error_msg = "data: {\"error\":{\"message\":\"Streaming not supported for FLM "
             + model_type_to_string(model_type_) + " model\",\"type\":\"unsupported_operation\"}}\n\n";
         sink.write(error_msg.c_str(), error_msg.size());
@@ -375,10 +431,32 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
     try {
         json request = json::parse(request_body);
         request["model"] = checkpoint_;
+        // FLM reports token usage on a stream only when asked. When the usage log
+        // needs it and the client did not ask, Lemonade asks and drops the extra chunk.
+        bool injected_usage = false;
+        auto* config = RuntimeConfig::global();
+        if (sse && config && config->telemetry_usage_log_enabled() &&
+            (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
+            json& stream_options = request["stream_options"];
+            if (!stream_options.is_object()) {
+                stream_options = json::object();
+            }
+            if (!stream_options.value("include_usage", false)) {
+                stream_options["include_usage"] = true;
+                injected_usage = true;
+            }
+        }
         std::string modified_body = request.dump();
 
-        WrappedServer::forward_streaming_request(endpoint, modified_body, sink, sse,
+        if (!injected_usage) {
+            WrappedServer::forward_streaming_request(endpoint, modified_body, sink, sse,
+                                                     timeout_seconds, telemetry_callback);
+            return;
+        }
+        UsageChunkFilter filter(sink);
+        WrappedServer::forward_streaming_request(endpoint, modified_body, filter.sink(), sse,
                                                  timeout_seconds, telemetry_callback);
+        filter.finish();
     } catch (const json::exception& e) {
         // If JSON parsing fails, forward original request
         WrappedServer::forward_streaming_request(endpoint, request_body, sink, sse,
@@ -387,6 +465,9 @@ void FastFlowLMServer::forward_streaming_request(const std::string& endpoint,
 }
 
 std::string FastFlowLMServer::get_flm_path() {
+    if (!fastflowlm::flm_runtime_matches()) {
+        throw std::runtime_error("Update FastFlowLM before running the selected build.");
+    }
     std::string flm_path = fastflowlm::find_flm_executable();
     if (!flm_path.empty()) {
         LOG(INFO, "FastFlowLM") << "Found flm at: " << flm_path << std::endl;
@@ -454,14 +535,27 @@ public:
         return file_version;
     }
 
-    InstallCheck check_install(const std::string&, bool binary_found) const override {
+    InstallCheck check_install(const std::string&, bool) const override {
+        if (!flm_runtime_matches()) {
+            return {false, "Installed FastFlowLM build does not match 'flm.runtime'."};
+        }
         return {!find_flm_executable().empty(), ""};
+    }
+
+    std::optional<UnavailableState> classify_unavailable(
+        const std::string&, const std::string& install_error, const std::string& install_command) const override {
+        if (install_error.empty()) return std::nullopt;
+        return UnavailableState{"update_required", install_error, install_command, true};
     }
 
 };
 }  // namespace
 
-const BackendSpec* spec() { return make_spec<FastFlowLMServer>(descriptor); }
+const BackendSpec* spec() {
+    static const BackendSpec spec(descriptor.recipe, descriptor.binary,
+                                 FastFlowLMServer::get_install_params, false, flm_build_matches);
+    return &spec;
+}
 const BackendOps* ops() { return single_ops<FlmOps>(); }
 }  // namespace fastflowlm
 }  // namespace backends

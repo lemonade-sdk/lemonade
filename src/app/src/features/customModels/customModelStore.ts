@@ -8,12 +8,13 @@ import { routerRegistrationOptions } from '../router/routerStore';
  * What the custom-model editor offers, which is not the same vocabulary a model
  * is displayed under. `omni` is an authoring shortcut for "a chat model that
  * also takes images, or a collection of existing models" — both of which deploy
- * as chat. `classification` round-trips on import but is not offered as a new
- * model choice, because there is no /classify surface to author against yet.
+ * as chat. `classification` and `video` round-trip on import but are not offered
+ * as new model choices, because the GUI has no /classify or /videos surface to
+ * author against yet.
  */
 export type CustomModelCapability =
   | 'chat' | 'omni' | 'image' | 'audio' | 'audio-generation'
-  | 'tts' | 'model3d' | 'embedding' | 'reranking' | 'classification';
+  | 'tts' | 'model3d' | 'video' | 'embedding' | 'reranking' | 'classification';
 
 export interface CustomModelComponentRoles {
   llm?: string;
@@ -79,7 +80,7 @@ export interface CustomModelDraft {
 }
 
 
-function normalizeModelName(name: string): string {
+export function normalizeModelName(name: string): string {
   const cleaned = name.trim().replace(/\s+/g, '-').replace(/[^a-zA-Z0-9._\-/]/g, '-').replace(/-+/g, '-');
   if (!cleaned) return '';
   return cleaned.startsWith('user.') ? cleaned : `user.${cleaned}`;
@@ -142,6 +143,7 @@ function defaultRecipe(capability: CustomModelCapability, components?: string[])
     case 'audio-generation': return 'thinksound';
     case 'tts': return 'kokoro';
     case 'model3d': return 'trellis';
+    case 'video': return 'sd-cpp';
     case 'embedding': return 'llamacpp';
     case 'reranking': return 'llamacpp';
     case 'classification': return 'onnxruntime';
@@ -165,6 +167,7 @@ function labelsFor(capability: CustomModelCapability, extra: string[] = []): str
     case 'audio-generation': base.push('audio-generation'); break;
     case 'tts': base.push('tts'); break;
     case 'model3d': base.push('3d', 'image-to-3d'); break;
+    case 'video': base.push('video'); break;
     case 'embedding': base.push('embeddings'); break;
     case 'reranking': base.push('reranking'); break;
     case 'classification': base.push('classification'); break;
@@ -174,6 +177,43 @@ function labelsFor(capability: CustomModelCapability, extra: string[] = []): str
 
 export function generatedLabelsFor(capability: CustomModelCapability): Set<string> {
   return new Set(labelsFor(capability));
+}
+
+export function isStandaloneImageUpscaler(recipe: string, labels: readonly string[]): boolean {
+  return (recipe === 'sd-cpp' || recipe === 'thenoise')
+    && labels.some(label => label.trim().toLowerCase() === 'upscaling');
+}
+
+// Image editing is an image deployment with an additional `edit` label.
+export type CustomImagePurpose = 'image' | 'edit' | 'upscaling';
+const IMAGE_EDIT_PURPOSE_LABELS = new Set(['edit', 'image-edit', 'image-editing']);
+
+export function customImagePurpose(recipe: string, labels: readonly string[]): CustomImagePurpose {
+  if (isStandaloneImageUpscaler(recipe, labels)) return 'upscaling';
+  return labels.some(label => IMAGE_EDIT_PURPOSE_LABELS.has(label.trim().toLowerCase())) ? 'edit' : 'image';
+}
+
+export function customImageLabelsForPurpose(labels: readonly string[], purpose: CustomImagePurpose): string[] {
+  const next = labels.map(label => label.trim())
+    .filter(label => label && label.toLowerCase() !== 'upscaling' && !IMAGE_EDIT_PURPOSE_LABELS.has(label.toLowerCase()));
+  if (purpose !== 'image') next.push(purpose);
+  return next;
+}
+
+export function customImageCompanionCheckpoints(
+  recipe: string, labels: readonly string[], textEncoder: string, vae: string,
+): Record<string, string> {
+  if (recipe !== 'thenoise' && recipe !== 'sd-cpp') return {};
+  const encoder = textEncoder.trim();
+  const vaeCheckpoint = vae.trim();
+  if (isStandaloneImageUpscaler(recipe, labels)) return {};
+  if (recipe === 'thenoise' && (!encoder || !vaeCheckpoint)) {
+    throw new Error('TheNoise requires a text encoder and VAE checkpoint for image generation.');
+  }
+  return {
+    ...(encoder ? { text_encoder: encoder } : {}),
+    ...(vaeCheckpoint ? { vae: vaeCheckpoint } : {}),
+  };
 }
 
 /**
@@ -327,7 +367,15 @@ export function customLoadOptions(model: ModelInfo): Record<string, unknown> | u
   const opts: Record<string, unknown> = { save_options: false };
   if (isPlainObject((model as any).recipe_options)) Object.assign(opts, (model as any).recipe_options);
   const type = String((model as any).type || '').trim();
-  if (type !== 'omni' && (model as any).max_context_window) opts.ctx_size = (model as any).max_context_window;
+  // A saved ctx_size (including the -1 "auto" sentinel) outranks the max-window default.
+  // Only integer values count — anything else would fail the load route's
+  // integer validation, so it falls back to the default.
+  const savedCtx = (model as any).recipe_options?.ctx_size;
+  const hasSavedCtx = typeof savedCtx === 'number' && Number.isInteger(savedCtx)
+    && (savedCtx > 0 || savedCtx === -1);
+  if (type !== 'omni' && (model as any).max_context_window && !hasSavedCtx) {
+    opts.ctx_size = (model as any).max_context_window;
+  }
   return opts;
 }
 

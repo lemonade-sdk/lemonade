@@ -160,6 +160,11 @@
 
       <!-- lemond.exe is not installed on Windows; LemonadeServer.exe embeds the server -->
 
+      <!-- LemonadeServer.exe runs this from its own directory to read HIP's device order -->
+      <Component Id="LemonadeHipProbe" Guid="91f90b40-90e4-4176-bc85-c99aa7ac9abe">
+        <File Id="lemonade_hip_probe.exe" Source="$(var.BuildDir)\Release\lemonade-hip-probe.exe" KeyPath="yes" />
+      </Component>
+
       <Component Id="LemonadeCli" Guid="12ffa6b7-831b-4d56-889c-3e7f43c8d134">
         <File Id="lemonade.exe" Source="$(var.BuildDir)\Release\lemonade.exe" KeyPath="yes" />
       </Component>
@@ -212,6 +217,10 @@
 
       <Component Id="ToolDefinitionsJson" Directory="ResourcesDir" Guid="34fce303-8631-48e5-b6d4-fb22d0ba7b59">
         <File Id="toolDefinitions.json" Source="$(var.BuildDir)\Release\resources\toolDefinitions.json" KeyPath="yes" />
+      </Component>
+
+      <Component Id="StrataPreparePy" Directory="ResourcesDir" Guid="751f395e-1c86-4c34-9f34-2b748defdbca">
+        <File Id="strata_prepare.py" Source="$(var.BuildDir)\Release\resources\strata_prepare.py" KeyPath="yes" />
       </Component>
 
       <Component Id="ArchitectureDefaultsJson" Directory="ResourcesDir" Guid="f04a62d1-8b3e-4c2a-9f5d-7e1b8c3a0d4e">

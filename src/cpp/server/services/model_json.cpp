@@ -3,8 +3,10 @@
 #include <vector>
 
 #include "lemon/model_manager.h"
+#include "lemon/backends/backend_registry.h"
 #include "lemon/models/registry_types.h"
 #include "lemon/router.h"
+#include "lemon/routing_classifier_services.h"
 
 namespace lemon {
 
@@ -71,6 +73,7 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         {"downloaded", info.downloaded},
         {"update_available", info.update_available},
         {"suggested", info.suggested},
+        {"user_registered", info.user_registered},
         {"source", public_source(info)},
         {"registry_source", remote_registry_source_name(
             parse_remote_registry_source(info.registry_source))},
@@ -78,6 +81,10 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         {"components", public_components},
         {"recipe_options", info.recipe_options.to_json()},
     };
+
+    if (const auto supported = backends::ops_for(info.recipe)->model_backends(info)) {
+        model_json["supported_backends"] = *supported;
+    }
 
     json checkpoint_status = json::array();
     for (const auto& status : model_manager_->checkpoint_status(info)) {
@@ -122,36 +129,10 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         model_json["max_completion_tokens"] = info.max_output_tokens;
     }
 
-    if (info.cost_input_per_million >= 0) {
-        model_json["cost_input_per_million"] = info.cost_input_per_million;
-    }
-    if (info.cost_output_per_million >= 0) {
-        model_json["cost_output_per_million"] = info.cost_output_per_million;
-    }
+    model_json.update(resolve_model_cost_info(info).to_json());
 
     if (!info.system_prompt.empty()) {
         model_json["system_prompt"] = info.system_prompt;
-    }
-
-    auto audio_defaults = info.extras.find("audio_defaults");
-    if (audio_defaults != info.extras.end() && audio_defaults->second.is_object()) {
-        model_json["audio_defaults"] = audio_defaults->second;
-    }
-
-    if (info.image_defaults.has_defaults) {
-        json img_def = {
-            {"steps", info.image_defaults.steps},
-            {"cfg_scale", info.image_defaults.cfg_scale},
-            {"width", info.image_defaults.width},
-            {"height", info.image_defaults.height}
-        };
-        if (!info.image_defaults.sampling_method.empty())
-            img_def["sampling_method"] = info.image_defaults.sampling_method;
-        if (info.image_defaults.flow_shift > 0.0f)
-            img_def["flow_shift"] = info.image_defaults.flow_shift;
-        if (info.image_defaults.soft_pixel_cap > 0)
-            img_def["soft_pixel_cap"] = info.image_defaults.soft_pixel_cap;
-        model_json["image_defaults"] = img_def;
     }
 
     if (is_router_collection_recipe(info.recipe)) {
@@ -215,7 +196,7 @@ nlohmann::ordered_json ModelJson::schema() {
         "type": "object",
         "required": ["id", "object", "created", "owned_by", "checkpoint", "checkpoints", "recipe",
                      "downloaded", "update_available", "suggested", "source", "registry_source",
-                     "labels", "components", "recipe_options"],
+                     "labels", "components", "recipe_options", "user_registered"],
         "properties": {
             "id": {"type": "string", "description": "Model identifier for loading and inference requests."},
             "created": {"type": "integer", "description": "Always `1234567890`, for OpenAI compatibility."},
@@ -223,6 +204,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "owned_by": {"const": "lemonade", "description": "Always `\"lemonade\"`."},
             "checkpoint": {"type": "string", "description": "The main checkpoint in the model's registry; see `registry_source`."},
             "recipe": {"type": "string", "description": "Recipe used to load the model, e.g. `llamacpp` or `flm`."},
+            "supported_backends": {"type": "array", "items": {"type": "string"}, "description": "Allowed backends for this model; omitted when the recipe has no per-model backend restriction."},
             "size": {"type": "number", "description": "Size in GB; omitted when unknown."},
             "max_context_window": {"type": "integer", "description": "Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models."},
             "context_length": {"type": "integer", "description": "Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known."},
@@ -231,20 +213,8 @@ nlohmann::ordered_json ModelJson::schema() {
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},
             "update_available": {"type": "boolean", "description": "Whether the model's registry has a newer commit; `false` except for downloaded registry models."},
             "suggested": {"type": "boolean", "description": "Whether the model is recommended for general use."},
+            "user_registered": {"type": "boolean", "description": "Whether the model is a user registration, even when its public ID has no `user.` prefix."},
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels)."},
-            "image_defaults": {
-                "type": "object",
-                "description": "Image models only: default generation parameters.",
-                "properties": {
-                    "steps": {"type": "integer", "description": "Number of inference steps, such as `4` for turbo models or `20` for standard models."},
-                    "cfg_scale": {"type": "number", "description": "Classifier-free guidance scale, such as `1.0` for turbo models or `7.5` for standard models."},
-                    "width": {"type": "integer", "description": "Default image width in pixels."},
-                    "height": {"type": "integer", "description": "Default image height in pixels."},
-                    "sampling_method": {"type": "string", "description": "Default sampler, when the model sets one."},
-                    "flow_shift": {"type": "number", "description": "Default flow shift, when the model sets one."},
-                    "soft_pixel_cap": {"type": "integer", "description": "Largest output area, in pixels, that `images/edits` infers from the first reference image when `size` is omitted."}
-                }
-            },
             "components": {"type": "array", "items": {"type": "string"}, "description": "The names of a collection's component models, in order; empty for other models."},
             "models": {"type": "array", "items": {"type": "object"},
                        "description": "Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull)."},
@@ -263,12 +233,13 @@ nlohmann::ordered_json ModelJson::schema() {
                 }},
             "source": {"type": "string", "description": "Where the model came from: a registry name, `local_upload`, `local_path` or `extra_models_dir`."},
             "registry_source": {"type": "string", "description": "Remote registry the checkpoint downloads from: `huggingface` or `modelscope`."},
-            "recipe_options": {"type": "object", "description": "The model's own options: its image defaults and registry options, with what was saved in `recipe_options.json` on top."},
+            "recipe_options": {"type": "object", "description": "The model's own options: those its registry row authors, with what was saved in `recipe_options.json` on top."},
             "cloud_provider": {"type": "string", "description": "Cloud models only: the provider that serves the model."},
-            "cost_input_per_million": {"type": "number", "description": "Cloud models only: USD per million input tokens, when the provider reports it."},
-            "cost_output_per_million": {"type": "number", "description": "Cloud models only: USD per million output tokens, when the provider reports it."},
+            "cost_tier": {"type": "string", "description": "`free`, `low`, `medium` or `high`, when the model's entry sets it."},
+            "cost_input_per_million": {"type": "number", "description": "USD per million input tokens: the provider's price for a cloud model, or the model entry's own."},
+            "cost_output_per_million": {"type": "number", "description": "USD per million output tokens: the provider's price for a cloud model, or the model entry's own."},
+            "latency_ms_hint": {"type": "number", "description": "Expected latency in milliseconds, when the model's entry sets it."},
             "system_prompt": {"type": "string", "description": "Omni collections only: the collection's system prompt override."},
-            "audio_defaults": {"type": "object", "description": "Audio models only: default generation parameters."},
             "version": {"description": "Router collections only: the policy document's version."},
             "routing": {"type": "object", "description": "Router collections only: the routing policy."}
         }

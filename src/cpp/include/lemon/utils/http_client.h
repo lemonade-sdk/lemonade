@@ -77,6 +77,12 @@ using RequestCancelToken = CancelToken;
 using ProgressCallback = std::function<bool(size_t downloaded, size_t total)>;
 using StreamCallback = std::function<bool(const char* data, size_t length)>;
 
+struct StreamRequestOptions {
+    long total_timeout_ms = 0;
+    long connection_timeout_ms = 0;
+    bool direct_connection = false;
+};
+
 // Download configuration options
 struct DownloadOptions {
     int max_retries = 5;              // Maximum retry attempts
@@ -89,6 +95,7 @@ struct DownloadOptions {
     int no_progress_timeout = 0;       // Seconds without byte progress before aborting; 0 uses the default timeout
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
+    bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
 
     // Optional content verification. expected_hash accepts plain hex or
     // prefixed values like "sha256:<hex>", "sha1:<hex>", or
@@ -126,11 +133,14 @@ public:
 
     // Simple GET request. timeout_seconds=0 (default) uses default_timeout_seconds_.
     // max_body_bytes > 0 aborts and throws once the response grows past it.
+    // follow_redirects=false pins the request to its original host.
     static HttpResponse get(const std::string& url,
                            const std::map<std::string, std::string>& headers = {},
                            long timeout_seconds = 0,
                            HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
-                           size_t max_body_bytes = 0);
+                           size_t max_body_bytes = 0,
+                           const RequestCancelToken& cancel = {},
+                           bool follow_redirects = true);
 
     // Simple POST request. Redirects are never followed.
     // timeout_seconds=0 uses default_timeout_seconds_, as in get(); pass
@@ -161,9 +171,8 @@ public:
     // (names lowercased) before on_status fires, so a caller deciding what to
     // send downstream can see them without waiting for the transfer to finish.
     //
-    // timeout_seconds bounds upstream silence, not total duration: a total
-    // timeout would cut off a long but healthy generation. 0 uses
-    // default_timeout_seconds_, as in get().
+    // timeout_seconds bounds upstream silence. A total deadline is opt-in
+    // through options.total_timeout_ms. Zero silence timeout uses the default.
     static HttpResponse post_stream(
         const std::string& url,
         const std::string& body,
@@ -173,7 +182,8 @@ public:
         std::function<void(int status_code)> on_status = nullptr,
         HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
         std::function<bool()> should_cancel = nullptr,
-        std::map<std::string, std::string>* out_response_headers = nullptr);
+        std::map<std::string, std::string>* out_response_headers = nullptr,
+        const StreamRequestOptions& options = {});
 
     // Download file to disk with automatic retry and resume support
     // Verifies a file against an expected digest using the same algorithm
@@ -196,11 +206,13 @@ public:
                                         HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
                                         const CancelToken& cancel = CancelToken());
 
-    // Check if URL is reachable. Redirects are never followed.
+    // Check if URL is reachable. Redirects are never followed; with accept_redirect,
+    // a 3xx answer also counts as reachable.
     static bool is_reachable(
         const std::string& url,
         int timeout_seconds = 5,
-        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly);
+        HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
+        bool accept_redirect = false);
 
 private:
     static std::atomic<long> default_timeout_seconds_;

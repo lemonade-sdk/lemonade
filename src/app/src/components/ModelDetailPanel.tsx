@@ -10,8 +10,10 @@ import DOMPurify from 'dompurify';
 import type { ModelInfo, LoadedModel, ModelFileInfo, HFModelResult, ModelRegistryProvider, PullVariantsResult, CloudProviderRow, ModelOptions } from '../api';
 import api, { friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
+import { isStrataGguf } from '../features/models/huggingFaceSearch';
 import {
   recipeBackendOptionName,
+  recipeConfigurableOptionNames,
   recipeOptionHint,
   recipeOptionIsArgs,
   recipeOptionIsBackend,
@@ -19,9 +21,8 @@ import {
   recipeOptionIsDevice,
   recipeOptionIsNumeric,
   recipeOptionLabel,
-  recipeOptionNames,
 } from '../features/backends/recipeMetadata';
-import { capabilityFromModelInfo, capabilityLabel, identityFromModelInfo } from '../modelCapabilities';
+import { capabilityFromModelInfo, capabilityLabel, identityFromModelInfo, isOnDemandModelInfo } from '../modelCapabilities';
 import {
   modelBaseTuningForModel,
   modelSupportsContextSize, sanitizeRecipeOptions,
@@ -29,6 +30,7 @@ import {
 } from '../modelConfiguration';
 import { Icon, CapabilityIcon } from './Icon';
 import { modelIsCustom } from './ModelListPanel';
+import { backendCompactLabel } from '../modelPresentation';
 import {
   WorkspaceActionButton,
   WorkspaceActionGroup,
@@ -113,10 +115,12 @@ function recipeDisplayLabel(recipe: string): string {
   const n = String(recipe || '').toLowerCase();
   switch (n) {
     case 'llamacpp': return 'llama.cpp';
+    case 'strata': return 'Strata';
     case 'vllm': return 'vLLM';
     case 'flm': return 'FastFlowLM';
     case 'ryzenai-llm': return 'RyzenAI';
     case 'sd-cpp': return 'Stable Diffusion';
+    case 'thenoise': return 'TheNoise';
     case 'whispercpp': return 'Whisper';
     case 'moonshine': return 'Moonshine';
     case 'kokoro': return 'Kokoro TTS';
@@ -279,6 +283,9 @@ function draftFieldsEqual(
 
 const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Context size',
+  strata_backend: 'Backend',
+  strata_parallel: 'Parallel slots',
+  strata_args: 'Additional backend CLI arguments',
   llamacpp_backend: 'Backend',
   llamacpp_device: 'Device',
   llamacpp_args: 'Additional backend CLI arguments',
@@ -307,6 +314,7 @@ const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
 
 const TUNING_FIELD_HINTS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Runtime context window for this exact model.',
+  strata_args: 'Native Strata engine flags, applied on Load/Reload. Model paths, context and serving mode are managed by Lemonade.',
   llamacpp_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
   vllm_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
   whispercpp_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
@@ -317,6 +325,12 @@ const TUNING_FIELD_HINTS: Partial<Record<keyof RecipeOptions, string>> = {
   trellis_backend: 'TRELLIS accelerator backend for 3D reconstruction.',
   'sd-cpp_backend': 'Stable Diffusion accelerator backend for this image model. Switching back restores the last draft args for that backend in this browser session.',
   llamacpp_device: 'Optional device selector for the selected backend.',
+  thenoise_device: 'Select the GPU for TheNoise; CUDA device numbers refer to the NVIDIA GPU list.',
+  'sd-cpp_device': 'Select the GPU for sd.cpp. CUDA selection uses GPU UUIDs to avoid index mismatches.',
+  acestep_device: 'Choose the ROCm or CUDA GPU for ACE-Step; auto uses the backend default.',
+  trellis_device: 'Choose the ROCm or CUDA GPU for TRELLIS; auto uses the backend default.',
+  thinksound_device: 'Choose the ROCm or CUDA GPU for ThinkSound; auto uses the backend default.',
+  openmoss_device: 'Choose the ROCm or CUDA GPU for OpenMOSS; auto uses the backend default.',
   llamacpp_args: 'CLI-style flags for llama-server, applied on Load/Reload. E.g. --gpu-layers 35 --threads 8 --batch-size 512. See llama-server --help for all options.',
   sdcpp_args: 'Raw backend args for this image model only.',
   whispercpp_args: 'Raw backend args for this transcription model only.',
@@ -336,7 +350,7 @@ function tuningKeysForModel(
   info: SystemInfoLike,
 ): Array<keyof RecipeOptions> {
   const recipe = activeRecipeForModel(model);
-  const keys = recipeOptionNames(info, recipe)
+  const keys = recipeConfigurableOptionNames(info, recipe)
     .map(key => key as keyof RecipeOptions);
 
   // voice/speed are model sampling fields rather than backend descriptor
@@ -381,6 +395,7 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
   const recipe = activeRecipeForModel(model);
   const fromServer = Object.entries(backendMapForRecipe(info, recipe) || {})
     .filter(([backend, backendInfo]) => backendIsSelectable(recipe, backend, backendInfo) && backendMatchesDetectedHardware(backend, info))
+    .filter(([backend]) => !model.supported_backends || model.supported_backends.includes(backend))
     .map(([backend]) => backend);
   const normalizedCurrent = optionalDisplayValue(current);
   const base = fromServer.length ? ['auto', ...fromServer] : [normalizedCurrent || 'auto'];
@@ -426,31 +441,177 @@ function indexed(prefix: string, count: number, fallbackCount = 1): string[] {
   return Array.from({ length: n }, (_, i) => `${prefix}${i}`);
 }
 
+const SINGLE_GPU_RECIPES = ['thenoise', 'sd-cpp', 'acestep', 'trellis', 'thinksound', 'openmoss'];
+
+function deviceBackendFor(recipe: string, selectedBackend: string, info: SystemInfoLike): string {
+  const selected = selectedBackend.toLowerCase();
+  return (selected === 'auto' || !selected) && SINGLE_GPU_RECIPES.includes(recipe)
+    ? (recipeDefaultBackend(info, recipe) || selected)
+    : selected;
+}
+
+interface RuntimeDevice { name: string; description: string }
+
+/** Devices an installed build enumerated itself, in its runtime's own order. */
+function runtimeDevicesFor(info: SystemInfoLike, recipe: string, backend: string): RuntimeDevice[] | null {
+  const list = backendMapForRecipe(info, recipe)?.[backend]?.runtime_devices;
+  return Array.isArray(list) ? list.filter((device: any) => typeof device?.name === 'string') : null;
+}
+
+interface GpuChoice {
+  value: string;
+  indexName: string;
+  label: string;
+}
+
+const isGpuId = (value: string): boolean => /[-:]/.test(value);
+
+/** Enough of a UUID to tell cards of one model apart; a PCI address is short already. */
+function shortGpuId(id: string): string {
+  return /^gpu-/i.test(id) ? id.slice(0, 12) : id;
+}
+
+/**
+ * The GPUs a CUDA or ROCm backend can be pinned to. Each is saved under its stable
+ * id (NVIDIA or ROCr uuid, else AMD pci_bus_id): unlike an index, an id still names
+ * the same card after cards are added or removed, and names no card on another server.
+ */
+function gpuChoices(info: SystemInfoLike, kind: 'cuda' | 'rocm'): GpuChoice[] {
+  const gpus: Array<{ index: number; name: string; id: string }> = [];
+  if (kind === 'cuda') {
+    const list = (info as any)?.devices?.nvidia_gpu;
+    if (Array.isArray(list)) {
+      list.forEach((gpu: any, ordinal: number) => {
+        if (gpu?.available === false) return;
+        const index = Number.isInteger(gpu?.index) && gpu.index >= 0 ? gpu.index : ordinal;
+        gpus.push({ index, name: String(gpu?.name || ''), id: String(gpu?.uuid || '') });
+      });
+    }
+  } else {
+    for (const gpu of hipIndexedAmdGpus(info)) {
+      gpus.push({ index: gpu.hip_index, name: gpu.name, id: gpu.uuid || gpu.pci_bus_id });
+    }
+  }
+  const prefix = kind === 'cuda' ? 'CUDA' : 'ROCm';
+  return gpus.map(gpu => {
+    const shared = gpu.name && gpus.filter(other => other.name === gpu.name).length > 1;
+    const detail = gpu.name ? ` (${gpu.name}${shared && gpu.id ? ` · ${shortGpuId(gpu.id)}` : ''})` : '';
+    return {
+      value: gpu.id || `${kind}${gpu.index}`,
+      indexName: `${kind}${gpu.index}`,
+      label: `${prefix}${gpu.index}${detail}`,
+    };
+  });
+}
+
+function gpuChoiceFor(value: string, info: SystemInfoLike): GpuChoice | undefined {
+  const wanted = value.trim().toLowerCase();
+  return [...gpuChoices(info, 'cuda'), ...gpuChoices(info, 'rocm')]
+    .find(choice => choice.value.toLowerCase() === wanted || choice.indexName === wanted);
+}
+
+function matchingDeviceOption(value: string | undefined, options: readonly string[], info: SystemInfoLike): string | undefined {
+  const wanted = (value || '').trim().toLowerCase();
+  if (!wanted) return undefined;
+  const direct = options.find(option => option.toLowerCase() === wanted);
+  if (direct) return direct;
+  const choice = gpuChoiceFor(wanted, info);
+  return choice
+    ? options.find(option => gpuChoiceFor(option, info)?.value === choice.value)
+    : undefined;
+}
+
 function deviceOptionsForKey(key: keyof RecipeOptions, current: string | undefined, selectedBackend: string, model: ModelInfo, info: SystemInfoLike): string[] {
   const recipe = activeRecipeForModel(model);
-  const backend = selectedBackend.toLowerCase();
+  const singleGpuRecipe = SINGLE_GPU_RECIPES.includes(recipe);
+  const backend = deviceBackendFor(recipe, selectedBackend, info);
+  const runtimeDevices = runtimeDevicesFor(info, recipe, backend);
+  const runtimeOptions = (prefix: string): string[] | null => runtimeDevices
+    ? runtimeDevices.map(device => device.name.toLowerCase()).filter(name => name.startsWith(prefix))
+      .map(name => gpuChoiceFor(name, info)?.value ?? name)
+    : null;
   const devices = availableDeviceCounts(info);
+  const cudaChoices = gpuChoices(info, 'cuda').map(choice => choice.value);
+  const cudaOptions = cudaChoices.length ? cudaChoices : indexed('cuda', devices.nvidia, 1);
   let base: string[] = [];
 
   if (!backend || backend === 'auto') {
     base = ['cpu'];
-    if (devices.nvidia > 0) base.push(...indexed('cuda', devices.nvidia, 0));
+    if (devices.nvidia > 0) base.push(...cudaOptions);
     if (devices.amd > 0) base.push(...indexed('vulkan', devices.amd, 0));
     if (devices.metal) base.push('metal');
     if (devices.npu && recipe !== 'llamacpp') base.push('npu0');
   } else if (backend.includes('cpu')) base = ['cpu'];
-  else if (backend.includes('cuda')) base = indexed('cuda', devices.nvidia, 1);
-  else if (backend.includes('vulkan')) base = indexed('vulkan', devices.amd + devices.nvidia, 1);
+  else if (backend.includes('cuda')) base = cudaOptions;
+  else if (backend.includes('vulkan')) base = runtimeOptions('vulkan') ?? indexed('vulkan', devices.amd + devices.nvidia, 1);
   else if (backend.includes('opencl')) base = indexed('opencl', devices.amd + devices.nvidia, 1);
-  else if (backend.includes('rocm')) base = indexed('rocm', devices.amd, 1);
+  else if (backend.includes('rocm')) {
+    const amdGpus = (info as any)?.devices?.amd_gpu;
+    const count = Array.isArray(amdGpus) ? amdGpus.filter((gpu: any) => gpu?.available !== false).length : devices.amd;
+    const hipOptions = gpuChoices(info, 'rocm').map(choice => choice.value);
+    // Without HIP indices, SystemInfo's iGPU-first order may not be HIP's, so
+    // several AMD GPUs cannot be told apart by position.
+    base = runtimeOptions('rocm')
+      ?? (hipOptions.length ? hipOptions
+        : (recipe === 'sd-cpp' || count <= 1 ? indexed('rocm', count, 1) : []));
+  }
   else if (backend.includes('metal') && devices.metal) base = ['metal'];
   else if (backend.includes('npu') && devices.npu && recipe !== 'llamacpp') base = ['npu0'];
 
+  // An explicit 'auto' clears inherited per-model GPU selections.
+  if (singleGpuRecipe) {
+    base.unshift('auto');
+    // Native GGML single-GPU engines share Vulkan visibility at process start.
+    if (!['thenoise', 'sd-cpp'].includes(recipe)) {
+      base = base.filter(device => device === 'auto' || isGpuId(device)
+        || /^cuda\d+$/i.test(device) || /^rocm\d+$/i.test(device)
+        || /^vulkan\d+$/i.test(device));
+    }
+  }
   const normalizedCurrent = optionalDisplayValue(current);
-  const options = normalizedCurrent && !base.includes(normalizedCurrent) ? [normalizedCurrent, ...base] : base;
+  const options = normalizedCurrent && !matchingDeviceOption(normalizedCurrent, base, info)
+    ? [normalizedCurrent, ...base] : base;
   return Array.from(new Set(options.filter(Boolean)));
 }
 
+function deviceOptionLabel(option: string, info: SystemInfoLike, runtimeDevices?: RuntimeDevice[] | null,
+  notOnServer = 'not on this server'): string {
+  const choice = gpuChoiceFor(option, info);
+  if (choice) return choice.label;
+
+  const runtime = runtimeDevices?.find(device => device.name.toLowerCase() === option.toLowerCase());
+  if (runtime) return runtime.description ? `${runtime.name} (${runtime.description})` : runtime.name;
+
+  const rocm = /^rocm(\d+)$/i.exec(option);
+  const amdGpus = (info as any)?.devices?.amd_gpu;
+  if (rocm && Array.isArray(amdGpus) && gpuChoices(info, 'rocm').length === 0) {
+    // Without HIP indices only a single GPU can be named: SystemInfo lists the iGPU
+    // first, which may differ from HIP's order.
+    const available = amdGpus.filter((gpu: any) => gpu?.available !== false);
+    return available.length === 1 && Number(rocm[1]) === 0 && available[0]?.name
+      ? `ROCm0 (${available[0].name})` : option;
+  }
+  // An id, or an index this server lists no GPU for, was saved against another
+  // server or a card that has been removed. Show it as it is, marked.
+  const kind = /^(cuda|rocm)\d+$/i.exec(option)?.[1]?.toLowerCase() as 'cuda' | 'rocm' | undefined;
+  if (isGpuId(option) || (kind && gpuChoices(info, kind).length > 0)) return `${option} (${notOnServer})`;
+  return option;
+}
+
+/** AMD GPUs lemond could place in HIP's own numbering, in that order. */
+function hipIndexedAmdGpus(info: SystemInfoLike): Array<{ hip_index: number; name: string; uuid: string; pci_bus_id: string }> {
+  const amdGpus = (info as any)?.devices?.amd_gpu;
+  if (!Array.isArray(amdGpus)) return [];
+  return amdGpus
+    .filter((gpu: any) => gpu?.available !== false && Number.isInteger(gpu?.hip_index) && gpu.hip_index >= 0)
+    .map((gpu: any) => ({
+      hip_index: gpu.hip_index as number,
+      name: String(gpu.name || ''),
+      uuid: String(gpu.uuid || ''),
+      pci_bus_id: String(gpu.pci_bus_id || ''),
+    }))
+    .sort((a, b) => a.hip_index - b.hip_index);
+}
 
 /** Regex: only attempt HF README fetch when the derived value looks like `owner/repo`. */
 const HF_REPO_RE = /^[\w.-]+\/[\w.-]+$/;
@@ -801,27 +962,45 @@ const HfReadmeTab: React.FC<{ hfId: string; isActive: boolean }> = ({ hfId, isAc
 const HfOverviewTab: React.FC<{
   hfModel: HFModelResult;
   hfVariants?: PullVariantsResult;
+  recipeDraft: string;
+  onRecipeChange: (recipe: string) => void;
   onHfPull?: (hfId: string, variantName: string, recipe: string) => void;
   isPulling: boolean;
   isActive: boolean;
-}> = ({ hfModel, hfVariants, onHfPull, isPulling, isActive }) => {
+}> = ({ hfModel, hfVariants, recipeDraft, onRecipeChange, onHfPull, isPulling, isActive }) => {
   const { t } = useI18n();
   const [selectedVariantName, setSelectedVariantName] = useState('');
-  const selectedVariant = hfVariants?.variants.find(v => v.name === selectedVariantName)
-    ?? hfVariants?.variants[0];
+  const strataBackends = Object.entries(backendMapForRecipe(api.systemInfoData, 'strata') || {})
+    .filter(([, backend]) => backend.state !== 'unsupported').map(([backend]) => backend);
+  const strataVariants = hfVariants?.recipe === 'llamacpp'
+    ? hfVariants.variants.filter(v => !v.sharded && isStrataGguf(v.primary_file, api.allModels, strataBackends))
+    : [];
+  const canUseStrata = strataVariants.length > 0;
+  const recipe = recipeDraft === 'strata' && canUseStrata ? 'strata' : hfVariants?.recipe || '';
+  const variants = recipe === 'strata' ? strataVariants : hfVariants?.variants || [];
+  const selectedVariant = variants.find(v => v.name === selectedVariantName) ?? variants[0];
 
   if (!isActive) return null;
   return (
     <div className="detail-tab-content hf-detail__overview">
       {hfVariants ? (
         <>
-          {hfVariants.mmproj_files.length > 0 && (
+          {canUseStrata && (
+            <label className="hf-detail__overview-section">
+              <span className="hf-detail__overview-label">{t('Backend')}</span>
+              <select value={recipe} disabled={isPulling} onChange={event => onRecipeChange(event.target.value)}>
+                <option value="llamacpp">llama.cpp</option>
+                <option value="strata">Strata</option>
+              </select>
+            </label>
+          )}
+          {recipe !== 'strata' && hfVariants.mmproj_files.length > 0 && (
             <div className="hf-detail__overview-section">
               <span className="hf-detail__overview-label">{t('Included components')}</span>
               <div className="hf-detail__overview-value">{t('Vision projector (MMProj)')}</div>
             </div>
           )}
-          {hfVariants.variants.length > 0 ? (
+          {variants.length > 0 ? (
             <div className="hf-detail__overview-section">
               <span className="hf-detail__overview-label">{t('Variants (select one)')}</span>
               {selectedVariant && (
@@ -830,7 +1009,7 @@ const HfOverviewTab: React.FC<{
                     appearance="primary"
                     icon="download"
                     disabled={isPulling}
-                    onClick={() => onHfPull?.(hfModel.id, selectedVariant.name, hfVariants.recipe)}
+                    onClick={() => onHfPull?.(hfModel.id, selectedVariant.name, recipe)}
                     aria-label={t('Download {name} from {repo}', { name: selectedVariant.name, repo: hfModel.id })}
                   >
                     {t('Download {name}', { name: selectedVariant.name })}
@@ -838,7 +1017,7 @@ const HfOverviewTab: React.FC<{
                 </div>
               )}
               <div className="hf-detail__gguf-list" role="radiogroup" aria-label={`Variants for ${hfModel.id}`}>
-                {hfVariants.variants.map(v => {
+                {variants.map(v => {
                   const isSelected = selectedVariant?.name === v.name;
                   return (
                     <button
@@ -911,6 +1090,7 @@ const HfDetailView: React.FC<{
 }> = ({ hfModel, provider, hfVariants, onFetchHfVariants, onHfPull, pullingHf, onCancelHfPull, onBack, onClose }) => {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<HfDetailTab>('overview');
+  const [recipeDraft, setRecipeDraft] = useState('');
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelHeadingRef = useRef<HTMLHeadingElement>(null);
 
@@ -926,6 +1106,7 @@ const HfDetailView: React.FC<{
 
   useEffect(() => {
     setActiveTab('overview');
+    setRecipeDraft('');
     panelHeadingRef.current?.focus();
   }, [repoName]);
 
@@ -964,7 +1145,7 @@ const HfDetailView: React.FC<{
             <WorkspaceMetadataChip emphasis="medium" tone="accent" className="model-detail-panel__badge--pipeline">{pipelineTag}</WorkspaceMetadataChip>
           )}
           {hfVariants?.recipe && (
-            <WorkspaceMetadataChip emphasis="medium">{recipeDisplayLabel(hfVariants.recipe)}</WorkspaceMetadataChip>
+            <WorkspaceMetadataChip emphasis="medium">{recipeDisplayLabel(recipeDraft || hfVariants.recipe)}</WorkspaceMetadataChip>
           )}
           <WorkspaceMetadataChip emphasis="low">{fmtDownloads(hfModel.downloads)} downloads</WorkspaceMetadataChip>
           <WorkspaceMetadataChip emphasis="low">{fmtDownloads(hfModel.likes)} likes</WorkspaceMetadataChip>
@@ -1047,6 +1228,8 @@ const HfDetailView: React.FC<{
             <HfOverviewTab
               hfModel={hfModel}
               hfVariants={hfVariants}
+              recipeDraft={recipeDraft}
+              onRecipeChange={setRecipeDraft}
               onHfPull={onHfPull}
               isPulling={isPulling}
               isActive={activeTab === 'overview'}
@@ -1231,13 +1414,14 @@ interface BackendArgsFieldProps {
   specs: ArgFieldSpec[];
   /** What lemond applies when the args key is sent unset. */
   fallbackArgs: string;
+  exampleArgs?: string;
   onChange: (next: string) => void;
 }
 
 /** The args a model loads with, as a field per sampler plus whatever is left.
     Both halves compose back into one string, which is what actually gets sent. */
 const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
-  fieldId, label, value, specs, fallbackArgs, onChange,
+  fieldId, label, value, specs, fallbackArgs, exampleArgs, onChange,
 }) => {
   const { t } = useI18n();
   const split = useMemo(() => splitSamplerArgs(specs, value), [specs, value]);
@@ -1246,7 +1430,6 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
   const lastEmittedValueRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (lastEmittedValueRef.current === value) {
-      lastEmittedValueRef.current = null;
       return;
     }
     lastEmittedValueRef.current = null;
@@ -1272,7 +1455,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
   const handleFreeformChange = (nextRest: string) => {
     setFreeformDraft(nextRest);
     const nextValue = composeSamplerArgs(specs, compositionFieldsRef.current, nextRest);
-    lastEmittedValueRef.current = nextValue === value ? null : nextValue;
+    lastEmittedValueRef.current = nextValue;
     onChange(nextValue);
   };
 
@@ -1333,7 +1516,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
             }}
           >
             <Icon name="chevron-right" size={12} className="detail-configuration__sampler-caret" aria-hidden="true" />
-            <span className="detail-configuration__sampler-toggle-label">{t('Detailed sampling parameters')}</span>
+            <span className="detail-configuration__sampler-toggle-label">{specs.some(spec => spec.kind === 'boolean') ? t('Engine parameters') : t('Detailed sampling parameters')}</span>
             {!detailsOpen && (
               <span className="detail-configuration__sampler-folded">
                 {foldedFlags || 'All on default'}
@@ -1345,6 +1528,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
               const samplerId = `${fieldId}-${spec.id}`;
               const owned = split.claimedByRest.has(spec.flag);
               const isText = spec.kind === 'text';
+              const isBoolean = spec.kind === 'boolean';
               return (
                 <div
                   key={spec.flag}
@@ -1355,21 +1539,22 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
                     <input
                       id={samplerId}
                       className={isText ? 'input' : 'input detail-configuration__number-input'}
-                      type={isText ? 'text' : 'number'}
+                      type={isBoolean ? 'checkbox' : isText ? 'text' : 'number'}
                       min={spec.min}
                       max={spec.max}
                       step={spec.step}
                       value={split.fields[spec.flag] ?? ''}
+                      checked={isBoolean ? split.fields[spec.flag] === 'true' : undefined}
                       disabled={owned}
                       placeholder={owned ? 'set below' : 'default'}
                       aria-labelledby={`${samplerId}-label`}
-                      onChange={e => setSampler(spec.flag, e.target.value)}
+                      onChange={e => setSampler(spec.flag, isBoolean ? (e.target.checked ? 'true' : '') : e.target.value)}
                       onBlur={() => {
                         const fallback = flagDefaults[spec.flag];
                         if (fallback && !(split.fields[spec.flag] || '').trim()) setSampler(spec.flag, fallback);
                       }}
                     />
-                    {!isText && (
+                    {!isText && !isBoolean && (
                       <span className="detail-configuration__context-stepper">
                         <button
                           type="button"
@@ -1403,7 +1588,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
           id={fieldId}
           className="detail-tuning__args"
           value={freeformDraft}
-          placeholder={t('Example: --threads 4')}
+          placeholder={exampleArgs ? t('Example: {args}', { args: exampleArgs }) : t('Example: --threads 4')}
           /* A wrapping label names the field from its text content, which for a
              textarea includes whatever has been typed into it. */
           aria-label={label}
@@ -1428,18 +1613,34 @@ const ModelConfigurationTab: React.FC<{
   isActive: boolean;
   serverDefaultCtxSize: number;
   isLoadingThis?: boolean;
+  onAddEngineVariant?: () => void;
   onReloadModel?: (model: LoadedModel, recipeOptions?: Record<string, unknown>) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   /** Filled with a getter for the load settings as shown, so the panel's Load
       action can apply them without saving them. */
   loadOptionsRef?: React.MutableRefObject<(() => Record<string, unknown>) | null>;
-}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onReloadModel, onDirtyChange, loadOptionsRef }) => {
+}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onAddEngineVariant, onReloadModel, onDirtyChange, loadOptionsRef }) => {
   const { t } = useI18n();
   const name = mdName(model);
   const [notice, setNotice] = useState<string | null>(null);
-  const [isReloading, setIsReloading] = useState(false);
+  // This tab is not remounted when the selected model changes, so reload state
+  // and its result notice must stay with the model that was reloaded.
+  const [reloadingNames, setReloadingNames] = useState<ReadonlySet<string>>(() => new Set());
+  const isReloading = reloadingNames.has(name);
+  const currentNameRef = useRef(name);
+  currentNameRef.current = name;
+  const saveSelectionRef = useRef(0);
+  useLayoutEffect(() => {
+    const invalidate = () => { saveSelectionRef.current++; };
+    const unsubscribe = api.onServerChange(invalidate);
+    return () => {
+      unsubscribe();
+      invalidate();
+    };
+  }, [name]);
   const [systemInfo, setSystemInfo] = useState<Record<string, unknown> | null>(() => api.systemInfoData);
   const [systemInfoSettled, setSystemInfoSettled] = useState(() => api.systemInfoData !== null);
+  const [serverUrl, setServerUrl] = useState(() => api.baseUrl);
 
   useEffect(() => {
     if (!isActive) return;
@@ -1451,7 +1652,7 @@ const ModelConfigurationTab: React.FC<{
       .catch(() => { if (alive) setSystemInfo(api.systemInfoData); })
       .finally(() => { if (alive) setSystemInfoSettled(true); });
     return () => { alive = false; };
-  }, [isActive]);
+  }, [isActive, serverUrl]);
 
   const baseTuning = useMemo(
     () => modelBaseTuningForModel(model, serverDefaultCtxSize),
@@ -1471,7 +1672,10 @@ const ModelConfigurationTab: React.FC<{
   const [serverSavedRecipeOptions, setServerSavedRecipeOptions] = useState<RecipeOptions>({});
   const [serverEffectiveRecipeOptions, setServerEffectiveRecipeOptions] = useState<RecipeOptions>({});
   const [serverDefaultRecipeOptions, setServerDefaultRecipeOptions] = useState<RecipeOptions>({});
-  const [serverOptionsLoaded, setServerOptionsLoaded] = useState(false);
+  // Never publish the previous variant's settings under a newly selected ID,
+  // including the render before the normal options-fetch effect runs.
+  const [optionsLoadedFor, setOptionsLoadedFor] = useState<string | null>(null);
+  const serverOptionsLoaded = optionsLoadedFor === name;
   const [ctxSizeDraft, setCtxSizeDraft] = useState('-1');
   const [recipeDraft, setRecipeDraft] = useState<Record<string, string>>({});
   const [customVoiceMode, setCustomVoiceMode] = useState(false);
@@ -1512,7 +1716,7 @@ const ModelConfigurationTab: React.FC<{
     setServerEffectiveRecipeOptions({});
     setServerDefaultRecipeOptions({});
     setResolvedCtxSize(null);
-    setServerOptionsLoaded(false);
+    setOptionsLoadedFor(null);
     // The tab is mounted once for the whole panel, so the previous model's draft
     // has to go with its server state — otherwise it stays on screen, and in the
     // load body, until this fetch resolves.
@@ -1523,14 +1727,22 @@ const ModelConfigurationTab: React.FC<{
       .then(result => {
         if (cancelled) return;
         applyServerOptionsRef.current(result, true);
-        setServerOptionsLoaded(true);
+        setOptionsLoadedFor(name);
       })
       .catch(error => {
         if (cancelled) return;
         setNotice(`Could not load saved model options: ${friendlyErrorMessage(error)}`);
       });
     return () => { cancelled = true; };
-  }, [name, systemInfoSettled]);
+  }, [name, systemInfoSettled, serverUrl]);
+
+  useEffect(() => api.onServerChange(() => {
+    setOptionsLoadedFor(null);
+    setRecipeDraft({});
+    setSystemInfo(null);
+    setSystemInfoSettled(false);
+    setServerUrl(api.baseUrl);
+  }), []);
 
   const savedLoadSettings = useMemo(
     () => draftFromResolvedOptions(recipeKeys, serverSavedRecipeOptions, serverEffectiveRecipeOptions, offersResolvedValue),
@@ -1540,12 +1752,12 @@ const ModelConfigurationTab: React.FC<{
     || !draftFieldsEqual(recipeKeys, recipeDraft, savedLoadSettings.recipe);
 
   useEffect(() => {
-    onDirtyChange?.(hasLoadSettingChanges);
-  }, [hasLoadSettingChanges, onDirtyChange]);
+    onDirtyChange?.(serverOptionsLoaded && hasLoadSettingChanges);
+  }, [serverOptionsLoaded, hasLoadSettingChanges, onDirtyChange]);
 
   useEffect(() => {
-    if (hasLoadSettingChanges && notice === 'Saved for future loads') setNotice(null);
-  }, [hasLoadSettingChanges, notice]);
+    if (hasLoadSettingChanges && notice === t('Saved for future loads')) setNotice(null);
+  }, [hasLoadSettingChanges, notice, t]);
 
   const ctxSizeId = `config-${name}-ctx_size`.replace(/[^a-zA-Z0-9_-]/g, '-');
   const ctxSliderId = `${ctxSizeId}-slider`;
@@ -1591,12 +1803,12 @@ const ModelConfigurationTab: React.FC<{
   const selectorKeys = recipeKeys.filter(key =>
     recipeOptionIsBackend(systemInfo, activeRecipe, String(key))
     || recipeOptionIsDevice(systemInfo, activeRecipe, String(key))
+  ).sort((a, b) =>
+    Number(recipeOptionIsDevice(systemInfo, activeRecipe, String(a)))
+    - Number(recipeOptionIsDevice(systemInfo, activeRecipe, String(b)))
   );
   const argsKeys = recipeKeys.filter(key => recipeOptionIsArgs(systemInfo, activeRecipe, String(key)));
   const otherRecipeKeys = recipeKeys.filter(key => !selectorKeys.includes(key) && !argsKeys.includes(key));
-  // merge_args only decides what happens to *_args, so it is only stated for a
-  // model that has an args field of its own.
-  const sendsArgs = argsKeys.length > 0;
   // Only the options this panel manages count: a reset here cannot claim to
   // clear a saved key it never shows.
   const hasSavedOptions = Object.keys(serverSavedRecipeOptions)
@@ -1666,16 +1878,32 @@ const ModelConfigurationTab: React.FC<{
     }
 
     if (Object.keys(patch).length === 0) {
-      if (showNotice) setNotice('Saved for future loads');
+      if (showNotice) setNotice(t('Saved for future loads'));
       return true;
     }
+    const saveSelection = saveSelectionRef.current;
     try {
-      // The draft is what was just sent, so only the server layers move. Syncing
-      // it back would also undo anything typed while the save was in flight.
-      applyServerOptions(await api.saveModelOptions(name, patch), false);
-      if (showNotice) setNotice('Saved for future loads');
+      const result = await api.saveModelOptions(name, patch);
+      if (saveSelectionRef.current !== saveSelection) return false;
+      applyServerOptions(result, false);
+      const savedDraft = draftFromResolvedOptions(recipeKeys, sanitizeRecipeOptions(result.saved),
+        sanitizeRecipeOptions(result.effective), offersResolvedValue);
+      // The server normalizes argument order. Keep the accepted draft aligned
+      // without overwriting edits made while the save was in flight.
+      setRecipeDraft(current => {
+        if (saveSelectionRef.current !== saveSelection) return current;
+        const next = { ...current };
+        for (const key of argsKeyNames) {
+          if ((current[key] || '') === (recipeDraft[key] || '')) {
+            next[key] = savedDraft.recipe[key] || '';
+          }
+        }
+        return next;
+      });
+      if (showNotice) setNotice(t('Saved for future loads'));
       return true;
     } catch (error) {
+      if (saveSelectionRef.current !== saveSelection) return false;
       setNotice(`Could not save model options: ${friendlyErrorMessage(error)}`);
       return false;
     }
@@ -1693,20 +1921,21 @@ const ModelConfigurationTab: React.FC<{
   const discardConfig = () => {
     applyDraft(savedLoadSettings);
     onDirtyChange?.(false);
-    setNotice('Reverted to your saved load settings.');
+    setNotice(t('Reverted to your saved load settings.'));
   };
 
-  // Every option the panel shows is stated outright: the value on screen, or
-  // null where the field is empty. An omitted option would fall back to the
-  // saved value, which is not what the user is looking at.
+  // Unchanged backend arguments stay server-owned so an ordinary load does not
+  // request a privileged override.
   const buildLoadOptions = (): Record<string, unknown> => {
     const configured = buildConfigOptions() as Record<string, unknown>;
     const options: Record<string, unknown> = {};
     for (const key of recipeKeys.map(recipeKey => String(recipeKey))) {
+      if (argsKeyNames.has(key)
+        && (recipeDraft[key] || '') === (savedLoadSettings.recipe[key] || '')) continue;
       options[key] = Object.prototype.hasOwnProperty.call(configured, key) ? configured[key] : null;
     }
     if (supportsContextSize) options.ctx_size = configured.ctx_size ?? -1;
-    if (sendsArgs) options.merge_args = false;
+    if (argsKeys.some(key => Object.prototype.hasOwnProperty.call(options, key))) options.merge_args = false;
     return options;
   };
 
@@ -1722,16 +1951,22 @@ const ModelConfigurationTab: React.FC<{
 
   const reloadViaPanel = async () => {
     if (!loadedModel || !onReloadModel || !serverOptionsLoaded) return;
-    setIsReloading(true);
+    const reloadName = name;
+    const successNotice = hasLoadSettingChanges
+      ? 'Model reloaded with the settings shown here. Save to keep them.'
+      : 'Model reloaded with the settings shown here.';
+    setReloadingNames(prev => new Set(prev).add(reloadName));
     try {
       await onReloadModel(loadedModel, buildLoadOptions());
-      setNotice(hasLoadSettingChanges
-        ? 'Model reloaded with the settings shown here. Save to keep them.'
-        : 'Model reloaded with the settings shown here.');
+      if (currentNameRef.current === reloadName) setNotice(successNotice);
     } catch {
-      setNotice('Reload failed. Check the server logs.');
+      if (currentNameRef.current === reloadName) setNotice(t('Reload failed. Check the server logs.'));
     } finally {
-      setIsReloading(false);
+      setReloadingNames(prev => {
+        const next = new Set(prev);
+        next.delete(reloadName);
+        return next;
+      });
     }
   };
 
@@ -1752,8 +1987,24 @@ const ModelConfigurationTab: React.FC<{
           <select
             id={fieldId}
             className="select detail-configuration__select"
+            title={hint || undefined}
+            aria-description={hint || undefined}
             value={draftValue}
-            onChange={e => setRecipeDraft(prev => ({ ...prev, [String(key)]: e.target.value }))}
+            onChange={e => setRecipeDraft(prev => {
+              const next = { ...prev, [String(key)]: e.target.value };
+              if (SINGLE_GPU_RECIPES.includes(activeRecipe)) {
+                const defaultBackend = activeBackend.toLowerCase() === 'auto'
+                  ? recipeDefaultBackend(info, activeRecipe).toLowerCase()
+                  : activeBackend.toLowerCase();
+                const effectiveBackend = (value: string) =>
+                  value && value.toLowerCase() !== 'auto' ? value.toLowerCase() : defaultBackend;
+                if (effectiveBackend(prev[String(key)] || '') !== effectiveBackend(e.target.value)) {
+                  const deviceKey = activeRecipe === 'sd-cpp' ? 'sd-cpp_device' : `${activeRecipe}_device`;
+                  next[deviceKey] = 'auto';
+                }
+              }
+              return next;
+            })}
           >
             <option value="">{activeBackend}</option>
             {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
@@ -1767,19 +2018,25 @@ const ModelConfigurationTab: React.FC<{
       const selectedBackend = backendKey
         ? recipeDraft[String(backendKey)] || activeBackendValue(backendKey, defaultOptionValue(backendKey), model, info)
         : 'auto';
-      const activeDevice = optionalDisplayValue(baseValue) || 'auto';
-      const options = deviceOptionsForKey(key, draftValue || undefined, selectedBackend, model, info).filter(opt => opt !== activeDevice);
+      const activeDevice = optionalDisplayValue(serverDefaultRecipeOptions[key]) || 'auto';
+      const options = deviceOptionsForKey(key, draftValue || undefined, selectedBackend, model, info)
+        .filter(opt => !matchingDeviceOption(activeDevice, [opt], info));
+      // A saved CUDA4 is the cuda4 option, and a saved index the option of that GPU's id.
+      const selectedDevice = matchingDeviceOption(draftValue, options, info) ?? draftValue;
+      const runtimeDevices = runtimeDevicesFor(info, activeRecipe, deviceBackendFor(activeRecipe, selectedBackend, info));
       return (
         <label key={String(key)} className="detail-tuning__field detail-configuration__field" htmlFor={fieldId}>
           <span>{label}</span>
           <select
             id={fieldId}
             className="select detail-configuration__select"
-            value={draftValue}
+            title={hint || undefined}
+            aria-description={hint || undefined}
+            value={selectedDevice}
             onChange={e => setRecipeDraft(prev => ({ ...prev, [String(key)]: e.target.value }))}
           >
-            <option value="">{activeDevice}</option>
-            {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+            <option value="">{deviceOptionLabel(activeDevice, info, runtimeDevices, t('not on this server'))}</option>
+            {options.map(opt => <option key={opt} value={opt}>{deviceOptionLabel(opt, info, runtimeDevices, t('not on this server'))}</option>)}
           </select>
         </label>
       );
@@ -1844,8 +2101,9 @@ const ModelConfigurationTab: React.FC<{
           fieldId={fieldId}
           label={label}
           value={draftValue}
-          specs={samplerFieldsForRecipe(activeRecipeForModel(model))}
+          specs={samplerFieldsForRecipe(activeRecipeForModel(model), optionalDisplayValue(model.checkpoint))}
           fallbackArgs={optionalDisplayValue(serverDefaultRecipeOptions[key])}
+          exampleArgs={key === 'strata_args' ? '--pool-workers 4' : undefined}
           onChange={next => setRecipeDraft(prev => ({ ...prev, [draftKey]: next }))}
         />
       );
@@ -1888,6 +2146,8 @@ const ModelConfigurationTab: React.FC<{
               id={fieldId}
               className="input detail-configuration__number-input"
               type="number"
+              min={key === 'strata_parallel' ? 1 : undefined}
+              max={key === 'strata_parallel' ? 8 : undefined}
               value={draftValue}
               placeholder={optionalDisplayValue(baseValue) || ''}
               aria-labelledby={`${fieldId}-label`}
@@ -1933,6 +2193,11 @@ const ModelConfigurationTab: React.FC<{
               {t('Settings used when this model loads or reloads.')}
             </p>
           </div>
+          {onAddEngineVariant && (
+            <WorkspaceActionButton size="small" appearance="quiet" icon="plus" onClick={onAddEngineVariant}>
+              {t('Add engine variant')}
+            </WorkspaceActionButton>
+          )}
         </div>
 
         <div className="detail-configuration__load-controls">
@@ -1949,7 +2214,7 @@ const ModelConfigurationTab: React.FC<{
                   type="checkbox"
                   checked={isAutoTuning}
                   onChange={e => {
-                    setNotice(current => current === 'Saved for future loads' ? null : current);
+                    setNotice(current => current === t('Saved for future loads') ? null : current);
                     setCtxSizeDraft(e.target.checked ? '-1' : String(currentCtxSize));
                   }}
                 />
@@ -2457,9 +2722,9 @@ export interface ModelDetailPanelProps {
   /** Registry models used to resolve collection component sources. */
   models?: ModelInfo[];
   loadedModel: LoadedModel | null;
-  loadingModel: string | null;
+  busyModels: ReadonlySet<string>;
   pulling: Record<string, number>;
-  loadError: { modelName: string; message: string } | null;
+  loadErrors: ReadonlyMap<string, { message: string }>;
   /** Load a model, optionally with load settings that override the stored ones. */
   onLoad: (model: ModelInfo, recipeOptions?: Record<string, unknown>) => void;
   onUnload: (model: LoadedModel) => void;
@@ -2485,6 +2750,9 @@ export interface ModelDetailPanelProps {
   onToggleFavorite?: (name: string) => void;
   /** Open the persistent settings editor for a saved custom Omni collection. */
   onEditCustomCollection?: (model: ModelInfo) => void;
+  engineVariants?: readonly ModelInfo[];
+  onSelectEngineVariant?: (id: string) => void;
+  onAddEngineVariant?: (model: ModelInfo) => void;
   /** Called when the "Back to models" button is clicked (narrow viewports). */
   onBack?: () => void;
   /** Called when the close button is clicked to dismiss the detail panel. */
@@ -2522,14 +2790,15 @@ const CUSTOM_COLLECTION_TABS: Array<{ id: DetailTab; label: string }> = [
 ];
 
 const IMAGE_MODEL_TABS: Array<{ id: DetailTab; label: string }> = TABS;
+const ON_DEMAND_MODEL_TABS = TABS.filter(tab => tab.id !== 'config');
 
 export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   model,
   models = [],
   loadedModel,
-  loadingModel,
+  busyModels,
   pulling,
-  loadError,
+  loadErrors,
   onLoad,
   onUnload,
   onReloadModel,
@@ -2545,6 +2814,9 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   isFavorite = false,
   onToggleFavorite,
   onEditCustomCollection,
+  engineVariants,
+  onSelectEngineVariant,
+  onAddEngineVariant,
   onBack,
   onClose,
   noModelsAvailable = false,
@@ -2567,21 +2839,23 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
     start: (model: ModelInfo, recipeOptions?: Record<string, unknown>) => void,
     target: ModelInfo,
   ) => {
-    start(target, configLoadOptionsRef.current?.());
+    start(target, configLoadOptionsRef.current?.() ?? {});
   }, []);
 
   const detailName = model ? mdName(model) : '';
   const isRouterCollection = Boolean(model && activeRecipeForModel(model) === 'collection.router');
   const isCustomCollection = Boolean(model && modelIsCustom(model) && (isCollectionModel(model) || isRouterCollection));
   const imageOnly = isImageOnlyModel(model);
-  const detailTabs = isCustomCollection ? CUSTOM_COLLECTION_TABS : (imageOnly ? IMAGE_MODEL_TABS : TABS);
+  const isOnDemandModel = isOnDemandModelInfo(model);
+  const detailTabs = isCustomCollection ? CUSTOM_COLLECTION_TABS
+    : (isOnDemandModel ? ON_DEMAND_MODEL_TABS : (imageOnly ? IMAGE_MODEL_TABS : TABS));
 
   // Move focus to heading when model changes.
   useEffect(() => {
     if (model) panelHeadingRef.current?.focus();
-    setActiveTab(isCustomCollection ? 'settings' : 'config');
+    setActiveTab(isCustomCollection ? 'settings' : (isOnDemandModel ? 'readme' : 'config'));
     setConfigHasUnsavedChanges(false);
-  }, [detailName, isCustomCollection, imageOnly]);
+  }, [detailName, isCustomCollection, imageOnly, isOnDemandModel]);
 
   const confirmDiscardLoadSettings = useCallback(() => (
     !configHasUnsavedChanges || window.confirm('Discard unsaved load setting changes?')
@@ -2655,7 +2929,7 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
     ? `Open ${sourceRef.repo}${sourceRef.quant ? ` (${sourceRef.quant})` : ''} on ${sourceRef.providerLabel} (opens in new tab)`
     : '';
   const isLoaded = !!loadedModel;
-  const isLoadingThis = loadingModel === name;
+  const isLoadingThis = busyModels.has(name);
   const isPulling = pulling[name] !== undefined;
   const pullPct = pulling[name] ?? 0;
   const isDownloaded = Boolean((model as any).downloaded) && !isPulling;
@@ -2730,6 +3004,12 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
             {isLoadingThis ? t('Working…') : t('Unload')}
           </WorkspaceActionButton>
         </>
+      ) : isOnDemandModel ? (
+        isDownloaded ? null : (
+          <WorkspaceActionButton appearance="primary" icon="download" onClick={() => onPull(model)} aria-label={`Download ${name}`}>
+            {t('Download')}
+          </WorkspaceActionButton>
+        )
       ) : (isDownloaded || isRouterCollection) ? (
         isRouterCollection ? (
           <>
@@ -2825,11 +3105,30 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
     </WorkspaceActionGroup>
   );
 
+  const modelError = loadErrors.get(name);
   const detailHeaderExtras = (
     <>
-      {loadError?.modelName === name && (
+      {engineVariants && engineVariants.length > 1 && onSelectEngineVariant && (
+        <WorkspaceActionGroup label={t('Inference Engine')}>
+          <span>{t('Inference Engine')}</span>
+          {engineVariants.map(variant => {
+            const id = mdName(variant);
+            const engine = String(variant.recipe || '');
+            const label = backendCompactLabel(engine);
+            const ambiguous = engineVariants.some(other => mdName(other) !== id && other.recipe === variant.recipe);
+            return (
+              <WorkspaceActionButton key={id} size="small" appearance={id === name ? 'secondary' : 'quiet'}
+                aria-pressed={id === name} title={id}
+                onClick={() => { if (id !== name && confirmDiscardLoadSettings()) onSelectEngineVariant(id); }}>
+                {label}{ambiguous ? ` — ${id}` : ''}
+              </WorkspaceActionButton>
+            );
+          })}
+        </WorkspaceActionGroup>
+      )}
+      {modelError && (
         <div className="model-detail-panel__error" role="alert">
-          <Icon name="alert" size={13} /> {loadError.message}
+          <Icon name="alert" size={13} /> {modelError.message}
         </div>
       )}
     </>
@@ -2905,6 +3204,9 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
                         isActive={activeTab === 'config'}
                         serverDefaultCtxSize={serverDefaultCtxSize}
                         isLoadingThis={isLoadingThis}
+                        onAddEngineVariant={onAddEngineVariant ? () => {
+                          if (confirmDiscardLoadSettings()) onAddEngineVariant(model);
+                        } : undefined}
                         onReloadModel={onReloadModel}
                         onDirtyChange={setConfigHasUnsavedChanges}
                         loadOptionsRef={configLoadOptionsRef}

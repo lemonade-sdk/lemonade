@@ -1,5 +1,6 @@
 #include "lemon/models/ingest_collections.h"
 
+#include "lemon/backends/backend_registry.h"
 #include "lemon/canonical_id.h"
 #include "lemon/models/artifact_store.h"
 #include "lemon/models/store.h"
@@ -162,7 +163,8 @@ json IngestCollections::fetch_manifest(const std::string& repo_id,
 }
 
 std::vector<std::string> IngestCollections::register_components(
-    const json& component_names, const json& component_defs, const std::string& registry_source) {
+    const json& component_names, const json& component_defs, const std::string& registry_source,
+    bool allow_backend_args, const std::string& parent_name, const json& parent_data) {
     auto def_name = [](const json& def) -> std::string {
         if (!def.is_object()) return "";
         for (const char* key : {"model_name", "id"}) {
@@ -173,10 +175,6 @@ std::vector<std::string> IngestCollections::register_components(
         return "";
     };
 
-    // Two passes so register_components is atomic: validate every unknown
-    // component's inline definition first, and only register them once the whole
-    // list is known good. A half-defined component therefore never persists a
-    // stray user.* entry that a later failure would have to roll back.
     std::vector<std::string> components;
     std::vector<std::pair<std::string, json>> pending_registrations;  // canonical, def
     for (const auto& entry : component_names) {
@@ -253,18 +251,23 @@ std::vector<std::string> IngestCollections::register_components(
         }
     }
 
-    for (const auto& [canonical, def] : pending_registrations) {
-        LOG(INFO, "ModelManager") << "Registering collection component as user model: "
-            << canonical << std::endl;
-        fetch_.register_user_model(canonical, def);
+    if (!parent_name.empty()) {
+        if (components.empty()) {
+            throw std::runtime_error("Collection '" + parent_name + "' has no components defined");
+        }
+        json parent = parent_data;
+        parent["components"] = components;
+        pending_registrations.emplace_back(parent_name, std::move(parent));
     }
+    fetch_.register_user_models(pending_registrations, "", allow_backend_args);
     return components;
 }
 
 std::vector<std::string> IngestCollections::resolve_from_manifest(
     const std::string& repo_id, const std::string& registry_source, bool do_not_upgrade) {
     json manifest = fetch_manifest(repo_id, registry_source, do_not_upgrade);
-    return register_components(manifest["components"], manifest["models"], registry_source);
+    return register_components(manifest["components"], manifest["models"], registry_source,
+                               /*allow_backend_args=*/true);
 }
 
 std::optional<std::string> IngestCollections::validate(
@@ -380,14 +383,19 @@ std::optional<std::string> IngestCollections::validate(
                     return std::nullopt;
                 }
             },
-            [this](const std::string& name) -> std::optional<ModelType> {
+            [this](const std::string& name) -> std::optional<RoutingModelFacts> {
                 try {
-                    return require_row(deps_, name).type;
+                    const ModelInfo row = require_row(deps_, name);
+                    RoutingModelFacts facts = routing_model_facts(row.type, row.labels, row.recipe);
+                    if (const auto* ops = backends::ops_for(row.recipe)) {
+                        facts.load_refusal = ops->validate_load(row);
+                    }
+                    return facts;
                 } catch (...) {
                     return std::nullopt;
                 }
             },
-            [this, &find_inline_def](const std::string& name) -> std::optional<ModelType> {
+            [this, &find_inline_def](const std::string& name) -> std::optional<RoutingModelFacts> {
                 // Not registered - the name may match an inline `models[]`
                 // definition in this same request. Derive the type exactly as
                 // register_user_model() would once that definition is
@@ -400,8 +408,9 @@ std::optional<std::string> IngestCollections::validate(
                     return std::nullopt;
                 }
                 std::set<std::string> label_set = normalized_definition_labels(*def);
-                return get_model_type_from_labels(
-                    std::vector<std::string>(label_set.begin(), label_set.end()));
+                const std::vector<std::string> labels(label_set.begin(), label_set.end());
+                return routing_model_facts(get_model_type_from_labels(labels), labels,
+                                           def->value("recipe", std::string()));
             },
         });
         try {

@@ -55,6 +55,7 @@ Lemonade consists of these main executables:
 **Windows:**
 - Visual Studio 2022 or later (2022 and 2026 are supported via CMake presets)
 - Visual Studio -> Tools -> Get Tools and Features -> Install Desktop development with C++
+- OpenSSL 3 developer libraries with static MSVC libs (installed automatically by `setup.ps1`, or via `winget install --exact --id ShiningLight.OpenSSL.Dev`)
 - WiX 5.x (only required for building the installer)
 
 **Linux:**
@@ -668,16 +669,16 @@ The `lemonade` executable is the command-line interface for terminal users:
 ./lemonade list
 
 # Pull a model
-./lemonade pull Llama-3.2-1B-Instruct-CPU
+./lemonade pull Qwen3-0.6B-GGUF
 
 # Delete a model
-./lemonade delete Llama-3.2-1B-Instruct-CPU
+./lemonade delete Qwen3-0.6B-GGUF
 
 # Check server status
 ./lemonade status
 
 # Run a model (loads model and opens browser)
-./lemonade run Llama-3.2-1B-Instruct-CPU
+./lemonade run Qwen3-0.6B-GGUF
 
 # View server logs
 ./lemonade logs
