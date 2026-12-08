@@ -1731,6 +1731,45 @@ json card_with_presets(const std::vector<std::string>& names, const json& servic
     return card;
 }
 
+std::string inflation_bomb_png(std::size_t inflated_bytes) {
+    std::string deflate;
+    std::uint32_t bits = 0;
+    int count = 0;
+    const auto put = [&](std::uint32_t value, int width) {
+        bits |= value << count;
+        count += width;
+        while (count >= 8) {
+            deflate.push_back(static_cast<char>(bits & 0xff));
+            bits >>= 8;
+            count -= 8;
+        }
+    };
+    const auto put_code = [&](std::uint32_t code, int width) {
+        for (int bit = width - 1; bit >= 0; --bit) put((code >> bit) & 1, 1);
+    };
+    put(1, 1);
+    put(1, 2);
+    put_code(0x30, 8);
+    for (std::size_t written = 1; written <= inflated_bytes; written += 258) {
+        put_code(0xc5, 8);
+        put_code(0, 5);
+    }
+    put_code(0, 7);
+    if (count > 0) put(0, 8 - count);
+
+    const auto be32 = [](std::uint32_t value) {
+        std::string out(4, '\0');
+        for (int i = 0; i < 4; ++i) out[i] = static_cast<char>((value >> (24 - 8 * i)) & 0xff);
+        return out;
+    };
+    const auto chunk = [&](const char* type, const std::string& data) {
+        return be32(static_cast<std::uint32_t>(data.size())) + type + data + be32(0);
+    };
+    const std::string header = be32(1) + be32(1) + std::string("\x08\x02\x00\x00\x00", 5);
+    return std::string("\x89PNG\r\n\x1a\n", 8) + chunk("IHDR", header) +
+           chunk("IDAT", std::string("\x78\x01", 2) + deflate) + chunk("IEND", "");
+}
+
 void check_edit_presets() {
     const json card =
         card_with_presets({"image-r9700", "edit", "edit-2mp-gfx1201-32gb", "chat"}, kImageServices);
@@ -1824,6 +1863,14 @@ void check_edit_presets() {
     check("An oversized reference rejects before it is decoded",
           oversize_reason.find("too large") != std::string::npos);
 
+    std::string bomb_reason;
+    try {
+        (void)loom::pack_edit_prompt(inflation_bomb_png(std::size_t{1} << 29), 1, 1, "x");
+    } catch (const std::exception& error) {
+        bomb_reason = error.what();
+    }
+    check("A reference that inflates past the decoder budget rejects",
+          bomb_reason.find("outofmem") != std::string::npos);
 
     const auto listed = [](const json& card) {
         return loom::listed_bundle("loom-fun/example-loom", card, kLock, json());

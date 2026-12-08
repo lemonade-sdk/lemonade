@@ -6,14 +6,11 @@
 #include "lemon/utils/image_sniff.h"
 #include "lemon/utils/version_utils.h"
 
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_RESIZE_IMPLEMENTATION
-#include "lemon/utils/stb/stb_image.h"
-#include "lemon/utils/stb/stb_image_resize.h"
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <functional>
@@ -23,6 +20,28 @@
 #include <set>
 #include <stdexcept>
 #include <vector>
+
+namespace {
+
+constexpr std::size_t kMaxDecoderAllocation = std::size_t{512} * 1024 * 1024;
+
+void* bounded_decoder_malloc(std::size_t size) {
+    return size > kMaxDecoderAllocation ? nullptr : std::malloc(size);
+}
+
+void* bounded_decoder_realloc(void* pointer, std::size_t size) {
+    return size > kMaxDecoderAllocation ? nullptr : std::realloc(pointer, size);
+}
+
+}  // namespace
+
+#define STBI_MALLOC(size) bounded_decoder_malloc(size)
+#define STBI_REALLOC(pointer, size) bounded_decoder_realloc(pointer, size)
+#define STBI_FREE(pointer) std::free(pointer)
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "lemon/utils/stb/stb_image.h"
+#include "lemon/utils/stb/stb_image_resize.h"
 
 namespace lemon {
 namespace backends {
