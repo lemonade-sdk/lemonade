@@ -269,7 +269,16 @@ namespace lemon::backends {
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
 
-        /** Clean up stale TheRock versions, keeping only the pinned ones */
+        enum class RuntimePin { Held, Contended, Unavailable };
+
+        /** Take (once per process) the shared lock on the pinned TheRock version so no other
+         *  Lemonade process can delete it. Retries on each call after a failure. Contended
+         *  means another process is removing it right now; Unavailable means the lock file
+         *  could not be opened. */
+        static RuntimePin ensure_runtime_pin();
+
+        /** Remove TheRock runtimes that are neither the pinned version nor locked by a
+         *  running lemond. */
         static void cleanup_old_therock_versions();
 
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */
