@@ -1016,17 +1016,29 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
   return draft;
 }
 
+function isComponentCopy(entry: unknown, components: unknown[]): boolean {
+  if (!isRecord(entry)) return false;
+  const name = String(entry.id ?? entry.model_name ?? entry.name ?? '').toLowerCase();
+  return name !== '' && components.some(component => String(component).toLowerCase() === name);
+}
+
 export function routerDraftFromModelInfo(model: ModelInfo): RouterDraft {
+  const components: unknown[] = Array.isArray((model as any).components) ? (model as any).components : [];
   const payload: Record<string, unknown> = {
     version: (model as any).version ?? ROUTER_SCHEMA_VERSION,
     model_name: String((model as any).model_name || model.name || model.id || ''),
     recipe: String((model as any).recipe || ''),
-    components: Array.isArray((model as any).components) ? (model as any).components : [],
+    components,
     routing: (model as any).routing,
   };
   // Preserve embedded component manifests for the strict round-trip guard. The editor
   // cannot safely author them, so silently omitting this field here would let a
   // server-loaded HF redistribution policy lose data on its next save.
-  if ('models' in (model as any)) payload.models = (model as any).models;
+  if ('models' in (model as any)) {
+    const embedded = (model as any).models;
+    payload.models = Array.isArray(embedded)
+      ? embedded.filter(entry => !isComponentCopy(entry, components))
+      : embedded;
+  }
   return parseRouterPayload(payload);
 }
