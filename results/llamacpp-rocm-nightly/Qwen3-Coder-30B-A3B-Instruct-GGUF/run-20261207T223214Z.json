@@ -1,0 +1,170 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b1397"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.50.7",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1955.650641,
+                "mean": 1943.420613,
+                "min": 1923.152689,
+                "p50": 1951.458509,
+                "p95": 1955.2314278
+              },
+              "failed_runs": 0,
+              "input_tokens": 3208,
+              "memory_peak_gb": 21.0,
+              "name": "context-4k",
+              "output_tokens": 2,
+              "pp_tps": 1678.3528029736246,
+              "tps": {
+                "max": 39.55852684046046,
+                "mean": 39.00748627619835,
+                "method": "backend",
+                "min": 38.191261839291165,
+                "p50": 39.27267014884342,
+                "p95": 39.52994117129875,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1924.365,
+                "mean": 1911.5109999999997,
+                "method": "backend_prefill",
+                "min": 1890.984,
+                "p50": 1919.184,
+                "p95": 1923.8469,
+                "samples": 3
+              },
+              "vram_peak_gb": 18.03630828857422
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 25915.060088,
+                "mean": 25846.396001999998,
+                "min": 25715.954874,
+                "p50": 25908.173044,
+                "p95": 25914.3713836
+              },
+              "failed_runs": 0,
+              "input_tokens": 24788,
+              "memory_peak_gb": 23.8,
+              "name": "context-32k",
+              "output_tokens": 2,
+              "pp_tps": 961.641947766109,
+              "tps": {
+                "max": 22.002684327487955,
+                "mean": 21.97386754244798,
+                "method": "backend",
+                "min": 21.93944712593243,
+                "p50": 21.979471173923557,
+                "p95": 22.000363012131515,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 25845.268,
+                "mean": 25777.080333333335,
+                "method": "backend_prefill",
+                "min": 25645.948,
+                "p50": 25840.025,
+                "p95": 25844.7437,
+                "samples": 3
+              },
+              "vram_peak_gb": 20.688716888427734
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-07T23:19:53Z",
+      "accuracy": {
+        "passed": 41,
+        "total": 45,
+        "score": 0.9111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "tool-weather",
+            "response": "[{\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}, {\"arguments\": \"{\\\"amount\\\":100,\\\"from_currency\\\":\\\"EUR\\\",\\\"to_currency\\\":\\\"USD\\\"}\", \"name\": \"convert_currency\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-currency",
+            "response": "[{\"arguments\": \"{\\\"amount\\\":50,\\\"from_currency\\\":\\\"USD\\\",\\\"to_currency\\\":\\\"EUR\\\"}\", \"name\": \"convert_currency\"}, {\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-event",
+            "response": "[{\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}, {\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-search",
+            "response": "[{\"arguments\": \"{\\\"query\\\":\\\"wireless headphones\\\",\\\"max_price\\\":100,\\\"in_stock\\\":true}\", \"name\": \"search_products\"}, {\"arguments\": \"{\\\"query\\\":\\\"wireless headphones\\\",\\\"max_price\\\":100,\\\"in_stock\\\":true}\", \"name\": \"search_products\"}]",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-07T23:16:42Z",
+  "fork_id": "llamacpp-rocm-nightly",
+  "fork_label": "llama.cpp ROCm Nightly (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llamacpp-rocm",
+  "fork_version": "b1401",
+  "rocm_version": "10.4.0a20261207",
+  "fork_backend": "rocm-nightly",
+  "experimental": false,
+  "run_id": "47934674221",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47934674221",
+  "commit": "5444d13f8c86adb8a9f645d3e53b3afbed45ab78",
+  "lemonade_version": "v2026.50.7",
+  "runner": "ephemeral-devlab-x2-la03-s02-d03-147032145492"
+}

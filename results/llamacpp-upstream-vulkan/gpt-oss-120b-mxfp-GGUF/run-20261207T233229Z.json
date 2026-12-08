@@ -1,0 +1,163 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.50.7",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "ggml-org/gpt-oss-120b-GGUF:gpt-oss-120b-MXFP4.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "gpt-oss-120b-mxfp-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 4575.122607,
+                "mean": 4560.290380333334,
+                "min": 4544.241709,
+                "p50": 4561.506825,
+                "p95": 4573.7610288000005
+              },
+              "failed_runs": 0,
+              "input_tokens": 3120,
+              "memory_peak_gb": 62.2,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 749.3218344237022,
+              "tps": {
+                "max": 50.98727464966375,
+                "mean": 50.14558145953686,
+                "method": "backend",
+                "min": 49.37039750965321,
+                "p50": 50.07907221929362,
+                "p95": 50.89645440662674,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 4184.921,
+                "mean": 4163.8240000000005,
+                "method": "backend_prefill",
+                "min": 4147.318,
+                "p50": 4159.233,
+                "p95": 4182.3522,
+                "samples": 3
+              },
+              "vram_peak_gb": 59.58159637451172
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 36704.213746,
+                "mean": 36677.79224266667,
+                "min": 36659.953652,
+                "p50": 36669.20933,
+                "p95": 36700.7133044
+              },
+              "failed_runs": 0,
+              "input_tokens": 23704,
+              "memory_peak_gb": 63.3,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 655.9398725736768,
+              "tps": {
+                "max": 39.82969660252688,
+                "mean": 39.71402575492875,
+                "method": "backend",
+                "min": 39.62163424643822,
+                "p50": 39.690746415821145,
+                "p95": 39.815801583856306,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 36164.482,
+                "mean": 36137.469333333334,
+                "method": "backend_prefill",
+                "min": 36118.147,
+                "p50": 36129.779,
+                "p95": 36161.0117,
+                "samples": 3
+              },
+              "vram_peak_gb": 60.66173553466797
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-07T23:39:09Z",
+      "accuracy": {
+        "passed": 43,
+        "total": 45,
+        "score": 0.9556,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "Each brother has only Alice as a sister, so they each have one sister.  \nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "tool-search",
+            "response": "We need to search products with query \"wireless headphones\", max_price 100, in_stock true. Use function.",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "arith-paren",
+            "py-fizzbuzz"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-07T23:39:09Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13056",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "47934674221",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47934674221",
+  "commit": "5444d13f8c86adb8a9f645d3e53b3afbed45ab78",
+  "lemonade_version": "v2026.50.7",
+  "runner": "ephemeral-devlab-x2-la03-s01-d05-147032145538"
+}

@@ -1,0 +1,158 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.50.7",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "mmproj": "unsloth/Qwen3.6-35B-A3B-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Qwen3.6-35B-A3B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 2464.255146,
+                "mean": 2461.6585450000002,
+                "min": 2459.415738,
+                "p50": 2461.304751,
+                "p95": 2463.9601065
+              },
+              "failed_runs": 0,
+              "input_tokens": 3210,
+              "memory_peak_gb": 25.9,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 1538.2263549594797,
+              "tps": {
+                "max": 52.137214171443624,
+                "mean": 51.63216624528621,
+                "method": "backend",
+                "min": 51.339002240001726,
+                "p50": 51.420282324413265,
+                "p95": 52.06552098674059,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 2092.744,
+                "mean": 2086.8276666666666,
+                "method": "backend_prefill",
+                "min": 2082.933,
+                "p50": 2084.806,
+                "p95": 2091.9502,
+                "samples": 3
+              },
+              "vram_peak_gb": 22.13149642944336
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 19905.594778,
+                "mean": 19805.809330333333,
+                "min": 19715.298806,
+                "p50": 19796.534407,
+                "p95": 19894.688740899997
+              },
+              "failed_runs": 0,
+              "input_tokens": 24790,
+              "memory_peak_gb": 26.4,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 1279.6358534049054,
+              "tps": {
+                "max": 46.992829883482514,
+                "mean": 46.748443964454275,
+                "method": "backend",
+                "min": 46.35559621835925,
+                "p50": 46.89690579152104,
+                "p95": 46.98323747428636,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 19473.803,
+                "mean": 19373.024666666664,
+                "method": "backend_prefill",
+                "min": 19279.546,
+                "p50": 19365.725,
+                "p95": 19462.9952,
+                "samples": 3
+              },
+              "vram_peak_gb": 22.705768585205078
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-08T00:16:15Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "rothers and 1 sister. This means there are 4 girls in total in the family: Alice herself and her 1 sister.\n\nFrom the perspective of any one of Alice's brothers, his sisters are all the female siblings in the family. Since there are 4 girls (Alice + her sister), each brother has 4 sisters.\n\nAnswer: 4",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-08T00:16:15Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13066",
+  "rocm_version": "10.2.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "47934674221",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47934674221",
+  "commit": "5444d13f8c86adb8a9f645d3e53b3afbed45ab78",
+  "lemonade_version": "v2026.50.7",
+  "runner": "ephemeral-devlab-x2-la03-s02-d03-147032145492"
+}

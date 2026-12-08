@@ -1,0 +1,149 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.50.7",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3-Coder-Next-GGUF:Qwen3-Coder-Next-MXFP4_MOE.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Qwen3-Coder-Next-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 3535.500333,
+                "mean": 3527.0630536666663,
+                "min": 3519.861645,
+                "p50": 3525.827183,
+                "p95": 3534.5330179999996
+              },
+              "failed_runs": 0,
+              "input_tokens": 3208,
+              "memory_peak_gb": 47.8,
+              "name": "context-4k",
+              "output_tokens": 2,
+              "pp_tps": 918.8152473222493,
+              "tps": {
+                "max": 35.02995060776964,
+                "mean": 34.24720499081534,
+                "method": "backend",
+                "min": 33.71771528761211,
+                "p50": 33.99394907706428,
+                "p95": 34.926350454699104,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 3499.316,
+                "mean": 3491.4626666666663,
+                "method": "backend_prefill",
+                "min": 3485.12,
+                "p50": 3489.952,
+                "p95": 3498.3795999999998,
+                "samples": 3
+              },
+              "vram_peak_gb": 45.41632080078125
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 29284.346613,
+                "mean": 29248.748928999998,
+                "min": 29190.79251,
+                "p50": 29271.107664,
+                "p95": 29283.0227181
+              },
+              "failed_runs": 0,
+              "input_tokens": 24788,
+              "memory_peak_gb": 48.6,
+              "name": "context-32k",
+              "output_tokens": 2,
+              "pp_tps": 849.3374047467014,
+              "tps": {
+                "max": 30.231573855734926,
+                "mean": 29.824282537065983,
+                "method": "backend",
+                "min": 29.30832356389215,
+                "p50": 29.93295019157088,
+                "p95": 30.201711489318523,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 29224.415,
+                "mean": 29185.153666666665,
+                "method": "backend_prefill",
+                "min": 29133.242,
+                "p50": 29197.804,
+                "p95": 29221.7539,
+                "samples": 3
+              },
+              "vram_peak_gb": 46.164649963378906
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-08T00:06:35Z",
+      "accuracy": {
+        "passed": 45,
+        "total": 45,
+        "score": 1.0,
+        "questions_version": "7806a316d254",
+        "failures": [],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-08T00:06:35Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13056",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "47934674221",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/47934674221",
+  "commit": "5444d13f8c86adb8a9f645d3e53b3afbed45ab78",
+  "lemonade_version": "v2026.50.7",
+  "runner": "ephemeral-devlab-x2-la03-s04-d01-147032145438"
+}
