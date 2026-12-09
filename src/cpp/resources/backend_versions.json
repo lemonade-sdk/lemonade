@@ -522,7 +522,7 @@
     "rocm": "rocm-10.0-rocmfpx@sha256:4df326e907a469f4acc6091fa7fb68fb275c2d5a7136bacd8e47e7339a5c49f7"
   },
   "halogen": {
-    "rocm": "0.21.0@sha256:382e8296ff68fcd7deda7847a3bf4b55882d31041bec6bfb2dffe4ea9bb90de6"
+    "rocm": "0.22.4@sha256:c91a93e828ea74f319bb2cab0906e50f9dc757508bb3fb88c2efaf67fc766090"
   },
   "gufo": {
     "rocm": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
