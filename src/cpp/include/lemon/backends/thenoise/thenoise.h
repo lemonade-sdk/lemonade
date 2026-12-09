@@ -51,7 +51,7 @@ inline const BackendDescriptor descriptor = {
     /*support*/ {
         {"rocm", BackendTier::Core, BackendFormat::Python, {"linux", "windows"}, {{"amd_gpu", {"gfx103X", "gfx110X", "gfx120X", "gfx1150", "gfx1151", "gfx1152"}}}, "Supported AMD ROCm families"},
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
-        {"cuda", BackendTier::Experimental, BackendFormat::Python, {"linux"}, {{"nvidia_gpu", {}}}, "NVIDIA GPUs"},
+        {"cuda", BackendTier::Experimental, BackendFormat::Python, {"linux", "windows"}, {{"nvidia_gpu", {}}}, "NVIDIA GPUs"},
 #endif
     },
     /*about*/ {
