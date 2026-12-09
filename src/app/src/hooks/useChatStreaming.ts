@@ -314,6 +314,11 @@ export function useChatStreaming(
                     entry.status = r.error ? 'error' : 'done';
                   }
                 }
+                // Publish this completion so React renders it while siblings are still running.
+                setActiveStreams(prev => ({
+                  ...prev,
+                  [convoId]: { ...(prev[convoId] || { content: '', thinking: '', toolCalls: [] }), toolCalls: [...allToolCalls] },
+                }));
                 return r;
               }));
 
