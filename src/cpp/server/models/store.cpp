@@ -386,6 +386,13 @@ void ModelStore::patch_removed(const std::string& model_name) {
             LOG(INFO, "ModelStore") << "Marked '" << model_name << "' as not downloaded" << std::endl;
         }
     }
+    // is_downloaded() trusts a collection's stored state, so it must follow its components here.
+    for (const auto& [name, state] :
+         collection_states_after_component(store_write.draft(), model_name, false)) {
+        store_write.draft()[name].downloaded = state;
+        LOG(INFO, "ModelStore") << "Collection '" << name << "' downloaded=" << state
+                                << " (dependent on " << model_name << ")" << std::endl;
+    }
 }
 
 

@@ -928,10 +928,6 @@ function parseClassifier(value: unknown, index: number): RouterClassifier {
   };
 }
 
-function componentIdentity(name: string): string {
-  return name.startsWith('user.') ? name.slice('user.'.length) : name;
-}
-
 export function parseRouterPayload(payload: unknown): RouterDraft {
   const root = isRecord(payload) ? payload : null;
   if (!root) throw new Error('Router JSON must be an object.');
@@ -1011,12 +1007,9 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
     const expected = new Set<string>(draft.candidates);
     if (draft.mode === 'llm') expected.add(draft.llmRouter.model);
     else draft.classifiers.forEach(classifier => expected.add(classifier.model));
-    // The server reports a component that is no longer registered by its stored
-    // `user.`-prefixed name, while the routing policy keeps the name the author wrote.
-    const declared = new Set(declaredComponents.map(componentIdentity));
-    const expectedIds = new Set([...expected].map(componentIdentity));
-    const extra = declaredComponents.filter(component => !expectedIds.has(componentIdentity(component)));
-    const missing = [...expected].filter(component => !declared.has(componentIdentity(component)));
+    const declared = new Set(declaredComponents);
+    const extra = [...declared].filter(component => !expected.has(component));
+    const missing = [...expected].filter(component => !declared.has(component));
     if (extra.length || missing.length) {
       throw new Error(`Router components do not match editable routing dependencies${extra.length ? `; extra: ${extra.join(', ')}` : ''}${missing.length ? `; missing: ${missing.join(', ')}` : ''}.`);
     }
@@ -1024,13 +1017,40 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
   return draft;
 }
 
+// Only server model objects carry `object: "model"`; collection manifest entries do not.
 function mirrorsRegisteredComponents(embedded: unknown, components: unknown[]): boolean {
   if (!Array.isArray(embedded)) return false;
   const declared = new Set(components.filter((name): name is string => typeof name === 'string'));
-  return embedded.every(entry => {
-    if (!isRecord(entry)) return false;
-    const name = typeof entry.id === 'string' ? entry.id : entry.model_name;
-    return typeof name === 'string' && declared.has(name);
+  return embedded.every(entry => isRecord(entry)
+    && entry.object === 'model'
+    && typeof entry.id === 'string'
+    && declared.has(entry.id));
+}
+
+function policyModelReferences(routing: unknown): Set<string> {
+  const names = new Set<string>();
+  if (!isRecord(routing)) return names;
+  if (Array.isArray(routing.candidates)) {
+    routing.candidates.forEach(name => { if (typeof name === 'string') names.add(name); });
+  }
+  if (Array.isArray(routing.classifiers)) {
+    routing.classifiers.forEach(classifier => {
+      if (isRecord(classifier) && typeof classifier.model === 'string') names.add(classifier.model);
+    });
+  }
+  if (isRecord(routing.router) && typeof routing.router.model === 'string') names.add(routing.router.model);
+  return names;
+}
+
+function reconcileUnregisteredUserComponents(components: unknown[], embedded: unknown, routing: unknown): unknown[] {
+  const registered = new Set(Array.isArray(embedded)
+    ? embedded.filter(isRecord).map(entry => entry.id).filter((id): id is string => typeof id === 'string')
+    : []);
+  const referenced = policyModelReferences(routing);
+  return components.map(component => {
+    if (typeof component !== 'string' || !component.startsWith('user.') || registered.has(component)) return component;
+    const bare = component.slice('user.'.length);
+    return referenced.has(bare) && !components.includes(bare) ? bare : component;
   });
 }
 
@@ -1039,13 +1059,16 @@ export function routerDraftFromModelInfo(model: ModelInfo): RouterDraft {
     version: (model as any).version ?? ROUTER_SCHEMA_VERSION,
     model_name: String((model as any).model_name || model.name || model.id || ''),
     recipe: String((model as any).recipe || ''),
-    components: Array.isArray((model as any).components) ? (model as any).components : [],
+    components: [],
     routing: (model as any).routing,
   };
+  const embedded = (model as any).models;
+  if (Array.isArray((model as any).components)) {
+    payload.components = reconcileUnregisteredUserComponents((model as any).components, embedded, payload.routing);
+  }
   // The server echoes every registered component's model object in `models`. Those
   // definitions already live on the server, so a save that references them by name
   // loses nothing. Anything else is kept so the strict round-trip guard still rejects it.
-  const embedded = (model as any).models;
   if (embedded !== undefined && !mirrorsRegisteredComponents(embedded, payload.components as unknown[])) {
     payload.models = embedded;
   }
