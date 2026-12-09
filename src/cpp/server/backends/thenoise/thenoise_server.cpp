@@ -170,7 +170,8 @@ void launch_bundled_python(std::string& exe_path,
                            std::vector<std::pair<std::string, std::string>>& env_vars,
                            const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"), backend);
+        exe_path, get_environment_variable_utf8("PATH"), backend,
+        get_environment_variable_utf8("TORCHDYNAMO_DISABLE"));
     exe_path = launch.executable;
     args.insert(args.begin(), launch.args.begin(), launch.args.end());
     env_vars = launch.env_vars;
