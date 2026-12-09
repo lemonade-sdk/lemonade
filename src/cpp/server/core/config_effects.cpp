@@ -167,6 +167,7 @@ void ConfigEffects::apply_bin_change(const std::string& section,
     } catch (const std::exception& e) {
         LOG(WARNING, "Server") << "install_backend(" << recipe << ":" << backend
                                << ") failed after *_bin change: " << e.what() << std::endl;
+        if (recipe == "strata") throw;
     }
 
     // Best-effort reload of previously-loaded models on the new binary.

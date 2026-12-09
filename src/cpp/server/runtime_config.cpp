@@ -1391,7 +1391,8 @@ void RuntimeConfig::apply_changes(const json& changes, json& applied_diff) {
     }
 }
 
-json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effect_cb) {
+json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effect_cb,
+                        ConfigSideEffectCallback persist_cb) {
     if (!changes.is_object() || changes.empty()) {
         throw std::invalid_argument("Request body must be a non-empty JSON object");
     }
@@ -1435,6 +1436,7 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         pending_effects_ = json::object();
     }
 
+    if (persist_cb) persist_cb(updated);
     json response = {{"status", "success"}, {"updated", updated}};
     if (!message.empty()) {
         response["message"] = message;

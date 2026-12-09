@@ -4,16 +4,19 @@
 #include <lemon/backends/whispercpp/whispercpp.h>
 #include <lemon/config_file.h>
 #include <lemon/runtime_config.h>
+#include <lemon/server/download_manager.h>
 #include <lemon/utils/path_utils.h>
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 using lemon::RuntimeConfig;
 using nlohmann::json;
@@ -123,6 +126,54 @@ int main() {
     }
     {
         RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        std::atomic<bool> persisting{false};
+        std::atomic<bool> release{false};
+        std::atomic<bool> activation_attempted{false};
+        std::atomic<bool> activation_entered{false};
+        std::mutex persisted_mutex;
+        json persisted = {{"strata", {{"runtime", "qwen"}}}};
+        std::thread settings([&] {
+            config.set({{"log_level", "debug"}}, nullptr, [&](const json& updated) {
+                json snapshot;
+                {
+                    std::lock_guard<std::mutex> lock(persisted_mutex);
+                    snapshot = persisted;
+                }
+                persisting.store(true);
+                while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                snapshot["log_level"] = updated["log_level"];
+                std::lock_guard<std::mutex> lock(persisted_mutex);
+                persisted = snapshot;
+            });
+        });
+        while (!persisting.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::thread activation([&] {
+            activation_attempted.store(true);
+            config.set_strata_runtime_transactionally(
+                "qwen", "inkling",
+                [&](const std::function<void()>& commit) {
+                    activation_entered.store(true);
+                    commit();
+                }, [&](const json& applied) {
+                    std::lock_guard<std::mutex> lock(persisted_mutex);
+                    persisted["strata"]["runtime"] = applied["strata"]["runtime"];
+                });
+        });
+        while (!activation_attempted.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const bool waited = !activation_entered.load();
+        release.store(true);
+        settings.join();
+        activation.join();
+        if (!waited || !activation_entered.load() ||
+            config.backend_string("strata", "runtime") != "inkling" ||
+            persisted["strata"]["runtime"] != "inkling" || persisted["log_level"] != "debug") {
+            std::puts("[FAIL] Runtime activation did not wait for settings persistence");
+            ++failures;
+        }
+    }
+    {
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
         const json change = {{"strata", {{"runtime", "inkling"}}}};
         int calls = 0;
         const auto effect = [&](const json& applied) {
@@ -182,6 +233,40 @@ int main() {
             std::puts("[FAIL] Stale Strata activation was accepted");
             ++failures;
         } catch (const std::runtime_error&) {}
+    }
+    {
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        lemon::DownloadManager downloads;
+        std::atomic<bool> started{false};
+        std::atomic<bool> release{false};
+        auto install = [&](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+            started.store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        downloads.start("backend:strata:rocm", "backend", "strata:rocm", install, true, true);
+        while (!started.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const json change = {{"strata", {{"rocm_bin", "v0.2.29"}}}};
+        bool rejected = false;
+        try {
+            config.set(change, [&](const json&) {
+                downloads.run_tracked("backend:strata:rocm", "backend", "strata:rocm", install);
+            });
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        bool pending_rejected = false;
+        try {
+            config.set_strata_runtime_transactionally(
+                "qwen", "inkling", [](const std::function<void()>& commit) { commit(); }, nullptr);
+        } catch (const std::runtime_error&) {
+            pending_rejected = true;
+        }
+        release.store(true);
+        const json retried = config.set(change, [](const json&) {});
+        if (!rejected || !pending_rejected || retried["updated"] != change) {
+            std::puts("[FAIL] Conflicting install did not preserve retryable configuration effects");
+            ++failures;
+        }
     }
     {
         namespace fs = std::filesystem;

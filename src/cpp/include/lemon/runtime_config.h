@@ -15,7 +15,7 @@ namespace lemon {
 
 using json = nlohmann::json;
 
-// Callback invoked after config changes are applied (outside the lock).
+// Callback invoked after config changes are applied (outside the config data lock).
 // Receives a nested JSON object containing only the entries that actually
 // changed (mirrors the input shape, e.g. {"port": 9000, "llamacpp": {"vulkan_bin": "latest"}}).
 using ConfigSideEffectCallback = std::function<void(const json& applied_changes)>;
@@ -103,12 +103,13 @@ public:
     json recipe_options(const std::string& backend) const;
 
     // --- Unified setter ---
-    // Validates and applies changes, then calls side_effect_cb (outside lock)
-    // with a nested JSON of entries that actually changed.
+    // Validates and applies changes, then calls side_effect_cb with entries that
+    // actually changed and persist_cb with entries to save, while serializing setters.
     // Accepts nested JSON: {"llamacpp": {"backend": "vulkan"}} merges into
     // the llamacpp section rather than replacing it.
     // Returns JSON: {"status":"success","updated":{...}} or throws on validation error.
-    json set(const json& changes, ConfigSideEffectCallback side_effect_cb = nullptr);
+    json set(const json& changes, ConfigSideEffectCallback side_effect_cb = nullptr,
+             ConfigSideEffectCallback persist_cb = nullptr);
     void set_strata_runtime_transactionally(
         const std::string& expected, const std::string& runtime,
         const std::function<void(const std::function<void()>&)>& transaction,

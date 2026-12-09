@@ -90,7 +90,12 @@ function startDownloadAgain(download: DownloadListItem, action: 'Resume' | 'Retr
     request = api.installBackend(
       download.modelName.slice(0, separator),
       download.modelName.slice(separator + 1),
-      { onProgress: wake, onComplete: wake, onError },
+      {
+        ...(download.strataRuntime ? { strataRuntime: download.strataRuntime } : {}),
+        onProgress: wake,
+        onComplete: wake,
+        onError,
+      },
     );
   } else {
     request = api.pullModel(download.modelName, { onProgress: wake, onComplete: wake, onError });

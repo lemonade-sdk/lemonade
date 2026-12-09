@@ -1084,7 +1084,13 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         }
         runtimeConfigRequestRef.current += 1;
         setRuntimeConfig(config);
-        setStrataRuntimeDraft(null);
+        setStrataRuntimeDraft(current => (
+          current === runtimeSwitch
+            && serverGenerationRef.current === serverGeneration
+            && api.baseUrl === serverUrl
+            ? null
+            : current
+        ));
         await fetchInfo(false, { afterPending: true });
       }
 
@@ -1113,6 +1119,15 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       waitController.abort();
       pendingBackendActionsRef.current.delete(key);
       setInstalling(current => current === key ? null : current);
+      if (runtimeSwitch) {
+        setStrataRuntimeDraft(current => (
+          current === runtimeSwitch
+            && serverGenerationRef.current === serverGeneration
+            && api.baseUrl === serverUrl
+            ? null
+            : current
+        ));
+      }
       void downloadStore.refresh();
     }
   }, [fetchInfo, handleRuntimeChange, strataRuntimeDraft, syncBackendStatus, toast]);

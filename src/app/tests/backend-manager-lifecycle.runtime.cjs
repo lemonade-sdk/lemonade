@@ -67,6 +67,11 @@ assert.match(
   installBlock,
   /strataRuntime: runtimeSwitch/,
 );
+assert.match(
+  installBlock,
+  /if \(runtimeSwitch[\s\S]*?current === runtimeSwitch[\s\S]*?serverGenerationRef\.current === serverGeneration[\s\S]*?api\.baseUrl === serverUrl/,
+  'failed Strata updates restore the saved selection only when the server and draft still match',
+);
 assert.doesNotMatch(installBlock, /handleRuntimeChange\('strata'/);
 assert.match(source, /fetchInfo\(false, \{ afterPending: true \}\)/);
 
@@ -297,14 +302,14 @@ async function runBehaviorChecks() {
     const output = ts.transpileModule(`module.exports = ${initializer};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;
-    for (const scenario of ['success', 'failure', 'server-change', 'other-runtime']) {
+    for (const scenario of ['success', 'failure', 'server-change', 'other-runtime', 'newer-selection']) {
       const install = deferred();
       const terminal = deferred();
       const serverGenerationRef = { current: 0 };
       const messages = [];
       let callbacks;
       let configReads = 0;
-      let draftCleared = false;
+      let draft = 'inkling';
       const api = {
         baseUrl: 'server-a',
         installBackend: async (_recipe, _backend, value) => { callbacks = value; await install.promise; },
@@ -322,7 +327,9 @@ async function runBehaviorChecks() {
         RECIPE_LABELS: {}, sysInfoRef: { current: null },
         setInstalling: () => {}, strataRuntimeDraft: 'inkling',
         handleRuntimeChange: () => { throw new Error('must not save before install'); },
-        setStrataRuntimeDraft: () => { draftCleared = true; },
+        setStrataRuntimeDraft: update => {
+          draft = typeof update === 'function' ? update(draft) : update;
+        },
         runtimeConfigRequestRef: { current: 0 },
         setRuntimeConfig: () => {},
         backendRuntimeRecord: value => value,
@@ -343,11 +350,17 @@ async function runBehaviorChecks() {
       if (scenario === 'server-change') {
         serverGenerationRef.current++;
         api.baseUrl = 'server-b';
+        draft = 'hy4';
       }
+      if (scenario === 'newer-selection') draft = 'hy4';
       install.resolve();
       terminal.resolve({ status: 'completed' });
       await pending;
-      assert.equal(draftCleared, scenario === 'success');
+      assert.equal(
+        draft,
+        scenario === 'server-change' || scenario === 'newer-selection' ? 'hy4' : null,
+        `cleanup restores the saved selection only if the server and draft still match the request (${scenario})`,
+      );
       if (scenario === 'failure') assert.match(messages.at(-1), /download failed/);
       if (scenario === 'server-change') {
         assert.equal(configReads, 0);

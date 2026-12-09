@@ -111,7 +111,8 @@ const RouteArg kStrataRuntime{"strata_runtime", ArgIn::JsonBody,
                              {{"enum", json::array({"qwen", "qwen4-lite", "ling32", "hy4", "inkling"})}},
                              false, Support::Available,
                              "Strata only: install and activate this runtime after the download succeeds. "
-                             "Requires admin authorization."};
+                             "Requires admin authorization. Conflicting installs are rejected; retry after "
+                             "the active install finishes."};
 const RouteArg kProvider{"provider", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
                          "Cloud providers, which take `backend: \"cloud\"`, required: a short identifier "
                          "matching `[a-z0-9_-]+`, such as `fireworks`, used as the provider's model-name "
@@ -347,9 +348,10 @@ public:
                 if (!subscribe) {
                     const std::string name = recipe + ":" +
                         BackendManager::canonical_backend_name(recipe, backend);
-                    res.set_content(ctx_.downloads->start("backend:" + name, "backend",
-                                                          name, operation).dump(),
-                                    "application/json");
+                    const std::string download_id = "backend:" + name;
+                    auto response = ctx_.downloads->start(download_id, "backend", name, operation,
+                                                          true, !strata_runtime.empty(), strata_runtime);
+                    res.set_content(response.dump(), "application/json");
                     return;
                 }
 

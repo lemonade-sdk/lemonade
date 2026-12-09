@@ -19,11 +19,12 @@ assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.Diag
 const calls = [];
 const wakeCalls = [];
 const callbacks = [];
+const options = [];
 const ctx = {
   module: { exports: {} },
   api: {
     pullModel: async (name, cb) => { calls.push(['model', name]); callbacks.push(cb); },
-    installBackend: async (recipe, backend, cb) => { calls.push(['backend', recipe, backend]); callbacks.push(cb); },
+    installBackend: async (recipe, backend, cb) => { calls.push(['backend', recipe, backend]); callbacks.push(cb); options.push(cb); },
   },
   downloadStore: { wake: (name, kind) => wakeCalls.push([name, kind]) },
   friendlyErrorMessage: err => err.message,
@@ -34,16 +35,20 @@ const restart = ctx.module.exports;
 
 restart({ modelName: 'llamacpp:rocm', downloadType: 'backend' }, 'Resume');
 restart({ modelName: 'sdcpp:cuda', downloadType: 'backend' }, 'Retry');
+restart({ modelName: 'strata:cpu', downloadType: 'backend', strataRuntime: 'inkling' }, 'Retry');
 restart({ modelName: 'Qwen3', downloadType: 'model' }, 'Retry');
 assert.deepEqual(calls, [
   ['backend', 'llamacpp', 'rocm'],
   ['backend', 'sdcpp', 'cuda'],
+  ['backend', 'strata', 'cpu'],
   ['model', 'Qwen3'],
 ]);
 assert.deepEqual(wakeCalls, [
-  ['llamacpp:rocm', 'backend'], ['sdcpp:cuda', 'backend'], ['Qwen3', 'model'],
+  ['llamacpp:rocm', 'backend'], ['sdcpp:cuda', 'backend'], ['strata:cpu', 'backend'], ['Qwen3', 'model'],
 ]);
+assert.equal(options[2].strataRuntime, 'inkling', 'backend resume/retry must preserve the requested Strata runtime');
+assert.equal(options[0].strataRuntime, undefined, 'ordinary backend retries must not request a Strata runtime');
 callbacks[0].onProgress({ percent: 50 });
 callbacks[0].onComplete();
-assert.equal(wakeCalls.length, 5, 'backend progress and completion must refresh the server snapshot');
+assert.equal(wakeCalls.length, 6, 'backend progress and completion must refresh the server snapshot');
 console.log('Backend download restart regression checks passed.');

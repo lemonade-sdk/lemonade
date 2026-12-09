@@ -26,6 +26,7 @@ export interface DownloadListItem {
   speedSampleTime?: number;
   speedSampleBytes?: number;
   collectionComponents?: string[];
+  strataRuntime?: string;
   declaredTotalBytes?: number;
   completedFilesBytes?: number;
   knownFileSizes?: NumericRecord;
@@ -414,6 +415,7 @@ export function normalizeDownload(raw: DownloadProgressEvent, previous?: Downloa
     speedSampleTime: progress.speedSampleTime,
     speedSampleBytes: progress.speedSampleBytes,
     collectionComponents: normalizeCollectionComponents(raw) || previous?.collectionComponents,
+    strataRuntime: (raw.strata_runtime ?? previous?.strataRuntime ?? '').trim() || undefined,
     declaredTotalBytes: progress.declaredTotalBytes,
     completedFilesBytes: progress.completedFilesBytes,
     knownFileSizes: progress.knownFileSizes,

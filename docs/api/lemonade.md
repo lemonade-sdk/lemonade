@@ -585,6 +585,7 @@ With `stream: true` and `subscribe: false`: the server-owned download job.
 - `id` - Stable download id. Model downloads use `model:<model_name>`. Backend downloads use `backend:<recipe>:<backend>`.
 - `type` - Download type.
 - `model_name` - Lemonade model name associated with the job, or `recipe:backend` for a backend job.
+- `strata_runtime` - Requested Strata runtime for a backend job, or an empty string for an ordinary Strata install.
 - `status` - Current state: `downloading`, `paused`, `cancelled`, `completed`, or `error`.
 - `running` - Whether the download worker is still active. A terminal-looking status may still have `running=true` while the worker is releasing resources.
 - `file` - The file downloading now.
@@ -694,6 +695,7 @@ Active, paused, cancelled and failed jobs stay listed until a client removes the
 - `id` - Stable download id. Model downloads use `model:<model_name>`. Backend downloads use `backend:<recipe>:<backend>`.
 - `type` - Download type.
 - `model_name` - Lemonade model name associated with the job, or `recipe:backend` for a backend job.
+- `strata_runtime` - Requested Strata runtime for a backend job, or an empty string for an ordinary Strata install.
 - `status` - Current state: `downloading`, `paused`, `cancelled`, `completed`, or `error`.
 - `running` - Whether the download worker is still active. A terminal-looking status may still have `running=true` while the worker is releasing resources.
 - `file` - The file downloading now.
@@ -827,6 +829,7 @@ A `pause` or `cancel` for a job that already finished leaves it as it is.
 - `id` - Stable download id. Model downloads use `model:<model_name>`. Backend downloads use `backend:<recipe>:<backend>`.
 - `type` - Download type.
 - `model_name` - Lemonade model name associated with the job, or `recipe:backend` for a backend job.
+- `strata_runtime` - Requested Strata runtime for a backend job, or an empty string for an ordinary Strata install.
 - `status` - Current state: `downloading`, `paused`, `cancelled`, `completed`, or `error`.
 - `running` - Whether the download worker is still active. A terminal-looking status may still have `running=true` while the worker is releasing resources.
 - `file` - The file downloading now.
@@ -2494,7 +2497,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `stream` | No | `true` sends the response as server-sent events as it progresses; `false` sends one response once complete. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `force` | No | Local backends: if `true`, installs a backend this system does not support anyway. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `source` | No | Local backends: where the backend's files come from, `github` or the `modelscope` mirror, for this request only. Defaults to the server's `backend_source`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `strata_runtime` | No | Strata only: install and activate this runtime after the download succeeds. Requires admin authorization. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `strata_runtime` | No | Strata only: install and activate this runtime after the download succeeds. Requires admin authorization. Conflicting installs are rejected; retry after the active install finishes. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `provider` | No | Cloud providers, which take `backend: "cloud"`, required: a short identifier matching `[a-z0-9_-]+`, such as `fireworks`, used as the provider's model-name prefix. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `base_url` | No | Cloud providers, required: the provider's base URL, such as one ending in `/v1`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `api_key` | No | Cloud providers: an API key, held in `lemond`'s memory. The provider's environment variable takes precedence; see [`POST /v1/cloud/auth`](#post-v1cloudauth). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -2703,6 +2706,7 @@ A cloud provider registered.
 - `id` - Stable download id. Model downloads use `model:<model_name>`. Backend downloads use `backend:<recipe>:<backend>`.
 - `type` - Download type.
 - `model_name` - Lemonade model name associated with the job, or `recipe:backend` for a backend job.
+- `strata_runtime` - Requested Strata runtime for a backend job, or an empty string for an ordinary Strata install.
 - `status` - Current state: `downloading`, `paused`, `cancelled`, `completed`, or `error`.
 - `running` - Whether the download worker is still active. A terminal-looking status may still have `running=true` while the worker is releasing resources.
 - `file` - The file downloading now.

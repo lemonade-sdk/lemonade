@@ -399,6 +399,7 @@ export interface DownloadProgressEvent {
   type?: 'model' | 'backend' | string;
   model_name?: string;
   name?: string;
+  strata_runtime?: string;
   status?: 'downloading' | 'paused' | 'completed' | 'error' | 'cancelled' | string;
   running?: boolean;
   created_at?: number | string;
