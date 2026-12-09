@@ -584,6 +584,26 @@ assert.throws(
   /Embedded models are not editable/,
   'server detail loading must not bypass the embedded-model round-trip guard',
 );
+{
+  const serverDetail = {
+    ...implicitAllPayload,
+    id: implicitAllPayload.model_name,
+    models: [{ id: 'user.fast', recipe: 'llamacpp', checkpoint: 'org/fast:Q4_K_M' }],
+  };
+  const draft = router.routerDraftFromModelInfo(serverDetail);
+  assert.equal(draft.name, 'implicit-all', 'a registered router must open in the editor (#4424)');
+  assert.deepEqual(draft.candidates, ['user.fast']);
+  assert.equal(draft.defaultModel, 'user.fast');
+  assert.equal(draft.rules.length, 1);
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...serverDetail,
+      models: [...serverDetail.models, { id: 'unregistered.helper' }],
+    }),
+    /Embedded models are not editable/,
+    'embedded models beyond the declared components must still fail closed',
+  );
+}
 assert.throws(
   () => router.parseRouterPayload({ ...implicitAllPayload, components: ['user.fast', 'unused.helper'] }),
   /components do not match editable routing dependencies/,

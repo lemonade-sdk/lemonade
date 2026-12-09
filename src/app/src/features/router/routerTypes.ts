@@ -1016,6 +1016,16 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
   return draft;
 }
 
+function mirrorsRegisteredComponents(embedded: unknown, components: unknown[]): boolean {
+  if (!Array.isArray(embedded)) return false;
+  const declared = new Set(components.filter((name): name is string => typeof name === 'string'));
+  return embedded.every(entry => {
+    if (!isRecord(entry)) return false;
+    const name = typeof entry.id === 'string' ? entry.id : entry.model_name;
+    return typeof name === 'string' && declared.has(name);
+  });
+}
+
 export function routerDraftFromModelInfo(model: ModelInfo): RouterDraft {
   const payload: Record<string, unknown> = {
     version: (model as any).version ?? ROUTER_SCHEMA_VERSION,
@@ -1024,9 +1034,12 @@ export function routerDraftFromModelInfo(model: ModelInfo): RouterDraft {
     components: Array.isArray((model as any).components) ? (model as any).components : [],
     routing: (model as any).routing,
   };
-  // Preserve embedded component manifests for the strict round-trip guard. The editor
-  // cannot safely author them, so silently omitting this field here would let a
-  // server-loaded HF redistribution policy lose data on its next save.
-  if ('models' in (model as any)) payload.models = (model as any).models;
+  // The server echoes every registered component's model object in `models`. Those
+  // definitions already live on the server, so a save that references them by name
+  // loses nothing. Anything else is kept so the strict round-trip guard still rejects it.
+  const embedded = (model as any).models;
+  if (embedded !== undefined && !mirrorsRegisteredComponents(embedded, payload.components as unknown[])) {
+    payload.models = embedded;
+  }
   return parseRouterPayload(payload);
 }
