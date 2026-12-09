@@ -91,6 +91,38 @@ int main() {
     check("unidentified legacy pack and shared MTP are preserved",
           fs::exists(unknown) && fs::exists(root / "mtp" / "v3"));
 
+    const fs::path direct_legacy = root / "rocm" / "v11" / cache::key(model.resolved_path());
+    fs::create_directories(direct_legacy);
+    cache::remove(root, model, {});
+    check("legacy backend/version/hash cache is removed", !fs::exists(direct_legacy));
+
+    const fs::path legacy_selected = root / "rocm" / "v14" / cache::key(model.resolved_path());
+    const fs::path legacy_other = root / "rocm" / "v14" / "123456789";
+    const fs::path legacy_mtp = root / "mtp" / "v14";
+    fs::create_directories(legacy_selected);
+    fs::create_directories(legacy_other);
+    fs::create_directories(legacy_mtp);
+    cache::record_new_shared(legacy_mtp, false);
+    cache::remove(root, model, {});
+    check("remaining direct legacy pack preserves shared MTP",
+          !fs::exists(legacy_selected) && fs::exists(legacy_other) && fs::exists(legacy_mtp));
+
+    const fs::path mismatched_packs_legacy =
+        root / "rocm" / "v12" / "packs" / cache::key(model.resolved_path());
+    fs::create_directories(mismatched_packs_legacy);
+    std::ofstream(cache::marker_for(mismatched_packs_legacy))
+        << lemon::json{{"source", "different-source"},
+                       {"owners", {{model.model_name, model.checkpoint()}}}}.dump();
+    const fs::path mismatched_direct_legacy =
+        root / "rocm" / "v13" / cache::key(model.resolved_path());
+    fs::create_directories(mismatched_direct_legacy);
+    std::ofstream(cache::marker_for(mismatched_direct_legacy))
+        << lemon::json{{"source", "different-source"},
+                       {"owners", {{model.model_name, model.checkpoint()}}}}.dump();
+    cache::remove(root, model, {});
+    check("source-mismatched packs cache is preserved", fs::exists(mismatched_packs_legacy));
+    check("source-mismatched direct legacy cache is preserved", fs::exists(mismatched_direct_legacy));
+
     const fs::path missing_pack = root / "rocm" / "v4" / "packs" / cache::key(model.resolved_path());
     cache::record(missing_pack, model);
     fs::remove(model_path);

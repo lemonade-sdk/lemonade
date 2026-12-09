@@ -212,6 +212,7 @@ public:
                                    uint64_t generation);
 
     void unload_model(const std::string& model_name = "");  // Empty = unload all
+    void unload_models_for_recipe(const std::string& recipe);
 
     std::string get_loaded_model() const;
     std::string get_loaded_recipe() const;

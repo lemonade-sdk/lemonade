@@ -59,9 +59,15 @@ const strataRuntimeSelector = source.match(
   /recipe === 'strata' && \([\s\S]*?<select[\s\S]*?<\/select>/,
 )?.[0];
 assert.ok(strataRuntimeSelector, 'Strata runtime selector not found');
-assert.match(strataRuntimeSelector, /handleRuntimeChange\('strata'/);
+assert.match(strataRuntimeSelector, /setStrataRuntimeDraft/);
+assert.doesNotMatch(strataRuntimeSelector, /handleRuntimeChange/);
 assert.match(strataRuntimeSelector, /disabled=\{isInstalling \|\| showBackendProgress \|\| !runtimeConfig\.strata\}/);
 assert.doesNotMatch(strataRuntimeSelector, /runtimeConfig\.flm|handleRuntimeChange\('flm'/);
+assert.match(
+  installBlock,
+  /recipe === 'strata' && isUpdate && strataRuntimeDraft !== null[\s\S]*?handleRuntimeChange\('strata', strataRuntimeDraft\)/,
+);
+assert.match(source, /fetchInfo\(false, \{ afterPending: true \}\)/);
 
 // Concurrent refreshes may not overwrite the newest system-info snapshot.
 assert.match(source, /const requestId = \+\+systemInfoRequestRef\.current/);
@@ -196,9 +202,13 @@ async function runConfigFlowChecks() {
   {
     const postSave = deferred();
     let changes;
+    const systemInfoOptions = [];
     const flow = configFlow({
       setRuntimeConfig: async value => { changes = value; return {}; },
       getRuntimeConfig: () => postSave.promise,
+    }, async options => {
+      systemInfoOptions.push(options);
+      return {};
     });
     const saving = flow.handleRuntimeChange('strata', 'inkling');
     await new Promise(resolve => setImmediate(resolve));
@@ -208,6 +218,11 @@ async function runConfigFlowChecks() {
     assert.equal(flow.config().flm.runtime, 'xrt', 'Strata does not alter FLM runtime selection');
     postSave.resolve(flow.config());
     await saving;
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(systemInfoOptions)),
+      [{ afterPending: true }],
+      'runtime confirmation refreshes system-info after earlier requests settle',
+    );
   }
   {
     const flow = configFlow({

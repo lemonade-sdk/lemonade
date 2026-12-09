@@ -624,7 +624,7 @@
         "checkpoint": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
         "recipe": "strata",
         "suggested": true,
-        "labels": ["chat", "reasoning", "tool-calling", "mtp", "vision"],
+        "labels": ["chat", "reasoning", "tool-calling", "mtp"],
         "size": 22.9,
         "min_resident_gb": 32,
         "strata": {

@@ -6,6 +6,7 @@
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/backends/strata/strata_server.h"
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
@@ -44,6 +45,11 @@ std::string normalize_backend_name(const std::string& recipe, const std::string&
         return "rocm-" + channel;
     }
     return backend;
+}
+
+std::string normalize_strata_runtime(const std::string& runtime) {
+    if (runtime.empty()) return "qwen";
+    return runtime == "qwen4" ? "qwen4-lite" : runtime;
 }
 
 std::string get_backend_runtime_version(const json& backend_versions,
@@ -496,7 +502,9 @@ BackendManager* BackendManager::global() {
     return s_global_backend_manager.load(std::memory_order_acquire);
 }
 
-std::string BackendManager::get_version_from_config(const std::string& recipe, const std::string& backend) {
+std::string BackendManager::get_version_from_config(const std::string& recipe,
+                                                     const std::string& backend,
+                                                     const std::string& strata_runtime) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
 
     // The "system" backend doesn't have a version in backend_versions.json
@@ -509,6 +517,15 @@ std::string BackendManager::get_version_from_config(const std::string& recipe, c
         throw std::runtime_error("backend_versions.json is missing '" + recipe + "' section");
     }
     const auto& recipe_config = backend_versions_[recipe];
+    if (recipe == "strata" && !strata_runtime.empty()) {
+        const std::string runtime = normalize_strata_runtime(strata_runtime);
+        const auto& versions = runtime == "qwen" ? recipe_config : recipe_config.at(runtime);
+        if (!versions.contains(resolved_backend) || !versions[resolved_backend].is_string()) {
+            throw std::runtime_error(
+                "backend_versions.json is missing version for: " + recipe + ":" + resolved_backend);
+        }
+        return versions[resolved_backend].get<std::string>();
+    }
     if (!recipe_config.contains(resolved_backend) || !recipe_config[resolved_backend].is_string()) {
         throw std::runtime_error("backend_versions.json is missing version for: " + recipe + ":" + resolved_backend);
     }
@@ -705,23 +722,42 @@ std::string BackendManager::get_or_resolve_latest_tag(const std::string& recipe,
 
 BackendManager::InstallParams BackendManager::get_install_params(const std::string& recipe, const std::string& backend) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
+    auto* config = RuntimeConfig::global();
+    const std::string strata_runtime = recipe == "strata"
+        ? normalize_strata_runtime(config ? config->backend_string("strata", "runtime") : "")
+        : "";
 
-    auto* spec = backends::try_get_spec_for_recipe(recipe);
+    auto* spec = strata_runtime.empty() ? backends::try_get_spec_for_recipe(recipe)
+                                        : backends::strata::spec_for_runtime(strata_runtime);
     if (!spec) {
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
-    std::string pinned = get_version_from_config(recipe, resolved_backend);
-
     if (!spec->install_params_fn) {
         throw std::runtime_error("No install params function for recipe: " + recipe);
     }
+    if (!strata_runtime.empty()) {
+        auto* current_config = RuntimeConfig::global();
+        const std::string current = normalize_strata_runtime(
+            current_config ? current_config->backend_string("strata", "runtime") : "");
+        if (current != strata_runtime) {
+            throw std::runtime_error("Strata runtime changed while resolving install parameters");
+        }
+    }
+
+    const auto params_for_version = [&](const std::string& version) {
+        if (!strata_runtime.empty() && spec->install_params_for_runtime_fn) {
+            return spec->install_params_for_runtime_fn(resolved_backend, version, strata_runtime);
+        }
+        return spec->install_params_fn(resolved_backend, version);
+    };
 
     // Two-pass: first call gets the repo for resolve_user_version (filename
     // discarded); second call templates the resolved tag into the real filename.
-    auto pinned_params = spec->install_params_fn(resolved_backend, pinned);
+    std::string pinned = get_version_from_config(recipe, resolved_backend, strata_runtime);
+    auto pinned_params = params_for_version(pinned);
     std::string resolved_version = resolve_user_version(
         recipe, resolved_backend, pinned, pinned_params.repo);
-    auto final_params = spec->install_params_fn(resolved_backend, resolved_version);
+    auto final_params = params_for_version(resolved_version);
     // Allow backends to override the release tag (e.g. per-GPU-target releases)
     std::string release_version = final_params.version_override.empty()
                                       ? resolved_version
@@ -811,6 +847,20 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
 
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
 
+    auto* config = RuntimeConfig::global();
+    const std::string strata_runtime = recipe == "strata"
+        ? normalize_strata_runtime(config ? config->backend_string("strata", "runtime") : "")
+        : "";
+    const auto ensure_strata_runtime_unchanged = [&] {
+        if (strata_runtime.empty()) return;
+        auto* current_config = RuntimeConfig::global();
+        const std::string current = normalize_strata_runtime(
+            current_config ? current_config->backend_string("strata", "runtime") : "");
+        if (current != strata_runtime) {
+            throw std::runtime_error("Strata runtime changed during install; retry the update");
+        }
+    };
+
     struct InvalidateBackendStatusOnExit {
         ~InvalidateBackendStatusOnExit() { SystemInfoCache::invalidate_recipes(); }
     } invalidate_backend_status_on_exit;
@@ -820,15 +870,28 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    auto* spec = backends::try_get_spec_for_recipe(recipe);
+    auto* spec = strata_runtime.empty() ? backends::try_get_spec_for_recipe(recipe)
+                                        : backends::strata::spec_for_runtime(strata_runtime);
     if (!spec) {
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
+    if (!spec->install_params_fn) {
+        throw std::runtime_error("No install params function for recipe: " + recipe);
+    }
+    ensure_strata_runtime_unchanged();
+
+    const auto params_for_version = [&](const std::string& version) {
+        if (!strata_runtime.empty() && spec->install_params_for_runtime_fn) {
+            return spec->install_params_for_runtime_fn(resolved_backend, version, strata_runtime);
+        }
+        return spec->install_params_fn(resolved_backend, version);
+    };
 
     const std::string existing_backend_binary =
         installed_backend_binary_path(*spec, resolved_backend);
     const bool has_existing_backend = !existing_backend_binary.empty();
     const auto can_use_existing_backend = [&] {
+        ensure_strata_runtime_unchanged();
         if (!has_existing_backend) return false;
         if (!spec->build_matches ||
             !backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
@@ -860,8 +923,9 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     std::string direct_url;
     if (!force && has_existing_backend && spec->install_params_fn) {
         try {
-            direct_url = spec->install_params_fn(
-                resolved_backend, get_version_from_config(recipe, resolved_backend)).url;
+            direct_url = params_for_version(
+                get_version_from_config(recipe, resolved_backend, strata_runtime)).url;
+            ensure_strata_runtime_unchanged();
         } catch (const std::exception&) {
             // get_install_params below reports the same failure.
         }
@@ -881,10 +945,21 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
 
     InstallParams params;
     try {
-        params = get_install_params(recipe, resolved_backend);
+        const std::string pinned = get_version_from_config(recipe, resolved_backend, strata_runtime);
+        const auto pinned_params = params_for_version(pinned);
+        const std::string resolved_version =
+            resolve_user_version(recipe, resolved_backend, pinned, pinned_params.repo);
+        const auto final_params = params_for_version(resolved_version);
+        const std::string release_version = final_params.version_override.empty()
+            ? resolved_version
+            : final_params.version_override;
+        params = {final_params.repo, final_params.filename, release_version,
+                  final_params.archive_subdir, final_params.url};
+        ensure_strata_runtime_unchanged();
     } catch (const NetworkException& e) {
         if (force || !has_existing_backend) throw;
-        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        ensure_strata_runtime_unchanged();
+        const auto pinned = get_version_from_config(recipe, resolved_backend, strata_runtime);
         if (!can_reuse_pinned_backend(
                 backends::BackendUtils::get_bin_config_value(recipe, resolved_backend), pinned,
                 read_version_file(backends::BackendUtils::get_installed_version_file(*spec, resolved_backend))) ||
@@ -1031,12 +1106,14 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     };
 
     try {
+        ensure_strata_runtime_unchanged();
         backends::BackendUtils::install_from_github(
             *spec, params.version, params.repo, params.filename, resolved_backend, backend_progress_cb,
-            params.archive_subdir, params.url);
+            params.archive_subdir, params.url, "", ensure_strata_runtime_unchanged);
         // install_from_github only returns after atomically swapping the new
         // backend into place; from here on the working install is the new one.
         backend_committed = true;
+        ensure_strata_runtime_unchanged();
 
         const int logical_total_files = backend_total_files + static_cast<int>(runtime_steps.size());
         for (size_t i = 0; i < runtime_steps.size(); ++i) {

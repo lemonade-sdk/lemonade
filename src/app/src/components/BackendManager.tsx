@@ -825,6 +825,11 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [runtimeConfig, setRuntimeConfig] = useState<Record<string, unknown>>({});
   const [savingRuntime, setSavingRuntime] = useState({ flm: false, strata: false });
+  const [strataRuntimeDraft, setStrataRuntimeDraft] = useState<string | null>(null);
+  const configuredStrataRuntime = cleanString(backendRuntimeRecord(runtimeConfig.strata)?.runtime);
+  const savedStrataRuntime = configuredStrataRuntime === 'qwen4'
+    ? 'qwen4-lite'
+    : configuredStrataRuntime || 'qwen';
   const backendTunings = useMemo<Record<string, BackendTuning>>(
     () => backendTuningsFromServerConfig(runtimeConfig, sysInfo),
     [runtimeConfig, sysInfo],
@@ -844,13 +849,16 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     sysInfoRef.current = sysInfo;
   }, [sysInfo]);
 
+  useEffect(() => setStrataRuntimeDraft(null), [savedStrataRuntime]);
+  useEffect(() => api.onServerChange(() => setStrataRuntimeDraft(null)), []);
+
   /* ── Fetch system-info ────────────────────────────────── */
 
-  const loadSystemInfo = useCallback(async (): Promise<SystemInfoData> => {
+  const loadSystemInfo = useCallback(async (options: { afterPending?: boolean } = {}): Promise<SystemInfoData> => {
     const requestId = ++systemInfoRequestRef.current;
     let data: SystemInfoData;
     try {
-      data = await api.systemInfo() as unknown as SystemInfoData;
+      data = await api.systemInfo(options) as unknown as SystemInfoData;
     } catch (err) {
       // A superseded request must not replace a newer successful snapshot with
       // an error banner merely because its slower network call failed later.
@@ -866,14 +874,14 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     return data;
   }, []);
 
-  const fetchInfo = useCallback(async (showSpinner = true) => {
+  const fetchInfo = useCallback(async (showSpinner = true, options: { afterPending?: boolean } = {}) => {
     const configRequestId = ++runtimeConfigRequestRef.current;
     try {
       if (showSpinner) setLoading(true);
       setError(null);
       if (!api.healthData) await api.health().catch(() => null);
       const [, config] = await Promise.all([
-        loadSystemInfo(),
+        loadSystemInfo(options),
         api.getRuntimeConfig(),
       ]);
       if (configRequestId === runtimeConfigRequestRef.current) {
@@ -970,6 +978,26 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
   }, []);
 
+  const handleRuntimeChange = useCallback(async (recipe: 'flm' | 'strata', runtime: string): Promise<boolean> => {
+    setSavingRuntime(current => ({ ...current, [recipe]: true }));
+    runtimeConfigRequestRef.current += 1;
+    try {
+      await api.setRuntimeConfig({ [`${recipe}_runtime`]: runtime });
+      runtimeConfigRequestRef.current += 1;
+      setRuntimeConfig(current => ({
+        ...current,
+        [recipe]: { ...backendRuntimeRecord(current[recipe]), runtime },
+      }));
+      await fetchInfo(false, { afterPending: true });
+      return true;
+    } catch (err) {
+      toast(friendlyErrorMessage(err));
+      return false;
+    } finally {
+      setSavingRuntime(current => ({ ...current, [recipe]: false }));
+    }
+  }, [fetchInfo, toast]);
+
   const handleInstall = useCallback(async (recipe: string, backend: string, isUpdate = false) => {
     const key = backendKey(recipe, backend);
     const engineName = RECIPE_LABELS[recipe] || recipe;
@@ -981,11 +1009,20 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     let actionUrl = '';
     let installError: Error | null = null;
 
+    setInstalling(key);
+    if (recipe === 'strata' && isUpdate && strataRuntimeDraft !== null) {
+      const saved = await handleRuntimeChange('strata', strataRuntimeDraft);
+      if (!saved) {
+        setInstalling(current => current === key ? null : current);
+        return;
+      }
+      setStrataRuntimeDraft(null);
+    }
+
     pendingBackendActionsRef.current.set(key, {
       isUpdate,
       initialVersion: cleanString(initialInfo?.version),
     });
-    setInstalling(key);
     toast(`${actionLabel} ${engineName} · ${backend}…`);
     downloadStore.wake(downloadName, 'backend');
     const terminalDownloadPromise = waitForBackendDownloadTerminal(recipe, backend, waitController.signal);
@@ -1062,25 +1099,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       setInstalling(current => current === key ? null : current);
       void downloadStore.refresh();
     }
-  }, [fetchInfo, syncBackendStatus, toast]);
-
-  const handleRuntimeChange = useCallback(async (recipe: 'flm' | 'strata', runtime: string) => {
-    setSavingRuntime(current => ({ ...current, [recipe]: true }));
-    runtimeConfigRequestRef.current += 1;
-    try {
-      await api.setRuntimeConfig({ [`${recipe}_runtime`]: runtime });
-      runtimeConfigRequestRef.current += 1;
-      setRuntimeConfig(current => ({
-        ...current,
-        [recipe]: { ...backendRuntimeRecord(current[recipe]), runtime },
-      }));
-      await fetchInfo(false);
-    } catch (err) {
-      toast(friendlyErrorMessage(err));
-    } finally {
-      setSavingRuntime(current => ({ ...current, [recipe]: false }));
-    }
-  }, [fetchInfo, toast]);
+  }, [fetchInfo, handleRuntimeChange, strataRuntimeDraft, syncBackendStatus, toast]);
 
   const handleUninstall = useCallback(async (recipe: string, backend: string) => {
     const key = backendKey(recipe, backend);
@@ -1261,6 +1280,8 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
             const tuning = backendTunings[cellKey] || null;
             const name = `${engineName} · ${backend}`;
             const version = cleanString(info.version);
+            const hasStrataRuntimeDraft = recipe === 'strata' && strataRuntimeDraft !== null
+              && strataRuntimeDraft !== savedStrataRuntime;
             const isUpdate =
               info.state === 'update_required' || info.state === 'update_available';
             const targetReleaseUrl = releaseLink(info);
@@ -1383,11 +1404,9 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                     <select
                       className="select"
                       aria-label={t('Strata runtime')}
-                      value={cleanString(backendRuntimeRecord(runtimeConfig.strata)?.runtime) === 'qwen4'
-                        ? 'qwen4-lite'
-                        : cleanString(backendRuntimeRecord(runtimeConfig.strata)?.runtime) || 'qwen'}
+                      value={strataRuntimeDraft ?? savedStrataRuntime}
                       disabled={isInstalling || showBackendProgress || !runtimeConfig.strata}
-                      onChange={event => void handleRuntimeChange('strata', event.target.value)}
+                      onChange={event => setStrataRuntimeDraft(event.target.value === savedStrataRuntime ? null : event.target.value)}
                     >
                       <option value="qwen">{t('Qwen (default)')}</option>
                       <option value="qwen4-lite">Qwen4-lite</option>
@@ -1402,7 +1421,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
 
                 <div className="backend-card__footer">
                   <div className="backend-card__actions">
-                    {info.state === 'installable' && (
+                    {info.state === 'installable' && !hasStrataRuntimeDraft && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="secondary"
@@ -1415,7 +1434,8 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                         {isInstalling ? t('Installing…') : t('Install')}
                       </WorkspaceActionButton>
                     )}
-                    {(info.state === 'update_required' || info.state === 'update_available') && (
+                    {(info.state === 'update_required' || info.state === 'update_available'
+                      || (hasStrataRuntimeDraft && info.state !== 'unsupported')) && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="primary"
@@ -1498,7 +1518,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         </div>
       </article>
     );
-  }, [backendTunings, downloadItems, handleAction, handleRuntimeChange, handleInstall, handleUninstall, installing, runtimeConfig, savingRuntime, showLogos, showTech, sysInfo]);
+  }, [backendTunings, downloadItems, handleAction, handleRuntimeChange, handleInstall, handleUninstall, installing, runtimeConfig, savingRuntime, showLogos, showTech, strataRuntimeDraft, sysInfo]);
 
 
   const isUpdatesView = viewFilter === 'updates';

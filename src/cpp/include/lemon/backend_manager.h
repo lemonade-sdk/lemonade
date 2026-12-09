@@ -99,7 +99,8 @@ private:
     std::mutex latest_version_cache_mutex_;
 
     // Get version for a recipe/backend from the cached config
-    std::string get_version_from_config(const std::string& recipe, const std::string& backend);
+    std::string get_version_from_config(const std::string& recipe, const std::string& backend,
+                                        const std::string& strata_runtime = "");
 
     // Resolve the user's *_bin config value for a (recipe, backend) into a
     // concrete release tag. Falls back to `pinned_version` for "" / "builtin"

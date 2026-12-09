@@ -1545,6 +1545,31 @@ void Router::unload_model(const std::string& model_name) {
     }
 }
 
+void Router::unload_models_for_recipe(const std::string& recipe) {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    wait_for_slot_clearance(lock);
+    load_cv_.wait(lock, [&] { return !is_loading_; });
+
+    std::vector<WrappedServer*> matching;
+    for (const auto& server : loaded_servers_) {
+        if (server->get_recipe_options().get_recipe() == recipe) {
+            matching.push_back(server.get());
+        }
+    }
+
+    for (auto* server : matching) {
+        const std::string name = server->get_model_name();
+        LOG(INFO, "Router") << "Unloading " << name
+                            << " after " << recipe << " configuration changed" << std::endl;
+        evict_server(server);
+        if (std::any_of(loaded_servers_.begin(), loaded_servers_.end(),
+                        [server](const auto& loaded) { return loaded.get() == server; })) {
+            throw std::runtime_error("Failed to unload " + name +
+                                     " after " + recipe + " configuration changed");
+        }
+    }
+}
+
 void Router::evict_if_committed(const std::string& model_name) {
     std::lock_guard<std::mutex> lock(load_mutex_);
 

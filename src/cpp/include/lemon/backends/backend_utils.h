@@ -64,6 +64,10 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using RuntimeInstallParamsFn = InstallParams(*)(const std::string& backend,
+                                                        const std::string& version,
+                                                        const std::string& runtime);
+        RuntimeInstallParamsFn install_params_for_runtime_fn = nullptr;
         using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
                                                                const std::string& version);
         AdditionalAssetsFn additional_assets_fn = nullptr;
@@ -76,9 +80,11 @@ namespace lemon::backends {
         BuildMatchesFn build_matches;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false, BuildMatchesFn matches = nullptr)
+                    bool split = false, BuildMatchesFn matches = nullptr,
+                    RuntimeInstallParamsFn runtime_fn = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
+              supports_split_archive(split), install_params_fn(fn),
+              install_params_for_runtime_fn(runtime_fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -158,7 +164,8 @@ namespace lemon::backends {
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
                                         const std::string& url = "",
-                                        const std::string& release_dir = "");
+                                        const std::string& release_dir = "",
+                                        std::function<void()> pre_promotion_check = nullptr);
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

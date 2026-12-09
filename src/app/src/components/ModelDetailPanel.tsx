@@ -144,6 +144,21 @@ function activeRecipeForModel(model: ModelInfo | null | undefined): string {
   return String(first?.recipe || first?.name || first?.id || '').trim().toLowerCase();
 }
 
+function strataParallelMax(model: ModelInfo): number {
+  const strata = model.strata;
+  const family = strata && typeof strata === 'object'
+    ? String((strata as Record<string, unknown>).family || '').toLowerCase()
+    : '';
+  const checkpoints = model.checkpoints;
+  const checkpoint = model.checkpoint || (checkpoints && typeof checkpoints === 'object'
+    ? (checkpoints as Record<string, unknown>).main
+    : '');
+  const identity = family || String(checkpoint || mdName(model)).toLowerCase();
+  if (identity.includes('inkling')) return 64;
+  if (identity.includes('hy4') || identity.includes('ling32') || /ling[-_.]?3[._]?2/.test(identity)) return 1;
+  return 8;
+}
+
 function recipesForDisplay(model: ModelInfo | null | undefined): string[] {
   if (!model) return [];
   const out: string[] = [];
@@ -2130,11 +2145,16 @@ const ModelConfigurationTab: React.FC<{
     }
 
     if (recipeOptionIsNumeric(systemInfo, activeRecipe, String(key))) {
+      const max = key === 'strata_parallel' ? strataParallelMax(model) : undefined;
       const stepNumericInput = (direction: -1 | 1) => {
         const input = document.getElementById(fieldId);
         if (!(input instanceof HTMLInputElement)) return;
-        if (direction > 0) input.stepUp();
-        else input.stepDown();
+        if (direction > 0) {
+          input.stepUp();
+          if (max !== undefined && input.valueAsNumber > max) input.value = String(max);
+        } else {
+          input.stepDown();
+        }
         setRecipeDraft(prev => ({ ...prev, [String(key)]: input.value }));
       };
 
@@ -2147,7 +2167,7 @@ const ModelConfigurationTab: React.FC<{
               className="input detail-configuration__number-input"
               type="number"
               min={key === 'strata_parallel' ? 1 : undefined}
-              max={key === 'strata_parallel' ? 8 : undefined}
+              max={max}
               value={draftValue}
               placeholder={optionalDisplayValue(baseValue) || ''}
               aria-labelledby={`${fieldId}-label`}

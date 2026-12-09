@@ -88,19 +88,7 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         const std::string recipe = RuntimeConfig::config_section_to_recipe(key);
         const auto effects = backends::ops_for(recipe)->config_change_effects(value);
         if (effects.unload_models) {
-            for (const auto& model : ctx_.router->get_all_loaded_models()) {
-                if (model.value("recipe", "") != recipe) continue;
-                const std::string name = model.value("model_name", "");
-                if (name.empty()) continue;
-                LOG(INFO, "Server") << "Unloading " << name
-                                    << " after " << key << " configuration changed" << std::endl;
-                try {
-                    ctx_.router->unload_model(name);
-                } catch (const std::exception& e) {
-                    LOG(WARNING, "Server") << "Failed to unload " << name
-                                           << ": " << e.what() << std::endl;
-                }
-            }
+            ctx_.router->unload_models_for_recipe(recipe);
         }
         if (effects.invalidate_models_cache) ctx_.model_manager->invalidate_models_cache();
         for (auto& [sub_key, sub_value] : value.items()) {

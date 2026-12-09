@@ -23,6 +23,34 @@ QWEN4_EXTRA_GGUF_BACKENDS = {
     "UD-Q6_K": ("cuda", "rocm", "sycl"),
     "Q8_0": ("cuda", "rocm", "sycl"),
 }
+QWEN4_GGUF_MTP_RUNTIME_FILES = (
+    "dense.bin",
+    "dense.txt",
+    "experts.bin",
+    "draft_vocab.bin",
+)
+
+
+def qwen4_gguf_mtp_runtime_complete(runtime):
+    return runtime is not None and all(
+        (runtime / name).is_file() and (runtime / name).stat().st_size > 0
+        for name in QWEN4_GGUF_MTP_RUNTIME_FILES
+    )
+
+
+def qwen4_gguf_mtp_runtime_path(setup, qwen4_family, folder, build, source):
+    embedded = (
+        build is not None
+        and hasattr(qwen4_family, "gguf_mtp_in_file")
+        and qwen4_family.gguf_mtp_in_file(build)
+        and hasattr(setup, "qwen4_gguf_file_mtp_rt")
+    )
+    if embedded:
+        runtime = setup.qwen4_gguf_file_mtp_rt(
+            folder, build, Path(source) if source is not None else folder
+        )
+        return (Path(runtime) if runtime is not None else None), True
+    return folder / qwen4_family.GGUF_MTP_RT, False
 
 
 def load_setup(control):
@@ -117,11 +145,13 @@ def prepare_mtp(setup, control, cache, offline=False, metal=False):
 def prepare_drafting(setup, control, request, cfg, args, extra, family):
     from strata_control import drafting, drafting_fetch
 
+    mode = request.get("drafting", "auto")
+    if mode == "dflash2" and cfg["backend"] in ("hip", "rocm"):
+        raise ValueError("DFlash2 is not supported on HIP")
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--mtp", default="auto")
     parser.add_argument("--spec", type=int, default=4)
     options, remaining = parser.parse_known_args(extra)
-    mode = request.get("drafting", "auto")
     if options.mtp == "off" or options.spec <= 0:
         mode = "off"
     elif options.mtp != "auto":
@@ -206,19 +236,15 @@ def prepare_inkling_drafting(cfg, cache, offline):
 
 
 def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None):
-    if build is not None and hasattr(qwen4_family, "gguf_mtp_in_file"):
-        if qwen4_family.gguf_mtp_in_file(build) and hasattr(
-            setup, "qwen4_gguf_file_mtp_rt"
-        ):
-            runtime = setup.qwen4_gguf_file_mtp_rt(
-                folder, build, Path(source) if source is not None else folder
-            )
-            if runtime is not None and (runtime / "dense.bin").is_file():
-                return runtime
-            return None
-    runtime = folder / qwen4_family.GGUF_MTP_RT
-    if (runtime / "dense.bin").is_file():
+    runtime, embedded = qwen4_gguf_mtp_runtime_path(
+        setup, qwen4_family, folder, build, source
+    )
+    if runtime is None:
+        return None
+    if qwen4_gguf_mtp_runtime_complete(runtime):
         return runtime
+    if embedded:
+        return None
 
     tools = [Path(setup.ROOT) / name for name in qwen4_family.GGUF_MTP_CHAIN]
     missing = next((tool for tool in tools if not tool.is_file()), None)
@@ -231,6 +257,7 @@ def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None)
 
     work = folder / qwen4_family.GGUF_MTP_WORKDIR
     packed = work / qwen4_family.GGUF_MTP_PACKED
+    staging = runtime.with_name(runtime.name + ".staging")
     repo = (
         f"https://huggingface.co/{qwen4_family.MTP_REPO}/resolve/"
         f"{qwen4_family.HF_REVISION}/"
@@ -265,6 +292,7 @@ def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None)
         ],
     )
     try:
+        shutil.rmtree(staging, ignore_errors=True)
         work.mkdir(parents=True, exist_ok=True)
         for description, command in zip(
             (
@@ -274,6 +302,8 @@ def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None)
             ),
             commands,
         ):
+            if Path(command[command.index("--out") + 1]) == runtime:
+                command[command.index("--out") + 1] = str(staging)
             print(f"  {description} ...", flush=True)
             setup.run(command)
     except (
@@ -282,12 +312,17 @@ def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None)
         subprocess.SubprocessError,
         OSError,
     ) as error:
+        shutil.rmtree(staging, ignore_errors=True)
         print(f"Qwen4 GGUF MTP preparation failed: {error}", flush=True)
         return None
 
-    if not (runtime / "dense.bin").is_file():
-        print("Qwen4 GGUF MTP preparation produced no runtime.", flush=True)
+    if not qwen4_gguf_mtp_runtime_complete(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+        print("Qwen4 GGUF MTP preparation produced an incomplete runtime.", flush=True)
         return None
+    if runtime.exists():
+        shutil.rmtree(runtime, ignore_errors=True)
+    os.replace(staging, runtime)
     shutil.rmtree(work, ignore_errors=True)
     return runtime
 
@@ -304,6 +339,8 @@ def prepare(setup, control, request):
         raise ValueError(f"Unsupported Qwen engine family: {family}")
     if backend not in selection["backends"]:
         raise ValueError(f"{family}/{model} does not support {backend}")
+    if request.get("drafting") == "dflash2" and backend in ("hip", "rocm"):
+        raise ValueError("DFlash2 is not supported on HIP")
     paths = {key: Path(value) for key, value in request["paths"].items()}
     extra = [
         part
@@ -335,6 +372,7 @@ def prepare(setup, control, request):
         model_format = selection.get("format", "ready")
         if model_format == "gguf":
             build = selection["model"]
+            mtp_build = build
             if build not in qwen4_family.GGUF_BUILDS:
                 if backend not in QWEN4_EXTRA_GGUF_BACKENDS.get(build, ()):
                     raise ValueError(
@@ -347,6 +385,7 @@ def prepare(setup, control, request):
             build = qwen4_family.build_of_file(source)
             if build is None:
                 raise ValueError(f"Unsupported Strata Qwen4 model: {source.name}")
+            mtp_build = build
         else:
             raise ValueError(f"Unsupported Strata Qwen4 format: {model_format}")
         tokenizer_raw = pack / (qwen4_family.TOKENIZER_DIR + "-hf")
@@ -411,30 +450,34 @@ def prepare(setup, control, request):
                 backend={"rocm": "hip"}.get(backend, backend),
             )
             if drafting != "off":
-                mtp_runtime = pack / qwen4_family.GGUF_MTP_RT
-                if request.get("offline") and not (mtp_runtime / "dense.bin").is_file():
-                    if drafting == "mtp":
-                        raise RuntimeError(
-                            "Strata Qwen4 GGUF MTP is not prepared while offline; "
-                            "prepare it online first or use --mtp off"
-                        )
-                    print(
-                        "Qwen4 GGUF MTP is not prepared while offline; starting without MTP.",
-                        flush=True,
+                if request.get("offline"):
+                    mtp_runtime, _ = qwen4_gguf_mtp_runtime_path(
+                        setup, qwen4_family, pack, mtp_build, source
                     )
+                    if not qwen4_gguf_mtp_runtime_complete(mtp_runtime):
+                        if drafting == "mtp":
+                            raise RuntimeError(
+                                "Strata Qwen4 GGUF MTP is not prepared while offline; "
+                                "prepare it online first or use --mtp off"
+                            )
+                        print(
+                            "Qwen4 GGUF MTP is not prepared while offline; starting without MTP.",
+                            flush=True,
+                        )
+                        mtp_runtime = None
                 else:
                     mtp_runtime = prepare_qwen4_gguf_mtp(
-                        setup, qwen4_family, pack, build, source
+                        setup, qwen4_family, pack, mtp_build, source
                     )
                     if mtp_runtime is None and drafting == "mtp":
                         raise RuntimeError(
                             "Strata Qwen4 GGUF MTP was requested but could not be prepared"
                         )
-                    if mtp_runtime is not None:
-                        cfg[qwen4_family.MTP_CONFIG_KEY] = str(mtp_runtime)
-                        cfg[qwen4_family.MTP_MODE_KEY] = (
-                            "on" if drafting == "mtp" else "auto"
-                        )
+                if mtp_runtime is not None:
+                    cfg[qwen4_family.MTP_CONFIG_KEY] = str(mtp_runtime)
+                    cfg[qwen4_family.MTP_MODE_KEY] = (
+                        "on" if drafting == "mtp" else "auto"
+                    )
         else:
             args = qwen4_family.engine_args(
                 source,
@@ -468,7 +511,40 @@ def prepare(setup, control, request):
         parts = [source]
         parts += [Path(paths[key]) for key in sorted(paths) if key.startswith("shard_")]
         if len(parts) > 1:
-            ling32_family.join_parts(parts, joined)
+
+            def part_metadata():
+                return [
+                    {
+                        "path": str(part.resolve()),
+                        "size": part.stat().st_size,
+                        "mtime_ns": part.stat().st_mtime_ns,
+                    }
+                    for part in parts
+                ]
+
+            metadata = part_metadata()
+            marker = joined.with_name(joined.name + ".parts.json")
+            saved_metadata = None
+            if marker.is_file():
+                try:
+                    saved_metadata = json.loads(marker.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    print("Ignoring invalid Ling32 join metadata.", flush=True)
+            joined_matches = (
+                joined.is_file()
+                and joined.stat().st_size == sum(part["size"] for part in metadata)
+                and saved_metadata == metadata
+            )
+            if not joined_matches:
+                marker.unlink(missing_ok=True)
+                ling32_family.join_parts(parts, joined, keep_parts=True)
+                if (
+                    not joined.is_file()
+                    or joined.stat().st_size != sum(part["size"] for part in metadata)
+                    or part_metadata() != metadata
+                ):
+                    raise RuntimeError("Strata Ling32 checkpoint join is incomplete")
+                marker.write_text(json.dumps(metadata), encoding="utf-8")
         elif source != joined:
             joined = source
         tokenizer = setup.ling32_tokenizer_dir(

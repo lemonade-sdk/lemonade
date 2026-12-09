@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -22,7 +23,13 @@ class StrataModelsTest(unittest.TestCase):
 
         family = SimpleNamespace(
             ARCH="qwen4exp_q4_lite",
-            GGUF_BUILDS=("UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL"),
+            GGUF_BUILDS=(
+                "UD-Q4_K_XL",
+                "UD-Q5_K_XL",
+                "UD-Q6_K_XL",
+                "UD-Q8_K_XL",
+                "GSQ-RCO-IQ2_S",
+            ),
             GGUF_PROFILE_FILE="expert-profile-40x256.bin",
             GGUF_MTP_RT="mtp-rt",
             GGUF_MTP_CHAIN=(
@@ -77,7 +84,8 @@ class StrataModelsTest(unittest.TestCase):
                 if Path(command[1]).name == "mtp_rt.py":
                     runtime = Path(command[command.index("--out") + 1])
                     runtime.mkdir(parents=True, exist_ok=True)
-                    (runtime / "dense.bin").write_text("runtime", encoding="utf-8")
+                    for name in bridge.QWEN4_GGUF_MTP_RUNTIME_FILES:
+                        (runtime / name).write_text("runtime", encoding="utf-8")
 
             setup.run.side_effect = prepare_mtp_runtime
             paths = {}
@@ -163,6 +171,35 @@ class StrataModelsTest(unittest.TestCase):
                     )
             self.assertEqual(setup.run.call_count, 3)
 
+            (mtp / "dense.txt").unlink()
+            request["offline"] = True
+            with patch.dict(
+                sys.modules, {"strata_control": SimpleNamespace(qwen4_family=family)}
+            ):
+                bridge.prepare(setup, root, request)
+            config = json.loads(Path(request["config"]).read_text(encoding="utf-8"))
+            self.assertNotIn("qwen4_mtp", config)
+            self.assertEqual(setup.run.call_count, 3)
+            request["drafting"] = "mtp"
+            with patch.dict(
+                sys.modules, {"strata_control": SimpleNamespace(qwen4_family=family)}
+            ):
+                with self.assertRaisesRegex(RuntimeError, "not prepared while offline"):
+                    bridge.prepare(setup, root, request)
+            self.assertEqual(setup.run.call_count, 3)
+            request["drafting"] = "auto"
+            request["offline"] = False
+            (mtp / "dense.txt").write_text("runtime", encoding="utf-8")
+            request["offline"] = True
+            with patch.dict(
+                sys.modules, {"strata_control": SimpleNamespace(qwen4_family=family)}
+            ):
+                bridge.prepare(setup, root, request)
+            config = json.loads(Path(request["config"]).read_text(encoding="utf-8"))
+            self.assertEqual(config["qwen4_mtp"], str(mtp))
+            self.assertEqual(config["qwen4_mtp_mode"], "auto")
+            request["offline"] = False
+
             for quant, backends in bridge.QWEN4_EXTRA_GGUF_BACKENDS.items():
                 with self.subTest(quant=quant):
                     request["selection"]["model"] = quant
@@ -185,6 +222,40 @@ class StrataModelsTest(unittest.TestCase):
                     setup.qwen4_gguf_prepare.assert_called_with(
                         cache, Path(request["paths"]["main"]), cache, "UD-Q4_K_XL"
                     )
+
+            family.gguf_mtp_in_file = lambda build: build == "GSQ-RCO-IQ2_S"
+            embedded = cache / "embedded-mtp-runtime"
+            setup.qwen4_gguf_file_mtp_rt = Mock(return_value=embedded)
+            embedded.mkdir()
+            for name in bridge.QWEN4_GGUF_MTP_RUNTIME_FILES:
+                (embedded / name).write_text("runtime", encoding="utf-8")
+            request["selection"]["model"] = "GSQ-RCO-IQ2_S"
+            request["selection"]["backends"] = ["rocm"]
+            request["paths"]["main"] = str(root / "GSQ-RCO-IQ2_S-shard1.gguf")
+            request["paths"]["shard_2"] = str(root / "GSQ-RCO-IQ2_S-ple.gguf")
+            with patch.dict(
+                sys.modules, {"strata_control": SimpleNamespace(qwen4_family=family)}
+            ):
+                bridge.prepare(setup, root, request)
+            config = json.loads(Path(request["config"]).read_text(encoding="utf-8"))
+            self.assertEqual(config["qwen4_mtp"], str(embedded))
+            setup.qwen4_gguf_file_mtp_rt.assert_called_with(
+                cache, "GSQ-RCO-IQ2_S", Path(request["paths"]["main"])
+            )
+            self.assertEqual(setup.qwen4_gguf_file_mtp_rt.call_count, 1)
+            self.assertEqual(setup.run.call_count, 3)
+            request["offline"] = True
+            request["drafting"] = "mtp"
+            with patch.dict(
+                sys.modules, {"strata_control": SimpleNamespace(qwen4_family=family)}
+            ):
+                bridge.prepare(setup, root, request)
+            config = json.loads(Path(request["config"]).read_text(encoding="utf-8"))
+            self.assertEqual(config["qwen4_mtp"], str(embedded))
+            self.assertEqual(config["qwen4_mtp_mode"], "on")
+            self.assertEqual(setup.run.call_count, 3)
+            request["offline"] = False
+            request["drafting"] = "auto"
 
             request["backend"] = "sycl"
             request["selection"]["backends"] = ["sycl"]
@@ -294,6 +365,111 @@ class StrataModelsTest(unittest.TestCase):
                 ):
                     bridge.prepare(setup, root, request)
             self.assertEqual(setup.run.call_count, 1)
+
+    def test_qwen4_gguf_mtp_stages_and_requires_complete_runtime(self):
+        class AcquisitionRefused(RuntimeError):
+            pass
+
+        family = SimpleNamespace(
+            GGUF_MTP_RT="mtp-rt",
+            GGUF_MTP_CHAIN=(
+                "tools/mtp_fetch.py",
+                "tools/mtp_pack.py",
+                "tools/mtp_rt.py",
+            ),
+            GGUF_MTP_WORKDIR="mtp-bf16",
+            GGUF_MTP_PACKED="mtp-q8_0.gguf",
+            MTP_REPO="Qwen/Qwen4-35B-A3B",
+            HF_REVISION="hf-revision",
+        )
+        setup = SimpleNamespace(
+            ROOT=None,
+            acquisition=SimpleNamespace(AcquisitionRefused=AcquisitionRefused),
+            run=Mock(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            setup.ROOT = root / "control"
+            for name in family.GGUF_MTP_CHAIN:
+                tool = setup.ROOT / name
+                tool.parent.mkdir(parents=True, exist_ok=True)
+                tool.write_text("", encoding="utf-8")
+            cache = root / "cache"
+            runtime = cache / "mtp-rt"
+
+            def convert(command, *, complete):
+                if Path(command[1]).name == "mtp_rt.py":
+                    staging = Path(command[command.index("--out") + 1])
+                    staging.mkdir(parents=True, exist_ok=True)
+                    names = bridge.QWEN4_GGUF_MTP_RUNTIME_FILES
+                    if not complete:
+                        names = names[:-2]
+                    for name in names:
+                        (staging / name).write_text("runtime", encoding="utf-8")
+
+            setup.run.side_effect = lambda command: convert(command, complete=False)
+            self.assertIsNone(
+                bridge.prepare_qwen4_gguf_mtp(setup, family, cache, "separate")
+            )
+            self.assertFalse(runtime.exists())
+            self.assertFalse((cache / "mtp-rt.staging").exists())
+
+            setup.run.side_effect = lambda command: convert(command, complete=True)
+            self.assertEqual(
+                bridge.prepare_qwen4_gguf_mtp(setup, family, cache, "separate"),
+                runtime,
+            )
+            self.assertTrue(bridge.qwen4_gguf_mtp_runtime_complete(runtime))
+            setup.run.reset_mock()
+            self.assertEqual(
+                bridge.prepare_qwen4_gguf_mtp(setup, family, cache, "separate"),
+                runtime,
+            )
+            setup.run.assert_not_called()
+            (runtime / "dense.txt").unlink()
+            self.assertFalse(bridge.qwen4_gguf_mtp_runtime_complete(runtime))
+            bridge.prepare_qwen4_gguf_mtp(setup, family, cache, "separate")
+            self.assertEqual(setup.run.call_count, 3)
+
+    def test_qwen4_embedded_mtp_runtime_is_resolved_from_build(self):
+        class AcquisitionRefused(RuntimeError):
+            pass
+
+        family = SimpleNamespace(
+            GGUF_MTP_RT="mtp-rt",
+            gguf_mtp_in_file=lambda build: build == "GSQ-RCO-IQ2_S",
+        )
+        setup = SimpleNamespace(
+            qwen4_gguf_file_mtp_rt=lambda folder, build, source: folder
+            / "embedded-mtp-runtime",
+            run=Mock(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            embedded = root / "embedded-mtp-runtime"
+            embedded.mkdir()
+            for name in bridge.QWEN4_GGUF_MTP_RUNTIME_FILES:
+                (embedded / name).write_text("runtime", encoding="utf-8")
+            self.assertEqual(
+                bridge.prepare_qwen4_gguf_mtp(
+                    setup, family, root, "GSQ-RCO-IQ2_S", root / "source.gguf"
+                ),
+                embedded,
+            )
+            setup.run.assert_not_called()
+            (embedded / "dense.txt").unlink()
+            self.assertIsNone(
+                bridge.prepare_qwen4_gguf_mtp(
+                    setup, family, root, "GSQ-RCO-IQ2_S", root / "source.gguf"
+                )
+            )
+            setup.run.assert_not_called()
+            self.assertEqual(
+                bridge.qwen4_gguf_mtp_runtime_path(
+                    setup, family, root, "separate-layer", root / "source.gguf"
+                )[0],
+                root / "mtp-rt",
+            )
 
     def test_qwen4_native_preparation(self):
         family = SimpleNamespace(
@@ -707,6 +883,99 @@ class StrataModelsTest(unittest.TestCase):
                 probe.probe_run_config.call_args.kwargs["env"],
                 {"HF_HUB_OFFLINE": "1"},
             )
+
+    def test_ling32_join_keeps_parts_and_reuses_current_join(self):
+        setup = SimpleNamespace(
+            FAMILIES={},
+            OWN_PATH_FAMILIES={},
+            ling32_tokenizer_dir=lambda _model, out, _engine: out,
+        )
+        ling32_family = SimpleNamespace(join_parts=Mock())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            main, shard = root / "part-aa", root / "part-ab"
+            main.write_bytes(b"main")
+            shard.write_bytes(b"shard")
+            joined = root / "cache" / "Ling-3.2-Air-SQ-96.strata"
+            ling32_family.join_parts.side_effect = lambda parts, dst, **kwargs: Path(
+                dst
+            ).write_bytes(b"".join(Path(part).read_bytes() for part in parts))
+            request = {
+                "selection": {
+                    "family": "ling32",
+                    "model": "SQ-96",
+                    "backends": ["rocm"],
+                },
+                "backend": "rocm",
+                "context": 32768,
+                "parallel": 1,
+                "drafting": "off",
+                "paths": {"main": str(main), "shard_2": str(shard)},
+                "output": str(root),
+                "cache": str(root / "cache"),
+                "executable": str(root / "strata-ling32"),
+                "name": "Ling-3.2-Air",
+                "args": [],
+                "config": str(root / "config.json"),
+            }
+            with patch.dict(
+                sys.modules,
+                {"strata_control": SimpleNamespace(ling32_family=ling32_family)},
+            ):
+                bridge.prepare(setup, root, request)
+                ling32_family.join_parts.assert_called_once()
+                self.assertTrue(ling32_family.join_parts.call_args.kwargs["keep_parts"])
+                self.assertTrue(main.is_file())
+                self.assertTrue(shard.is_file())
+
+                bridge.prepare(setup, root, request)
+                self.assertEqual(ling32_family.join_parts.call_count, 1)
+
+                replacement = root / "replacement"
+                replacement.write_bytes(b"other")
+                os.utime(
+                    replacement,
+                    ns=(shard.stat().st_atime_ns, shard.stat().st_mtime_ns),
+                )
+                request["paths"]["shard_2"] = str(replacement)
+                bridge.prepare(setup, root, request)
+                self.assertEqual(ling32_family.join_parts.call_count, 2)
+
+                shard.write_bytes(b"newer")
+                request["paths"]["shard_2"] = str(shard)
+                os.utime(
+                    shard,
+                    ns=(
+                        shard.stat().st_atime_ns + 1_000_000_000,
+                        shard.stat().st_mtime_ns + 1_000_000_000,
+                    ),
+                )
+                bridge.prepare(setup, root, request)
+                self.assertEqual(ling32_family.join_parts.call_count, 3)
+
+    def test_dflash2_rejected_on_hip_before_cache_preparation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = root / "cache"
+            request = {
+                "selection": {
+                    "family": "qwen",
+                    "model": "model",
+                    "backends": ["rocm"],
+                },
+                "backend": "rocm",
+                "context": 32768,
+                "drafting": "dflash2",
+                "cache": str(cache),
+            }
+            setup = SimpleNamespace(FAMILIES={"qwen": {}}, OWN_PATH_FAMILIES={})
+            with patch.object(bridge, "prepare_mtp") as mtp:
+                with self.assertRaisesRegex(
+                    ValueError, "DFlash2 is not supported on HIP"
+                ):
+                    bridge.prepare(setup, root, request)
+                mtp.assert_not_called()
+            self.assertFalse(cache.exists())
 
     def test_dflash_preparation_and_offline_reuse(self):
         drafting = SimpleNamespace(

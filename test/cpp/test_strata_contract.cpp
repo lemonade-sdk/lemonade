@@ -1,12 +1,15 @@
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/strata/strata_server.h"
+#include "lemon/config_file.h"
+#include "lemon/model_manager.h"
 #include "lemon/models/store_builder.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "support/server_wired_manager.h"
 
 #include <algorithm>
 #include <chrono>
@@ -224,9 +227,10 @@ int main(int argc, char** argv) {
     bool catalog_metadata_matches = true;
     bool single_file_registration_supported = false;
     std::string qwen_checkpoint;
+    std::string qwen_model_name;
     std::string sharded_checkpoint;
     std::string inkling_gguf;
-    for (const auto& row : catalog) {
+    for (const auto& [name, row] : catalog.items()) {
         if (row.value("recipe", "") != "strata" || !row.contains("strata")) continue;
         catalog_has_strata_models = true;
         lemon::ModelInfo info;
@@ -249,7 +253,10 @@ int main(int argc, char** argv) {
         }
         const std::string checkpoint = info.checkpoint();
         const std::string family = selection.value("family", "");
-        if (qwen_checkpoint.empty() && family == "qwen") qwen_checkpoint = checkpoint;
+        if (qwen_checkpoint.empty() && family == "qwen") {
+            qwen_checkpoint = checkpoint;
+            qwen_model_name = name;
+        }
         if (sharded_checkpoint.empty() &&
             checkpoint.find("-00001-of-") != std::string::npos) {
             sharded_checkpoint = checkpoint;
@@ -278,6 +285,18 @@ int main(int argc, char** argv) {
           !strata::ops()->validate_registration_checkpoint(inkling_gguf).empty());
     lemon::ModelInfo qwen_model;
     qwen_model.checkpoints["main"] = qwen_checkpoint;
+    check("Qwen3.6 Strata registration keeps text labels without vision",
+          catalog.at("Qwen3.6-35B-A3B-Strata").at("labels") ==
+              lemon::json::array({"chat", "reasoning", "tool-calling", "mtp"}));
+    check("gfx1150 supports only Inkling and Ling32 ROCm runtimes",
+          !strata::rocm_runtime_arch_supported("gfx1150", "qwen") &&
+              !strata::rocm_runtime_arch_supported("gfx1150", "hy4") &&
+              strata::rocm_runtime_arch_supported("gfx1150", "inkling") &&
+              strata::rocm_runtime_arch_supported("gfx1150", "ling32"));
+    check("gfx1103 keeps the existing Qwen ROCm exclusions",
+          !strata::rocm_runtime_arch_supported("gfx1103", "qwen") &&
+              !strata::rocm_runtime_arch_supported("gfx1103", "qwen4-lite") &&
+              strata::rocm_runtime_arch_supported("gfx1103", "inkling"));
     const lemon::json discrete_gpu = {
         {"available", true}, {"integrated", false}, {"vram_gb", 24.0}, {"virtual_mem_gb", 96.0}};
     const lemon::json apu = {
@@ -357,7 +376,10 @@ int main(int argc, char** argv) {
         }
     }
     {
-        lemon::RuntimeConfig config({{"offline", true}, {"no_fetch_executables", false}});
+        lemon::json runtime_config = lemon::ConfigFile::base_defaults();
+        runtime_config["offline"] = true;
+        runtime_config["no_fetch_executables"] = false;
+        lemon::RuntimeConfig config(runtime_config);
         auto* previous = lemon::RuntimeConfig::global();
         lemon::RuntimeConfig::set_global(&config);
         const lemon::json pins = {
@@ -444,6 +466,9 @@ int main(int argc, char** argv) {
             const auto* registered_spec = lemon::backends::spec_for("strata");
             check("Registry lookup follows runtime changes after initialization",
                   registered_spec->binary == binary);
+            check("Strata spec provides runtime-aware install parameters",
+                  registered_spec->install_params_for_runtime_fn ==
+                      &lemon::backends::StrataServer::get_install_params_for_runtime);
             for (const std::string other : {"strata", "strata-hy4", "strata-inkling"}) {
                 if (other == binary) continue;
                 const auto previous_binary = lemon::backends::BackendUtils::find_executable_in_install_dir(
@@ -483,6 +508,12 @@ int main(int argc, char** argv) {
             }
             check("A different runtime cannot be installed offline", rejected);
         }
+        check("Staged Strata build matching follows the requested archive runtime",
+              strata::spec()->build_matches(
+                  install, "strata-inkling-0.1.65-linux-x86_64-hip-rx7900.tar.gz"));
+        check("Staged Strata build matching rejects a different archive runtime",
+              !strata::spec()->build_matches(
+                  install, "strata-engine-0.1.65-linux-x86_64-hip-rx7900.tar.gz"));
         std::ofstream(install / "engine-component.json") << R"({"id":42,"entrypoint":false})";
         check("Malformed engine manifests report a mismatch", !strata::spec()->build_matches(install, ""));
         const lemon::backends::BackendAsset control{"control.tar.gz", "control", {"setup.py"}, "v0.2.19"};
@@ -505,41 +536,85 @@ int main(int argc, char** argv) {
         set_env("HTTPS_PROXY", "http://127.0.0.1:9");
         set_env("no_proxy", "");
         set_env("NO_PROXY", "");
-        config.set({{"offline", false}, {"strata", {
+        const auto model_store = cache / "models";
+        const auto separator = qwen_checkpoint.find(':');
+        const std::string repository = qwen_checkpoint.substr(0, separator);
+        const std::string filename = qwen_checkpoint.substr(separator + 1);
+        std::string repository_slug = "models--";
+        for (const char c : repository) {
+            repository_slug += c == '/' ? "--" : std::string(1, c);
+        }
+        const auto& qwen_row = catalog.at(qwen_model_name);
+        const std::string snapshot = qwen_row.at("strata").at("revision");
+        const auto repo_cache = model_store / repository_slug;
+        const auto snapshot_dir = repo_cache / "snapshots" / snapshot;
+        std::filesystem::create_directories(snapshot_dir);
+        std::filesystem::create_directories(repo_cache / "refs");
+        std::ofstream(repo_cache / "refs" / "main") << snapshot;
+        if (qwen_row.contains("checkpoints")) {
+            for (const auto& [type, checkpoint] : qwen_row.at("checkpoints").items()) {
+                (void)type;
+                const std::string value = checkpoint.get<std::string>();
+                const auto path = snapshot_dir / value.substr(value.find(':') + 1);
+                std::filesystem::create_directories(path.parent_path());
+                std::ofstream(path) << "GGUF";
+            }
+        } else {
+            const auto path = snapshot_dir / filename;
+            std::filesystem::create_directories(path.parent_path());
+            std::ofstream(path) << "GGUF";
+        }
+        lemon::utils::set_config_dir(lemon::utils::path_to_utf8(cache / "config"));
+        lemon::utils::set_models_dir(lemon::utils::path_to_utf8(model_store));
+        config.set({{"offline", false}, {"disable_model_filtering", true}, {"extra_models_dir", ""}, {"strata", {
             {"runtime", "qwen"}, {backend + "_bin", external.string()}}}});
         check("External Strata accepts prepared Control without a matching managed engine",
               strata::ops()->check_install(backend, true).installed);
         const auto supported = strata::ops()->model_backends(qwen_model).value();
         if (std::find(supported.begin(), supported.end(), backend) != supported.end()) {
-            const lemon::RecipeOptions options("strata", {
-                {"strata_backend", backend}, {"ctx_size", 32768},
-                {"strata_parallel", 1}, {"strata_drafting", "off"}});
-            lemon::backends::StrataServer server("error", nullptr, &manager);
-            std::filesystem::remove(install / "version.txt");
-            bool reached_preparation = false;
             try {
-                server.load("external-qwen", qwen_model, options);
-            } catch (const std::runtime_error& error) {
-                reached_preparation = std::string(error.what()) == "Cannot read the installed Strata version";
+                lemon::ModelManager model_manager(lemon::test::server_wired_config());
+                const lemon::ModelInfo external_model = model_manager.get_model_info(qwen_model_name);
+                check("ModelManager fixture resolves the Strata checkpoint as downloaded",
+                      external_model.downloaded && !external_model.resolved_path().empty() &&
+                          std::filesystem::is_regular_file(
+                              lemon::utils::path_from_utf8(external_model.resolved_path())));
+                const lemon::RecipeOptions options("strata", {
+                    {"strata_backend", backend}, {"ctx_size", 32768},
+                    {"strata_parallel", 1}, {"strata_drafting", "off"}});
+                lemon::backends::StrataServer server("error", &model_manager, &manager);
+                std::filesystem::remove(install / "version.txt");
+                bool reached_preparation = false;
+                try {
+                    server.load(external_model.model_name, external_model, options);
+                } catch (const std::runtime_error& error) {
+                    reached_preparation =
+                        std::string(error.what()) == "Cannot read the installed Strata version";
+                }
+                check("External loading bypasses upstream metadata but still requires version.txt",
+                      reached_preparation);
+                std::filesystem::remove(install / "control" / "setup.py");
+                bool rejected_incomplete_control = false;
+                try {
+                    server.load(external_model.model_name, external_model, options);
+                } catch (const std::runtime_error& error) {
+                    rejected_incomplete_control =
+                        std::string(error.what()) == "Strata engine or bundled Python server is missing";
+                }
+                check("External loading rejects incomplete Control before model preparation",
+                      rejected_incomplete_control);
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "External Strata ModelManager fixture failed: %s\n", error.what());
+                check("ModelManager fixture resolves the Strata checkpoint as downloaded", false);
             }
-            check("External loading bypasses upstream metadata but still requires version.txt",
-                  reached_preparation);
-            std::filesystem::remove(install / "control" / "setup.py");
-            bool rejected_incomplete_control = false;
-            try {
-                server.load("external-qwen", qwen_model, options);
-            } catch (const std::runtime_error& error) {
-                rejected_incomplete_control =
-                    std::string(error.what()) == "Strata engine or bundled Python server is missing";
-            }
-            check("External loading rejects incomplete Control before model preparation",
-                  rejected_incomplete_control);
         } else {
             std::printf("SKIP External loading requires a compatible Strata device\n");
         }
         std::filesystem::remove(install / "control" / "setup.py");
         check("External Strata still requires the complete prepared Control bundle",
               !strata::ops()->check_install(backend, true).installed);
+        lemon::utils::set_config_dir("");
+        lemon::utils::set_models_dir("");
         lemon::utils::set_cache_dir(previous_cache);
         std::filesystem::remove_all(cache);
         lemon::RuntimeConfig::set_global(previous);

@@ -210,6 +210,18 @@ std::string runtime_for_family(const std::string& family) {
     return "qwen";
 }
 
+std::string runtime_for_asset(const std::string& asset) {
+    for (const auto& [component, runtime] : {
+             std::pair{"strata-engine", "qwen"},
+             std::pair{"strata-q4-lite", "qwen4-lite"},
+             std::pair{"strata-ling32", "ling32"},
+             std::pair{"strata-hy4", "hy4"},
+             std::pair{"strata-inkling", "inkling"}}) {
+        if (asset.rfind(std::string(component) + "-", 0) == 0) return runtime;
+    }
+    return "";
+}
+
 bool build_matches(const fs::path& install, const std::string& asset) {
     std::ifstream file(install / "engine-component.json");
     if (!file) return false;
@@ -220,7 +232,8 @@ bool build_matches(const fs::path& install, const std::string& asset) {
     }
     if (manifest.contains("variant") && !manifest.at("variant").is_null() &&
         !manifest.at("variant").is_string()) return false;
-    const std::string selected = selected_runtime();
+    const std::string selected = asset.empty() ? selected_runtime() : runtime_for_asset(asset);
+    if (selected.empty()) return false;
     const std::string component = selected == "qwen" ? "strata-engine" :
         selected == "qwen4-lite" ? "strata-q4-lite" :
         selected == "ling32" ? "strata-ling32" : "strata-" + selected;
@@ -338,9 +351,7 @@ public:
             if (backend == "rocm" &&
                 BackendUtils::find_external_backend_binary("strata", backend).empty()) {
                 const std::string arch = detected_arch(backend);
-                if ((arch == "gfx1150" && selected_runtime() != "inkling") ||
-                    (arch == "gfx1103" &&
-                     (selected_runtime() == "qwen" || selected_runtime() == "qwen4-lite"))) continue;
+                if (!strata::rocm_runtime_arch_supported(arch, selected_runtime())) continue;
             }
             if (system_info.at("recipes").at("strata").at("backends").at(backend)
                     .value("state", "") == "action_required") continue;
@@ -534,6 +545,11 @@ std::vector<BackendAsset> additional_assets(const std::string& backend, const st
     return assets;
 }
 
+bool rocm_runtime_arch_supported(const std::string& arch, const std::string& runtime) {
+    return !((arch == "gfx1150" && runtime != "inkling" && runtime != "ling32") ||
+             (arch == "gfx1103" && (runtime == "qwen" || runtime == "qwen4-lite")));
+}
+
 json checkpoint_selection(const std::string& checkpoint) {
     static const json catalog = utils::JsonUtils::load_from_file(
         utils::get_resource_path("resources/server_models.json"));
@@ -591,9 +607,10 @@ std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
     return make_server<StrataServer>(ctx);
 }
 
-const BackendSpec* spec() {
+const BackendSpec* spec_for_runtime(const std::string& runtime) {
     static const auto make = [](const std::string& binary) {
-        BackendSpec spec(descriptor.recipe, binary, StrataServer::get_install_params, false, build_matches);
+        BackendSpec spec(descriptor.recipe, binary, StrataServer::get_install_params, false,
+                         build_matches, StrataServer::get_install_params_for_runtime);
         spec.additional_assets_fn = additional_assets;
         spec.asset_hash_fn = asset_hash;
         spec.asset_release_fn = asset_release;
@@ -603,8 +620,10 @@ const BackendSpec* spec() {
         {"qwen", make("strata")}, {"qwen4-lite", make("strata-q4-lite")},
         {"ling32", make("strata-ling32")},
         {"hy4", make("strata-hy4")}, {"inkling", make("strata-inkling")}};
-    return &specs.at(selected_runtime());
+    return &specs.at(runtime);
 }
+
+const BackendSpec* spec() { return spec_for_runtime(selected_runtime()); }
 
 const BackendOps* ops() { return single_ops<StrataOps>(); }
 
@@ -617,12 +636,23 @@ StrataServer::StrataServer(const std::string& log_level, ModelManager* model_man
 StrataServer::~StrataServer() { unload(); }
 
 InstallParams StrataServer::get_install_params(const std::string& backend, const std::string& version) {
+    return get_install_params_for_runtime(backend, version, selected_runtime());
+}
+
+InstallParams StrataServer::get_install_params_for_runtime(const std::string& backend,
+                                                           const std::string& version,
+                                                           const std::string& runtime) {
     if (!platform_supports_backend(backend)) {
         throw std::invalid_argument("Strata " + backend + " is not supported on this platform");
     }
+    const std::string selected = runtime == "qwen4" ? "qwen4-lite" : runtime;
+    if (selected != "qwen" && selected != "qwen4-lite" && selected != "ling32" &&
+        selected != "hy4" && selected != "inkling") {
+        throw std::invalid_argument("Unsupported Strata runtime: " + runtime);
+    }
     return {"Niko1221/Strata",
             strata::engine_asset(platform(), backend, detected_arch(backend), release_assets(version),
-                                 selected_runtime()), ""};
+                                 selected), ""};
 }
 
 void StrataServer::load(const std::string& model_name, const ModelInfo& model_info,
@@ -648,6 +678,9 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
         }
     }
     const auto supported = *strata::ops()->model_backends(model_info);
+    if (supported.empty()) {
+        throw std::invalid_argument("No compatible Strata backend for this model on this machine");
+    }
     std::string backend = options.get_option("strata_backend");
     if (backend.empty() || backend == "auto") {
         backend = supported.front();
