@@ -74,10 +74,10 @@ private:
     std::shared_ptr<RuntimeConfig> config_;
     std::string config_dir_;
     std::unique_ptr<ModelSourceMonitor> model_source_monitor_;
+    std::unique_ptr<CloudProviderRegistry> cloud_registry_;
     std::unique_ptr<Router> router_;
     std::unique_ptr<ModelManager> model_manager_;
     std::unique_ptr<BackendManager> backend_manager_;
-    std::unique_ptr<CloudProviderRegistry> cloud_registry_;
     std::unique_ptr<SystemMetricsPlatform> metrics_platform_;
     std::unique_ptr<ModelJson> model_json_;
     std::unique_ptr<ModelLoader> model_loader_;

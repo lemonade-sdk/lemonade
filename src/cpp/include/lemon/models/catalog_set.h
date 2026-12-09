@@ -6,6 +6,7 @@
 #include <lemon/models/registry_documents.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,13 +35,20 @@ struct CatalogSetDeps {
 
     bool offline = false;
     std::function<std::vector<std::string>()> dynamic_recipes;
-    std::function<std::vector<ModelInfo>(const std::string& recipe)> discover_backend;
+    std::function<std::vector<ModelInfo>(const std::string& recipe,
+                                         const std::map<std::string, ModelInfo>& claimed)>
+        discover_backend;
     std::function<std::vector<std::string>()> cloud_providers;
     std::function<std::vector<ModelInfo>(const std::string& provider)> list_cloud_models;
 };
 
 // The catalogs the shipped product builds from.
 std::vector<std::shared_ptr<ModelCatalog>> product_catalogs(const CatalogSetDeps& deps);
+
+class ArtifactFetchService;
+
+void poll_backend_discovery(ArtifactFetchService& fetch, std::function<void()> request_rebuild);
+void quiesce_backend_discovery();
 
 class CatalogSet {
   public:

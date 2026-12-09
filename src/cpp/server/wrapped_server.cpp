@@ -699,7 +699,8 @@ Json WrappedServer::forward_body(const std::string& endpoint,
     BackendRequestScope request_scope(*this, BackendRequestKind::NonStreaming);
 
     std::string url = get_base_url() + endpoint;
-    std::map<std::string, std::string> headers = {{"Content-Type", "application/json"}};
+    std::map<std::string, std::string> headers = {{"Content-Type", "application/json"},
+                                                  {"Expect", ""}};
 
     auto cancel_token = current_request_cancel_context();
     if (cancel_token.cancelled()) {

@@ -42,7 +42,8 @@ public:
     using Composer = std::function<CompositionResult()>;
 
     // `aliases` must outlive the store.
-    explicit ModelStore(const AliasManager& aliases, Composer composer = {});
+    explicit ModelStore(const AliasManager& aliases, Composer composer = {},
+                        std::function<void()> poll_discovery = {});
     ~ModelStore();
 
     // Reads, all of which take a current set first: a request arriving after an
@@ -173,6 +174,7 @@ public:
     bool cache_valid_locked() const;
 
     Composer composer_;
+    std::function<void()> poll_discovery_;
     const AliasManager& aliases_;
 
     mutable std::mutex writer_mutex_;

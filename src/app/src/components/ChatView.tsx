@@ -48,6 +48,9 @@ import {
   isOnDemandModelInfo,
   isRouterRecipe,
   modelStructure,
+  modelDeclaresImageEdit,
+  modelSupportsImageEdit,
+  usesFixedImagePreset,
 } from '../modelCapabilities';
 import { storageKey } from '../storage';
 import { captureBrowserDraftSend, hasBrowserPromptContext, readBrowserPromptDraft, saveBrowserPromptDraft } from '../features/browserPrompt';
@@ -834,27 +837,6 @@ function imageDefaultsForModel(loadedModel: LoadedModel | null, modelInfo: Model
   };
 }
 
-function modelSupportsImageEdit(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
-  const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
-  if (labels.some(label => ['edit', 'image-edit', 'image-editing', 'image-to-image', 'img2img'].includes(label))) return true;
-
-  const haystack = [
-    modelName,
-    modelInfo?.id,
-    modelInfo?.name,
-    modelInfo?.display_name,
-    String((modelInfo as any)?.model_name || ''),
-    loadedModel?.checkpoint,
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  return haystack.includes('flux-2-klein')
-    || haystack.includes('flux_2_klein')
-    || haystack.includes('flux.2.klein')
-    || haystack.includes('flux2-klein')
-    || haystack.includes('qwen-edit')
-    || haystack.includes('image-edit');
-}
-
 function modelSupportsRealtimeAudio(modelName: string | null, modelInfo: ModelInfo | null, loadedModel: LoadedModel | null): boolean {
   const labels = (modelInfo?.labels || []).map(label => label.toLowerCase().trim());
   if (labels.some(label => ['realtime-transcription', 'realtime', 'audio-input', 'audio-chat', 'chat-transcription'].includes(label))) return true;
@@ -942,6 +924,25 @@ async function imageToBase64(file: File | Blob): Promise<string> {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+const LOOM_REFERENCE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/bmp']);
+
+/** A Loom edit preset decodes PNG, JPEG, GIF and BMP, so anything else is re-encoded. */
+async function toLoomReference(file: File): Promise<File> {
+  if (LOOM_REFERENCE_TYPES.has(file.type.toLowerCase())) return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Cannot convert the reference image.');
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('Cannot convert the reference image.');
+  const name = file.name.replace(/\.[^.]+$/, '') || 'reference';
+  return new File([blob], `${name}.png`, { type: 'image/png' });
 }
 
 async function audioToInputAudio(file: File): Promise<{ type: 'input_audio'; input_audio: { data: string; format: string } }> {
@@ -1078,6 +1079,8 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [model3dSettings, setModel3dSettings] = useState<Model3DSettings>(DEFAULT_MODEL3D_SETTINGS);
   const imageSettingsModelRef = useRef<string | null>(null);
   const imageSettingsTouchedRef = useRef(false);
+  // Bumped per selection so an older decode cannot replace a newer single reference.
+  const imageSelectionSeqRef = useRef(0);
   const imageSettingsCommittedRef = useRef(false);
   const audioGenerationSettingsModelRef = useRef<string | null>(null);
   const audioGenerationEditedRef = useRef<Set<string>>(new Set());
@@ -1199,6 +1202,12 @@ const ChatView: React.FC<ChatViewProps> = ({
     return url;
   }, []);
   const imagePreviewUrlsRef = useRef<Set<string>>(new Set());
+  const releaseImagePreview = useCallback((url: string) => {
+    if (!url.startsWith('blob:')) return;
+    URL.revokeObjectURL(url);
+    imagePreviewUrlsRef.current.delete(url);
+    generatedMediaUrlsRef.current.delete(url);
+  }, []);
   const createImageEditPreview = useCallback((blob: Blob): string => {
     const url = trackGeneratedMediaUrl(URL.createObjectURL(blob));
     imagePreviewUrlsRef.current.add(url);
@@ -1212,11 +1221,9 @@ const ChatView: React.FC<ChatViewProps> = ({
     ]);
     for (const url of imagePreviewUrlsRef.current) {
       if (active.has(url)) continue;
-      URL.revokeObjectURL(url);
-      imagePreviewUrlsRef.current.delete(url);
-      generatedMediaUrlsRef.current.delete(url);
+      releaseImagePreview(url);
     }
-  }, [conversations, pendingImages]);
+  }, [conversations, pendingImages, releaseImagePreview]);
 
   useEffect(() => () => {
     generatedMediaUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
@@ -1701,9 +1708,20 @@ const ChatView: React.FC<ChatViewProps> = ({
     setImageSettings(updater);
   }, []);
 
+  const fixedImagePreset = useMemo(
+    () => currentCapability === 'image'
+      && usesFixedImagePreset(String((currentKnownModelInfo as any)?.recipe || currentLoadedModel?.recipe || '')),
+    [currentCapability, currentKnownModelInfo, currentLoadedModel],
+  );
+
+  // A fixed preset edits only when the model declares it: its repository name says
+  // nothing about what the bundle can run.
   const supportsImageEdit = useMemo(
-    () => currentCapability === 'image' && modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel),
-    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel],
+    () => currentCapability === 'image'
+      && (fixedImagePreset
+        ? modelDeclaresImageEdit(currentKnownModelInfo)
+        : modelSupportsImageEdit(currentModel, currentKnownModelInfo, currentLoadedModel)),
+    [currentCapability, currentModel, currentKnownModelInfo, currentLoadedModel, fixedImagePreset],
   );
 
   useEffect(() => {
@@ -3167,18 +3185,27 @@ ${finalText}`
       const api = await getApiClient();
       if (model.capability === 'image') {
         if (!text) throw new Error(t('Image mode needs a text prompt.'));
-        imageSettingsCommittedRef.current = true;
         const effectiveImageMode: ImageMode = images.length > 0 ? 'edit' : imageMode;
-        const imageOptions: Record<string, unknown> = {
-          ...(effectiveImageMode === 'generate' || imageSizeTouchedRef.current
-            ? { size: `${imageSettings.width}x${imageSettings.height}` } : {}),
-          steps: imageSettings.steps,
-          cfg_scale: imageSettings.cfgScale,
-          seed: imageSettings.seed === '' ? -1 : imageSettings.seed,
-        };
-        const sources = imageIds.length > 0
+        if (effectiveImageMode === 'edit' && usesFixedImagePreset(model.recipe)
+            && !modelDeclaresImageEdit(currentKnownModelInfo)) {
+          throw new Error('This model only generates images from text. Choose a model that supports image editing.');
+        }
+        imageSettingsCommittedRef.current = true;
+        const imageOptions: Record<string, unknown> = fixedImagePreset
+          ? { seed: imageSettings.seed === '' ? -1 : imageSettings.seed }
+          : {
+            ...(effectiveImageMode === 'generate' || imageSizeTouchedRef.current
+              ? { size: `${imageSettings.width}x${imageSettings.height}` } : {}),
+            steps: imageSettings.steps,
+            cfg_scale: imageSettings.cfgScale,
+            seed: imageSettings.seed === '' ? -1 : imageSettings.seed,
+          };
+        const allSources = imageIds.length > 0
           ? imageRegistry.resolve(convoId, imageIds).map(image => image.original)
           : images.map(blobFromDataUrl);
+        const referenceLimit = fixedImagePreset && effectiveImageMode === 'edit' ? 1 : allSources.length;
+        const sources = allSources.slice(0, referenceLimit);
+        const referenceIds = imageIds.slice(0, referenceLimit);
         const resultImages = effectiveImageMode === 'edit'
           ? await api.imageEdit(model.name, text, sources, imageOptions)
           : await api.imageGeneration(model.name, text, imageOptions);
@@ -3196,7 +3223,7 @@ ${finalText}`
         }
         const registered = await imageRegistry.addOutputsBestEffort(
           convoId, resultImages, effectiveImageMode === 'edit' ? 'edited' : 'generated',
-          effectiveImageMode === 'edit' ? imageIds : [], text, undefined, messageId,
+          effectiveImageMode === 'edit' ? referenceIds : [], text, undefined, messageId,
         );
         const upscaledRegistration = generatedImages.length > resultImages.length
           ? await imageRegistry.addOutputsBestEffort(
@@ -3261,10 +3288,15 @@ ${finalText}`
           if (!loadedModels.some(item => item.model_name.toLowerCase() === model3dSettings.imageModel.toLowerCase())) {
             await loadModelForChat(model3dSettings.imageModel, imageInfo);
           }
+          // A fixed-preset image model builds one shape and rejects any other size.
+          const referenceRecipe = String((imageInfo as any)?.recipe
+            || loadedModels.find(item => item.model_name.toLowerCase()
+              === model3dSettings.imageModel.toLowerCase())?.recipe || '');
+          const referenceSize = usesFixedImagePreset(referenceRecipe) ? {} : { size: '1024x1024' };
           const references = await api.imageGeneration(
             model3dSettings.imageModel,
             `${text.trim()} -- ${MODEL3D_REFERENCE_PROMPT}`,
-            { n: 1, size: '1024x1024' },
+            { n: 1, ...referenceSize },
           );
           referenceImage = references[0];
           generatedReference = [referenceImage];
@@ -3375,7 +3407,7 @@ ${finalText}`
       });
     }
   }, [
-    appendAssistantMessage, audioGenerationSettings, followVideoJob, imageMode, imageSettings, videoSettings,
+    appendAssistantMessage, audioGenerationSettings, fixedImagePreset, followVideoJob, imageMode, imageSettings, videoSettings,
     isOpenMossTts, knownModelInfos, loadedModels, model3dSettings, onRefresh,
     loadModelForChat, openMossMode, openMossSettings, openMossSpeechParams,
     speakWithPinnedTts, trackGeneratedMediaUrl,
@@ -3922,6 +3954,9 @@ ${index}`;
     || (currentCapability === 'model3d' && model3dSettings.sourceMode === 'image');
   const acceptsAudioAttachments = canUseAudioInput
     || (isOpenMossTts && openMossMode === 'clone');
+  // A fixed-preset edit renders exactly one reference, so a second image would be
+  // dropped silently at the backend.
+  const maxImageAttachments = fixedImagePreset && imageMode === 'edit' ? 1 : MAX_IMAGES;
 
   const addAttachments = useCallback(async (files: File[], isCurrent: () => boolean = () => true) => {
     if (isOpenMossTts && openMossMode === 'clone') {
@@ -3949,6 +3984,7 @@ ${index}`;
     if (currentCapability === 'image' && imageMode !== 'edit') return;
     if (currentCapability === 'model3d' && model3dSettings.sourceMode !== 'image') return;
 
+    const selection = ++imageSelectionSeqRef.current;
     if (currentCapability === 'model3d') {
       const source = imageFiles.find(file => {
         const mime = file.type.toLowerCase();
@@ -3965,28 +4001,44 @@ ${index}`;
       return;
     }
 
-    const remaining = MAX_IMAGES - pendingImages.length;
-    const toProcess = imageFiles.slice(0, remaining);
+    const toProcess = imageFiles.slice(0, maxImageAttachments === 1
+      ? 1
+      : maxImageAttachments - pendingImages.length);
     try {
+      const sources = fixedImagePreset && currentCapability === 'image' && imageMode === 'edit'
+        ? await Promise.all(toProcess.map(toLoomReference))
+        : toProcess;
       if (currentCapability === 'image' && imageMode === 'edit') {
-        await imageRegistry.validateUploadBytes(toProcess);
+        await imageRegistry.validateUploadBytes(sources);
         if (!isCurrent()) return;
       }
-      const encoded = await Promise.all(toProcess.map(async original => ({
+      const encoded = await Promise.all(sources.map(async original => ({
         // JPEG thumbnails lose transparency and detail in image-edit previews.
         preview: currentCapability === 'image' && imageMode === 'edit'
           ? createImageEditPreview(original)
           : await imageToBase64(original),
         original,
       })));
-      if (isCurrent()) setPendingImages(prev => [...prev, ...encoded].slice(0, MAX_IMAGES));
+      if (maxImageAttachments === 1) {
+        if (!isCurrent() || selection !== imageSelectionSeqRef.current) {
+          // This selection lost the race, so release the previews it allocated.
+          for (const image of encoded) releaseImagePreview(image.preview);
+          return;
+        }
+        setPendingImages(encoded.slice(0, 1));
+        return;
+      }
+      if (isCurrent()) {
+        setPendingImages(prev => [...prev, ...encoded].slice(0, maxImageAttachments));
+      }
     } catch {
       if (isCurrent()) setImageAttachmentError(t('Could not preview the image. Use a browser-supported PNG, JPEG or WebP image.'));
     }
   }, [
     acceptsImageAttachments, canUseAudioInput, currentCapability, imageMode, isOpenMossTts,
     modeSupportsChatCompletions, model3dSettings.sourceMode,
-    openMossMode, pendingImages.length, t, createImageEditPreview,
+    openMossMode, pendingImages.length, t, createImageEditPreview, releaseImagePreview,
+    maxImageAttachments,
   ]);
 
   // Invalidate only when the draft or its conversation changes, not when
@@ -4011,8 +4063,9 @@ ${index}`;
     if (branchDraft.imageEdit) {
       setBranchDraft(null);
       if (!supportsImageEdit) return;
+      imageSelectionSeqRef.current += 1;
       setImageMode('edit');
-      setPendingImages(branchDraft.files.slice(0, MAX_IMAGES)
+      setPendingImages(branchDraft.files.slice(0, fixedImagePreset ? 1 : MAX_IMAGES)
         .map(file => ({ preview: createImageEditPreview(file), original: file })));
       return;
     }
@@ -4021,7 +4074,8 @@ ${index}`;
     }).finally(() => {
       if (isCurrent()) setBranchDraft(current => current === branchDraft ? null : current);
     });
-  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel, supportsImageEdit, t]);
+  }, [activeId, addAttachments, branchDraft, createImageEditPreview, currentModel,
+    fixedImagePreset, supportsImageEdit, t]);
 
   useEffect(() => {
     if (!branchDraft && !inputValue && pendingImages.length === 0) setDraftFromBrowserPrompt(false);
@@ -4169,7 +4223,7 @@ ${index}`;
   const canAttach = acceptsImageAttachments || acceptsAudioAttachments;
   const imageAttachmentLimitReached = acceptsImageAttachments
     && !acceptsAudioAttachments
-    && pendingImages.length >= MAX_IMAGES;
+    && pendingImages.length >= maxImageAttachments;
   const fileAccept = isOpenMossCloneMode
     ? 'audio/wav,audio/x-wav,.wav'
     : currentCapability === 'model3d'
@@ -4829,49 +4883,57 @@ ${index}`;
                 {supportsImageEdit && <option value="edit">{t('Edit')}</option>}
               </select>
             </label>
-            <label className="composer__image-setting">
-              <span>{t('Steps')}</span>
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={imageSettings.steps}
-                onChange={e => markImageSettingsEdited(prev => ({ ...prev, steps: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
-                disabled={isBusy}
-              />
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('CFG Scale')}</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                step={0.5}
-                value={imageSettings.cfgScale}
-                onChange={e => markImageSettingsEdited(prev => ({ ...prev, cfgScale: Math.max(1, parseFloat(e.target.value) || 1) }))}
-                disabled={isBusy}
-              />
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('Width')}</span>
-              <select
-                value={imageSettings.width}
-                onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, width: parseInt(e.target.value, 10) })); }}
-                disabled={isBusy}
-              >
-                {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
-              </select>
-            </label>
-            <label className="composer__image-setting">
-              <span>{t('Height')}</span>
-              <select
-                value={imageSettings.height}
-                onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, height: parseInt(e.target.value, 10) })); }}
-                disabled={isBusy}
-              >
-                {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
-              </select>
-            </label>
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Steps')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={imageSettings.steps}
+                  onChange={e => markImageSettingsEdited(prev => ({ ...prev, steps: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('CFG Scale')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  step={0.5}
+                  value={imageSettings.cfgScale}
+                  onChange={e => markImageSettingsEdited(prev => ({ ...prev, cfgScale: Math.max(1, parseFloat(e.target.value) || 1) }))}
+                  disabled={isBusy}
+                />
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Width')}</span>
+                <select
+                  value={imageSettings.width}
+                  onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, width: parseInt(e.target.value, 10) })); }}
+                  disabled={isBusy}
+                >
+                  {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
+                </select>
+              </label>
+            )}
+            {!fixedImagePreset && (
+              <label className="composer__image-setting">
+                <span>{t('Height')}</span>
+                <select
+                  value={imageSettings.height}
+                  onChange={e => { imageSizeTouchedRef.current = true; markImageSettingsEdited(prev => ({ ...prev, height: parseInt(e.target.value, 10) })); }}
+                  disabled={isBusy}
+                >
+                  {IMAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size}</option>)}
+                </select>
+              </label>
+            )}
             <label className="composer__image-setting">
               <span>{t('Seed')}</span>
               <input

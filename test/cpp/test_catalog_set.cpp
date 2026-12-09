@@ -68,7 +68,9 @@ static CatalogSetDeps stub_deps() {
     };
     deps.scan_extra_models = [](const CatalogAccumulator&) { return std::vector<ModelInfo>{}; };
     deps.dynamic_recipes = [] { return std::vector<std::string>{"flm", "cloud"}; };
-    deps.discover_backend = [](const std::string&) { return std::vector<ModelInfo>{}; };
+    deps.discover_backend = [](const std::string&, const std::map<std::string, ModelInfo>&) {
+        return std::vector<ModelInfo>{};
+    };
     deps.cloud_providers = [] { return std::vector<std::string>{"fireworks"}; };
     deps.list_cloud_models = [](const std::string&) { return std::vector<ModelInfo>{}; };
     return deps;

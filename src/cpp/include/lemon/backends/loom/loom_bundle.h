@@ -3,6 +3,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,6 +61,18 @@ struct LockedFile {
     std::string sha256;
 };
 
+// A file the card's selected preset reads at `path` that the bundle ships at
+// `origin`: loom-fetch materializes it at `path`, and so must a server started
+// against the raw snapshot. '@' origins come from other repositories and are
+// placed by the downloader instead.
+struct PresetFile {
+    std::string origin;
+    std::string path;
+    bool operator==(const PresetFile& other) const {
+        return origin == other.origin && path == other.path;
+    }
+};
+
 struct BundlePlan {
     std::string model_id;
     std::vector<OriginFile> origin_files;
@@ -69,10 +84,17 @@ struct BundlePlan {
 // kind other than "hf", or leaves a file without a locked digest.
 BundlePlan plan_bundle(const json& card, const json& lock);
 
-// The program sources and data files the card's program sets read. A lock
-// published with the default "assets" scope leaves them unrecorded.
+// The program sources and data files the card's program sets read, as paths inside
+// the bundle (see PresetFile for the origin/path split).
+// A lock published with the default "assets" scope leaves them unrecorded.
 // Throws std::runtime_error when one escapes the card's folder.
 std::vector<std::string> program_files(const json& card);
+
+// The PresetFile entries the named preset reads: its program set (inputs, libraries
+// and their data) plus the selected variant service's tokenizers, parameters and
+// voices. Throws std::runtime_error when one escapes the card's folder.
+std::vector<PresetFile> preset_files(const json& card, const std::string& preset);
+bool preset_overwrites_bundle(const json& card, const json& lock, const std::string& preset);
 
 // A relative path that stays inside the folder it is joined to.
 bool is_contained_relative_path(const std::string& path);
@@ -101,6 +123,41 @@ struct PresetLimits {
 };
 
 PresetLimits preset_limits(const json& card, const std::string& preset = "");
+
+// The "WIDTHxHEIGHT" an image preset fixes in its execution settings, or "" when
+// the preset records no image geometry (chat bundles) — loom-serve then rejects
+// any request size other than this.
+std::string preset_image_size(const json& card, const std::string& preset);
+
+// The preset's fixed output geometry; false when it records none.
+bool preset_geometry(const json& card, const std::string& preset, int& width, int& height);
+
+struct EditPresetGeometry {
+    int width;
+    int height;
+    int reference_width;
+    int reference_height;
+    bool bicubic_reference;
+};
+
+std::optional<EditPresetGeometry> edit_preset_geometry(const json& card, const std::string& preset);
+
+// The "edit-*" preset that serves `target`, or "" when the card declares none.
+std::string edit_preset_for_target(const json& card, const std::string& target);
+
+// Whether the card declares any "edit-*" preset.
+bool card_has_edit_preset(const json& card);
+std::set<std::string> edit_targets(const json& card, const std::set<std::string>& targets);
+
+// Lowercase hex of raw bytes — the wire encoding a reference image takes at the
+// start of an edit prompt.
+std::string hex_encode(const unsigned char* data, std::size_t size);
+
+// Decode an uploaded reference image (PNG/JPEG/GIF/BMP), resize it to the
+// reference geometry as RGB, and pack the loom edit wire prompt: hex(RGB pixels)
+// followed by the instruction. Throws std::runtime_error on undecodable input.
+std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
+                             const std::string& instruction, bool bicubic = false);
 
 struct QuickStart {
     std::string preset;
@@ -157,6 +214,45 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
 std::vector<std::string> suggested_labels(const json& info, const std::string& name);
 std::string suggested_name(const std::string& repo_id, const json& card);
 std::uint64_t locked_bytes(const json& lock);
+
+enum class BundleMode { Chat, Image, Unsupported };
+
+BundleMode bundle_mode(const json& card);
+BundleMode launch_mode(const json& card, bool image_row);
+
+bool is_listable_repository(const std::vector<std::string>& tags);
+
+struct ListedBundle {
+    std::string repo_id;
+    std::string name;
+    std::vector<std::string> labels;
+    BundleMode mode = BundleMode::Unsupported;
+    double size_gb = 0.0;
+    std::set<std::string> targets;
+    // The GPUs whose edit preset resolves, so a row advertises Edit only where the
+    // bundle can actually run one.
+    std::set<std::string> edit_targets;
+    bool targets_unverified = false;
+};
+
+std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json& card,
+                                          const json& lock, const json& info);
+
+bool listed_bundle_runs_on(const ListedBundle& bundle, const std::string& target);
+
+std::string preset_base(BundleMode mode);
+std::map<std::string, std::string> preset_targets(const json& card, const std::string& base);
+bool can_launch_on(const json& info, const json& card, BundleMode mode, const std::string& target);
+QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
+                               const std::string& target);
+
+json prepare_image_request(const json& request, const std::string& model_id, int index = 0);
+json edit_registration(const std::string& name, const std::string& directory,
+                       const std::string& preset);
+int image_count(const json& request);
+int validate_image_batch(const json& request);
+json merge_image_responses(const std::vector<json>& responses);
+void set_decoder_allocation_limit(std::size_t bytes);
 
 }  // namespace loom
 }  // namespace backends

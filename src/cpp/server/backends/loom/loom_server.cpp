@@ -6,18 +6,23 @@
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/backends/loom/loom_catalog.h"
+#include "lemon/error_types.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_layout.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_resolver.h"
 #include "lemon/models/artifact_transfer.h"
+#include "lemon/models/entry_identity.h"
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/models/store_builder.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
+#include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/safe_fs.h"
@@ -28,7 +33,12 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -43,6 +53,7 @@ namespace {
 
 constexpr const char* kBackend = "hrx";
 constexpr long kBundleTimeoutSeconds = 3600;
+constexpr long kCatalogRequestSeconds = 20;
 
 fs::path hf_cache_root() {
     return utils::path_from_utf8(utils::get_hf_cache_dir());
@@ -178,6 +189,111 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
     return true;
 }
 
+// Link a preset file into the snapshot at its runtime path (see PresetFile).
+bool place_bundle_file(const fs::path& source, const fs::path& target, bool symlink = false) {
+    std::error_code ec;
+    if (!fs::is_regular_file(source, ec)) return false;
+    // link(2) does not dereference a symlinked source, and the HF cache keeps
+    // files as blob symlinks, so resolve before measuring and linking.
+    const fs::path resolved = fs::canonical(source, ec);
+    if (ec || !fs::is_regular_file(resolved, ec)) return false;
+    const auto size = fs::file_size(resolved, ec);
+    if (ec) return false;
+    fs::remove(target, ec);
+    ec.clear();
+    fs::create_directories(target.parent_path(), ec);
+    ec.clear();
+    if (symlink) fs::create_symlink(resolved, target, ec);
+    if (!symlink || ec) {
+        ec.clear();
+        fs::create_hard_link(resolved, target, ec);
+    }
+    if (ec) {
+        ec.clear();
+        fs::copy_file(resolved, target, fs::copy_options::overwrite_existing, ec);
+    }
+    if (ec) return false;
+    ec.clear();
+    return fs::is_regular_file(target, ec) && !ec && fs::file_size(target, ec) == size && !ec;
+}
+
+fs::path preset_mirror_root(const std::string& checkpoint) {
+    const fs::path root = utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "presets" /
+                          bundle_cache(checkpoint).filename();
+    std::error_code ec;
+    const fs::path absolute = fs::absolute(root, ec);
+    return ec ? root : absolute;
+}
+
+// A second deployment selects a different preset of the same card, whose program
+// files materialize at the same runtime paths — so it needs its own directory:
+// mirror the bundle's entries, then place the edit preset's files beside them.
+//
+// Every directory on the way to a preset destination is a real directory here, so
+// placement can never write through a symlink into the bundle it mirrors. A link the
+// filesystem refuses is retried as a hard link or a copy, so one unlinkable entry
+// cannot abort the load.
+fs::path materialize_preset_dir(const fs::path& dir, const fs::path& edit_dir, const json& card,
+                                const std::string& preset) {
+    std::error_code ec;
+    fs::remove_all(edit_dir, ec);
+    fs::create_directories(edit_dir, ec);
+    if (ec) throw std::runtime_error("Cannot create the Loom preset directory: " + ec.message());
+
+    const std::vector<loom::PresetFile> files = loom::preset_files(card, preset);
+    std::set<fs::path> real_dirs;
+    for (const auto& file : files) {
+        for (fs::path parent = utils::path_from_utf8(file.path).parent_path();
+             !parent.empty(); parent = parent.parent_path()) {
+            real_dirs.insert(parent);
+        }
+    }
+
+    const auto place = [](const fs::path& source, const fs::path& target) {
+        std::error_code place_ec;
+        const fs::path resolved = fs::canonical(source, place_ec);
+        if (!place_ec) {
+            fs::create_symlink(resolved, target, place_ec);
+            if (!place_ec) return;
+            place_ec.clear();
+            fs::create_hard_link(resolved, target, place_ec);
+            if (!place_ec) return;
+            place_ec.clear();
+        }
+        fs::copy_file(place_ec ? source : resolved, target, fs::copy_options::overwrite_existing,
+                      place_ec);
+    };
+
+    std::function<void(const fs::path&, const fs::path&)> mirror;
+    mirror = [&](const fs::path& source, const fs::path& relative) {
+        std::error_code iter_ec;
+        for (fs::directory_iterator it(source, iter_ec), end; !iter_ec && it != end;
+             it.increment(iter_ec)) {
+            const fs::path child = relative / it->path().filename();
+            const fs::path target = edit_dir / child;
+            std::error_code entry_ec;
+            if (!fs::is_directory(it->symlink_status(entry_ec)) || entry_ec ||
+                real_dirs.count(child) == 0) {
+                place(it->path(), target);
+                continue;
+            }
+            std::error_code make_ec;
+            fs::create_directories(target, make_ec);
+            if (!make_ec) mirror(it->path(), child);
+        }
+    };
+    mirror(dir, fs::path());
+
+    for (const auto& file : files) {
+        if (!place_bundle_file(edit_dir / utils::path_from_utf8(file.origin),
+                               edit_dir / utils::path_from_utf8(file.path), true)) {
+            throw std::runtime_error(file.origin + " is missing from the Loom bundle for preset " +
+                                     preset);
+        }
+    }
+    return edit_dir;
+}
+
 // `may_materialize` is true for the cache Lemonade fills: an origin file the cache
 // holds elsewhere is linked beside the card there. A bundle under extra_models_dir
 // is read where its owner put it, so it is ready only with its own origin files —
@@ -266,10 +382,12 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
 }
 
 bool listing_card_supported(const models::FetchableRepository& repository,
-                            const models::RepoListing& listing) {
+                            const models::RepoListing& listing,
+                            bool missing_is_unsupported = false) {
     const auto response = utils::HttpClient::get(
         repository.file_url({listing.repo_id, listing.revision, loom::kCardFile}),
         repository.auth_headers());
+    if (response.status_code == 404 && missing_is_unsupported) return false;
     if (response.status_code != 200) {
         throw std::runtime_error(listing.repo_id + " has no readable " + loom::kCardFile + " (HTTP " +
                                  std::to_string(response.status_code) + ")");
@@ -292,7 +410,7 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
     if (refs.status_code == 200) {
         for (const auto& tag : loom::sdk_tags_newest_first(json::parse(refs.body, nullptr, false))) {
             listing = repository.list(repo_id, tag);
-            if (listing_card_supported(repository, listing)) {
+            if (listing_card_supported(repository, listing, true)) {
                 LOG(INFO, "Loom") << repo_id << "'s default branch has a newer card format than "
                                   << "Lemonade reads; using its " << tag << " tag" << std::endl;
                 return listing;
@@ -475,6 +593,66 @@ json get_loopback_json(int port, const std::string& path) {
     return json::parse(response.body, nullptr, false);
 }
 
+loom::BundleCatalog& bundle_catalog() {
+    static std::mutex mutex;
+    static std::map<std::string, std::unique_ptr<loom::BundleCatalog>> catalogs;
+    const fs::path file = utils::path_from_utf8(utils::get_cache_dir()) / "loom" / "bundle-catalog.json";
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& slot = catalogs[utils::path_to_utf8(file)];
+    if (!slot) slot = std::make_unique<loom::BundleCatalog>(file);
+    return *slot;
+}
+
+loom::CatalogTransport catalog_transport(models::ArtifactFetchService& fetch) {
+    const std::shared_ptr<models::FetchableRepository> repository = fetch.repository_for(
+        bundle_ref(std::string(loom::kBundleOrganization) + "/catalog",
+                   models::huggingface_descriptor().id));
+    std::string endpoint = utils::get_environment_variable_utf8("HF_ENDPOINT");
+    if (endpoint.empty()) endpoint = models::huggingface_descriptor().endpoint_default;
+    while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
+    const auto headers = repository->auth_headers();
+
+    loom::CatalogTransport transport;
+    transport.list_url = loom::organization_list_url(endpoint, loom::kBundleOrganization);
+    transport.get = [headers](const std::string& url, std::atomic<bool>* stop) {
+        loom::TextResponse out;
+        try {
+            const auto response = utils::HttpClient::get(
+                url, headers, kCatalogRequestSeconds, utils::HttpSecurityPolicy::ExternalHttpsOnly,
+                static_cast<size_t>(loom::kMaxMetadataBytes), utils::RequestCancelToken{stop});
+            out.status = response.status_code;
+            out.body = response.body;
+            out.headers = response.headers;
+        } catch (const std::exception&) {
+        }
+        return out;
+    };
+    transport.file_url = [repository](const std::string& repo_id, const std::string& revision,
+                                      const std::string& path) {
+        return repository->file_url({repo_id, models::Revision{revision, true}, path});
+    };
+    transport.refs_url = [endpoint](const std::string& repo_id) {
+        return huggingface_repository_api_url(endpoint, repo_id, "") + "/refs";
+    };
+    return transport;
+}
+
+std::string catalog_model_name(const loom::ListedBundle& bundle, const std::set<std::string>& taken) {
+    if (taken.count(bundle.name) == 0) return bundle.name;
+    std::string name = bundle.repo_id.substr(bundle.repo_id.find('/') + 1);
+    static const std::string kSuffix = "-loom";
+    if (name.size() > kSuffix.size() &&
+        name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+        name.resize(name.size() - kSuffix.size());
+    }
+    const std::string fallback = name + "-Loom";
+    std::string candidate = fallback;
+    for (std::size_t suffix = 2; taken.count(candidate) > 0; ++suffix) {
+        candidate = fallback + "-" + std::to_string(suffix);
+    }
+    return candidate;
+}
+
 }  // namespace
 
 LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
@@ -516,10 +694,13 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
+    const bool image_row = model_info.type == ModelType::IMAGE;
     if (!dir.empty()) {
         const json cached = read_info_file(dir);
+        const json cached_card = read_json_file(dir / loom::kCardFile);
         if (loom::bundle_supports_target(cached, target) &&
-            !loom::records_quick_start(cached, target)) {
+            !loom::can_launch_on(cached, cached_card, loom::launch_mode(cached_card, image_row),
+                                 target)) {
             LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
                               << "; fetching its current card" << std::endl;
             try {
@@ -548,16 +729,37 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
 
     constexpr bool kPreload = true;
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
-    const loom::QuickStart quick_start = loom::quick_start(info, target);
-    const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
+    const loom::BundleMode mode = loom::launch_mode(card, image_row);
+    const loom::QuickStart quick_start = loom::resolve_quick_start(info, card, mode, target);
+    const fs::path serve_dir = loom::stage_preset(checkpoint, dir, card, quick_start.preset, false);
+    fixed_image_size_ = loom::preset_image_size(card, quick_start.preset);
+    std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
+
+    edit_preset_.clear();
+    if (mode == loom::BundleMode::Image) {
+        const auto preset = loom::edit_preset_for_target(card, target);
+        if (const auto geometry = loom::edit_preset_geometry(card, preset)) {
+            edit_preset_ = preset;
+            edit_image_size_ =
+                std::to_string(geometry->width) + "x" + std::to_string(geometry->height);
+            edit_reference_width_ = geometry->reference_width;
+            edit_reference_height_ = geometry->reference_height;
+            edit_reference_bicubic_ = geometry->bicubic_reference;
+            const std::int64_t body_bytes =
+                static_cast<std::int64_t>(edit_reference_width_) * edit_reference_height_ * 6 +
+                8LL * 1024 * 1024;
+            serve_args.push_back("--request_body_bytes=" + std::to_string(body_bytes));
+        }
+    }
 
     port_ = choose_port();
     ServerCommand command;
     const fs::path config = dir / loom::kConfigFile;
     const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
     command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
-    command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
-                                           serve_args, loom_args, quick_start.device_query);
+    command.args =
+        loom::build_server_argv(utils::path_to_utf8(serve_dir), port_, quick_start.preset,
+                                serve_args, loom_args, quick_start.device_query);
     command.port = port_;
     command.ready_endpoint = "/readyz";
 
@@ -573,40 +775,201 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         throw std::runtime_error("loom-serve failed to start: " + detail);
     }
     wait_for_bundle(model_name);
+    if (!edit_preset_.empty()) {
+        edit_model_name_ = served_model_id_ + "-edit";
+        try {
+            const fs::path edit_dir = loom::stage_preset(checkpoint, dir, card, edit_preset_, true);
+            register_edit_deployment(edit_dir);
+            wait_for_model("edit deployment of " + model_name, edit_model_name_);
+        } catch (...) {
+            stop_server();
+            throw;
+        }
+    }
+}
+
+void LoomServer::register_edit_deployment(const fs::path& edit_dir) {
+    const json body =
+        loom::edit_registration(edit_model_name_, utils::path_to_utf8(edit_dir), edit_preset_);
+    const auto response = utils::HttpClient::post(
+        "http://127.0.0.1:" + std::to_string(port_) + "/v1/models/register", body.dump(),
+        {{"Content-Type", "application/json"}}, 30, utils::HttpSecurityPolicy::TrustedLoopback);
+    if (response.status_code != 200 && response.status_code != 202) {
+        throw std::runtime_error("loom-serve rejected the edit deployment: " + response.body);
+    }
+    LOG(INFO, "Loom") << "Registered edit deployment " << edit_model_name_ << " (preset "
+                      << edit_preset_ << ")" << std::endl;
 }
 
 void LoomServer::wait_for_bundle(const std::string& model_name) {
+    wait_for_model(model_name, served_model_id_);
+}
+
+void LoomServer::wait_for_model(const std::string& label, const std::string& model_id) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kBundleTimeoutSeconds);
     while (std::chrono::steady_clock::now() < deadline) {
         if (load_cancelled()) {
             stop_server();
-            throw std::runtime_error("Load of " + model_name + " was cancelled");
+            throw std::runtime_error("Load of " + label + " was cancelled");
         }
         if (!is_backend_alive()) {
             stop_server();
-            throw std::runtime_error("loom-serve exited while preparing " + model_name);
+            throw std::runtime_error("loom-serve exited while preparing " + label);
         }
         const loom::ReadinessState state = loom::parse_readiness(
             get_loopback_json(port_, "/v1/models"), get_loopback_json(port_, "/v1/status"),
-            served_model_id_);
+            model_id);
         if (state.state == loom::Readiness::Ready) {
-            LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
+            LOG(INFO, "Loom") << label << " is ready" << std::endl;
             return;
         }
         if (state.state == loom::Readiness::Failed) {
             stop_server();
-            throw std::runtime_error("loom-serve could not prepare " + model_name + ": " + state.error);
+            throw std::runtime_error("loom-serve could not prepare " + label + ": " + state.error);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     stop_server();
-    throw std::runtime_error("loom-serve did not prepare " + model_name + " in time");
+    throw std::runtime_error("loom-serve did not prepare " + label + " in time");
 }
 
 json LoomServer::chat_completion(const json& request) {
+    if (get_model_type() == ModelType::IMAGE) {
+        return ErrorResponse::from_exception(
+            UnsupportedOperationException("Chat completion", "loom (image generation model)"));
+    }
     return loom::normalize_chat_response(
         forward_request("/v1/chat/completions", loom::prepare_chat_request(request, served_model_id_)),
         request, get_model_name());
+}
+
+json LoomServer::image_generations(const json& request) {
+    // loom-serve rejects any size other than the one the preset was built with,
+    // so answer a conflicting one here with the size it does accept.
+    if (!fixed_image_size_.empty()) {
+        std::string requested;
+        const auto size = request.find("size");
+        if (size != request.end() && size->is_string()) {
+            requested = size->get<std::string>();
+        } else if (request.contains("width") && request.contains("height") &&
+                   request["width"].is_number_integer() && request["height"].is_number_integer()) {
+            requested = std::to_string(request["width"].get<int>()) + "x" +
+                        std::to_string(request["height"].get<int>());
+        }
+        if (!requested.empty() && requested != fixed_image_size_) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "model '" + get_model_name() + "' is served with the fixed preset image size " +
+                fixed_image_size_ + "; omit 'size' or send \"" + fixed_image_size_ + "\""));
+        }
+    }
+    int count;
+    try {
+        count = loom::validate_image_batch(request);
+    } catch (const InvalidRequestException& error) {
+        return ErrorResponse::from_exception(error);
+    }
+    std::vector<json> responses;
+    for (int index = 0; index < count; ++index) {
+        responses.push_back(forward_request(
+            "/v1/images/generations", loom::prepare_image_request(request, served_model_id_, index),
+            utils::HttpClient::kNoTimeout));
+        if (responses.back().contains("error")) break;
+    }
+    return loom::merge_image_responses(responses);
+}
+
+json LoomServer::image_edits(const json& request) {
+    if (edit_preset_.empty()) {
+        return ErrorResponse::from_exception(UnsupportedOperationException(
+            "Image editing", "loom (this bundle has no edit preset for this GPU)"));
+    }
+    // The edit deployment runs the same fixed-shape program, so it accepts only
+    // the preset's size.
+    if (!edit_image_size_.empty()) {
+        std::string requested;
+        const auto size = request.find("size");
+        if (size != request.end() && size->is_string()) {
+            requested = size->get<std::string>();
+        } else if (request.contains("width") && request.contains("height") &&
+                   request["width"].is_number_integer() && request["height"].is_number_integer()) {
+            requested = std::to_string(request["width"].get<int>()) + "x" +
+                        std::to_string(request["height"].get<int>());
+        }
+        if (!requested.empty() && requested != edit_image_size_) {
+            return ErrorResponse::from_exception(InvalidRequestException(
+                "model '" + get_model_name() + "' edits at the fixed preset image size " +
+                edit_image_size_ + "; omit 'size' or send \"" + edit_image_size_ + "\""));
+        }
+    }
+    // A mask would have no effect on a preset that rewrites the whole reference, so
+    // answering success for one would misreport what was rendered.
+    if (request.contains("mask_data") && !request["mask_data"].is_null()) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Loom image editing does not apply a mask"));
+    }
+    // Collections hand a single encoded image over as `image_data`; the HTTP route
+    // sends the uploaded files as `image_files`.
+    std::string encoded_image;
+    const auto images = request.find("image_files");
+    if (images != request.end() && images->is_array() && !images->empty()) {
+        if (images->size() > 1) {
+            return ErrorResponse::from_exception(
+                InvalidRequestException("Loom image editing takes a single reference image"));
+        }
+        const auto data = images->front().is_object() ? images->front().find("data")
+                                                      : images->front().end();
+        if (data == images->front().end() || !data->is_string()) {
+            return ErrorResponse::from_exception(
+                InvalidRequestException("Image editing requires a reference image ('image')"));
+        }
+        encoded_image = data->get<std::string>();
+    } else if (request.contains("image_data") && request["image_data"].is_string()) {
+        encoded_image = request["image_data"].get<std::string>();
+    } else {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Image editing requires a reference image ('image')"));
+    }
+    const std::string prompt = request.value("prompt", "");
+    if (prompt.empty()) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("Image editing requires a 'prompt' instruction"));
+    }
+    std::string reference;
+    try {
+        reference = utils::JsonUtils::base64_decode(encoded_image);
+    } catch (const std::exception&) {
+        return ErrorResponse::from_exception(
+            InvalidRequestException("The reference image is not valid base64"));
+    }
+    std::string wire_prompt;
+    try {
+        wire_prompt = loom::pack_edit_prompt(
+            reference, edit_reference_width_, edit_reference_height_, prompt, edit_reference_bicubic_);
+    } catch (const std::exception& error) {
+        return ErrorResponse::from_exception(InvalidRequestException(error.what()));
+    }
+    int count;
+    try {
+        count = loom::validate_image_batch(request);
+    } catch (const InvalidRequestException& error) {
+        return ErrorResponse::from_exception(error);
+    }
+    std::vector<json> responses;
+    for (int index = 0; index < count; ++index) {
+        // The edit protocol rides the generations endpoint of the edit deployment:
+        // the prompt is the hex-packed reference image followed by the instruction.
+        json body = loom::prepare_image_request(request, edit_model_name_, index);
+        body["prompt"] = wire_prompt;
+        body["size"] = edit_image_size_;
+        responses.push_back(
+            forward_request("/v1/images/generations", body, utils::HttpClient::kNoTimeout));
+        if (responses.back().contains("error")) break;
+    }
+    return loom::merge_image_responses(responses);
+}
+
+json LoomServer::image_variations(const json&) {
+    return ErrorResponse::from_exception(UnsupportedOperationException("Image variations", "loom"));
 }
 
 void LoomServer::forward_streaming_request(const std::string& endpoint,
@@ -625,7 +988,32 @@ void LoomServer::forward_streaming_request(const std::string& endpoint,
 
 namespace loom {
 
+fs::path stage_preset(const std::string& checkpoint, const fs::path& bundle, const json& card,
+                      const std::string& preset, bool separate) {
+    const std::vector<PresetFile> files = preset_files(card, preset);
+    if (!separate && utils::path_inside_lexically(bundle, bundle_cache(checkpoint)) &&
+        !preset_overwrites_bundle(card, read_json_file(bundle / kLockFile), preset)) {
+        for (const auto& file : files) {
+            if (!place_bundle_file(bundle / utils::path_from_utf8(file.origin),
+                                   bundle / utils::path_from_utf8(file.path))) {
+                throw std::runtime_error(file.origin + " is missing from the Loom bundle for " +
+                                         checkpoint);
+            }
+        }
+        return bundle;
+    }
+    if (!separate && files.empty()) return bundle;
+    const std::string name = utils::path_to_utf8(bundle.filename()) + (separate ? "-edit" : "");
+    const fs::path mirror = preset_mirror_root(checkpoint) / utils::path_from_utf8(name);
+    return materialize_preset_dir(bundle, mirror, card, preset);
+}
+
 namespace {
+
+bool discovery_supported(const RuntimeConfig* config) {
+    return (config != nullptr && config->disable_model_filtering()) ||
+           SystemInfo::check_recipe_supported(descriptor.recipe).empty();
+}
 
 class LoomOps : public BackendOps {
 public:
@@ -683,6 +1071,7 @@ public:
             throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
                                      ": " + ec.message());
         }
+        fs::remove_all(preset_mirror_root(info.checkpoint()), ec);
     }
 
     bool invalidates_cache_after_download() const override { return true; }
@@ -699,13 +1088,101 @@ public:
         return "";
     }
 
+    void poll_discovery(const BackendOpsContext& ctx) const override {
+        const auto* config = RuntimeConfig::global();
+        if (ctx.fetch == nullptr || (config != nullptr && config->offline())) return;
+
+        try {
+            auto& catalog = bundle_catalog();
+            if (catalog.refresh_due() && discovery_supported(config)) {
+                catalog.poll(catalog_transport(*ctx.fetch), ctx.request_rebuild);
+            }
+        } catch (const std::exception& error) {
+            LOG(WARNING, "Loom") << "Cannot list the " << kBundleOrganization
+                                 << " bundles: " << error.what() << std::endl;
+        }
+    }
+
+    std::vector<ModelInfo> discover_models(const BackendOpsContext& ctx) const override {
+        const auto* config = RuntimeConfig::global();
+        if (!discovery_supported(config)) return {};
+
+        const bool unfiltered = config != nullptr && config->disable_model_filtering();
+        const bool offline = config != nullptr && config->offline();
+        const auto bundles = bundle_catalog().cached();
+        if (bundles.empty()) return {};
+        const std::string target = unfiltered ? "" : detect_supported_gpu();
+        const bool keep_unverified = offline && !target.empty();
+        std::set<std::string> claimed_checkpoints;
+        std::set<std::string> taken;
+        if (ctx.claimed_models != nullptr) {
+            for (const auto& [cache_key, claimed] : *ctx.claimed_models) {
+                taken.insert(cache_key);
+                if (claimed.recipe == descriptor.recipe) claimed_checkpoints.insert(claimed.checkpoint());
+            }
+            const auto host = models::filter_for_host(*ctx.claimed_models);
+            for (const auto& [cache_key, claimed] : host.visible) {
+                taken.insert(models::entry_identity(cache_key, claimed).bare);
+            }
+        }
+
+        std::vector<ModelInfo> models;
+        for (const auto& bundle : bundles) {
+            const bool cached_offline = keep_unverified && bundle.targets_unverified;
+            if ((!unfiltered && !cached_offline && !listed_bundle_runs_on(bundle, target)) ||
+                claimed_checkpoints.count(bundle.repo_id) > 0) {
+                continue;
+            }
+            ModelInfo info;
+            info.model_name = catalog_model_name(bundle, taken);
+            taken.insert(info.model_name);
+            info.checkpoints["main"] = bundle.repo_id;
+            info.registry_source = models::huggingface_descriptor().id.str();
+            info.recipe = descriptor.recipe;
+            info.suggested = true;
+            info.labels = bundle.labels;
+            fs::path dir;
+            try {
+                dir = bundle_dir(bundle.repo_id);
+            } catch (const std::invalid_argument&) {
+                continue;
+            }
+            info.downloaded = !dir.empty();
+            if (info.downloaded) info.resolved_paths["main"] = utils::path_to_utf8(dir);
+            const std::set<std::string> wanted =
+                unfiltered ? bundle.targets : std::set<std::string>{target};
+            std::set<std::string> editable;
+            if (!info.downloaded) {
+                std::set_intersection(bundle.edit_targets.begin(), bundle.edit_targets.end(),
+                                      wanted.begin(), wanted.end(),
+                                      std::inserter(editable, editable.begin()));
+            } else if (bundle.mode == BundleMode::Image) {
+                try {
+                    editable = edit_targets(read_json_file(dir / kCardFile), wanted);
+                } catch (const std::exception&) {
+                }
+            }
+            if (!editable.empty()) add_label_once(info.labels, "edit");
+            info.size = bundle.size_gb;
+            info.type = get_model_type_from_labels(info.labels);
+            info.device = descriptor.default_device;
+            models.push_back(std::move(info));
+        }
+        return models;
+    }
+
+    void quiesce_discovery() const override { bundle_catalog().quiesce(); }
+
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
         try {
             const fs::path dir = bundle_dir(info.checkpoint());
             std::error_code ec;
             if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
             const json card = read_json_file(dir / kCardFile);
-            const QuickStart start = quick_start(read_json_file(dir / kInfoFile), detect_supported_gpu());
+            const QuickStart start =
+                resolve_quick_start(read_info_file(dir), card,
+                                    launch_mode(card, info.type == ModelType::IMAGE),
+                                    detect_supported_gpu());
             const PresetLimits limits = preset_limits(card, start.preset);
             if (limits.context_capacity > 0) {
                 info.max_context_window = limits.context_capacity;

@@ -155,18 +155,6 @@ std::string parse_size_from_text(const std::string& text) {
     return "";
 }
 
-std::string resolve_image_size(const json& args) {
-    if (args.contains("size") && args["size"].is_string()) {
-        const std::string explicit_size = parse_size_from_text(args["size"].get<std::string>());
-        if (!explicit_size.empty()) return explicit_size;
-    }
-    // Be conservative: only the explicit size tool argument can change the
-    // output canvas. Prompt text is always image content, so dimensions that
-    // describe an object or visual detail inside the scene cannot hijack the
-    // canvas size.
-    return image_size();
-}
-
 std::string resolve_explicit_image_size(const json& args) {
     if (args.contains("size") && args["size"].is_string()) {
         return parse_size_from_text(args["size"].get<std::string>());
@@ -512,9 +500,15 @@ bool CollectionOrchestrator::execute_tool(const std::string& tool_name, const st
             return true;
         }
 
-        const std::string requested_size = resolve_image_size(args);
         json req = {{"model", model}, {"prompt", prompt}, {"response_format", "b64_json"},
-                    {"n", 1}, {"size", requested_size}};
+                    {"n", 1}};
+        const std::string explicit_size = resolve_explicit_image_size(args);
+        const auto image_model = router_.try_get_model_info(model);
+        if (!explicit_size.empty()) {
+            req["size"] = explicit_size;
+        } else if (!image_model || image_model->recipe != "loom") {
+            req["size"] = image_size();
+        }
         copy_optional_image_args(args, req);
         LOG(INFO, "Collection") << "image_generations: fresh generation" << std::endl;
         json resp = router_.image_generations(req);

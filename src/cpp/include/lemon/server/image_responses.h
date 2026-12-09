@@ -23,6 +23,7 @@ std::vector<RouteError> image_route_exception_errors();
 // Passes the backend's body through as is, including retryable backend overload.
 extern const RouteError kImageBackendError;
 extern const RouteError kImageBackendOverloaded;
+extern const RouteError kImageBackendInvalidRequest;
 void write_image_backend_response(const nlohmann::json& response, httplib::Response& res);
 
 // images/edits and images/variations accept the same n and source image fields; the

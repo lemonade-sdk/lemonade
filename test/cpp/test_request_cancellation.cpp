@@ -641,6 +641,39 @@ bool test_streaming_proxy_cancel_token_marks_abort() {
 
 } // namespace
 
+bool test_wrapped_server_large_body_without_expect() {
+    httplib::Server backend;
+    std::atomic<bool> saw_expect{false};
+    std::atomic<std::size_t> received{0};
+    backend.Post("/v1/images/generations",
+                 [&](const httplib::Request& req, httplib::Response& res) {
+                     saw_expect.store(req.has_header("Expect"), std::memory_order_release);
+                     received.store(req.body.size(), std::memory_order_release);
+                     res.set_content(R"({"data":[]})", "application/json");
+                 });
+    const int port = backend.bind_to_any_port("127.0.0.1");
+    if (port <= 0) {
+        std::printf("[FAIL] failed to bind mock backend for large-body test\n");
+        return false;
+    }
+    std::thread backend_thread([&backend]() { backend.listen_after_bind(); });
+    backend.wait_until_ready();
+
+    TestCancellationServer server(port);
+    const std::string prompt(2 * 1024 * 1024, 'a');
+    const lemon::json response =
+        server.test_forward("/v1/images/generations", lemon::json{{"prompt", prompt}});
+
+    backend.stop();
+    backend_thread.join();
+
+    const bool ok = !response.contains("error") && received.load() > prompt.size() &&
+                    !saw_expect.load();
+    std::printf("[%s] a forwarded body over 1 MiB is sent without Expect: 100-continue\n",
+                ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main() {
     bool ok = true;
     std::printf("=== Running Request Cancellation Tests ===\n");
@@ -651,6 +684,7 @@ int main() {
     ok = test_http_client_direct_cancellation() && ok;
     ok = test_streaming_proxy_cancel() && ok;
     ok = test_streaming_proxy_cancel_token_marks_abort() && ok;
+    ok = test_wrapped_server_large_body_without_expect() && ok;
 
     if (ok) {
         std::printf("All request cancellation tests passed!\n");

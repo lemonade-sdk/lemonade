@@ -1,22 +1,105 @@
 #include "lemon/backends/loom/loom_bundle.h"
 
 #include "lemon/backends/loom/loom.h"
+#include "lemon/error_types.h"
 #include "lemon/utils/custom_args.h"
+#include "lemon/utils/image_sniff.h"
 #include "lemon/utils/version_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
+#include <limits>
 #include <map>
+#include <memory>
+#include <random>
 #include <set>
 #include <stdexcept>
+#include <vector>
+
+namespace {
+
+std::atomic<std::size_t> g_decoder_allocation_limit{std::size_t{512} * 1024 * 1024};
+
+void* bounded_decoder_malloc(std::size_t size) {
+    return size > g_decoder_allocation_limit.load() ? nullptr : std::calloc(1, size);
+}
+
+void* bounded_decoder_realloc(void* pointer, std::size_t size) {
+    return size > g_decoder_allocation_limit.load() ? nullptr : std::realloc(pointer, size);
+}
+
+}  // namespace
+
+#define STBI_MALLOC(size) bounded_decoder_malloc(size)
+#define STBI_REALLOC(pointer, size) bounded_decoder_realloc(pointer, size)
+#define STBI_FREE(pointer) std::free(pointer)
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "lemon/utils/stb/stb_image.h"
+#include "lemon/utils/stb/stb_image_resize.h"
 
 namespace lemon {
 namespace backends {
 namespace loom {
 
 namespace {
+
+constexpr int kMaxImageBatchSize = 10;
+// A reference is resized to the preset's geometry, so a source beyond this buys
+// nothing but decoder memory.
+constexpr int kMaxReferenceSide = 16384;
+constexpr std::int64_t kMaxReferencePixels = 32LL * 1024 * 1024;
+constexpr std::int64_t kMaxEditReferencePixels = 4096LL * 4096;
+
+std::uint64_t little_endian(const std::string& bytes, std::size_t offset, std::size_t width) {
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < width; ++i) {
+        const auto byte = static_cast<unsigned char>(bytes[offset + i]);
+        value |= static_cast<std::uint64_t>(byte) << (8 * i);
+    }
+    return value;
+}
+
+bool bmp_pixels_truncated(const std::string& bytes) {
+    if (bytes.size() < 30) return false;
+    const std::uint64_t offset = little_endian(bytes, 10, 4);
+    const std::uint64_t header = little_endian(bytes, 14, 4);
+    std::uint64_t width = 0;
+    std::uint64_t height = 0;
+    std::uint64_t bits = 0;
+    if (header == 12) {
+        width = little_endian(bytes, 18, 2);
+        height = little_endian(bytes, 20, 2);
+        bits = little_endian(bytes, 24, 2);
+    } else {
+        if (header < 40 || bytes.size() < 34) return false;
+        const std::uint64_t compression = little_endian(bytes, 30, 4);
+        if (compression != 0 && compression != 3) return false;
+        width = little_endian(bytes, 18, 4);
+        const auto signed_height = static_cast<std::int32_t>(little_endian(bytes, 22, 4));
+        const std::int64_t rows = signed_height;
+        height = static_cast<std::uint64_t>(rows < 0 ? -rows : rows);
+        bits = little_endian(bytes, 28, 2);
+    }
+    const auto side_limit = static_cast<std::uint64_t>(kMaxReferenceSide);
+    if (width == 0 || height == 0 || bits == 0 || width > side_limit || height > side_limit) {
+        return false;
+    }
+    const std::uint64_t row = (width * bits + 31) / 32 * 4;
+    return offset + row * height > bytes.size();
+}
+
+std::string decode_failure_reason() {
+    const char* reason = stbi_failure_reason();
+    return reason != nullptr ? reason : "the decoder gave no reason";
+}
 
 struct Origin {
     std::string repository;
@@ -94,8 +177,9 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
-        "--state_slab_bytes=", "--weight_slab_bytes=",
+        "--memory_bytes=",     "--memory_prewarm_bytes=", "--parameter_idle_ms=",
+        "--parameter_mode=",   "--pool_backing=",         "--state_slab_bytes=",
+        "--weight_slab_bytes=", "--workspace_idle_ms=",
     };
     for (const char* prefix : kPrefixes) {
         const std::string value = arg.substr(std::min(arg.size(), std::strlen(prefix)));
@@ -262,7 +346,13 @@ BundlePlan plan_bundle(const json& card, const json& lock) {
 std::vector<std::string> program_files(const json& card) {
     std::vector<std::string> files;
     const auto add = [&files](const json& entry) {
-        const std::string path = entry.is_string() ? entry.get<std::string>() : string_field(entry, "path");
+        // The origin/path split is defined on PresetFile; '@' origins are placed by
+        // the downloader, not read from the bundle.
+        std::string path = entry.is_string() ? entry.get<std::string>() : string_field(entry, "path");
+        if (entry.is_object()) {
+            const std::string origin = string_field(entry, "origin");
+            if (!origin.empty() && origin.front() != '@') path = origin;
+        }
         if (path.empty()) return;
         if (!is_contained_relative_path(path)) {
             throw std::runtime_error("Loom card names a program file outside its folder: " + path);
@@ -287,6 +377,134 @@ std::vector<std::string> program_files(const json& card) {
         }
     }
     return files;
+}
+
+static std::vector<PresetFile> collect_preset_files(const json& card,
+                                                   const std::string& preset_name) {
+    std::vector<PresetFile> files;
+    if (!card.is_object()) return files;
+    const auto add_entry = [&files](const json& entry) {
+        if (!entry.is_object()) return;
+        const std::string path = string_field(entry, "path");
+        const std::string origin = string_field(entry, "origin");
+        if (path.empty() || origin.empty() || origin.front() == '@' || origin == path) return;
+        if (!is_contained_relative_path(origin) || !is_contained_relative_path(path)) {
+            throw std::runtime_error("Loom card places a preset file outside its folder: " + path);
+        }
+        files.push_back(PresetFile{origin, path});
+    };
+
+    const auto presets = card.find("presets");
+    const json empty = json::object();
+    const json* preset = &empty;
+    if (presets != card.end() && presets->is_object()) {
+        const auto it = presets->find(preset_name);
+        if (it != presets->end() && it->is_object()) preset = &*it;
+    }
+
+    const std::string programs_name = string_field(*preset, "programs");
+    const auto programs = card.find("programs");
+    if (!programs_name.empty() && programs != card.end() && programs->is_object()) {
+        const auto set = programs->find(programs_name);
+        if (set != programs->end() && set->is_object()) {
+            for (const char* role : {"inputs", "libraries"}) {
+                const auto entries = set->find(role);
+                if (entries == set->end() || !entries->is_array()) continue;
+                for (const auto& entry : *entries) {
+                    add_entry(entry);
+                    if (!entry.is_object()) continue;
+                    const auto data = entry.find("data");
+                    if (data == entry.end() || !data->is_array()) continue;
+                    for (const auto& auxiliary : *data) add_entry(auxiliary);
+                }
+            }
+        }
+    }
+
+    const std::string variant_name = string_field(*preset, "variant");
+    const std::string service_name = string_field(*preset, "service");
+    const auto variants = card.find("variants");
+    if (variant_name.empty() || variants == card.end() || !variants->is_object()) return files;
+    const auto variant = variants->find(variant_name);
+    if (variant == variants->end() || !variant->is_object()) return files;
+    const auto services = variant->find("services");
+    if (services == variant->end() || !services->is_object()) return files;
+    const json* service = &empty;
+    if (!service_name.empty()) {
+        const auto it = services->find(service_name);
+        if (it != services->end() && it->is_object()) service = &*it;
+    } else if (services->size() == 1) {
+        service = &services->begin().value();
+    } else {
+        return files;
+    }
+    for (const char* key : {"tokenizers", "voices"}) {
+        const auto map = service->find(key);
+        if (map == service->end() || !map->is_object()) continue;
+        for (const auto& [scope, entry] : map->items()) {
+            (void)scope;
+            add_entry(entry);
+        }
+    }
+    const auto parameters = service->find("parameters");
+    if (parameters != service->end() && parameters->is_object()) {
+        for (const auto& [scope, parameter] : parameters->items()) {
+            (void)scope;
+            if (!parameter.is_object()) continue;
+            const auto entries = parameter.find("files");
+            if (entries == parameter.end() || !entries->is_array()) continue;
+            for (const auto& entry : *entries) add_entry(entry);
+        }
+    }
+    return files;
+}
+
+std::vector<PresetFile> preset_files(const json& card, const std::string& preset_name) {
+    std::vector<PresetFile> files = collect_preset_files(card, preset_name);
+
+    // Every bundle file these entries read: their own origins, and the program files
+    // the card links in place. Placement writes each destination into the bundle, so a
+    // destination on one of those sources replaces what a later entry reads.
+    std::set<std::string> sources;
+    for (const auto& path : program_files(card)) sources.insert(path);
+    for (const auto& file : files) sources.insert(file.origin);
+    for (const auto& file : files) {
+        if (sources.count(file.path) > 0) {
+            throw std::runtime_error("Loom card places " + file.origin + " over " + file.path +
+                                     ", which the bundle reads");
+        }
+    }
+    std::map<std::string, std::string> origin_by_path;
+    for (const auto& file : files) {
+        const auto [entry, inserted] = origin_by_path.emplace(file.path, file.origin);
+        if (!inserted && entry->second != file.origin) {
+            throw std::runtime_error("Loom card places " + entry->second + " and " + file.origin +
+                                     " at the same path " + file.path);
+        }
+    }
+    return files;
+}
+
+bool preset_overwrites_bundle(const json& card, const json& lock, const std::string& preset) {
+    const std::vector<PresetFile> files = preset_files(card, preset);
+    if (files.empty()) return false;
+    const BundlePlan plan = plan_bundle(card, lock);
+    std::set<std::string> read;
+    for (const auto& file : plan.locked_files) read.insert(file.path);
+    for (const auto& file : plan.origin_files) read.insert(file.path);
+    const auto presets = card.find("presets");
+    if (presets != card.end() && presets->is_object()) {
+        for (const auto& [name, value] : presets->items()) {
+            (void)value;
+            if (name == preset) continue;
+            try {
+                for (const auto& other : preset_files(card, name)) read.insert(other.origin);
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    return std::any_of(files.begin(), files.end(),
+                       [&read](const PresetFile& file) { return read.count(file.path) > 0; });
 }
 
 void validate_repo_id(const std::string& repo_id) {
@@ -332,6 +550,175 @@ PresetLimits preset_limits(const json& card, const std::string& preset) {
     return {};
 }
 
+std::string preset_image_size(const json& card, const std::string& preset) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (!card.is_object() || presets == card.end() || !presets->is_object() ||
+        !presets->contains(preset)) {
+        return "";
+    }
+    const auto execution = (*presets)[preset].is_object()
+                               ? (*presets)[preset].find("execution")
+                               : (*presets)[preset].end();
+    if (execution == (*presets)[preset].end() || !execution->is_object()) return "";
+    const auto width = execution->find("width");
+    const auto height = execution->find("height");
+    if (width == execution->end() || height == execution->end() ||
+        !width->is_number_integer() || !height->is_number_integer() ||
+        width->get<std::int64_t>() <= 0 || height->get<std::int64_t>() <= 0) {
+        return "";
+    }
+    return std::to_string(width->get<std::int64_t>()) + "x" +
+           std::to_string(height->get<std::int64_t>());
+}
+
+static bool read_geometry(const json& settings, int& width, int& height) {
+    if (!settings.is_object()) return false;
+    const auto w = settings.find("width");
+    const auto h = settings.find("height");
+    if (w == settings.end() || h == settings.end() || !w->is_number_integer() ||
+        !h->is_number_integer()) {
+        return false;
+    }
+    const auto columns = w->get<std::uint64_t>();
+    const auto rows = h->get<std::uint64_t>();
+    if (columns == 0 || rows == 0 || columns > std::numeric_limits<int>::max() ||
+        rows > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    width = static_cast<int>(columns);
+    height = static_cast<int>(rows);
+    return true;
+}
+
+static const json* find_preset(const json& card, const std::string& preset) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (presets == card.end() || !presets->is_object()) return nullptr;
+    const auto selected = presets->find(preset);
+    return selected != presets->end() && selected->is_object() ? &*selected : nullptr;
+}
+
+bool preset_geometry(const json& card, const std::string& preset, int& width, int& height) {
+    const auto selected = find_preset(card, preset);
+    if (!selected) return false;
+    const auto execution = selected->find("execution");
+    return execution != selected->end() && read_geometry(*execution, width, height);
+}
+
+std::optional<EditPresetGeometry> edit_preset_geometry(const json& card, const std::string& preset) {
+    const auto selected = find_preset(card, preset);
+    if (!selected) return std::nullopt;
+    const auto execution = selected->find("execution");
+    EditPresetGeometry geometry{};
+    if (execution == selected->end() || !read_geometry(*execution, geometry.width, geometry.height)) {
+        return std::nullopt;
+    }
+    geometry.reference_width = geometry.width;
+    geometry.reference_height = geometry.height;
+    const auto reference = selected->find("x-reference-image");
+    if (reference != selected->end()) {
+        if (!read_geometry(*reference, geometry.reference_width, geometry.reference_height)) {
+            return std::nullopt;
+        }
+        geometry.bicubic_reference = true;
+    }
+    if (static_cast<std::int64_t>(geometry.reference_width) * geometry.reference_height >
+        kMaxEditReferencePixels) {
+        return std::nullopt;
+    }
+    return geometry;
+}
+
+std::string edit_preset_for_target(const json& card, const std::string& target) {
+    const auto targets = preset_targets(card, "edit");
+    const auto it = targets.find(target);
+    return it == targets.end() ? "" : it->second;
+}
+
+bool card_has_edit_preset(const json& card) {
+    return !preset_targets(card, "edit").empty();
+}
+
+std::set<std::string> edit_targets(const json& card, const std::set<std::string>& targets) {
+    std::set<std::string> editable;
+    if (!card_has_edit_preset(card)) return editable;
+    for (const auto& target : targets) {
+        if (edit_preset_geometry(card, edit_preset_for_target(card, target))) {
+            editable.insert(target);
+        }
+    }
+    return editable;
+}
+
+std::string hex_encode(const unsigned char* data, std::size_t size) {
+    static const char kDigits[] = "0123456789abcdef";
+    std::string out;
+    out.resize(size * 2);
+    for (std::size_t i = 0; i < size; ++i) {
+        out[i * 2] = kDigits[data[i] >> 4];
+        out[i * 2 + 1] = kDigits[data[i] & 0x0f];
+    }
+    return out;
+}
+
+std::string pack_edit_prompt(const std::string& image_bytes, int width, int height,
+                             const std::string& instruction, bool bicubic) {
+    if (width <= 0 || height <= 0 ||
+        static_cast<std::int64_t>(width) * height > kMaxEditReferencePixels) {
+        throw std::runtime_error("The edit preset's reference size is out of range");
+    }
+    const utils::SniffedImage sniffed = utils::sniff_image(image_bytes);
+    if (!sniffed.ok()) {
+        throw std::runtime_error("The reference image must be a PNG, JPEG, GIF or BMP");
+    }
+    if (sniffed.mime == "image/bmp" && bmp_pixels_truncated(image_bytes)) {
+        throw std::runtime_error("The reference image is truncated");
+    }
+    int src_width = 0;
+    int src_height = 0;
+    int channels = 0;
+    // The decoded raster is the uploader's to choose, so the size is read from the
+    // header and refused before the decoder allocates it.
+    if (!stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(image_bytes.data()),
+                               static_cast<int>(image_bytes.size()), &src_width, &src_height,
+                               &channels)) {
+        throw std::runtime_error(std::string("Cannot read the reference image: ") +
+                                 decode_failure_reason());
+    }
+    if (src_width > kMaxReferenceSide || src_height > kMaxReferenceSide ||
+        static_cast<std::int64_t>(src_width) * src_height > kMaxReferencePixels) {
+        throw std::runtime_error(
+            "The reference image is too large: at most " + std::to_string(kMaxReferenceSide) +
+            " pixels on a side and " + std::to_string(kMaxReferencePixels) + " pixels in total");
+    }
+    static const bool cgbi_as_rgb = (stbi_convert_iphone_png_to_rgb(1), true);
+    (void)cgbi_as_rgb;
+    const std::unique_ptr<stbi_uc, void (*)(void*)> pixels(
+        stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(image_bytes.data()),
+                              static_cast<int>(image_bytes.size()), &src_width, &src_height,
+                              &channels, 3),
+        &stbi_image_free);
+    if (!pixels) {
+        throw std::runtime_error(std::string("Cannot decode the reference image: ") +
+                                 decode_failure_reason());
+    }
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3;
+    std::vector<stbi_uc> resized;
+    const stbi_uc* rgb = pixels.get();
+    if (src_width != width || src_height != height) {
+        resized.resize(count);
+        const auto filter = bicubic ? STBIR_FILTER_CATMULLROM : STBIR_FILTER_DEFAULT;
+        const bool ok = stbir_resize_uint8_generic(
+            pixels.get(), src_width, src_height, 0, resized.data(), width, height, 0, 3,
+            STBIR_ALPHA_CHANNEL_NONE, 0, STBIR_EDGE_CLAMP, filter, STBIR_COLORSPACE_LINEAR,
+            nullptr) != 0;
+        if (!ok) throw std::runtime_error("Cannot resize the reference image");
+        rgb = resized.data();
+    }
+    std::string prompt = hex_encode(rgb, count);
+    prompt += instruction;
+    return prompt;
+}
+
 bool records_quick_start(const json& info, const std::string& target) {
     const auto devices = info.is_object() ? info.find("devices") : info.end();
     if (devices == info.end() || !devices->is_object()) return false;
@@ -357,7 +744,8 @@ QuickStart quick_start(const json& info, const std::string& target) {
         throw std::runtime_error("Loom bundle records a preset Lemonade does not allow for " +
                                  target + ": " + preset.dump());
     }
-    const std::string device = string_field(*recorded, "device");
+    std::string device = string_field(*recorded, "device");
+    if (device == "amdgpu") device = "amdgpu://";
     const std::size_t query = device.find('?');
     qs.device_query = query == std::string::npos ? "" : device.substr(query + 1);
     if (!starts_with(device, "amdgpu://") ||
@@ -390,7 +778,8 @@ std::vector<std::string> serve_args(const QuickStart& quick_start,
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
@@ -551,6 +940,340 @@ std::uint64_t locked_bytes(const json& lock) {
         }
     }
     return total;
+}
+
+BundleMode bundle_mode(const json& card) {
+    const auto services = card.is_object() ? card.find("services") : card.end();
+    if (!card.is_object() || services == card.end() || !services->is_object() || services->empty()) {
+        return BundleMode::Unsupported;
+    }
+    bool text = false;
+    bool image = false;
+    for (const auto& [name, service] : services->items()) {
+        (void)name;
+        const std::string kind = string_field(service, "kind");
+        if (kind == "text") {
+            text = true;
+        } else if (kind == "image") {
+            image = true;
+        } else {
+            return BundleMode::Unsupported;
+        }
+    }
+    if (image) return BundleMode::Image;
+    return text ? BundleMode::Chat : BundleMode::Unsupported;
+}
+
+BundleMode launch_mode(const json& card, bool image_row) {
+    const BundleMode mode = bundle_mode(card);
+    if (mode != BundleMode::Image || image_row) return mode;
+    for (const auto& [name, service] : card["services"].items()) {
+        (void)name;
+        if (string_field(service, "kind") == "text") return BundleMode::Chat;
+    }
+    return mode;
+}
+
+bool is_listable_repository(const std::vector<std::string>& tags) {
+    const auto has = [&tags](const char* tag) {
+        return std::find(tags.begin(), tags.end(), tag) != tags.end();
+    };
+    return has("loom-serve") && !has("super-resolution");
+}
+
+namespace {
+
+bool is_architecture_token(const std::string& token) {
+    return token.size() >= 6 && token.size() <= 8 && starts_with(token, "gfx") &&
+           std::isdigit(static_cast<unsigned char>(token[3])) &&
+           std::all_of(token.begin() + 3, token.end() - 1,
+                       [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) &&
+           (std::isdigit(static_cast<unsigned char>(token.back())) ||
+            std::islower(static_cast<unsigned char>(token.back())));
+}
+
+bool is_memory_token(const std::string& token) {
+    return token.size() >= 3 && token.size() <= 5 && token.compare(token.size() - 2, 2, "gb") == 0 &&
+           std::all_of(token.begin(), token.end() - 2,
+                       [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+}
+
+std::optional<std::string> target_for_preset_suffix(const std::string& suffix) {
+    if (suffix == "r9700") return std::string(kRadeonR9700Target);
+    if (suffix == "16gb") return std::string(kGfx120116gbTarget);
+    // Preset suffixes may lead with a geometry token ("2mp-gfx1201-32gb"); the
+    // device is named by the trailing architecture[-memory] part.
+    const std::size_t last_dash = suffix.rfind('-');
+    const std::string last = last_dash == std::string::npos ? suffix : suffix.substr(last_dash + 1);
+    std::string architecture = last;
+    std::string memory;
+    if (last_dash != std::string::npos && is_memory_token(last)) {
+        const std::size_t previous_dash = last_dash == 0 ? std::string::npos
+                                                         : suffix.rfind('-', last_dash - 1);
+        const std::size_t start = previous_dash == std::string::npos ? 0 : previous_dash + 1;
+        architecture = suffix.substr(start, last_dash - start);
+        memory = last;
+    }
+    if (!is_architecture_token(architecture)) return std::nullopt;
+    if (architecture == "gfx1151") return std::string(kStrixHaloTarget);
+    if (architecture == "gfx1201") {
+        if (memory.empty() || memory == "32gb") return std::string(kRadeonR9700Target);
+        return architecture + "-" + memory;
+    }
+    return memory.empty() ? architecture : architecture + "-" + memory;
+}
+
+bool is_preset_name(const std::string& name) {
+    return !name.empty() && std::all_of(name.begin(), name.end(), is_repo_id_char);
+}
+
+}  // namespace
+
+std::string preset_base(BundleMode mode) {
+    switch (mode) {
+        case BundleMode::Chat: return "chat";
+        case BundleMode::Image: return "image";
+        default: return "";
+    }
+}
+
+std::map<std::string, std::string> preset_targets(const json& card, const std::string& base) {
+    std::map<std::string, std::string> targets;
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (base.empty() || !card.is_object() || presets == card.end() || !presets->is_object()) {
+        return targets;
+    }
+    for (const auto& [name, preset] : presets->items()) {
+        (void)preset;
+        if (!is_preset_name(name)) continue;
+        std::optional<std::string> target;
+        if (name == base) {
+            target = std::string(kStrixHaloTarget);
+        } else if (starts_with(name, base + "-")) {
+            target = target_for_preset_suffix(name.substr(base.size() + 1));
+        }
+        if (!target) continue;
+        const auto [entry, inserted] = targets.emplace(*target, name);
+        if (!inserted && name == base) entry->second = name;
+    }
+    return targets;
+}
+
+bool can_launch_on(const json& info, const json& card, BundleMode mode, const std::string& target) {
+    if (!bundle_supports_target(info, target)) return false;
+    try {
+        (void)resolve_quick_start(info, card, mode, target);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+}
+
+QuickStart resolve_quick_start(const json& info, const json& card, BundleMode mode,
+                               const std::string& target) {
+    const auto presets = preset_targets(card, preset_base(mode));
+    const auto preset = presets.find(target);
+    if (records_quick_start(info, target)) {
+        QuickStart recorded = quick_start(info, target);
+        // A card that serves both text and image records one Quick start per GPU, and
+        // it can be the other service's. This row is typed by `mode`, so it runs the
+        // preset that mode serves instead.
+        // A preset name is its service's whether or not that service names this GPU: an
+        // unsuffixed `chat` belongs to Strix Halo alone, and a card that names no image
+        // preset for this GPU must not start one in image mode either.
+        const std::string other_base =
+            preset_base(mode == BundleMode::Image ? BundleMode::Chat : BundleMode::Image);
+        const bool recorded_is_other =
+            find_preset(card, recorded.preset) != nullptr &&
+            (recorded.preset == other_base ||
+             (starts_with(recorded.preset, other_base + "-") &&
+              target_for_preset_suffix(recorded.preset.substr(other_base.size() + 1))));
+        if (!recorded_is_other) {
+            return recorded;
+        }
+        if (preset == presets.end()) {
+            throw std::runtime_error("Loom bundle records no Quick start of its own for " +
+                                     target);
+        }
+    }
+    if (preset == presets.end()) {
+        throw std::runtime_error("Loom bundle records no Quick start for " + target);
+    }
+    QuickStart start;
+    start.preset = preset->second;
+    start.args = {kPreloadFlag};
+    return start;
+}
+
+std::optional<ListedBundle> listed_bundle(const std::string& repo_id, const json& card,
+                                          const json& lock, const json& info) {
+    try {
+        validate_repo_id(repo_id);
+        if (!supports_card(card)) return std::nullopt;
+        ListedBundle bundle;
+        bundle.mode = bundle_mode(card);
+        if (bundle.mode == BundleMode::Unsupported) return std::nullopt;
+        (void)plan_bundle(card, lock);
+
+        std::set<std::string> candidates;
+        const auto devices = info.is_object() ? info.find("devices") : info.end();
+        if (devices != info.end() && devices->is_object()) {
+            for (const auto& [target, entry] : devices->items()) {
+                (void)entry;
+                candidates.insert(target);
+            }
+        } else {
+            for (const auto& [target, preset] : preset_targets(card, preset_base(bundle.mode))) {
+                (void)preset;
+                candidates.insert(target);
+            }
+        }
+        for (const auto& target : candidates) {
+            if (can_launch_on(info, card, bundle.mode, target)) bundle.targets.insert(target);
+        }
+        if (bundle.targets.empty()) return std::nullopt;
+
+        bundle.repo_id = repo_id;
+        bundle.name = suggested_name(repo_id, card);
+        bundle.labels = bundle.mode == BundleMode::Chat ? suggested_labels(info, bundle.name)
+                                                        : std::vector<std::string>{"image"};
+        // Editing needs a preset that resolves for the GPU, so the catalog records
+        // which GPUs have one and the row is labelled where it is listed.
+        if (bundle.mode == BundleMode::Image) {
+            bundle.edit_targets = edit_targets(card, bundle.targets);
+        }
+        bundle.size_gb = static_cast<double>(locked_bytes(lock)) / 1e9;
+        return bundle;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+bool listed_bundle_runs_on(const ListedBundle& bundle, const std::string& target) {
+    return !target.empty() && bundle.targets.count(target) > 0;
+}
+
+namespace {
+
+std::int64_t checked_image_integer(const json& value, const char* field) {
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (std::trunc(number) != number || number < -0x1p63 || number >= 0x1p63) {
+            throw InvalidRequestException(
+                std::string("'") + field + "' must be an integer in the signed 64-bit range");
+        }
+        return static_cast<std::int64_t>(number);
+    }
+
+    constexpr auto max_integer = std::numeric_limits<std::int64_t>::max();
+    if (value.is_number_unsigned() && value.get<std::uint64_t>() > static_cast<std::uint64_t>(max_integer)) {
+        throw InvalidRequestException(std::string("'") + field + "' exceeds the signed 64-bit range");
+    }
+    return value.get<std::int64_t>();
+}
+
+std::int64_t checked_image_seed(const json& request, int index) {
+    const auto seed = request.find("seed");
+    if (seed == request.end() || !seed->is_number()) return -1;
+
+    constexpr auto max_seed = std::numeric_limits<std::int64_t>::max();
+    const auto value = checked_image_integer(*seed, "seed");
+    if (index > 0 && value > max_seed - index) {
+        throw InvalidRequestException("Seed is too large for the requested image batch");
+    }
+    return value;
+}
+
+int checked_image_dimension(const json& value, const char* field) {
+    const auto number = checked_image_integer(value, field);
+    if (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max()) {
+        throw InvalidRequestException(std::string("'") + field +
+                                      "' must fit in a 32-bit signed integer");
+    }
+    return static_cast<int>(number);
+}
+
+// The size string is built from width and height, which arrive as 64-bit JSON
+// integers: narrowing them would silently render a size nobody asked for. An
+// explicit size is used as it is, so the legacy pair is not read for it.
+bool legacy_size_selected(const json& request) {
+    const auto size = request.find("size");
+    if (size != request.end() && size->is_string()) return false;
+    const auto width = request.find("width");
+    const auto height = request.find("height");
+    return width != request.end() && height != request.end() &&
+           width->is_number_integer() && height->is_number_integer();
+}
+
+void validate_image_dimensions(const json& request) {
+    if (!legacy_size_selected(request)) return;
+    for (const char* field : {"width", "height"}) {
+        (void)checked_image_dimension(request[field], field);
+    }
+}
+
+}  // namespace
+
+json edit_registration(const std::string& name, const std::string& directory,
+                       const std::string& preset) {
+    return {{"name", name},
+            {"base_directory", directory},
+            {"model", {{"path", directory + "/" + kCardFile}, {"preset", preset}}},
+            {"definition", {{"kind", "image"}}}};
+}
+
+json prepare_image_request(const json& request, const std::string& model_id, int index) {
+    json body = {{"model", model_id}, {"response_format", "b64_json"}};
+    for (const char* key : {"prompt", "size", "response_format"}) {
+        const auto it = request.find(key);
+        if (it != request.end() && it->is_string()) body[key] = *it;
+    }
+    if (legacy_size_selected(request)) {
+        body["size"] = std::to_string(checked_image_dimension(request["width"], "width")) + "x" +
+                       std::to_string(checked_image_dimension(request["height"], "height"));
+    }
+    std::int64_t value = checked_image_seed(request, index);
+    if (value < 0) {
+        static thread_local std::mt19937_64 engine{std::random_device{}()};
+        value = static_cast<std::int64_t>(engine() & 0x7fffffff);
+    } else {
+        value += index;
+    }
+    body["seed"] = value;
+    return body;
+}
+
+int image_count(const json& request) {
+    const auto n = request.find("n");
+    if (n == request.end() || !n->is_number()) return 1;
+    const auto count = checked_image_integer(*n, "n");
+    if (count > kMaxImageBatchSize) {
+        throw InvalidRequestException("'n' must not exceed " + std::to_string(kMaxImageBatchSize));
+    }
+    return static_cast<int>(std::max<std::int64_t>(1, count));
+}
+
+int validate_image_batch(const json& request) {
+    const int count = image_count(request);
+    (void)checked_image_seed(request, count - 1);
+    validate_image_dimensions(request);
+    return count;
+}
+
+void set_decoder_allocation_limit(std::size_t bytes) { g_decoder_allocation_limit.store(bytes); }
+
+json merge_image_responses(const std::vector<json>& responses) {
+    json data = json::array();
+    for (const auto& response : responses) {
+        if (!response.is_object() || response.contains("error")) return response;
+        const auto entries = response.find("data");
+        if (entries == response.end() || !entries->is_array() || entries->empty()) {
+            return {{"error", {{"message", "loom-serve returned no image data"},
+                               {"type", "server_error"}}}};
+        }
+        for (const auto& entry : *entries) data.push_back(entry);
+    }
+    return {{"created", static_cast<long long>(std::time(nullptr))}, {"data", data}};
 }
 
 }  // namespace loom

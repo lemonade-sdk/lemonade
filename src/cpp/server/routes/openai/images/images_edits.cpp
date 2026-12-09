@@ -98,12 +98,15 @@ const RouteArg kImage{"image", ArgIn::Form, kFileSchema, true, Support::Availabl
 const RouteArg kPrompt{"prompt", ArgIn::Form, kStringSchema, true, Support::Available,
                        "A text description of the desired edit."};
 const RouteArg kMask{"mask", ArgIn::Form, kFileSchema, false, Support::Available,
-                     "A PNG mask: white areas are edited and black areas are kept."};
+                     "A PNG mask: white areas are edited and black areas are kept. A Loom model "
+                     "with an edit preset refuses a mask, because the preset rewrites the whole "
+                     "reference image."};
 const RouteArg kSize{"size", ArgIn::Form, kStringSchema, false, Support::Available,
                      "Output size as `WIDTHxHEIGHT`, such as `512x512`. Defaults to the first reference "
                      "image's size, scaled down to fit the model's `soft_pixel_cap` option "
                      "(2048x2048 pixels, about 4 MP, unless the model sets one). An explicit size skips "
-                     "that cap; backend limits still apply."};
+                     "that cap; backend limits still apply. Loom models with an edit preset always "
+                     "render that preset's fixed size, so omit `size` or repeat the fixed one."};
 const RouteArg kSteps{"steps", ArgIn::Form, kIntegerSchema, false, Support::Available,
                       "Number of inference steps. Defaults to the model's own."};
 const RouteArg kCfgScale{"cfg_scale", ArgIn::Form, {{"type", "number"}}, false, Support::Available,
@@ -175,7 +178,8 @@ public:
         })");
         s.examples = {example};
         s.errors = join_errors({{kFormNotMultipart, kArgMissing, kArgInvalid,
-                                 kImageBackendError, kImageBackendOverloaded},
+                                 kImageBackendError, kImageBackendOverloaded,
+                                 kImageBackendInvalidRequest},
                                 attach_form_image_errors(/*allow_multiple=*/true),
                                 image_route_exception_errors(), ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;
@@ -193,9 +197,12 @@ protected:
         }
 
         // The first uploaded image sets the output size unless explicitly provided.
-        if (!req.has(kSize)) {
+        // A loom bundle fixes its preset's geometry, so its size is never defaulted.
+        const auto edit_model = ctx_.router->try_get_model_info(req.model);
+        const bool loom_fixed_size = edit_model && edit_model->recipe == "loom";
+        if (!req.has(kSize) && !loom_fixed_size) {
             std::uint64_t soft_pixel_cap = kDefaultMaxEditPixels;
-            const auto model = ctx_.router->try_get_model_info(req.model);
+            const auto model = edit_model;
             if (model) {
                 const RecipeOptions no_request_options(model->recipe, json::object());
                 const json cap = ctx_.router->resolve_effective_options(*model, no_request_options)
