@@ -726,6 +726,82 @@ int main() {
         }
     }
 
+    // Null / non-boolean flags in model-info are not decisions: a provider
+    // reporting {"supports_vision": null} says nothing about vision, so the
+    // listing's capability must survive the merge. Only explicit booleans
+    // decide (explicit false still disables — covered above).
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "null flags: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "null-flags", "owned_by": "test", "supports_chat": true,
+                     "input_modalities": ["text", "image"],
+                     "supported_parameters": ["tools"]},
+                    {"id": "string-flags", "owned_by": "test", "supports_chat": true}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "null-flags", "model_info": {
+                        "supports_vision": null,
+                        "supports_image_input": null,
+                        "vision": null,
+                        "supports_tools": null,
+                        "function_calling": null,
+                        "supports_function_calling": null
+                    }},
+                    {"model_name": "string-flags", "model_info": {
+                        "supports_vision": "true",
+                        "supports_tools": "true"
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            auto find = [&models](const std::string& id) -> const lemon::ModelInfo* {
+                for (const auto& m : models) {
+                    if (m.checkpoint() == id) return &m;
+                }
+                return nullptr;
+            };
+
+            // Null flags say nothing: the listing's vision / tool-calling
+            // labels and image input modality survive the merge.
+            const lemon::ModelInfo* nulls = find("null-flags");
+            r.check(nulls != nullptr, "null flags: model discovered");
+            if (nulls) {
+                r.check(has_label(nulls->labels, "vision"),
+                        "null flags: listing vision label preserved");
+                r.check(has_label(nulls->labels, "tool-calling"),
+                        "null flags: listing tool-calling label preserved");
+                const bool has_image = std::find(nulls->input_modalities.begin(),
+                                                 nulls->input_modalities.end(), "image") !=
+                                       nulls->input_modalities.end();
+                r.check(has_image, "null flags: listing image input modality preserved");
+            }
+
+            // Non-boolean strings are not decisions either: no label is added.
+            const lemon::ModelInfo* strings = find("string-flags");
+            r.check(strings != nullptr, "null flags: string-flag model discovered");
+            if (strings) {
+                r.check(!has_label(strings->labels, "vision"),
+                        "null flags: string 'true' adds no vision label");
+                r.check(!has_label(strings->labels, "tool-calling"),
+                        "null flags: string 'true' adds no tool-calling label");
+            }
+        }
+    }
+
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
     return r.failed == 0 ? 0 : 1;
 }

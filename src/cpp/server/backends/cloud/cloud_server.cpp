@@ -232,11 +232,6 @@ std::vector<std::string> capability_labels(const json& m) {
     return labels;
 }
 
-// Read a boolean capability flag from a model entry; false when absent.
-bool cap_flag(const json& m, const char* key) {
-    return m.contains(key) && m[key].is_boolean() && m[key].get<bool>();
-}
-
 // Whether a model entry's array (top-level `modalities`, `input_modalities`,
 // or nested `architecture.input_modalities` / `modalities.input`) lists `image`.
 bool cap_input_has_image(const json& m) {
@@ -276,13 +271,20 @@ bool cap_input_has_image(const json& m) {
 enum class CapDecision { Unknown, Positive, Negative };
 
 CapDecision vision_decision(const json& m) {
-    // Explicit boolean flags.
-    if (m.contains("supports_image_input") || m.contains("supports_vision") ||
-        m.contains("vision")) {
-        return (cap_flag(m, "supports_image_input") || cap_flag(m, "supports_vision") ||
-                cap_flag(m, "vision"))
-                   ? CapDecision::Positive
-                   : CapDecision::Negative;
+    // Explicit boolean flags. A flag key carrying a non-boolean value (e.g.
+    // JSON null from LiteLLM-style providers) makes no decision and must not
+    // be read as an explicit false — the listing's value has to survive, so
+    // require booleans before deciding (same rule as reasoning_decision).
+    bool saw_flag = false;
+    bool flag_value = false;
+    for (const char* key : {"supports_image_input", "supports_vision", "vision"}) {
+        if (m.contains(key) && m[key].is_boolean()) {
+            saw_flag = true;
+            flag_value = m[key].get<bool>() || flag_value;
+        }
+    }
+    if (saw_flag) {
+        return flag_value ? CapDecision::Positive : CapDecision::Negative;
     }
     // An explicit input-modalities list that includes image is positive; one
     // that omits it is negative.
@@ -297,12 +299,18 @@ CapDecision vision_decision(const json& m) {
 }
 
 CapDecision tools_decision(const json& m) {
-    if (m.contains("supports_tools") || m.contains("function_calling") ||
-        m.contains("supports_function_calling")) {
-        return (cap_flag(m, "supports_tools") || cap_flag(m, "function_calling") ||
-                cap_flag(m, "supports_function_calling"))
-                   ? CapDecision::Positive
-                   : CapDecision::Negative;
+    // Explicit boolean flags only; a non-boolean value (e.g. null) is not a
+    // decision — see vision_decision.
+    bool saw_flag = false;
+    bool flag_value = false;
+    for (const char* key : {"supports_tools", "function_calling", "supports_function_calling"}) {
+        if (m.contains(key) && m[key].is_boolean()) {
+            saw_flag = true;
+            flag_value = m[key].get<bool>() || flag_value;
+        }
+    }
+    if (saw_flag) {
+        return flag_value ? CapDecision::Positive : CapDecision::Negative;
     }
     return CapDecision::Unknown;
 }
