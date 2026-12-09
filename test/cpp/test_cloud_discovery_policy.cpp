@@ -729,7 +729,9 @@ int main() {
     // Null / non-boolean flags in model-info are not decisions: a provider
     // reporting {"supports_vision": null} says nothing about vision, so the
     // listing's capability must survive the merge. Only explicit booleans
-    // decide (explicit false still disables — covered above).
+    // decide (explicit false still disables — covered above). The same holds
+    // for modality keys: a non-array value is not a list and must not be read
+    // as an explicit absence, while an actual list still decides.
     {
         httplib::Server svr;
         const int port = svr.bind_to_any_port("127.0.0.1");
@@ -741,7 +743,11 @@ int main() {
                     {"id": "null-flags", "owned_by": "test", "supports_chat": true,
                      "input_modalities": ["text", "image"],
                      "supported_parameters": ["tools"]},
-                    {"id": "string-flags", "owned_by": "test", "supports_chat": true}
+                    {"id": "string-flags", "owned_by": "test", "supports_chat": true},
+                    {"id": "null-modalities", "owned_by": "test", "supports_chat": true,
+                     "input_modalities": ["text", "image"]},
+                    {"id": "list-no-image", "owned_by": "test", "supports_chat": true,
+                     "input_modalities": ["text", "image"]}
                 ]})json", "application/json");
             });
             svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
@@ -757,6 +763,13 @@ int main() {
                     {"model_name": "string-flags", "model_info": {
                         "supports_vision": "true",
                         "supports_tools": "true"
+                    }},
+                    {"model_name": "null-modalities", "model_info": {
+                        "input_modalities": null,
+                        "modalities": {"input": null}
+                    }},
+                    {"model_name": "list-no-image", "model_info": {
+                        "input_modalities": ["text"]
                     }}
                 ]})json", "application/json");
             });
@@ -798,6 +811,34 @@ int main() {
                         "null flags: string 'true' adds no vision label");
                 r.check(!has_label(strings->labels, "tool-calling"),
                         "null flags: string 'true' adds no tool-calling label");
+            }
+
+            // A non-array modality value is not a list either: the listing's
+            // vision label and image input modality survive.
+            const lemon::ModelInfo* nullm = find("null-modalities");
+            r.check(nullm != nullptr, "null flags: null-modalities model discovered");
+            if (nullm) {
+                r.check(has_label(nullm->labels, "vision"),
+                        "null flags: null input modalities preserve the vision label");
+                const bool has_image_nm = std::find(nullm->input_modalities.begin(),
+                                                    nullm->input_modalities.end(), "image") !=
+                                          nullm->input_modalities.end();
+                r.check(has_image_nm,
+                        "null flags: null input modalities preserve the image modality");
+            }
+
+            // An actual list still decides: an explicit list without image
+            // removes the vision label and the image input modality.
+            const lemon::ModelInfo* noimg = find("list-no-image");
+            r.check(noimg != nullptr, "null flags: list-no-image model discovered");
+            if (noimg) {
+                r.check(!has_label(noimg->labels, "vision"),
+                        "null flags: explicit list without image drops the vision label");
+                const bool has_image_li = std::find(noimg->input_modalities.begin(),
+                                                    noimg->input_modalities.end(), "image") !=
+                                          noimg->input_modalities.end();
+                r.check(!has_image_li,
+                        "null flags: explicit list without image strips the image modality");
             }
         }
     }

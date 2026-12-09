@@ -287,12 +287,20 @@ CapDecision vision_decision(const json& m) {
         return flag_value ? CapDecision::Positive : CapDecision::Negative;
     }
     // An explicit input-modalities list that includes image is positive; one
-    // that omits it is negative.
-    if (m.contains("input_modalities") ||
-        (m.contains("modalities") && m["modalities"].is_object() &&
-         m["modalities"].contains("input")) ||
+    // that omits it is negative. A non-array value under any of those keys
+    // (e.g. JSON null) is not a list and says nothing — require actual arrays
+    // before deciding, so the listing's value survives. The gate mirrors the
+    // shapes cap_input_has_image() reads.
+    const bool has_input_list =
+        (m.contains("input_modalities") && m["input_modalities"].is_array()) ||
+        (m.contains("modalities") &&
+         (m["modalities"].is_array() ||
+          (m["modalities"].is_object() && m["modalities"].contains("input") &&
+           m["modalities"]["input"].is_array()))) ||
         (m.contains("architecture") && m["architecture"].is_object() &&
-         m["architecture"].contains("input_modalities"))) {
+         m["architecture"].contains("input_modalities") &&
+         m["architecture"]["input_modalities"].is_array());
+    if (has_input_list) {
         return cap_input_has_image(m) ? CapDecision::Positive : CapDecision::Negative;
     }
     return CapDecision::Unknown;
