@@ -84,8 +84,8 @@ void validate_repo_id(const std::string& repo_id);
 // what identify_rocm_arch_from_name gives for `gpu_name`: the exact ISA on Linux,
 // but only the gfx120X family on Windows, where the name tells gfx1201 (Navi 48:
 // R9700, RX 9070) from gfx1200 (RX 9060). gfx1201 is chosen by VRAM class
-// (`vram_gb`, 0 when unknown): >= 30 GiB is the 32 GB class (radeon-r9700),
-// 14 to 30 GiB the 16 GB class (gfx1201-16gb), less has no build. An unknown
+// (`vram_gb`, 0 when unknown): >= 24 GiB is the 32 GB class (radeon-r9700),
+// 14 to 24 GiB the 16 GB class (gfx1201-16gb), less has no build. An unknown
 // size is taken as the 32 GB class.
 std::string device_target(const std::string& arch, const std::string& gpu_name,
                           double vram_gb = 0.0);

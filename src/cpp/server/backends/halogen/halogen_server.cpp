@@ -120,6 +120,9 @@ void HalogenServer::load(const std::string& model_name, const ModelInfo& model_i
     const std::string tokenizer =
         fs::path(model_info.resolved_path("tokenizer")).parent_path().string();
     const std::string vision = model_info.resolved_path("vision_tower");
+    // Halogen finds a draft head by its file name beside the checkpoint, and
+    // each model file is mounted side by side under the same directory.
+    const std::string draft = model_info.resolved_path("draft");
 
     const json ctx_option = options.get_option("ctx_size");
     const int ctx_size = ctx_option.is_number_integer() && ctx_option.get<int>() > 0
@@ -130,7 +133,7 @@ void HalogenServer::load(const std::string& model_name, const ModelInfo& model_i
     port_ = choose_port();
 
     ServerCommand command;
-    command.model_files = {checkpoint, lookup_table, tokenizer, vision};
+    command.model_files = {checkpoint, lookup_table, draft, tokenizer, vision};
     command.env = {
         {"HALOGEN_CHECKPOINT", checkpoint},
         {"HALOGEN_NGRAM_TABLE", lookup_table},
