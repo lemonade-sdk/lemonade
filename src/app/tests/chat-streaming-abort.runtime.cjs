@@ -292,7 +292,8 @@ for (const failure of ['network', 'length', 'attachment', 'parallel']) {
       ...(failure === 'attachment' ? { attachImageIds: ['missing-image'] } : {}),
     };
   });
-  const hook = render(() => assert.fail('Unexpected successful completion'), (...args) => errors.push(args));
+  const dones = [];
+  const hook = render((...args) => dones.push(args), (...args) => errors.push(args));
   const sent = hook.send('c1', 'm', [{ role: 'user', content: 'show chart' }], runtime);
   await tick();
   const toolCalls = [TOOL_CALL];
@@ -306,12 +307,23 @@ for (const failure of ['network', 'length', 'attachment', 'parallel']) {
   }
   await completed;
   await sent;
-  assert.equal(errors.length, 1, `${failure}: one error callback`);
-  assert.equal(errors[0][0], 'c1');
-  const entry = errors[0][2]?.find(call => call.name === TOOL_CALL.function.name);
-  assert.equal(entry?.status, 'done', `${failure}: successful call retained`);
-  assert.equal(entry?.app, app, `${failure}: app retained`);
-  assert.deepEqual(entry?.artifacts, artifacts, `${failure}: media retained`);
+  if (failure === 'length') {
+    // Since #4415 a length finish with usable output is delivered as a warning via onDone.
+    assert.equal(dones.length, 1, `${failure}: completion delivered with warning`);
+    assert.equal(dones[0][0], 'c1');
+    assert.ok(typeof dones[0][3] === 'string' && dones[0][3].length > 0, `${failure}: warning attached`);
+    const entry = dones[0][2]?.find(call => call.name === TOOL_CALL.function.name);
+    assert.equal(entry?.status, 'done', `${failure}: successful call retained`);
+    assert.equal(entry?.app, app, `${failure}: app retained`);
+    assert.deepEqual(entry?.artifacts, artifacts, `${failure}: media retained`);
+  } else {
+    assert.equal(errors.length, 1, `${failure}: one error callback`);
+    assert.equal(errors[0][0], 'c1');
+    const entry = errors[0][2]?.find(call => call.name === TOOL_CALL.function.name);
+    assert.equal(entry?.status, 'done', `${failure}: successful call retained`);
+    assert.equal(entry?.app, app, `${failure}: app retained`);
+    assert.deepEqual(entry?.artifacts, artifacts, `${failure}: media retained`);
+  }
   assert.equal(render().streamingConvoIds.has('c1'), false);
 }
 

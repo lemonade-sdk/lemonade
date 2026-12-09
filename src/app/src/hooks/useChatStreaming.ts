@@ -429,8 +429,8 @@ Some tool calls were skipped after repeated identical failures. Other tools rema
               return;
             }
 
-            const hasContent = Boolean(stats.content.trim());
-            const hasReasoning = Boolean(stats.reasoning.trim());
+            const hasContent = Boolean(stats.content?.trim());
+            const hasReasoning = Boolean(stats.reasoning?.trim());
             const finishedTools = allToolCalls.filter(call => call.status !== 'running');
             const hasOutput = hasContent || hasReasoning || finishedTools.length > 0;
             if (
