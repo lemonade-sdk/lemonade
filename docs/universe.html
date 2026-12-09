@@ -249,6 +249,7 @@ table.matrix tbody tr:hover td { background: var(--surface-high); }
   font-size: 13px; color: var(--text-2);
 }
 #lensBar.on { display: flex; }
+#lensBar .staleAge { color: #fbbf24; font-weight: 700; }
 #lensBar b { color: var(--text); font-size: 15px; }
 #lensBar button { border: 0; background: var(--surface-high); color: var(--text); font: inherit; font-weight: 700; padding: 5px 10px; border-radius: 8px; cursor: pointer; }
 #lensBar button:hover { background: #3a352b; }
@@ -1004,6 +1005,10 @@ function timeAgo(iso) {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
   return mins < 2 ? "just now" : mins < 90 ? `${mins} min ago` : mins < 2880 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} days ago`;
 }
+function ageNote(iso) {
+  const stale = Date.now() - new Date(iso).getTime() > STALE_MINUTES * 60000;
+  return `<span class="${stale ? "staleAge" : ""}"${stale ? ' title="The snapshot has not refreshed on schedule"' : ""}>updated ${timeAgo(iso)}</span>`;
+}
 function paintBadge(badge, text, color, x, y) {
   const show = text !== "" && text !== 0;
   badge.classList.toggle("on", show);
@@ -1096,14 +1101,14 @@ function paintBar() {
   const iss = lens === "issues" && !!ISSUES, ci = lens === "ci" && !!CI;
   bar.classList.toggle("on", (iss || ci) && view === "map" && !tour);
   if (iss) {
-    bar.innerHTML = `<span><b>${num(ISSUES.open_issues)}</b> open issues</span><button>${ISSUES.unmapped.length} not on the map</button><span>updated ${timeAgo(ISSUES.generated_at)}</span>`;
+    bar.innerHTML = `<span><b>${num(ISSUES.open_issues)}</b> open issues</span><button>${ISSUES.unmapped.length} not on the map</button>${ageNote(ISSUES.generated_at)}`;
     bar.querySelector("button").onclick = openUnmappedPanel;
   } else if (ci) {
     const count = st => CI.jobs.filter(j => j.state === st).length;
     const ok = CI.runners.filter(r => r.state !== "stale").length;
     bar.innerHTML = `<span>Merge queue <span class="tag ${esc(CI.queue.status)}">${esc(CI.queue.status)}</span>${CI.queue.entries.length ? ` ${CI.queue.entries.length} waiting` : ""}</span>
       <span><b>${count("failing")}</b> failing · <b>${count("recurring")}</b> recurring · <b>${count("flaky")}</b> flaky</span>
-      <span>Lab machines <b>${ok}/${CI.runners.length}</b></span><button>Details</button><span>updated ${timeAgo(CI.generated_at)}</span>`;
+      <span>Lab machines <b>${ok}/${CI.runners.length}</b></span><button>Details</button>${ageNote(CI.generated_at)}`;
     bar.querySelector("button").onclick = openCiPanel;
   }
   const banner = document.getElementById("queueBanner");
@@ -1175,20 +1180,32 @@ async function fetchFirst(urls, valid) {
   }
   return null;
 }
-async function loadLive() {
-  [ISSUES, CI] = await Promise.all([
+const REFRESH_MS = 5 * 60 * 1000, STALE_MINUTES = 45;
+let lastLoad = 0;
+async function loadLive(first) {
+  lastLoad = Date.now();
+  const [issues, ci] = await Promise.all([
     fetchFirst(ISSUE_SOURCES, d => d && d.issues && d.nodes && d.groups),
     fetchFirst(CI_SOURCES, d => d && d.queue && d.jobs && d.nodes && d.runners && d.workflows)
   ]);
+  // A refresh that fails keeps the last good snapshot; its age shows in the bar.
+  if (issues) ISSUES = issues;
+  if (ci) CI = ci;
   for (const [key, loaded] of [["issues", ISSUES], ["ci", CI]]) {
     if (!loaded) continue;
     const btn = document.querySelector(`#lensSeg button[data-v="${key}"]`);
     btn.disabled = false; btn.title = "";
-    if (location.hash === "#" + key) { document.getElementById("intro").classList.add("hide"); setLens(key); }
+    if (first && location.hash === "#" + key) { document.getElementById("intro").classList.add("hide"); lens = key; }
   }
-  if (ISSUES || CI) renderMatrix();
-  paintBar();
+  if (issues || ci) renderMatrix();
+  setLens(lens);
 }
+// Snapshots are republished every 15 minutes; an open tab picks them up without a reload.
+setInterval(() => { if (document.visibilityState === "visible") loadLive(false); }, REFRESH_MS);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && Date.now() - lastLoad > REFRESH_MS) loadLive(false);
+});
+setInterval(() => paintBar(), 60 * 1000);
 
 // ============================================================================
 // LEGEND & SEARCH
@@ -1528,7 +1545,7 @@ render();
 renderStack();
 renderMatrix();
 renderRelease();
-loadLive();
+loadLive(true);
 applyCam();
 cam = fitInset(...worldBox(), chromeInsets());
 applyCam();
