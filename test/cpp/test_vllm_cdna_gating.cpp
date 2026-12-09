@@ -364,6 +364,41 @@ int main() {
                    "rocm_bin '" + configured + "' does not hold back the move");
         }
 
+        // Symlinks need a privilege on Windows; the cases only run where one can be made.
+        const fs::path outside = fs::temp_directory_path() / "lemonade-vllm-adopt-outside";
+        std::error_code link_error;
+
+        reset();
+        fs::remove_all(outside);
+        write(outside / "bin" / "vllm-server", "launcher");
+        fs::create_directories(root / "rocm");
+        fs::create_directory_symlink(outside / "bin", root / "rocm" / "bin", link_error);
+        if (!link_error) {
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         (root / "rocm" / "bin").string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server") &&
+                       !fs::exists(root / "rocm-stable"),
+                   "rocm_bin through a symlink inside the unchanneled install keeps it");
+        }
+
+        fs::remove_all(outside);
+        reset();
+        write(root / "rocm" / "bin" / "vllm-server", "launcher");
+        fs::create_directory_symlink(root, outside, link_error);
+        if (!link_error) {
+            BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable",
+                                                         (outside / "rocm" / "bin").string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server") &&
+                       !fs::exists(root / "rocm-stable"),
+                   "rocm_bin through a symlink to the recipe directory keeps the install");
+            BackendUtils::adopt_unchanneled_rocm_install(outside.string(), "rocm-stable",
+                                                         (root / "rocm" / "bin").string());
+            expect(fs::exists(root / "rocm" / "bin" / "vllm-server") &&
+                       !fs::exists(root / "rocm-stable"),
+                   "a symlinked recipe directory keeps an install rocm_bin points into");
+        }
+        fs::remove(outside, link_error);
+
         reset();
         write(root / "rocm", "a file, not an install");
         BackendUtils::adopt_unchanneled_rocm_install(root.string(), "rocm-stable");

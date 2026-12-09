@@ -532,9 +532,19 @@ namespace lemon::backends {
             return;
         }
         if (utils::looks_like_path(configured_bin)) {
-            const fs::path bin = fs::weakly_canonical(utils::path_from_utf8(configured_bin), ec);
-            const fs::path inside = bin.lexically_relative(fs::weakly_canonical(legacy, ec));
-            if (!inside.empty() && *inside.begin() != "..") {
+            const auto is_inside = [](const fs::path& path, const fs::path& dir) {
+                if (path.empty() || dir.empty()) {
+                    return false;
+                }
+                const fs::path relative = path.lexically_relative(dir);
+                return !relative.empty() && *relative.begin() != "..";
+            };
+            // As written and with symlinks resolved: a link inside the old install
+            // resolves out of it, and a linked cache directory resolves into it.
+            const fs::path bin = utils::path_from_utf8(configured_bin);
+            if (is_inside(fs::absolute(bin, ec).lexically_normal(),
+                          fs::absolute(legacy, ec).lexically_normal()) ||
+                is_inside(fs::weakly_canonical(bin, ec), fs::weakly_canonical(legacy, ec))) {
                 LOG(INFO, "BackendUtils") << "Keeping " << utils::path_to_utf8(legacy)
                                           << ": the configured rocm_bin points into it"
                                           << std::endl;
