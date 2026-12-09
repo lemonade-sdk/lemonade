@@ -1,0 +1,161 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b11393"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 2472.678586,
+                "mean": 2442.2530593333336,
+                "min": 2425.904353,
+                "p50": 2428.176239,
+                "p95": 2468.2283513
+              },
+              "failed_runs": 0,
+              "input_tokens": 3208,
+              "memory_peak_gb": 21.1,
+              "name": "context-4k",
+              "output_tokens": 2,
+              "pp_tps": 1328.599258991906,
+              "tps": {
+                "max": 54.30355688297584,
+                "mean": 53.28811413083409,
+                "min": 52.67871253226571,
+                "p50": 52.882072977260705,
+                "p95": 54.16140849240433
+              },
+              "ttft_ms": {
+                "max": 2443.148,
+                "mean": 2414.7393333333334,
+                "min": 2399.869,
+                "p50": 2401.201,
+                "p95": 2438.9533
+              },
+              "vram_peak_gb": 17.980377197265625
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 36996.190791,
+                "mean": 36945.86541766667,
+                "min": 36904.215651,
+                "p50": 36937.189811,
+                "p95": 36990.290693
+              },
+              "failed_runs": 0,
+              "input_tokens": 24788,
+              "memory_peak_gb": 23.5,
+              "name": "context-32k",
+              "output_tokens": 2,
+              "pp_tps": 671.9740187064623,
+              "tps": {
+                "max": 30.56795255853763,
+                "mean": 30.324866711255822,
+                "min": 30.162273028895456,
+                "p50": 30.24437454633438,
+                "p95": 30.535594757317305
+              },
+              "ttft_ms": {
+                "max": 36939.392,
+                "mean": 36888.371333333336,
+                "min": 36846.06,
+                "p50": 36879.662,
+                "p95": 36933.419
+              },
+              "vram_peak_gb": 20.701091766357422
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-09T05:42:33Z",
+      "accuracy": {
+        "passed": 41,
+        "total": 45,
+        "score": 0.9111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago would be Monday.\n\nAnswer: Monday",
+            "cut_off": false
+          },
+          {
+            "id": "tool-weather",
+            "response": "[{\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}, {\"arguments\": \"{\\\"amount\\\":100,\\\"from_currency\\\":\\\"EUR\\\",\\\"to_currency\\\":\\\"USD\\\"}\", \"name\": \"convert_currency\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-currency",
+            "response": "[{\"arguments\": \"{\\\"amount\\\":50,\\\"from_currency\\\":\\\"USD\\\",\\\"to_currency\\\":\\\"EUR\\\"}\", \"name\": \"convert_currency\"}, {\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-event",
+            "response": "[{\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}, {\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}]",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-09T05:42:32Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13084",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "48210673612",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48210673612",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d07-147985851152"
+}

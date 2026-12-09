@@ -1,0 +1,168 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b11580"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1325.030024,
+                "mean": 1317.2863653333334,
+                "min": 1312.141074,
+                "p50": 1314.687998,
+                "p95": 1323.9958214
+              },
+              "failed_runs": 0,
+              "input_tokens": 3208,
+              "memory_peak_gb": 21.7,
+              "name": "context-4k",
+              "output_tokens": 2,
+              "pp_tps": 2481.5865554729644,
+              "tps": {
+                "max": 65.34239414532148,
+                "mean": 64.72885849261696,
+                "min": 63.9386189258312,
+                "p50": 64.90556240669825,
+                "p95": 65.29871097145916
+              },
+              "ttft_ms": {
+                "max": 1301.189,
+                "mean": 1292.7496666666666,
+                "min": 1287.269,
+                "p50": 1289.791,
+                "p95": 1300.0492
+              },
+              "vram_peak_gb": 18.00033187866211
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 17167.612307,
+                "mean": 17148.976722333333,
+                "min": 17124.750689,
+                "p50": 17154.567171,
+                "p95": 17166.3077934
+              },
+              "failed_runs": 0,
+              "input_tokens": 24788,
+              "memory_peak_gb": 24.3,
+              "name": "context-32k",
+              "output_tokens": 2,
+              "pp_tps": 1451.1712847859162,
+              "tps": {
+                "max": 36.60590087122044,
+                "mean": 36.30562399231149,
+                "min": 36.06332720256771,
+                "p50": 36.2476439031463,
+                "p95": 36.57007517441303
+              },
+              "ttft_ms": {
+                "max": 17101.085,
+                "mean": 17081.392666666667,
+                "min": 17058.218,
+                "p50": 17084.875,
+                "p95": 17099.464
+              },
+              "vram_peak_gb": 20.745513916015625
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-09T06:33:10Z",
+      "accuracy": {
+        "passed": 40,
+        "total": 45,
+        "score": 0.8889,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-day-fwd",
+            "response": " from Monday, I need to count 10 days forward through the week.\n\nMonday (day 1) \u2192 Tuesday (day 2) \u2192 Wednesday (day 3) \u2192 Thursday (day 4) \u2192 Friday (day 5) \u2192 Saturday (day 6) \u2192 Sunday (day 7) \u2192 Monday (day 8) \u2192 Tuesday (day 9) \u2192 Wednesday (day 10)\n\n10 days after Monday is Wednesday.\n\nAnswer: Wednesday",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago would be Monday.\n\nAnswer: Monday",
+            "cut_off": false
+          },
+          {
+            "id": "tool-weather",
+            "response": "[{\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}, {\"arguments\": \"{\\\"amount\\\":100,\\\"from_currency\\\":\\\"EUR\\\",\\\"to_currency\\\":\\\"USD\\\"}\", \"name\": \"convert_currency\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-currency",
+            "response": "[{\"arguments\": \"{\\\"amount\\\":50,\\\"from_currency\\\":\\\"USD\\\",\\\"to_currency\\\":\\\"EUR\\\"}\", \"name\": \"convert_currency\"}, {\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-event",
+            "response": "[{\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}, {\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}]",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-09T06:33:10Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1087",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "48210673612",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48210673612",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d07-147985851152"
+}
