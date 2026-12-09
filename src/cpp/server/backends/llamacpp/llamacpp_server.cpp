@@ -130,9 +130,12 @@ static std::string resolve_windows_rocm_pci_pin(
     }
     const fs::path probe = fs::path(path).parent_path() / L"lemonade-hip-probe.exe";
     const auto directory = path_to_utf8(backend_dir);
+    // Append a dot to drive roots so the final separator cannot escape the closing quote.
+    const auto probe_directory = path_to_utf8(
+        backend_dir.has_filename() ? backend_dir : backend_dir / ".");
     std::string output;
     const int rc = ProcessManager::run_process_with_output(
-        path_to_utf8(probe), {"--backend-dir", directory},
+        path_to_utf8(probe), {"--backend-dir", probe_directory},
         [&output](const std::string& line) { output += line + "\n"; return true; },
         directory, 30, /*capture_stderr=*/false, env_vars);
     if (rc != 0) {
