@@ -1,8 +1,11 @@
-import React, { Suspense, lazy, useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ChatMessage, ChatCompletionStats, ConnectionStatus, LoadedModel, ModelInfo, RealtimeTranscriptionHandle } from '../api';
 import { blobFromDataUrl } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { downloadBlob } from '../download';
+import { McpAppView } from './McpAppView';
+import { externalOptions } from '../features/mcpApps/chatRuntime';
+import { getProviders, subscribeProviders, runtimeName, isExternalRuntimeName } from '../features/mcpApps/registry';
 import { Icon, CapabilityIcon } from './Icon';
 
 import WorkspaceMobileMenuButton from './WorkspaceMobileMenuButton';
@@ -340,7 +343,7 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
       content: typeof m.content === 'string' ? m.content : '',
       thinking: typeof m.thinking === 'string' ? m.thinking : undefined,
       stats: m.stats as ChatCompletionStats | undefined,
-      toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls as ToolCallEntry[] : undefined,
+      toolCalls: Array.isArray(m.toolCalls) ? prepareToolCallsForStorage(m.toolCalls as ToolCallEntry[]) : undefined,
       model: normalizeSnapshot(m.model),
       videoJob: parseVideoJobRef(m.videoJob),
       isError: !m.completionWarning && (m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content))),
@@ -1121,8 +1124,9 @@ const ChatView: React.FC<ChatViewProps> = ({
       return true;
     } catch { return true; }
   });
-  const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>(() => loadScopedStringArray(MCP_SERVER_IDS_KEY) || DEFAULT_MCP_SERVER_IDS);
-  const [selectedMcpToolNames, setSelectedMcpToolNames] = useState<string[] | null>(() => loadScopedStringArray(MCP_TOOL_NAMES_KEY));
+  const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>(() => (loadScopedStringArray(MCP_SERVER_IDS_KEY) || DEFAULT_MCP_SERVER_IDS).filter(id => id === LEMONADE_MCP_SERVER_ID));
+  const [selectedMcpToolNames, setSelectedMcpToolNames] = useState<string[] | null>(() => loadScopedStringArray(MCP_TOOL_NAMES_KEY)?.filter(name => !isExternalRuntimeName(name) && !name.includes('__')) ?? null);
+  const externalProviders = useSyncExternalStore(subscribeProviders, getProviders);
   const mcpConfigurationVersionRef = useRef(0);
   const [webSearchToggleBusy, setWebSearchToggleBusy] = useState(false);
   const [webSearchToggleError, setWebSearchToggleError] = useState('');
@@ -1131,7 +1135,8 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [thinkingMode, setThinkingMode] = useState<ChatThinkingMode>(() => loadChatThinkingMode());
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
-  const [mcpOptions, setMcpOptions] = useState<McpServerToolOption[]>([]);
+  const [builtinMcpOptions, setBuiltinMcpOptions] = useState<McpServerToolOption[]>([]);
+  const mcpOptions = useMemo(() => [...builtinMcpOptions, ...externalOptions(externalProviders)], [builtinMcpOptions, externalProviders]);
   const [mcpPickerLoading, setMcpPickerLoading] = useState(false);
   const [mcpPickerError, setMcpPickerError] = useState('');
   const [showInlineLogs, setShowInlineLogs] = useState(false);
@@ -1846,9 +1851,24 @@ const ChatView: React.FC<ChatViewProps> = ({
     const uniqueToolNames = toolNames === null ? null : [...new Set(toolNames.filter(Boolean))];
     setSelectedMcpServerIds(uniqueServerIds);
     setSelectedMcpToolNames(uniqueToolNames);
-    saveScopedStringArray(MCP_SERVER_IDS_KEY, uniqueServerIds);
-    saveScopedStringArray(MCP_TOOL_NAMES_KEY, uniqueToolNames);
+    // External providers and their permissions are session-only.
+    saveScopedStringArray(MCP_SERVER_IDS_KEY, uniqueServerIds.filter(id => id === LEMONADE_MCP_SERVER_ID));
+    saveScopedStringArray(MCP_TOOL_NAMES_KEY, uniqueToolNames?.filter(name => !isExternalRuntimeName(name) && !name.includes('__')) ?? null);
   }, []);
+
+  // Drop disconnected providers immediately, including stale tool counts. Do
+  // not persist on registry changes (a local-data reset may be in progress).
+  useEffect(() => {
+    const liveIds = new Set(externalProviders.map(provider => provider.id));
+    const liveNames = new Set(externalProviders.flatMap(provider => provider.tools.map(tool => runtimeName(provider, tool))));
+    const nextIds = selectedMcpServerIds.filter(id => id === LEMONADE_MCP_SERVER_ID || liveIds.has(id));
+    const nextNames = selectedMcpToolNames?.filter(name => !isExternalRuntimeName(name) || liveNames.has(name)) ?? null;
+    if (nextIds.length !== selectedMcpServerIds.length || nextNames?.length !== selectedMcpToolNames?.length) {
+      mcpConfigurationVersionRef.current += 1;
+      setSelectedMcpServerIds(nextIds);
+      setSelectedMcpToolNames(nextNames);
+    }
+  }, [externalProviders, selectedMcpServerIds, selectedMcpToolNames]);
 
   const startLemonadeToolPrompt = useCallback((text: string) => {
     dismissIncomingPrompt();
@@ -1879,7 +1899,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     setMcpPickerError('');
     try {
       const { listMcpServerToolOptions } = await import(/* webpackChunkName: "mcp-runtime" */ '../tools/mcpRuntime');
-      setMcpOptions(await listMcpServerToolOptions());
+      setBuiltinMcpOptions((await listMcpServerToolOptions()).filter(server => server.transport === 'builtin'));
     } catch (error) {
       setMcpPickerError(friendlyErrorMessage(error));
     } finally {
@@ -1970,14 +1990,14 @@ const ChatView: React.FC<ChatViewProps> = ({
       const { listMcpServerToolOptions } = await import(
         /* webpackChunkName: "mcp-runtime" */ '../tools/mcpRuntime'
       );
-      const options = mcpOptions.length ? mcpOptions : await listMcpServerToolOptions();
+      const options = builtinMcpOptions.length ? mcpOptions : await listMcpServerToolOptions();
       // Do not undo a later Tools dialog change while the runtime chunk loads.
       if (mcpConfigurationVersionRef.current !== startingVersion) return;
       if (!options.some(server => server.id === LEMONADE_MCP_SERVER_ID &&
         server.toolOptions.some(tool => tool.runtimeName === WEB_SEARCH_TOOL_NAME))) {
         throw new Error('Web search is not available.');
       }
-      if (!mcpOptions.length) setMcpOptions(options);
+      if (!builtinMcpOptions.length) setBuiltinMcpOptions(options.filter(server => server.transport === 'builtin'));
 
       const enabled = useMcp && selectedMcpServerIdSet.has(LEMONADE_MCP_SERVER_ID)
         && selectedMcpToolNameSet.has(WEB_SEARCH_TOOL_NAME);
@@ -1996,7 +2016,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     } finally {
       setWebSearchToggleBusy(false);
     }
-  }, [mcpOptions, persistMcpEnabled, persistMcpSelection, selectedMcpServerIdSet,
+  }, [builtinMcpOptions, mcpOptions, persistMcpEnabled, persistMcpSelection, selectedMcpServerIdSet,
     selectedMcpServerIds, selectedMcpToolNameSet, selectedMcpToolNames, useMcp, webSearchToggleBusy]);
 
   const openMcpPicker = useCallback(() => {
@@ -2340,15 +2360,26 @@ const ChatView: React.FC<ChatViewProps> = ({
     if (!warning && !generatedAudio && !generated3d && !generatedImages.length) void speakWithPinnedTts(assistantContent, 'assistant');
   }, [speakWithPinnedTts, trackGeneratedMediaUrl, updateConversation]);
 
-  const handleStreamError = useCallback((convoId: string, message: string) => {
+  const handleStreamError = useCallback((convoId: string, message: string, toolCalls?: ToolCallEntry[]) => {
     const model = streamModelsRef.current[convoId] || null;
     delete streamModelsRef.current[convoId];
+    const artifacts = collectToolArtifacts(toolCalls);
+    const imageArtifacts = artifacts.filter(a => a.type === 'image');
+    const generatedAudio = artifacts.find(a => a.type === 'audio');
+    const generated3d = artifacts.find(a => a.type === 'model3d');
     appendAssistantMessage(convoId, {
       content: isRouterModelInfo(model as any) ? friendlyRouterChatError(message) : friendlyChatError(message),
       model,
+      toolCalls,
+      generatedImages: imageArtifacts.length ? imageArtifacts.map(a => a.url) : undefined,
+      generatedImageNames: imageArtifacts.length ? imageArtifacts.map(a => a.name || '') : undefined,
+      audioUrl: generatedAudio?.url ? trackGeneratedMediaUrl(generatedAudio.url) : undefined,
+      audioName: generatedAudio?.name,
+      model3dUrl: generated3d?.url ? trackGeneratedMediaUrl(generated3d.url) : undefined,
+      model3dName: generated3d?.name,
       isError: true,
     });
-  }, [appendAssistantMessage]);
+  }, [appendAssistantMessage, trackGeneratedMediaUrl]);
 
   const streaming = useChatStreaming(handleStreamDone, handleStreamError);
 
@@ -4486,6 +4517,7 @@ ${index}`;
                   message={msg}
                   activeModel={currentModelSnapshot}
                   userLabel="You"
+                  showApps={isVisible}
                   defaultThinkingOpen={!globalModelSettings.collapseThinkingByDefault}
                   onOptionSelect={handleOptionSelect}
                   onRetry={msg.role === 'assistant' && i > lastVideoJobIndex ? () => handleRetryAssistant(i) : undefined}
@@ -5874,7 +5906,7 @@ const TOOL_LABELS: Record<string, string> = {
   ask_question: 'Asking you',
 };
 
-const ToolCallsDisplay: React.FC<{ calls: ToolCallEntry[]; onOptionSelect?: (text: string) => void }> = ({ calls, onOptionSelect }) => {
+const ToolCallsDisplay: React.FC<{ calls: ToolCallEntry[]; onOptionSelect?: (text: string) => void; showApps?: boolean }> = ({ calls, onOptionSelect, showApps = false }) => {
   const { t } = useI18n();
   // Track which choice was selected per call index. Map key is the call's position in the array.
   const [selections, setSelections] = useState<Map<number, string>>(() => new Map());
@@ -5930,7 +5962,8 @@ const ToolCallsDisplay: React.FC<{ calls: ToolCallEntry[]; onOptionSelect?: (tex
           } catch { /* fall through to normal display */ }
         }
         return (
-          <details key={i} className={`message__tool-call message__tool-call--${tc.status}`}>
+          <React.Fragment key={i}>
+          <details className={`message__tool-call message__tool-call--${tc.status}`}>
             <summary>
               <span className="message__tool-call-icon">{tc.status === 'running' ? <Icon name="clock" size={13} /> : tc.status === 'error' ? <Icon name="x" size={13} /> : <Icon name="check" size={13} />}</span>
               <span className="message__tool-call-name">{TOOL_LABELS[tc.name] || tc.name}</span>
@@ -5938,6 +5971,8 @@ const ToolCallsDisplay: React.FC<{ calls: ToolCallEntry[]; onOptionSelect?: (tex
             </summary>
             {tc.result && <div className="message__tool-call-result">{tc.result}</div>}
           </details>
+          {showApps && tc.app && tc.status === 'done' && <McpAppView key={tc.app.id} view={tc.app} />}
+          </React.Fragment>
         );
       })}
     </div>
@@ -6007,7 +6042,7 @@ const CopyButton: React.FC<{ text: string; disabled?: boolean }> = ({ text, disa
   );
 };
 
-const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onResumeVideo?: () => void; onBranch?: () => void }> = ({ message, activeModel, userLabel, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onResumeVideo, onBranch }) => {
+const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | null; userLabel: string; showApps?: boolean; defaultThinkingOpen?: boolean; onOptionSelect?: (text: string) => void; onRetry?: () => void; onSpeak?: () => void; onEditUser?: (text: string) => void; onResumeVideo?: () => void; onBranch?: () => void }> = ({ message, activeModel, userLabel, showApps = false, defaultThinkingOpen = false, onOptionSelect, onRetry, onSpeak, onEditUser, onResumeVideo, onBranch }) => {
   const { t } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(defaultThinkingOpen);
   const [isEditing, setIsEditing] = useState(false);
@@ -6105,7 +6140,7 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
             </div>
           </details>
         )}
-        {message.toolCalls && <ToolCallsDisplay calls={message.toolCalls} onOptionSelect={onOptionSelect} />}
+        {message.toolCalls && <ToolCallsDisplay calls={message.toolCalls} onOptionSelect={onOptionSelect} showApps={showApps} />}
         {message.content && <MarkdownMessage content={message.content} onOptionSelect={onOptionSelect} />}
         {message.completionWarning && <p role="alert">{message.completionWarning}</p>}
         {message.generatedImages && message.generatedImages.length > 0 && (

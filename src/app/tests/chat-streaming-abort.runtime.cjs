@@ -164,9 +164,9 @@ function reset() {
   calls.length = 0;
 }
 
-function render() {
+function render(onDone = () => {}, onError = () => {}) {
   hookIndex = 0;
-  return useChatStreaming(() => {}, () => {});
+  return useChatStreaming(onDone, onError);
 }
 
 function toolRuntime(execute) {
@@ -273,6 +273,46 @@ async function main() {
     false,
     'a resolved orphaned tool must not abort the new request controller',
   );
+}
+
+/* A finished tool result must survive a failed follow-up, including apps and media. */
+for (const failure of ['network', 'length', 'attachment', 'parallel']) {
+  reset();
+  const errors = [];
+  const app = { id: 'app1', providerId: 'provider1', tool: { name: 'chart' }, args: {}, result: {} };
+  const artifacts = [{ type: 'image', url: 'data:image/png;base64,AAAA' }];
+  const runtime = toolRuntime(async tc => {
+    if (tc.id === 'sibling') {
+      await tick();
+      throw new Error('Sibling tool failed');
+    }
+    return {
+      role: 'tool', tool_call_id: tc.id, content: '{}', displayResult: 'App ready',
+      app, artifacts,
+      ...(failure === 'attachment' ? { attachImageIds: ['missing-image'] } : {}),
+    };
+  });
+  const hook = render(() => assert.fail('Unexpected successful completion'), (...args) => errors.push(args));
+  const sent = hook.send('c1', 'm', [{ role: 'user', content: 'show chart' }], runtime);
+  await tick();
+  const toolCalls = [TOOL_CALL];
+  if (failure === 'parallel') toolCalls.push({ id: 'sibling', function: { name: 'other', arguments: '{}' } });
+  const completed = calls[0].onToolCalls(toolCalls);
+  await tick();
+  if (failure === 'network' || failure === 'length') {
+    assert.equal(calls.length, 2, 'The completed tool must reach the follow-up');
+    if (failure === 'network') calls[1].onError(new Error('Network failed'));
+    else calls[1].onDone({ content: '', finishReason: 'length' });
+  }
+  await completed;
+  await sent;
+  assert.equal(errors.length, 1, `${failure}: one error callback`);
+  assert.equal(errors[0][0], 'c1');
+  const entry = errors[0][2]?.find(call => call.name === TOOL_CALL.function.name);
+  assert.equal(entry?.status, 'done', `${failure}: successful call retained`);
+  assert.equal(entry?.app, app, `${failure}: app retained`);
+  assert.deepEqual(entry?.artifacts, artifacts, `${failure}: media retained`);
+  assert.equal(render().streamingConvoIds.has('c1'), false);
 }
 
 }

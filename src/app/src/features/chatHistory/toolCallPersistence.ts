@@ -10,10 +10,15 @@ function redactEmbeddedMedia(value: string): string {
 }
 
 export function prepareToolCallsForStorage(calls?: ToolCallEntry[]): ToolCallEntry[] | undefined {
-  return calls?.map(({ artifacts: _artifacts, ...call }) => ({
-    ...call,
-    args: redactEmbeddedMedia(call.args),
-    rawArgs: call.rawArgs === undefined ? undefined : redactEmbeddedMedia(call.rawArgs),
-    result: redactEmbeddedMedia(call.result),
-  }));
+  return calls?.flatMap(call => {
+    if (!call || typeof call.name !== 'string' || typeof call.args !== 'string' || typeof call.result !== 'string'
+      || !['running', 'done', 'error'].includes(call.status)) return [];
+    return [{
+      name: call.name,
+      status: call.status,
+      args: redactEmbeddedMedia(call.args),
+      rawArgs: typeof call.rawArgs === 'string' ? redactEmbeddedMedia(call.rawArgs) : undefined,
+      result: redactEmbeddedMedia(call.result),
+    }];
+  });
 }
