@@ -1442,6 +1442,39 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
     return response;
 }
 
+void RuntimeConfig::set_strata_runtime_transactionally(
+    const std::string& expected, const std::string& runtime,
+    const std::function<void(const std::function<void()>&)>& transaction,
+    ConfigSideEffectCallback side_effect_cb) {
+    validate_backend("strata", "runtime", runtime);
+    std::lock_guard<std::mutex> set_lock(set_mutex_);
+    if (!pending_effects_.empty()) {
+        throw std::runtime_error("Pending configuration effects must be retried before switching Strata");
+    }
+    const auto normalize = [](const std::string& value) {
+        return value.empty() ? std::string("qwen") :
+            value == "qwen4" ? std::string("qwen4-lite") : value;
+    };
+    if (normalize(backend_string("strata", "runtime")) != normalize(expected)) {
+        throw std::runtime_error("Strata runtime changed during install; retry the update");
+    }
+    const json previous = snapshot();
+    transaction([&] {
+        json applied = json::object();
+        {
+            std::unique_lock lock(mutex_);
+            apply_changes({{"strata", {{"runtime", runtime}}}}, applied);
+        }
+        try {
+            if (side_effect_cb && !applied.empty()) side_effect_cb(applied);
+        } catch (...) {
+            std::unique_lock lock(mutex_);
+            config_ = previous;
+            throw;
+        }
+    });
+}
+
 json RuntimeConfig::snapshot() const {
     std::shared_lock lock(mutex_);
     return config_;

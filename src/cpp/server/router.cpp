@@ -918,7 +918,10 @@ std::unique_ptr<WrappedServer> Router::create_backend_server(const ModelInfo& mo
 
 bool Router::begin_exclusive(std::atomic<bool>* cancel) {
     std::unique_lock<std::mutex> lock(load_mutex_);
-    if (!wait_unless_canceled(load_cv_, lock, [&] { return !is_deleting_model_; }, cancel)) {
+    if (!wait_unless_canceled(load_cv_, lock, [&] {
+            return !is_deleting_model_ &&
+                   (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+        }, cancel)) {
         return false;
     }
     exclusive_active_ = true;

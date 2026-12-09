@@ -2380,7 +2380,7 @@ class LemonadeAPI {
   async installBackend(
     recipe: string,
     backend: string,
-    callbacks?: { onProgress?: (data: Record<string, unknown>) => void; onComplete?: () => void; onError?: (err: Error) => void },
+    callbacks?: { onProgress?: (data: Record<string, unknown>) => void; onComplete?: () => void; onError?: (err: Error) => void; strataRuntime?: string },
   ): Promise<void> {
     const completeBackendInstall = () => {
       callbacks?.onComplete?.();
@@ -2390,7 +2390,8 @@ class LemonadeAPI {
     try {
       const resp = await this._fetch('/api/v1/install', {
         method: 'POST',
-        body: { recipe, backend, stream: true, subscribe: false },
+        body: { recipe, backend, stream: true, subscribe: false, ...(callbacks?.strataRuntime ? { strata_runtime: callbacks.strataRuntime } : {}) },
+        auth: callbacks?.strataRuntime ? 'admin' : 'api',
         cache: 'no-store',
       });
 

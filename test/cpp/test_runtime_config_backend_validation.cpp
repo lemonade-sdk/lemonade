@@ -1,12 +1,17 @@
+#include <lemon/backends/install_staging.h>
 #include <lemon/backends/llamacpp/llamacpp.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
 #include <lemon/backends/whispercpp/whispercpp.h>
+#include <lemon/config_file.h>
 #include <lemon/runtime_config.h>
+#include <lemon/utils/path_utils.h>
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -145,6 +150,87 @@ int main() {
         RuntimeConfig config(json::object());
         expect_absent_key_answers_default("disable_model_filtering", config.disable_model_filtering());
         expect_absent_key_answers_default("enable_dgpu_gtt", config.enable_dgpu_gtt());
+    }
+    {
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        const auto transaction = [&](const std::function<void()>& commit) {
+            if (config.backend_string("strata", "runtime") != "qwen") {
+                throw std::runtime_error("runtime changed before promotion");
+            }
+            commit();
+        };
+        try {
+            config.set_strata_runtime_transactionally("qwen", "inkling", transaction,
+                [](const json&) { throw std::runtime_error("activation failed"); });
+            std::puts("[FAIL] Failed Strata activation succeeded");
+            ++failures;
+        } catch (const std::runtime_error&) {}
+        if (config.backend_string("strata", "runtime") != "qwen") {
+            std::puts("[FAIL] Failed Strata activation changed the runtime");
+            ++failures;
+        }
+        bool applied = false;
+        config.set_strata_runtime_transactionally("qwen", "inkling", transaction,
+            [&](const json& diff) { applied = diff["strata"]["runtime"] == "inkling"; });
+        if (!applied || config.backend_string("strata", "runtime") != "inkling") {
+            std::puts("[FAIL] Successful Strata activation did not commit the runtime");
+            ++failures;
+        }
+        try {
+            config.set_strata_runtime_transactionally("qwen", "hy4",
+                [](const std::function<void()>&) {}, nullptr);
+            std::puts("[FAIL] Stale Strata activation was accepted");
+            ++failures;
+        } catch (const std::runtime_error&) {}
+    }
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() /
+            ("strata-runtime-switch-" +
+             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const fs::path installed = root / "strata";
+        const fs::path staged = root / "strata.staging";
+        fs::create_directories(installed);
+        fs::create_directories(staged);
+        std::ofstream(installed / "strata") << "old";
+        std::ofstream(staged / "strata") << "new";
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        const auto config_dir = lemon::utils::path_to_utf8(root);
+        lemon::ConfigFile::save(config_dir, {{"strata", {{"runtime", "qwen"}}}});
+        fs::create_directory(root / "config.json.tmp");
+        const auto swap = [&](const std::function<void()>& commit) {
+            if (config.backend_string("strata", "runtime") != "qwen") {
+                throw std::runtime_error("runtime changed before swap");
+            }
+            if (lemon::backends::commit_staged_install(
+                    staged.string(), installed.string(), "strata", commit).empty()) {
+                throw std::runtime_error("missing staged engine");
+            }
+        };
+        const auto persist = [&](const json& applied) {
+            lemon::ConfigFile::save(config_dir, applied);
+        };
+        try {
+            config.set_strata_runtime_transactionally("qwen", "inkling", swap, persist);
+            std::puts("[FAIL] Failed Strata persistence succeeded");
+            ++failures;
+        } catch (const std::runtime_error&) {}
+        std::string binary;
+        std::ifstream(installed / "strata") >> binary;
+        if (binary != "old" || config.backend_string("strata", "runtime") != "qwen" ||
+            lemon::ConfigFile::load_raw(config_dir)["strata"]["runtime"] != "qwen") {
+            std::puts("[FAIL] Failed activation did not restore the engine and runtime");
+            ++failures;
+        }
+        fs::remove(root / "config.json.tmp");
+        config.set_strata_runtime_transactionally("qwen", "inkling", swap, persist);
+        std::ifstream(installed / "strata") >> binary;
+        if (binary != "new" || config.backend_string("strata", "runtime") != "inkling" ||
+            lemon::ConfigFile::load_raw(config_dir)["strata"]["runtime"] != "inkling") {
+            std::puts("[FAIL] Successful activation did not install the engine and runtime");
+            ++failures;
+        }
+        fs::remove_all(root);
     }
     {
         RuntimeConfig config(json::object());

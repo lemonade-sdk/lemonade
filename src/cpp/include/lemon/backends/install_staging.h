@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -73,7 +74,8 @@ namespace lemon::backends {
      */
     inline std::string commit_staged_install(const std::string& staging_dir,
                                              const std::string& install_dir,
-                                             const std::string& binary_name) {
+                                             const std::string& binary_name,
+                                             const std::function<void()>& after_promotion = {}) {
         namespace fs = std::filesystem;
 
         // Verify the freshly-staged tree actually contains the backend
@@ -117,10 +119,29 @@ namespace lemon::backends {
                 + install_dir + " (" + ec.message() + ")");
         }
 
+        try {
+            if (after_promotion) after_promotion();
+        } catch (...) {
+            fs::rename(install_dir, staging_dir, ec);
+            if (ec) {
+                throw std::runtime_error("backend install rollback failed: could not move new install: " +
+                                         ec.message());
+            }
+            if (had_install) {
+                fs::rename(backup_dir, install_dir, ec);
+                if (ec) {
+                    throw std::runtime_error("backend install rollback failed: could not restore previous install: " +
+                                             ec.message());
+                }
+            }
+            throw;
+        }
+
         // New install is in place; drop the backup.
         fs::remove_all(backup_dir, ec);
 
-        return find_executable_in_dir(install_dir, binary_name);
+        const auto relative_exe = fs::path(staged_exe).lexically_relative(staging_dir);
+        return (fs::path(install_dir) / relative_exe).string();
     }
 
 }  // namespace lemon::backends

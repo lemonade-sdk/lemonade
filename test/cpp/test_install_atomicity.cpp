@@ -134,6 +134,27 @@ static void test_fresh_install(TestResult& r) {
     fs::remove_all(root);
 }
 
+static void test_activation_failure_rolls_back(TestResult& r) {
+    const fs::path root = make_temp_root("activation");
+    const fs::path install = root / "strata";
+    const fs::path staging = root / "strata.staging";
+    write_file(install / "strata", "OLD");
+    write_file(staging / "strata", "NEW");
+    bool failed = false;
+    try {
+        commit_staged_install(staging.string(), install.string(), "strata", [&] {
+            r.check(read_file(install / "strata") == "NEW", "activation sees the staged engine");
+            throw std::runtime_error("activation failed");
+        });
+    } catch (const std::runtime_error&) {
+        failed = true;
+    }
+    r.check(failed, "activation failure is reported");
+    r.check(read_file(install / "strata") == "OLD", "activation failure restores the old engine");
+    r.check(read_file(staging / "strata") == "NEW", "failed engine remains available for cleanup");
+    fs::remove_all(root);
+}
+
 // 4) REGRESSION GUARD (POSIX): if the filesystem swap itself fails, the working
 //    install must survive and the failure must be reported (thrown), not
 //    silently swallowed. We force the backup rename to fail by making the parent
@@ -199,6 +220,7 @@ int main() {
     test_successful_swap(r);
     test_failed_install_preserves_working_binary(r);
     test_fresh_install(r);
+    test_activation_failure_rolls_back(r);
     test_root_executable_precedes_nested_cli(r);
 #ifndef _WIN32
     test_swap_failure_preserves_working_binary(r);

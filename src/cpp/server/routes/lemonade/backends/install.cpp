@@ -7,13 +7,20 @@
 #include "local_backend.h"
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_source.h"
+#include "lemon/backends/install_staging.h"
 #include "lemon/cloud_provider_registry.h"
+#include "lemon/config_file.h"
 #include "lemon/model_manager.h"
+#include "lemon/router.h"
+#include "lemon/runtime_config.h"
+#include "lemon/server.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/cloud_providers.h"
+#include "lemon/server/config_effects.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/server/shared_args.h"
 #include "lemon/system_info.h"
+#include "lemon/utils/json_utils.h"
 
 namespace lemon {
 namespace {
@@ -35,6 +42,8 @@ const RouteError kInvalidCloudOption{
     400, "",
     "`auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or "
     "`auth_header_prefix` is over 128 characters or contains a control character"};
+const RouteError kRuntimeAdminRequired{
+    403, "", "Changing the Strata runtime requires admin authorization"};
 
 ordered_json install_schema() {
     auto local = ordered_json::parse(R"({
@@ -98,6 +107,11 @@ ordered_json install_schema() {
 const RouteArg kForce{"force", ArgIn::JsonBody, {{"type", "boolean"}}, false, Support::Available,
                       "Local backends: if `true`, installs a backend this system does not support anyway. "
                       "Defaults to `false`."};
+const RouteArg kStrataRuntime{"strata_runtime", ArgIn::JsonBody,
+                             {{"enum", json::array({"qwen", "qwen4-lite", "ling32", "hy4", "inkling"})}},
+                             false, Support::Available,
+                             "Strata only: install and activate this runtime after the download succeeds. "
+                             "Requires admin authorization."};
 const RouteArg kProvider{"provider", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
                          "Cloud providers, which take `backend: \"cloud\"`, required: a short identifier "
                          "matching `[a-z0-9_-]+`, such as `fireworks`, used as the provider's model-name "
@@ -149,6 +163,7 @@ public:
         };
         s.args = {
             backend_routes::kRecipe, backend_routes::kBackend, common::kStream, kForce, backend_routes::kSource,
+            kStrataRuntime,
             kProvider, kBaseUrl, kApiKey, backend_routes::kAllowInsecureHttp,
             kAuthHeaderName, kAuthHeaderPrefix, kWireFormat, downloads::kSubscribe
         };
@@ -202,7 +217,8 @@ public:
         s.examples = {local_example, stream_example, job_example, cloud_example};
         s.errors = {kBodyNotJson, kArgMissing, kArgInvalid, kMissingRecipe,
                     kUnsupportedBackend, kMissingCloudFields, kInvalidProviderName,
-                    kInvalidBaseUrl, kInvalidCloudOption, kInsecureHttpError, kUnexpectedException};
+                    kInvalidBaseUrl, kInvalidCloudOption, kInsecureHttpError, kRuntimeAdminRequired,
+                    kUnexpectedException};
         s.request_format = RequestFormat::Json;
         return s;
     }
@@ -216,6 +232,15 @@ public:
 
             const std::string recipe = req.value(backend_routes::kRecipe, "");
             const std::string backend = req.value(backend_routes::kBackend, "");
+            const std::string strata_runtime = req.value(kStrataRuntime, "");
+            if (!strata_runtime.empty() && recipe != "strata") {
+                write_plain_error(res, kArgInvalid, "strata_runtime requires the Strata recipe");
+                return;
+            }
+            if (!strata_runtime.empty() && !is_admin_request(req)) {
+                write_plain_error(res, kRuntimeAdminRequired, "Changing the Strata runtime requires admin authorization");
+                return;
+            }
             if (!require_local_recipe(recipe, res)) {
                 return;
             }
@@ -240,7 +265,7 @@ public:
                 std::string message = backend_info.value("message", "Backend is not supported on this system.");
                 std::string action = backend_info.value("action", "");
 
-                if (state == "unsupported" && !force) {
+                if (state == "unsupported" && !force && strata_runtime.empty()) {
                     res.status = kUnsupportedBackend.status;
                     json error = {
                         {"error", "Cannot install " + recipe + ":" + backend + " on this system: " + message},
@@ -267,11 +292,54 @@ public:
 
             BackendManager* backend_manager = ctx_.backend_manager;
             ModelManager* model_manager = ctx_.model_manager;
+            std::function<std::string(const std::string&, const std::string&, const std::string&)> promote;
+            if (!strata_runtime.empty()) {
+                RuntimeConfig* config = ctx_.config;
+                ConfigEffects* effects = ctx_.config_effects;
+                Router* router = ctx_.router;
+                const std::string expected = config->backend_string("strata", "runtime");
+                const std::string config_dir = ctx_.server->config_dir();
+                promote = [config, effects, router, model_manager, expected, strata_runtime, config_dir](
+                              const std::string& staging, const std::string& install,
+                              const std::string& binary) {
+                    std::string result;
+                    config->set_strata_runtime_transactionally(
+                        expected, strata_runtime,
+                        [&](const std::function<void()>& apply) {
+                            if (!router->begin_exclusive()) {
+                                throw std::runtime_error("Could not acquire the model slot for Strata update");
+                            }
+                            struct ExclusiveGuard {
+                                Router* router;
+                                ~ExclusiveGuard() { router->end_exclusive(); }
+                            } guard{router};
+                            try {
+                                router->unload_models_for_recipe("strata");
+                                result = backends::commit_staged_install(staging, install, binary, apply);
+                                if (result.empty()) throw std::runtime_error("Strata staging is incomplete");
+                            } catch (...) {
+                                SystemInfoCache::invalidate_recipes();
+                                model_manager->invalidate_models_cache();
+                                throw;
+                            }
+                        },
+                        [effects, config_dir](const json& applied) {
+                            for (const auto& [key, value] : applied.items()) effects->apply(key, value);
+                            if (!config_dir.empty()) {
+                                json user_cfg = utils::JsonUtils::merge(ConfigFile::load_raw(config_dir), applied);
+                                utils::JsonUtils::prune_matching(user_cfg, ConfigFile::get_defaults());
+                                ConfigFile::save(config_dir, user_cfg);
+                            }
+                        });
+                    return result;
+                };
+            }
             if (stream) {
                 DownloadManager::Operation operation = backend_source::carry_to_worker(
-                    [backend_manager, model_manager, recipe, backend, force](
+                    [backend_manager, model_manager, recipe, backend, force, strata_runtime, promote](
                         DownloadProgressCallback progress_cb, utils::CancelToken) {
-                        backend_manager->install_backend(recipe, backend, force, progress_cb);
+                        backend_manager->install_backend(recipe, backend, force, progress_cb, nullptr,
+                                                         strata_runtime, promote);
                         SystemInfoCache::invalidate_recipes();
                         model_manager->invalidate_models_cache();
                     });
@@ -289,7 +357,8 @@ public:
                     DownloadManager::stream(operation, sink);
                 });
             } else {
-                backend_manager->install_backend(recipe, backend, force);
+                backend_manager->install_backend(recipe, backend, force, nullptr, nullptr,
+                                                 strata_runtime, promote);
                 SystemInfoCache::invalidate_recipes();
                 model_manager->invalidate_models_cache();
                 json response = {

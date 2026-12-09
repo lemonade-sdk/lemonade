@@ -65,8 +65,9 @@ assert.match(strataRuntimeSelector, /disabled=\{isInstalling \|\| showBackendPro
 assert.doesNotMatch(strataRuntimeSelector, /runtimeConfig\.flm|handleRuntimeChange\('flm'/);
 assert.match(
   installBlock,
-  /recipe === 'strata' && isUpdate && strataRuntimeDraft !== null[\s\S]*?handleRuntimeChange\('strata', strataRuntimeDraft\)/,
+  /strataRuntime: runtimeSwitch/,
 );
+assert.doesNotMatch(installBlock, /handleRuntimeChange\('strata'/);
 assert.match(source, /fetchInfo\(false, \{ afterPending: true \}\)/);
 
 // Concurrent refreshes may not overwrite the newest system-info snapshot.
@@ -296,32 +297,64 @@ async function runBehaviorChecks() {
     const output = ts.transpileModule(`module.exports = ${initializer};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;
-    const save = deferred();
-    const serverGenerationRef = { current: 0 };
-    const api = { baseUrl: 'server-a', installBackend: async () => { throw new Error('must not install'); } };
-    const messages = [];
-    const module = { exports: {} };
-    vm.runInNewContext(output, {
-      module, api, serverGenerationRef, AbortController,
-      useCallback: fn => fn,
-      backendKey: (recipe, backend) => `${recipe}:${backend}`,
-      backendDownloadName: (recipe, backend) => `${recipe}:${backend}`,
-      RECIPE_LABELS: {},
-      sysInfoRef: { current: null },
-      setInstalling: () => {},
-      strataRuntimeDraft: 'inkling',
-      handleRuntimeChange: () => save.promise,
-      setStrataRuntimeDraft: () => {},
-      fetchInfo: () => {},
-      syncBackendStatus: () => {},
-      toast: message => messages.push(message),
-    });
-    const pending = module.exports('strata', 'rocm', true);
-    serverGenerationRef.current++;
-    api.baseUrl = 'server-b';
-    save.resolve(true);
-    await pending;
-    assert.match(messages[0], /Server changed/);
+    for (const scenario of ['success', 'failure', 'server-change', 'other-runtime']) {
+      const install = deferred();
+      const terminal = deferred();
+      const serverGenerationRef = { current: 0 };
+      const messages = [];
+      let callbacks;
+      let configReads = 0;
+      let draftCleared = false;
+      const api = {
+        baseUrl: 'server-a',
+        installBackend: async (_recipe, _backend, value) => { callbacks = value; await install.promise; },
+        getRuntimeConfig: async () => {
+          configReads++;
+          return { strata: { runtime: scenario === 'other-runtime' ? 'hy4' : 'inkling' } };
+        },
+      };
+      const module = { exports: {} };
+      vm.runInNewContext(output, {
+        module, api, serverGenerationRef, AbortController,
+        useCallback: fn => fn,
+        backendKey: (recipe, backend) => `${recipe}:${backend}`,
+        backendDownloadName: (recipe, backend) => `${recipe}:${backend}`,
+        RECIPE_LABELS: {}, sysInfoRef: { current: null },
+        setInstalling: () => {}, strataRuntimeDraft: 'inkling',
+        handleRuntimeChange: () => { throw new Error('must not save before install'); },
+        setStrataRuntimeDraft: () => { draftCleared = true; },
+        runtimeConfigRequestRef: { current: 0 },
+        setRuntimeConfig: () => {},
+        backendRuntimeRecord: value => value,
+        cleanString: value => value || '',
+        pendingBackendActionsRef: { current: new Map() },
+        downloadStore: { wake: () => {}, refresh: async () => {} },
+        waitForBackendDownloadTerminal: () => terminal.promise,
+        BackendDownloadMissingError: class BackendDownloadMissingError extends Error {},
+        friendlyErrorMessage: error => error.message,
+        fetchInfo: async () => {},
+        syncBackendStatus: async () => ({ settled: true }),
+        toast: message => messages.push(message),
+      });
+      const pending = module.exports('strata', 'rocm', true);
+      assert.equal(callbacks.strataRuntime, 'inkling');
+      assert.equal(configReads, 0, 'runtime is not committed by the client before installation');
+      if (scenario === 'failure') callbacks.onError(new Error('download failed'));
+      if (scenario === 'server-change') {
+        serverGenerationRef.current++;
+        api.baseUrl = 'server-b';
+      }
+      install.resolve();
+      terminal.resolve({ status: 'completed' });
+      await pending;
+      assert.equal(draftCleared, scenario === 'success');
+      if (scenario === 'failure') assert.match(messages.at(-1), /download failed/);
+      if (scenario === 'server-change') {
+        assert.equal(configReads, 0);
+        assert.match(messages.at(-1), /Server changed/);
+      }
+      if (scenario === 'other-runtime') assert.match(messages.at(-1), /not activated/);
+    }
   }
   {
     const store = createDownloadStore([backendItem('downloading', true)]);

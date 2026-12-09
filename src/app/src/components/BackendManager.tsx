@@ -1012,20 +1012,11 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     const waitController = new AbortController();
     const serverGeneration = serverGenerationRef.current;
     const serverUrl = api.baseUrl;
+    const runtimeSwitch = recipe === 'strata' && isUpdate ? strataRuntimeDraft : null;
     let actionUrl = '';
     let installError: Error | null = null;
 
     setInstalling(key);
-    if (recipe === 'strata' && isUpdate && strataRuntimeDraft !== null) {
-      const saved = await handleRuntimeChange('strata', strataRuntimeDraft);
-      if (!saved || serverGenerationRef.current !== serverGeneration || api.baseUrl !== serverUrl) {
-        if (saved) toast('Server changed during runtime update; installation was not started.');
-        setInstalling(current => current === key ? null : current);
-        return;
-      }
-      setStrataRuntimeDraft(null);
-    }
-
     pendingBackendActionsRef.current.set(key, {
       isUpdate,
       initialVersion: cleanString(initialInfo?.version),
@@ -1039,6 +1030,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
 
     try {
       await api.installBackend(recipe, backend, {
+        ...(runtimeSwitch ? { strataRuntime: runtimeSwitch } : {}),
         onProgress: (d) => {
           const percent = typeof d.percent === 'number' ? d.percent : undefined;
           if (typeof d.action === 'string' && d.action.trim()) actionUrl = d.action.trim();
@@ -1079,6 +1071,23 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         throw new Error(terminalDownload.error || 'Unknown backend install error');
       }
 
+      if (runtimeSwitch) {
+        if (serverGenerationRef.current !== serverGeneration || api.baseUrl !== serverUrl) {
+          toast('Server changed during runtime update; check the original server for its result.');
+          return;
+        }
+        const config = await api.getRuntimeConfig();
+        if (serverGenerationRef.current !== serverGeneration || api.baseUrl !== serverUrl) return;
+        const saved = cleanString(backendRuntimeRecord(config.strata)?.runtime) || 'qwen';
+        if ((saved === 'qwen4' ? 'qwen4-lite' : saved) !== runtimeSwitch) {
+          throw new Error('The requested Strata runtime was not activated; retry the update.');
+        }
+        runtimeConfigRequestRef.current += 1;
+        setRuntimeConfig(config);
+        setStrataRuntimeDraft(null);
+        await fetchInfo(false, { afterPending: true });
+      }
+
       const synced = await syncBackendStatus(recipe, backend);
       if (synced.settled) {
         toast(`${engineName} · ${backend} ${doneLabel}`);
@@ -1088,7 +1097,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         toast(`${engineName} · ${backend} download completed, but the backend status could not be refreshed`);
       }
     } catch (err) {
-      if (err instanceof BackendDownloadMissingError) {
+      if (!runtimeSwitch && err instanceof BackendDownloadMissingError) {
         const synced = await syncBackendStatus(recipe, backend);
         if (synced.settled) {
           toast(`${engineName} · ${backend} ${doneLabel}`);

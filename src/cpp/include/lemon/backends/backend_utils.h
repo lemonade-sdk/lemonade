@@ -165,7 +165,9 @@ namespace lemon::backends {
                                         const std::string& archive_subdir = "",
                                         const std::string& url = "",
                                         const std::string& release_dir = "",
-                                        std::function<void()> pre_promotion_check = nullptr);
+                                        std::function<void()> pre_promotion_check = nullptr,
+                                        std::function<std::string(const std::string&, const std::string&,
+                                                                  const std::string&)> promote = nullptr);
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

@@ -109,6 +109,10 @@ public:
     // the llamacpp section rather than replacing it.
     // Returns JSON: {"status":"success","updated":{...}} or throws on validation error.
     json set(const json& changes, ConfigSideEffectCallback side_effect_cb = nullptr);
+    void set_strata_runtime_transactionally(
+        const std::string& expected, const std::string& runtime,
+        const std::function<void(const std::function<void()>&)>& transaction,
+        ConfigSideEffectCallback side_effect_cb);
 
     // --- Full snapshot ---
     json snapshot() const;
