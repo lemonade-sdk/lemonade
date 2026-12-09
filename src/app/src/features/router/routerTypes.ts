@@ -928,10 +928,15 @@ function parseClassifier(value: unknown, index: number): RouterClassifier {
   };
 }
 
+function componentIdentity(name: string): string {
+  return name.startsWith('user.') ? name.slice('user.'.length) : name;
+}
+
 export function parseRouterPayload(payload: unknown): RouterDraft {
   const root = isRecord(payload) ? payload : null;
   if (!root) throw new Error('Router JSON must be an object.');
-  rejectUnknownKeys(root, ['version', 'model_name', 'recipe', 'components', 'models', 'routing'], 'Router JSON');
+  rejectUnknownKeys(root, ['version', 'model_name', 'recipe', 'components', 'models', 'routing', 'do_not_upgrade'], 'Router JSON');
+  if ('do_not_upgrade' in root && typeof root.do_not_upgrade !== 'boolean') throw new Error('Router do_not_upgrade must be a boolean.');
   if (root.recipe !== ROUTER_RECIPE) throw new Error(`Expected recipe "${ROUTER_RECIPE}".`);
   if (root.version !== ROUTER_SCHEMA_VERSION) throw new Error(`Only router schema version ${ROUTER_SCHEMA_VERSION} as a string is supported.`);
   if ('model_name' in root && typeof root.model_name !== 'string') throw new Error('Router model_name must be a string.');
@@ -1006,9 +1011,12 @@ export function parseRouterPayload(payload: unknown): RouterDraft {
     const expected = new Set<string>(draft.candidates);
     if (draft.mode === 'llm') expected.add(draft.llmRouter.model);
     else draft.classifiers.forEach(classifier => expected.add(classifier.model));
-    const declared = new Set(declaredComponents);
-    const extra = [...declared].filter(component => !expected.has(component));
-    const missing = [...expected].filter(component => !declared.has(component));
+    // The server reports a component that is no longer registered by its stored
+    // `user.`-prefixed name, while the routing policy keeps the name the author wrote.
+    const declared = new Set(declaredComponents.map(componentIdentity));
+    const expectedIds = new Set([...expected].map(componentIdentity));
+    const extra = declaredComponents.filter(component => !expectedIds.has(componentIdentity(component)));
+    const missing = [...expected].filter(component => !declared.has(componentIdentity(component)));
     if (extra.length || missing.length) {
       throw new Error(`Router components do not match editable routing dependencies${extra.length ? `; extra: ${extra.join(', ')}` : ''}${missing.length ? `; missing: ${missing.join(', ')}` : ''}.`);
     }

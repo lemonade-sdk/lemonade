@@ -604,6 +604,47 @@ assert.throws(
     'embedded models beyond the declared components must still fail closed',
   );
 }
+{
+  const deletedComponentDetail = {
+    version: '1',
+    id: 'user.Edge-Prefix-Router',
+    model_name: 'user.Edge-Prefix-Router',
+    recipe: 'collection.router',
+    components: ['user.Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+    models: [{ id: 'Qwen3-0.6B-GGUF' }],
+    routing: {
+      candidates: ['Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+      default_model: 'Qwen3-0.6B-GGUF',
+      rules: [{ id: 'tiny', match: { keywords_any: ['tiny'] }, route_to: 'Edge-Tiny' }],
+    },
+  };
+  const draft = router.routerDraftFromModelInfo(deletedComponentDetail);
+  assert.deepEqual(
+    draft.candidates,
+    ['Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+    'a router whose user component was deleted must still open so it can be repaired',
+  );
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...deletedComponentDetail,
+      components: ['user.Other-Model', 'Qwen3-0.6B-GGUF'],
+    }),
+    /extra: user\.Other-Model; missing: Edge-Tiny/,
+    'only the user. prefix is ignored; a different component must still mismatch',
+  );
+}
+{
+  const withPullFlag = { ...implicitAllPayload, do_not_upgrade: true };
+  assert.deepEqual(
+    router.parseRouterPayload(withPullFlag).candidates,
+    ['user.fast'],
+    'router JSON written for /pull may carry do_not_upgrade',
+  );
+  assert.throws(
+    () => router.parseRouterPayload({ ...implicitAllPayload, do_not_upgrade: 'yes' }),
+    /do_not_upgrade must be a boolean/,
+  );
+}
 assert.throws(
   () => router.parseRouterPayload({ ...implicitAllPayload, components: ['user.fast', 'unused.helper'] }),
   /components do not match editable routing dependencies/,
