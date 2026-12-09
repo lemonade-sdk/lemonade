@@ -111,11 +111,11 @@ header {
 .hub .count { font-family: Manrope; font-weight: 600; fill: var(--text-3); }
 .member { cursor: pointer; transition: opacity 0.3s; }
 .member circle.m { stroke-width: 2.5; transition: r 0.2s; }
-#universe:not(.lens-issues) .member:hover circle.m { r: 17; }
+#universe:not(.lens-data) .member:hover circle.m { r: 17; }
 .badgeG { display: none; pointer-events: none; }
 .badgeG.on { display: block; }
 .badgeG text { font-family: Manrope, sans-serif; font-weight: 800; text-anchor: middle; fill: #14120e; stroke: none; }
-.lens-issues .member.noiss:not(.sel):not(.tour) { opacity: 0.28; }
+.lens-data .member.noiss:not(.sel):not(.tour) { opacity: 0.28; }
 .member .glow { opacity: 0; transition: opacity 0.25s; }
 .member:hover .glow, .member.sel .glow, .member.tour .glow { opacity: 0.55; }
 .mlabel { font-size: 17px; font-weight: 600; fill: var(--text-2); pointer-events: none; transition: opacity 0.35s; paint-order: stroke; stroke: #0E0E0B; stroke-width: 5px; stroke-linejoin: round; }
@@ -243,15 +243,15 @@ table.matrix tbody tr:hover td { background: var(--surface-high); }
 
 /* ---------- Issues lens ---------- */
 #lensSeg button:disabled { opacity: 0.4; cursor: not-allowed; }
-#issueBar {
+#lensBar {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px; z-index: 15; display: none; align-items: center; gap: 14px;
   background: var(--glass); backdrop-filter: blur(24px); border: 1px solid var(--glass-border); border-radius: 14px; padding: 9px 16px;
   font-size: 13px; color: var(--text-2);
 }
-#issueBar.on { display: flex; }
-#issueBar b { color: var(--text); font-size: 15px; }
-#issueBar button { border: 0; background: var(--surface-high); color: var(--text); font: inherit; font-weight: 700; padding: 5px 10px; border-radius: 8px; cursor: pointer; }
-#issueBar button:hover { background: #3a352b; }
+#lensBar.on { display: flex; }
+#lensBar b { color: var(--text); font-size: 15px; }
+#lensBar button { border: 0; background: var(--surface-high); color: var(--text); font: inherit; font-weight: 700; padding: 5px 10px; border-radius: 8px; cursor: pointer; }
+#lensBar button:hover { background: #3a352b; }
 .iss { display: block; padding: 8px 10px; border-radius: 8px; background: var(--surface-low); margin-bottom: 4px; text-decoration: none; color: var(--text-2); font-size: 13px; line-height: 1.45; }
 .iss:hover { background: var(--surface-high); color: var(--text); }
 .iss .num { font-family: var(--mono); color: var(--muted); font-size: 12px; margin-right: 6px; }
@@ -259,6 +259,22 @@ table.matrix tbody tr:hover td { background: var(--surface-high); }
 .tag.hot { background: rgba(248, 113, 113, 0.18); color: #f87171; }
 .tag.warm { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
 .tag.bug { background: var(--surface-high); color: var(--text-3); }
+.tag.failing, .tag.blocked, .tag.stale { background: rgba(248, 113, 113, 0.18); color: #f87171; }
+.tag.recurring, .tag.slow { background: rgba(251, 146, 60, 0.18); color: #fb923c; }
+.tag.flaky { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
+.tag.passing, .tag.active, .tag.moving, .tag.empty { background: rgba(134, 239, 172, 0.16); color: #86efac; }
+.tag.busy { background: rgba(103, 232, 249, 0.16); color: #67e8f9; }
+.tag.quiet { background: var(--surface-high); color: var(--text-3); }
+.iss .tag:first-child { margin-left: 0; margin-right: 8px; }
+#lensSeg { display: flex; }
+#lensSeg button { flex: 1 1 auto; justify-content: center; padding: 6px 8px; }
+#queueBanner {
+  position: fixed; top: 86px; left: 50%; transform: translateX(-50%); z-index: 19; display: none; max-width: min(760px, calc(100vw - 40px));
+  border: 1px solid rgba(248, 113, 113, 0.55); background: rgba(60, 22, 20, 0.92); color: #fecaca; backdrop-filter: blur(24px);
+  font: inherit; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 12px; cursor: pointer; text-align: left;
+}
+#queueBanner.on { display: block; }
+#queueBanner b { color: #fff; }
 a.more { display: inline-block; margin: 6px 0 10px; color: var(--yellow); font-size: 13px; font-weight: 700; text-decoration: none; }
 a.more:hover { text-decoration: underline; }
 .pNote { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0 0 8px; }
@@ -376,7 +392,8 @@ table.cheat td.none { color: #5C594F; }
   <h3>Lens</h3>
   <div class="seg" id="lensSeg" style="margin-bottom:14px">
     <button data-v="arch" class="on">Architecture</button>
-    <button data-v="issues" disabled title="No issue snapshot is available here">Open issues</button>
+    <button data-v="issues" disabled title="No issue snapshot is available here">Issues</button>
+    <button data-v="ci" disabled title="No CI snapshot is available here">CI</button>
   </div>
   <div id="filters">
     <h3>Filter engines by modality</h3><div class="chips" id="fMode"></div>
@@ -384,7 +401,8 @@ table.cheat td.none { color: #5C594F; }
   </div>
   <h3 style="margin-top:16px">Planets</h3><div id="legendList"></div>
 </div>
-<div id="issueBar"><span><b id="ibTotal"></b> open issues</span><button id="ibUnmapped"></button><span id="ibAge"></span></div>
+<div id="lensBar"></div>
+<button id="queueBanner"></button>
 <div id="zoomCtl">
   <button class="btn" id="zin" title="Zoom in">+</button>
   <button class="btn" id="zout" title="Zoom out">−</button>
@@ -771,6 +789,7 @@ function openNodePanel(id) {
     <div class="pSub">${n.sub || ""}</div>
     <div class="pDesc">${n.desc}</div>
     ${issueSection("nodes", id)}
+    ${ciSection("nodes", id)}
     ${devBadges(n)}
     ${relBadges(n)}
     ${n.view ? `<div class="pSec"><button class="btn primary" data-view-open="${n.view}">Open the Release Paths view →</button></div>` : ""}
@@ -801,6 +820,7 @@ function openGroupPanel(gid) {
     <div class="pSub">${g.blurb}</div>
     <div class="pDesc">${g.desc}</div>
     ${issueSection("groups", gid)}
+    ${ciSection("groups", gid)}
     <div class="pSec"><h4>Moons of this planet</h4><div class="pChips">${members.map(n => chipFor(n.id)).join("")}</div></div>
     ${inbound.length ? `<div class="pSec"><h4>Fed by</h4><div class="pChips">${inbound.map(gchip).join("")}</div></div>` : ""}
     ${outbound.length ? `<div class="pSec"><h4>Feeds into</h4><div class="pChips">${outbound.map(gchip).join("")}</div></div>` : ""}`;
@@ -842,7 +862,7 @@ function startTour(id, at = 0) {
   tour = { t: TOURS.find(x => x.id === id), i: Math.max(0, at), prev: null };
   tc.classList.add("open");
   document.getElementById("legend").style.visibility = "hidden";
-  document.getElementById("issueBar").classList.remove("on");
+  paintBar();
   showStep();
 }
 function endTour() {
@@ -850,7 +870,7 @@ function endTour() {
   document.getElementById("legend").style.visibility = "";
   for (const k in nodeEls) nodeEls[k].classList.remove("tour", "relv");
   clearSelection();
-  paintIssues();
+  paintLens();
 }
 function showStep() {
   const { t, i } = tour, [id, head, text] = t.steps[i], n = N[id];
@@ -978,64 +998,190 @@ function timeAgo(iso) {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
   return mins < 2 ? "just now" : mins < 90 ? `${mins} min ago` : mins < 2880 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} days ago`;
 }
-function paintBadge(badge, count, heat, x, y) {
-  badge.classList.toggle("on", count > 0);
-  if (!count) return;
+function paintBadge(badge, text, color, x, y) {
+  const show = text !== "" && text !== 0;
+  badge.classList.toggle("on", show);
+  if (!show) return;
   const c = badge.querySelector("circle"), t = badge.querySelector("text");
-  c.setAttribute("fill", HEAT[heat]); t.textContent = count;
-  if (x !== undefined) { c.setAttribute("cx", x); c.setAttribute("cy", y); t.setAttribute("x", x); t.setAttribute("y", y + 7); }
+  c.setAttribute("fill", color); t.textContent = text;
+  if (x !== undefined) {
+    c.setAttribute("cx", x); c.setAttribute("cy", y); t.setAttribute("x", x);
+    const small = String(text).length > 2;
+    t.setAttribute("font-size", small ? 14 : 19); t.setAttribute("y", y + (small ? 5 : 7));
+  }
 }
-function paintIssues() {
-  const on = lens === "issues" && !!ISSUES;
-  svg.classList.toggle("lens-issues", on);
+
+// ---- CI health ----
+let CI = null;
+const CI_SOURCES = ["universe-ci.json", "https://lemonade-sdk.github.io/lemonade-triage/universe-ci.json"];
+const CI_COLOR = { failing: "#f87171", recurring: "#fb923c", flaky: "#fbbf24", passing: "#86efac" };
+const CI_RANK = { passing: 0, flaky: 1, recurring: 2, failing: 3 };
+const safeUrl = u => (/^https:\/\/github\.com\//.test(u || "") ? esc(u) : "#");
+const ciNode = id => (CI && CI.nodes[id]) || null;
+const ciJobs = id => ((ciNode(id) || {}).jobs || []).map(i => CI.jobs[i]);
+const worstState = jobs => jobs.reduce((st, job) => (CI_RANK[job.state] > CI_RANK[st] ? job.state : st), "passing");
+const labRunners = id => (!CI ? [] : id === "runners" ? CI.runners : CI.runners.filter(r => r.node === id));
+function ciGroup(gid) {
+  const picked = new Set(); let checks = 0;
+  for (const n of NODES) {
+    const c = n.g === gid && ciNode(n.id);
+    if (!c) continue;
+    checks += c.checks; c.jobs.forEach(i => picked.add(i));
+  }
+  const jobs = [...picked].sort((a, b) => a - b).map(i => CI.jobs[i]);
+  return { jobs, checks, state: worstState(jobs) };
+}
+function ciJobList(jobs, limit) {
+  return jobs.slice(0, limit).map(job => `<a class="iss" href="${safeUrl(job.last_failure && job.last_failure.url)}" target="_blank" rel="noopener">
+    <span class="tag ${job.state}">${job.state}</span>${esc(job.job)}<br>
+    <span class="num">${esc(job.workflow)} · failed ${job.failures} of ${job.runs} runs${job.retried ? ` · passed on retry ${job.retried}×` : ""}${job.last_failure ? ` · last ${timeAgo(job.last_failure.at)}` : ""}</span></a>`).join("");
+}
+function runnerTable(runners) {
+  if (!runners.length) return "";
+  return `<table class="mini"><tr><th>Machine</th><th>State</th><th>Last job</th></tr>${runners.map(r =>
+    `<tr><td><b>${esc(r.name)}</b></td><td><span class="tag ${r.state}" style="margin:0">${r.state}</span></td><td>${r.last_active ? `${timeAgo(r.last_active)}<br><span style="color:var(--muted)">${esc(r.last_job || "")}</span>` : "none seen"}</td></tr>`).join("")}</table>
+    <p class="pNote" style="margin-top:8px">GitHub does not expose these machines' online status, so state is inferred from the last job each one ran: busy, active (under 24 h), quiet, or stale (over 8 days).</p>`;
+}
+function workflowTable() {
+  const rows = Object.entries(CI.workflows).sort((a, b) => b[1].failures - a[1].failures || a[0].localeCompare(b[0]));
+  return `<table class="mini"><tr><th>Workflow</th><th>Runs</th><th>Failed</th><th>Latest</th></tr>${rows.map(([name, w]) =>
+    `<tr><td><a href="${safeUrl(w.latest.url)}" target="_blank" rel="noopener" style="color:inherit">${esc(name)}</a></td><td>${w.runs}</td><td>${w.failures || ""}</td><td><span class="tag ${w.latest.conclusion === "success" ? "passing" : "failing"}" style="margin:0">${esc(w.latest.conclusion)}</span></td></tr>`).join("")}</table>`;
+}
+function ciSection(kind, id) {
+  if (!CI) return "";
+  const info = kind === "nodes" ? { jobs: ciJobs(id), checks: (ciNode(id) || {}).checks || 0 } : ciGroup(id);
+  const runners = kind === "nodes" ? labRunners(id) : CI.runners.filter(r => N[r.node] && N[r.node].g === id);
+  const eph = CI.ephemeral, ephHere = eph.node && (kind === "nodes" ? eph.node === id : N[eph.node] && N[eph.node].g === id);
+  const pipeline = kind === "nodes" && (id === "mainpipe" || id === "r-pipe");
+  if (!info.checks && !info.jobs.length && !runners.length && !ephHere && !pipeline) return "";
+  const summary = !info.checks ? "" : info.jobs.length
+    ? `${info.jobs.length} of ${info.checks} checks failed at least once in the last ${CI.window_days} days.`
+    : `All ${info.checks} checks passed in the last ${CI.window_days} days.`;
+  return `<div class="pSec"><h4>CI health</h4>
+    ${summary ? `<p class="pNote">${summary}</p>` : ""}
+    ${ciJobList(info.jobs, 8)}
+    ${info.jobs.length > 8 ? `<p class="pNote">…and ${info.jobs.length - 8} more in the CI overview.</p>` : ""}
+    ${pipeline ? workflowTable() : ""}
+    ${runners.length ? `<h4 style="margin-top:14px">Lab machines</h4>${runnerTable(runners)}` : ""}
+    ${ephHere ? `<p class="pNote" style="margin-top:8px">Devlab ephemeral runners: ${eph.busy} running a job now, ${eph.recent} used in the last 24 h.</p>` : ""}</div>`;
+}
+function openCiPanel() {
+  const q = CI.queue, repo = issueRepo();
+  const waiting = CI.waiting.map(w => `<a class="iss" href="${safeUrl(w.url)}" target="_blank" rel="noopener">${esc(w.job)}<br><span class="num">waiting ${w.minutes} min for a runner · ${esc(w.labels.join(", "))}</span></a>`).join("");
+  pBody.innerHTML = `<span class="pGroup"><span class="dot" style="background:var(--muted)"></span>CI health</span>
+    <h2>Merge queue and CI</h2><div class="pSub">Runs on main, the merge queue and schedules over the last ${CI.window_days} days · updated ${timeAgo(CI.generated_at)}</div>
+    <div class="pSec"><h4>Merge queue <span class="tag ${q.status}">${q.status}</span></h4>
+      ${q.reasons.map(r => `<p class="pNote" style="color:#fecaca">${esc(r)}</p>`).join("")}
+      ${q.entries.length ? q.entries.map(e => `<a class="iss" href="https://github.com/${repo}/pull/${Number(e.pr)}" target="_blank" rel="noopener"><span class="num">#${Number(e.pr)}</span>${esc(e.title)}<br><span class="num">position ${Number(e.position)} · ${esc(e.state.toLowerCase().replace(/_/g, " "))} · queued ${timeAgo(e.enqueued_at)}</span></a>`).join("") : `<p class="pNote">Nothing is waiting to merge.</p>`}</div>
+    ${waiting ? `<div class="pSec"><h4>Jobs waiting for a lab machine</h4>${waiting}</div>` : ""}
+    <div class="pSec"><h4>Jobs that failed (${CI.jobs.length})</h4>
+      <p class="pNote"><b>failing</b>: failed in its workflow's latest run. <b>recurring</b>: passing now, but failed 3 or more times. <b>flaky</b>: failed once or twice, or needed a retry.</p>
+      ${ciJobList(CI.jobs, 40) || `<p class="pNote">No job failed.</p>`}</div>
+    <div class="pSec"><h4>Lab machines</h4>${runnerTable(CI.runners)}
+      <p class="pNote">Devlab ephemeral runners: ${CI.ephemeral.busy} running a job now, ${CI.ephemeral.recent} used in the last 24 h.</p></div>
+    <div class="pSec"><h4>Workflows</h4>${workflowTable()}</div>
+    ${CI.errors.length ? `<div class="pSec"><h4>Partial data</h4>${CI.errors.map(e => `<p class="pNote">${esc(e)}</p>`).join("")}</div>` : ""}`;
+  panel.classList.add("open"); pBody.scrollTop = 0;
+}
+
+// ---- painting the active lens ----
+function paintBar() {
+  const bar = document.getElementById("lensBar");
+  const iss = lens === "issues" && !!ISSUES, ci = lens === "ci" && !!CI;
+  bar.classList.toggle("on", (iss || ci) && view === "map" && !tour);
+  if (iss) {
+    bar.innerHTML = `<span><b>${ISSUES.open_issues}</b> open issues</span><button>${ISSUES.unmapped.length} not on the map</button><span>updated ${timeAgo(ISSUES.generated_at)}</span>`;
+    bar.querySelector("button").onclick = openUnmappedPanel;
+  } else if (ci) {
+    const count = st => CI.jobs.filter(j => j.state === st).length;
+    const ok = CI.runners.filter(r => r.state !== "stale").length;
+    bar.innerHTML = `<span>Merge queue <span class="tag ${CI.queue.status}">${CI.queue.status}</span>${CI.queue.entries.length ? ` ${CI.queue.entries.length} waiting` : ""}</span>
+      <span><b>${count("failing")}</b> failing · <b>${count("recurring")}</b> recurring · <b>${count("flaky")}</b> flaky</span>
+      <span>Lab machines <b>${ok}/${CI.runners.length}</b></span><button>Details</button><span>updated ${timeAgo(CI.generated_at)}</span>`;
+    bar.querySelector("button").onclick = openCiPanel;
+  }
+  const banner = document.getElementById("queueBanner");
+  const blocked = !!CI && CI.queue.status === "blocked";
+  banner.classList.toggle("on", blocked && !tour);
+  if (blocked) banner.innerHTML = `<b>Merge queue blocked.</b> ${esc(CI.queue.reasons[0] || "")}${CI.queue.reasons.length > 1 ? ` (+${CI.queue.reasons.length - 1} more)` : ""} · as of ${timeAgo(CI.generated_at)}`;
+}
+function paintLens() {
+  const iss = lens === "issues" && !!ISSUES, ci = lens === "ci" && !!CI;
+  svg.classList.toggle("lens-data", iss || ci);
   for (const n of NODES) {
     const g = nodeEls[n.id];
     if (!g || n.sun) continue;
-    const nums = on ? issueNums("nodes", n.id) : [];
-    const r = nums.length ? 13 + Math.min(13, Math.sqrt(nums.length) * 1.3) : 13;
-    g.classList.toggle("noiss", on && !nums.length);
-    g.querySelector("circle.m").setAttribute("r", r);
+    let r = 13, text = "", color = "", dimmed = false, stroke = G[n.g].color;
+    if (iss) {
+      const nums = issueNums("nodes", n.id);
+      if (nums.length) { r = 13 + Math.min(13, Math.sqrt(nums.length) * 1.3); text = nums.length; color = HEAT[heatOf(nums)]; }
+      dimmed = !nums.length;
+    } else if (ci) {
+      const c = ciNode(n.id), jobs = ciJobs(n.id), runners = n.id === "runners" ? [] : labRunners(n.id);
+      if (c) stroke = CI_COLOR[c.state];
+      if (jobs.length) { r = 18; text = jobs.length; color = CI_COLOR[c.state]; }
+      else if (runners.length) {
+        const ok = runners.filter(x => x.state !== "stale").length;
+        text = `${ok}/${runners.length}`; color = ok === runners.length ? CI_COLOR.passing : CI_COLOR.failing;
+      }
+      dimmed = !c && !runners.length;
+    }
+    g.classList.toggle("noiss", dimmed);
+    const m = g.querySelector("circle.m");
+    m.setAttribute("r", r); m.setAttribute("stroke", stroke);
     // Keep the badge on the side of the moon its label is not on.
     const off = r * 0.8 + 10, bx = n.anchor === "start" ? n.x - off : n.x + off, by = n.ly < n.y ? n.y + off : n.y - off;
-    paintBadge(g.querySelector(".badgeG"), nums.length, nums.length ? heatOf(nums) : "", bx, by);
+    paintBadge(g.querySelector(".badgeG"), text, color, bx, by);
   }
   for (const g of GROUPS) {
-    const nums = on ? issueNums("groups", g.id) : [];
-    if (g.countEl) g.countEl.textContent = on ? `${nums.length} open` : `${g.members.length} moons`;
-    if (g.badgeEl) paintBadge(g.badgeEl, nums.length, nums.length ? heatOf(nums) : "");
+    let label = `${g.members.length} moons`, text = "", color = "", legend = NODES.filter(n => n.g === g.id).length;
+    if (iss) {
+      const nums = issueNums("groups", g.id);
+      label = `${nums.length} open`; text = nums.length; color = nums.length ? HEAT[heatOf(nums)] : ""; legend = nums.length;
+    } else if (ci) {
+      const info = ciGroup(g.id);
+      label = info.jobs.length ? `${info.jobs.length} unstable` : info.checks ? "all passing" : "no CI data";
+      text = info.jobs.length; color = CI_COLOR[info.state]; legend = info.jobs.length;
+    }
+    if (g.countEl) g.countEl.textContent = label;
+    if (g.badgeEl) paintBadge(g.badgeEl, text, color);
     const small = document.querySelector(`.lg[data-g="${g.id}"] small`);
-    if (small) small.textContent = on ? nums.length : NODES.filter(n => n.g === g.id).length;
+    if (small) small.textContent = legend;
   }
-  document.getElementById("sunSub").textContent = on ? `${ISSUES.open_issues} open issues` : ":13305";
-  const bar = document.getElementById("issueBar");
-  bar.classList.toggle("on", on && view === "map" && !tour);
-  if (on) {
-    document.getElementById("ibTotal").textContent = ISSUES.open_issues;
-    document.getElementById("ibUnmapped").textContent = `${ISSUES.unmapped.length} not on the map`;
-    document.getElementById("ibAge").textContent = "updated " + timeAgo(ISSUES.generated_at);
-  }
+  document.getElementById("sunSub").textContent = iss ? `${ISSUES.open_issues} open issues` : ci ? `merge queue: ${CI.queue.status}` : ":13305";
+  paintBar();
 }
 function setLens(l) {
   lens = l;
   document.querySelectorAll("#lensSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === l));
-  paintIssues();
+  paintLens();
 }
 document.querySelectorAll("#lensSeg button").forEach(b => b.onclick = () => setLens(b.dataset.v));
-document.getElementById("ibUnmapped").onclick = openUnmappedPanel;
-async function loadIssues() {
-  for (const url of ISSUE_SOURCES) {
+document.getElementById("queueBanner").onclick = openCiPanel;
+async function fetchFirst(urls, valid) {
+  for (const url of urls) {
     try {
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) continue;
       const data = await res.json();
-      if (data && data.issues && data.nodes && data.groups) { ISSUES = data; break; }
+      if (valid(data)) return data;
     } catch (e) { /* try the next source */ }
   }
-  if (!ISSUES) return;
-  const btn = document.querySelector('#lensSeg button[data-v="issues"]');
-  btn.disabled = false; btn.title = "";
-  renderMatrix();
-  if (location.hash === "#issues") { document.getElementById("intro").classList.add("hide"); setLens("issues"); }
+  return null;
+}
+async function loadLive() {
+  [ISSUES, CI] = await Promise.all([
+    fetchFirst(ISSUE_SOURCES, d => d && d.issues && d.nodes && d.groups),
+    fetchFirst(CI_SOURCES, d => d && d.queue && d.jobs && d.nodes && d.runners && d.workflows)
+  ]);
+  for (const [key, loaded] of [["issues", ISSUES], ["ci", CI]]) {
+    if (!loaded) continue;
+    const btn = document.querySelector(`#lensSeg button[data-v="${key}"]`);
+    btn.disabled = false; btn.title = "";
+    if (location.hash === "#" + key) { document.getElementById("intro").classList.add("hide"); setLens(key); }
+  }
+  if (ISSUES || CI) renderMatrix();
+  paintBar();
 }
 
 // ============================================================================
@@ -1108,7 +1254,7 @@ function renderMatrix() {
   const groupsOrder = ["llm", "media", "guest"];
   box.innerHTML = `<div class="viewIntro"><h2>Backend × silicon</h2><p>Every inference engine Lemonade can launch, what it does, and which accelerators it runs on. Tiers come from the generated support matrix in <code>docs/dev/backends-reference.md</code>: <b>core</b> is fully supported, <b>experimental</b> is early access, and <b>guest</b> is a community or partner engine.</p></div>
     <div class="mLegend"><span><span class="cell c">●</span> core</span><span><span class="cell e">●</span> experimental</span><span><span class="cell g">●</span> guest</span><span style="color:var(--muted)">HRX = AMD's experimental HRX runtime · OCI = runs as a container image</span></div>
-    <table class="matrix"><thead><tr><th>Engine</th><th>Modalities</th>${cols.map(c => `<th>${DEVS[c]}</th>`).join("")}<th>Format</th><th>OS</th>${ISSUES ? "<th>Open issues</th>" : ""}</tr></thead><tbody>
+    <table class="matrix"><thead><tr><th>Engine</th><th>Modalities</th>${cols.map(c => `<th>${DEVS[c]}</th>`).join("")}<th>Format</th><th>OS</th>${ISSUES ? "<th>Open issues</th>" : ""}${CI ? "<th>CI</th>" : ""}</tr></thead><tbody>
     ${groupsOrder.map(gid => be.filter(n => n.g === gid).map(n => `
       <tr data-id="${n.id}">
         <td><div class="mName"><span class="dot" style="background:${G[n.g].color}"></span>${n.name}</div><code>${n.code || n.recipe || ""}</code></td>
@@ -1117,6 +1263,7 @@ function renderMatrix() {
         <td style="color:var(--text-3);font-size:12px">${n.fmt}</td>
         <td style="color:var(--text-3);font-size:12px">${n.os}</td>
         ${ISSUES ? `<td style="font-weight:700">${issueNums("nodes", n.id).length || ""}</td>` : ""}
+        ${CI ? `<td>${ciNode(n.id) ? `<span class="tag ${ciNode(n.id).state}" style="margin:0">${ciNode(n.id).state}</span>` : ""}</td>` : ""}
       </tr>`).join("")).join("")}
     </tbody></table>`;
   box.querySelectorAll("tr[data-id]").forEach(r => r.onclick = () => openNodePanel(r.dataset.id));
@@ -1322,7 +1469,7 @@ function switchView(v) {
   const onMap = v === "map";
   for (const id of ["universe", "legend", "zoomCtl"]) document.getElementById(id).style.display = onMap ? "" : "none";
   if (!onMap && tour) endTour();
-  document.getElementById("issueBar").classList.toggle("on", onMap && lens === "issues" && !!ISSUES);
+  paintBar();
   closePanel();
   if (v !== "release") clearRelSel();
 }
@@ -1364,7 +1511,7 @@ render();
 renderStack();
 renderMatrix();
 renderRelease();
-loadIssues();
+loadLive();
 applyCam();
 cam = fitInset(...worldBox(), chromeInsets());
 applyCam();

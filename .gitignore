@@ -191,5 +191,6 @@ CLAUDE.local.md
 *.msi
 *.wixpdb
 
-# Local issue snapshot for docs/universe.html (python docs/tools/gen_universe.py --issues)
+# Local snapshots for docs/universe.html (python docs/tools/gen_universe.py --issues / --ci)
 docs/universe-issues.json
+docs/universe-ci.json

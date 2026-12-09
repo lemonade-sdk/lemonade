@@ -2,6 +2,8 @@
 // Everything after the assignment is strict JSON so docs/tools/gen_universe.py can read it. To add a moon, add a line
 // to "nodes"; set "labels" to the GitHub labels whose open issues it should show. Backend facts come from
 // universe-backends.js, which is generated: give a backend node its "recipe" and it picks them up.
+// "ci" maps CI onto moons: the first jobRules entry whose "workflow" (and "job", if given) pattern matches wins, and
+// "$1" in "node" stands for the job pattern's first group. runnerRules do the same for lab machines by name.
 window.UNIVERSE_DATA = {
   "groups": [
     {"id":"core","name":"lemond core","color":"#FCD846","blurb":"The engine room: one HTTP process that owns model residency and spawns every backend as a subprocess.","desc":"<code>lemond</code> is a pure HTTP server. It decides which models are resident, sizes their context, enforces device exclusivity, relays streams and keeps the machine awake while it works. Nothing runs inference in-process: every engine is a child process (native binary, Python bundle or OCI container) behind a common <code>WrappedServer</code> interface.","x":2000,"y":1270,"labels":["area::loading","cpp"]},
@@ -172,6 +174,59 @@ window.UNIVERSE_DATA = {
   ],
   "channels": {"e":{"name":"Bleeding edge","color":"#fb923c"},"c":{"name":"Candidate","color":"#67e8f9"},"s":{"name":"Stable","color":"#86efac"}},
   "regions": {"global":{"name":"Global","color":"#93c5fd"},"cn":{"name":"Mainland China","color":"#f87171"},"both":{"name":"Both","color":"#FCD846"}},
+  "ci": {
+    "jobRules": [
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test container backend - llamacpp-(halobox|nathanw)", "node": "$1"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test container backend - (\\w+)", "node": "$1"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test container backend", "node": "containermgr"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Devlab", "node": "devlab"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test \\.(deb|exe).*xdna2", "node": "npu"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test \\.(deb|exe).*stx-halo", "node": "halo"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test \\.(deb|exe).*vulkan", "node": "vulkan"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test \\.dmg", "node": "apple"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "\\.rpm", "node": "rpm"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test \\.(deb|exe)|Inference backend tests|C\\+\\+ unit tests", "node": "tests"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Installer|Sign Windows|Unsigned Windows", "node": "msi"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "macOS", "node": "macpkg"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "\\.deb", "node": "deb"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Embeddable", "node": "embedart"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Container smoke test", "node": "docker"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Tauri", "node": "desktop"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test ollama", "node": "ollama"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test API Key", "node": "auth"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test cli", "node": "cli"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test streaming", "node": "stream"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "^Test (endpoints|CLI/Endpoints)", "node": "routes"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "watchdog", "node": "lemond"},
+      {"workflow": "^C\\+\\+ Server Build", "job": "Release|Source Tarball", "node": "relchan"},
+      {"workflow": "^C\\+\\+ Server Build", "node": "mainpipe"},
+      {"workflow": "^Validate New llama\\.cpp", "node": "llamacpp"},
+      {"workflow": "^Validate New stable-diffusion", "node": "sdcpp"},
+      {"workflow": "^Validate New vLLM", "node": "vllm"},
+      {"workflow": "^Update Container Backend Images", "node": "containermgr"},
+      {"workflow": "^Backend checksums", "node": "msmirror"},
+      {"workflow": "^Mirror backends to ModelScope", "node": "cnmirror"},
+      {"workflow": "^Launchpad PPA|^PPA Upload", "node": "deb"},
+      {"workflow": "^Snap Release", "node": "arch"},
+      {"workflow": "^Lemonade App checks", "node": "desktop"},
+      {"workflow": "^MCP Smoke Test", "node": "mcp"},
+      {"workflow": "^Routing Schema Tests", "node": "policy"},
+      {"workflow": "^Server Download Registry", "node": "hf"},
+      {"workflow": "^Docs And Style", "node": "docgen"},
+      {"workflow": "^Nightly Backend Perf", "node": "bench"},
+      {"workflow": "Container|Docker", "node": "docker"},
+      {"workflow": "^Publish (Website|News)", "node": "site"},
+      {"workflow": "^Create Release Branch", "node": "relchan"},
+      {"workflow": "^Runner Heartbeat|^Monitor Self-Hosted|^Test New Runner", "node": "runners"},
+      {"workflow": "^Repo Manager|^Auto-label|^Claude Code Review|^Triage", "node": "repoops"}
+    ],
+    "runnerRules": [
+      {"match": "^ephemeral-", "node": "devlab"},
+      {"match": "stx-halo", "node": "halo"},
+      {"match": "sjlab-stx-", "node": "npu"},
+      {"match": "dgx|rtx", "node": "nvidia"}
+    ]
+  },
   "releaseNodes": [
     {"id":"r-main","d":"build","col":0,"name":"Merge to main","sub":"Every commit that lands","chans":["e"],"region":"both","desc":"Every merge to main runs the full build. These builds aren't tagged releases: they get a computed version like <code>2026.39.0~1595.ff22950d</code> and go to the bleeding-edge channels.","facts":["Version = <code>year.week.0~&lt;commit-count&gt;.&lt;short-hash&gt;</code> from <code>tools/version.py</code>","The week is the release the commit would enter (it rolls over at the cutoff)","repo-manager reviews each commit as it lands"],"files":["tools/version.py",".github/workflows/cpp_server_build_test_release.yml"]},
     {"id":"r-cut","d":"build","col":0,"name":"Weekly cutoff","sub":"Wednesday 16:00 UTC → release-v<yr>.<wk>","chans":["c"],"region":"both","desc":"Every Wednesday at 16:00 UTC, automation branches <code>release-v&lt;year&gt;.&lt;week&gt;</code> from the tip of main. The first build on the branch is candidate <code>.0</code>. A PR merged after the cutoff goes into the following week's release.","facts":["e.g. branch <code>release-v2026.38</code> → first candidate <code>v2026.38.0</code>","Every push to <code>release-v*</code> also dispatches Snap candidate builds"],"files":[".github/workflows/create-release-branch.yml",".github/workflows/snap.yml","docs/dev/release.md"]},
