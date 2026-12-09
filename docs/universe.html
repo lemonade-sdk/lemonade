@@ -493,8 +493,9 @@ for (const [recipe, b] of Object.entries(BACKENDS)) {
 // LAYOUT
 // ============================================================================
 const WORLD = { w: 4000, h: 3150 };
-const G = Object.fromEntries(GROUPS.map(g => [g.id, g]));
-const N = Object.fromEntries(NODES.map(n => [n.id, n]));
+// Ids arrive from the URL hash, so these lookups have no prototype: "#constructor" finds nothing.
+const G = Object.assign(Object.create(null), Object.fromEntries(GROUPS.map(g => [g.id, g])));
+const N = Object.assign(Object.create(null), Object.fromEntries(NODES.map(n => [n.id, n])));
 for (const r of RNODES) { r.g = "rel"; N[r.id] = r; }
 G.rel = { id: "rel", name: "Release Paths", color: "#FCD846" };
 const ALLNODES = NODES.concat(RNODES);
@@ -781,7 +782,10 @@ function relBadges(n) {
   return `<div class="pSec"><h4>Path</h4><div class="badges">${ch}<span class="badge" style="color:${rg.color};background:${rg.color}22">Region: ${rg.name}</span></div></div>`;
 }
 function openNodePanel(id) {
-  const n = N[id], g = G[n.g];
+  const n = N[id];
+  if (!n) return;
+  id = n.id;
+  const g = G[n.g];
   const incoming = NODES.filter(m => m.id !== id && (m.links || []).includes(id) && !(n.links || []).includes(m.id)).map(m => m.id);
   pBody.innerHTML = `
     <span class="pGroup" data-group="${g.id}"><span class="dot" style="background:${g.color}"></span>${g.name}</span>
@@ -807,7 +811,7 @@ function openNodePanel(id) {
 function toursFor(id) {
   const ts = TOURS.filter(t => t.steps.some(s => s[0] === id));
   if (!ts.length) return "";
-  return `<div class="pSec"><h4>Appears in tours</h4><div class="pChips">${ts.map(t => `<button class="pChip" data-tour="${t.id}" data-at="${id}">▶ ${t.title}</button>`).join("")}</div></div>`;
+  return `<div class="pSec"><h4>Appears in tours</h4><div class="pChips">${ts.map(t => `<button class="pChip" data-tour="${t.id}" data-at="${esc(id)}">▶ ${t.title}</button>`).join("")}</div></div>`;
 }
 function openGroupPanel(gid) {
   const g = G[gid];
@@ -958,7 +962,9 @@ buildChips(document.getElementById("fDev"), DEVS, "dev");
 let ISSUES = null, lens = "arch";
 const ISSUE_SOURCES = ["universe-issues.json", "https://lemonade-sdk.github.io/lemonade-triage/universe-issues.json"];
 const HEAT = { hot: "#f87171", warm: "#fbbf24", "": "#F2EFE5" };
+// Snapshots are fetched JSON, so every value from them is escaped or coerced before it reaches innerHTML.
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = v => Number(v) || 0;
 const issueNums = (kind, id) => (ISSUES && ISSUES[kind][id]) || [];
 const heatOf = nums => nums.some(n => ISSUES.issues[n].priority === "hot") ? "hot" : nums.some(n => ISSUES.issues[n].priority === "warm") ? "warm" : "";
 const issueRepo = () => (ISSUES && /^[\w.-]+\/[\w.-]+$/.test(ISSUES.repo) ? ISSUES.repo : "lemonade-sdk/lemonade");
@@ -970,7 +976,7 @@ function issueList(nums, limit) {
   }).slice(0, limit).map(num => {
     const it = ISSUES.issues[num];
     return `<a class="iss" href="https://github.com/${issueRepo()}/issues/${num}" target="_blank" rel="noopener"><span class="num">#${num}</span>${esc(it.title)}` +
-      (it.priority ? `<span class="tag ${it.priority}">${it.priority}</span>` : "") + (it.bug ? `<span class="tag bug">bug</span>` : "") + `</a>`;
+      (it.priority ? `<span class="tag ${esc(it.priority)}">${esc(it.priority)}</span>` : "") + (it.bug ? `<span class="tag bug">bug</span>` : "") + `</a>`;
   }).join("");
 }
 function issueSection(kind, id) {
@@ -989,7 +995,7 @@ function issueSection(kind, id) {
 function openUnmappedPanel() {
   const nums = ISSUES.unmapped;
   pBody.innerHTML = `<span class="pGroup"><span class="dot" style="background:var(--muted)"></span>Issues lens</span>
-    <h2>Not on the map</h2><div class="pSub">${nums.length} of ${ISSUES.open_issues} open issues</div>
+    <h2>Not on the map</h2><div class="pSub">${nums.length} of ${num(ISSUES.open_issues)} open issues</div>
     <div class="pDesc">These issues carry no label that a planet or moon tracks, so they are missing from every count. Labelling them, or adding a label to a moon in <code>docs/assets/universe-data.js</code>, puts them on the map.</div>
     <div class="pSec"><h4>Most recent</h4>${issueList(nums, 40)}</div>`;
   panel.classList.add("open"); pBody.scrollTop = 0;
@@ -1033,19 +1039,19 @@ function ciGroup(gid) {
 }
 function ciJobList(jobs, limit) {
   return jobs.slice(0, limit).map(job => `<a class="iss" href="${safeUrl(job.last_failure && job.last_failure.url)}" target="_blank" rel="noopener">
-    <span class="tag ${job.state}">${job.state}</span>${esc(job.job)}<br>
-    <span class="num">${esc(job.workflow)} · failed ${job.failures} of ${job.runs} runs${job.retried ? ` · passed on retry ${job.retried}×` : ""}${job.last_failure ? ` · last ${timeAgo(job.last_failure.at)}` : ""}</span></a>`).join("");
+    <span class="tag ${esc(job.state)}">${esc(job.state)}</span>${esc(job.job)}<br>
+    <span class="num">${esc(job.workflow)} · failed ${num(job.failures)} of ${num(job.runs)} runs${job.retried ? ` · passed on retry ${num(job.retried)}×` : ""}${job.last_failure ? ` · last ${timeAgo(job.last_failure.at)}` : ""}</span></a>`).join("");
 }
 function runnerTable(runners) {
   if (!runners.length) return "";
   return `<table class="mini"><tr><th>Machine</th><th>State</th><th>Last job</th></tr>${runners.map(r =>
-    `<tr><td><b>${esc(r.name)}</b></td><td><span class="tag ${r.state}" style="margin:0">${r.state}</span></td><td>${r.last_active ? `${timeAgo(r.last_active)}<br><span style="color:var(--muted)">${esc(r.last_job || "")}</span>` : "none seen"}</td></tr>`).join("")}</table>
+    `<tr><td><b>${esc(r.name)}</b></td><td><span class="tag ${esc(r.state)}" style="margin:0">${esc(r.state)}</span></td><td>${r.last_active ? `${timeAgo(r.last_active)}<br><span style="color:var(--muted)">${esc(r.last_job || "")}</span>` : "none seen"}</td></tr>`).join("")}</table>
     <p class="pNote" style="margin-top:8px">GitHub does not expose these machines' online status, so state is inferred from the last job each one ran: busy, active (under 24 h), quiet, or stale (over 8 days).</p>`;
 }
 function workflowTable() {
   const rows = Object.entries(CI.workflows).sort((a, b) => b[1].failures - a[1].failures || a[0].localeCompare(b[0]));
   return `<table class="mini"><tr><th>Workflow</th><th>Runs</th><th>Failed</th><th>Latest</th></tr>${rows.map(([name, w]) =>
-    `<tr><td><a href="${safeUrl(w.latest.url)}" target="_blank" rel="noopener" style="color:inherit">${esc(name)}</a></td><td>${w.runs}</td><td>${w.failures || ""}</td><td><span class="tag ${w.latest.conclusion === "success" ? "passing" : "failing"}" style="margin:0">${esc(w.latest.conclusion)}</span></td></tr>`).join("")}</table>`;
+    `<tr><td><a href="${safeUrl(w.latest.url)}" target="_blank" rel="noopener" style="color:inherit">${esc(name)}</a></td><td>${num(w.runs)}</td><td>${num(w.failures) || ""}</td><td><span class="tag ${w.latest.conclusion === "success" ? "passing" : "failing"}" style="margin:0">${esc(w.latest.conclusion)}</span></td></tr>`).join("")}</table>`;
 }
 function ciSection(kind, id) {
   if (!CI) return "";
@@ -1055,22 +1061,22 @@ function ciSection(kind, id) {
   const pipeline = kind === "nodes" && (id === "mainpipe" || id === "r-pipe");
   if (!info.checks && !info.jobs.length && !runners.length && !ephHere && !pipeline) return "";
   const summary = !info.checks ? "" : info.jobs.length
-    ? `${info.jobs.length} of ${info.checks} checks failed at least once in the last ${CI.window_days} days.`
-    : `All ${info.checks} checks passed in the last ${CI.window_days} days.`;
+    ? `${info.jobs.length} of ${num(info.checks)} checks failed at least once in the last ${num(CI.window_days)} days.`
+    : `All ${num(info.checks)} checks passed in the last ${num(CI.window_days)} days.`;
   return `<div class="pSec"><h4>CI health</h4>
     ${summary ? `<p class="pNote">${summary}</p>` : ""}
     ${ciJobList(info.jobs, 8)}
     ${info.jobs.length > 8 ? `<p class="pNote">…and ${info.jobs.length - 8} more in the CI overview.</p>` : ""}
     ${pipeline ? workflowTable() : ""}
     ${runners.length ? `<h4 style="margin-top:14px">Lab machines</h4>${runnerTable(runners)}` : ""}
-    ${ephHere ? `<p class="pNote" style="margin-top:8px">Devlab ephemeral runners: ${eph.busy} running a job now, ${eph.recent} used in the last 24 h.</p>` : ""}</div>`;
+    ${ephHere ? `<p class="pNote" style="margin-top:8px">Devlab ephemeral runners: ${num(eph.busy)} running a job now, ${num(eph.recent)} used in the last 24 h.</p>` : ""}</div>`;
 }
 function openCiPanel() {
   const q = CI.queue, repo = issueRepo();
-  const waiting = CI.waiting.map(w => `<a class="iss" href="${safeUrl(w.url)}" target="_blank" rel="noopener">${esc(w.job)}<br><span class="num">waiting ${w.minutes} min for a runner · ${esc(w.labels.join(", "))}</span></a>`).join("");
+  const waiting = CI.waiting.map(w => `<a class="iss" href="${safeUrl(w.url)}" target="_blank" rel="noopener">${esc(w.job)}<br><span class="num">waiting ${num(w.minutes)} min for a runner · ${esc(w.labels.join(", "))}</span></a>`).join("");
   pBody.innerHTML = `<span class="pGroup"><span class="dot" style="background:var(--muted)"></span>CI health</span>
-    <h2>Merge queue and CI</h2><div class="pSub">Runs on main, the merge queue and schedules over the last ${CI.window_days} days · updated ${timeAgo(CI.generated_at)}</div>
-    <div class="pSec"><h4>Merge queue <span class="tag ${q.status}">${q.status}</span></h4>
+    <h2>Merge queue and CI</h2><div class="pSub">Runs on main, the merge queue and schedules over the last ${num(CI.window_days)} days · updated ${timeAgo(CI.generated_at)}</div>
+    <div class="pSec"><h4>Merge queue <span class="tag ${esc(q.status)}">${esc(q.status)}</span></h4>
       ${q.reasons.map(r => `<p class="pNote" style="color:#fecaca">${esc(r)}</p>`).join("")}
       ${q.entries.length ? q.entries.map(e => `<a class="iss" href="https://github.com/${repo}/pull/${Number(e.pr)}" target="_blank" rel="noopener"><span class="num">#${Number(e.pr)}</span>${esc(e.title)}<br><span class="num">position ${Number(e.position)} · ${esc(e.state.toLowerCase().replace(/_/g, " "))} · queued ${timeAgo(e.enqueued_at)}</span></a>`).join("") : `<p class="pNote">Nothing is waiting to merge.</p>`}</div>
     ${waiting ? `<div class="pSec"><h4>Jobs waiting for a lab machine</h4>${waiting}</div>` : ""}
@@ -1078,7 +1084,7 @@ function openCiPanel() {
       <p class="pNote"><b>failing</b>: failed in its workflow's latest run. <b>recurring</b>: passing now, but failed 3 or more times. <b>flaky</b>: failed once or twice, or needed a retry.</p>
       ${ciJobList(CI.jobs, 40) || `<p class="pNote">No job failed.</p>`}</div>
     <div class="pSec"><h4>Lab machines</h4>${runnerTable(CI.runners)}
-      <p class="pNote">Devlab ephemeral runners: ${CI.ephemeral.busy} running a job now, ${CI.ephemeral.recent} used in the last 24 h.</p></div>
+      <p class="pNote">Devlab ephemeral runners: ${num(CI.ephemeral.busy)} running a job now, ${num(CI.ephemeral.recent)} used in the last 24 h.</p></div>
     <div class="pSec"><h4>Workflows</h4>${workflowTable()}</div>
     ${CI.errors.length ? `<div class="pSec"><h4>Partial data</h4>${CI.errors.map(e => `<p class="pNote">${esc(e)}</p>`).join("")}</div>` : ""}`;
   panel.classList.add("open"); pBody.scrollTop = 0;
@@ -1090,12 +1096,12 @@ function paintBar() {
   const iss = lens === "issues" && !!ISSUES, ci = lens === "ci" && !!CI;
   bar.classList.toggle("on", (iss || ci) && view === "map" && !tour);
   if (iss) {
-    bar.innerHTML = `<span><b>${ISSUES.open_issues}</b> open issues</span><button>${ISSUES.unmapped.length} not on the map</button><span>updated ${timeAgo(ISSUES.generated_at)}</span>`;
+    bar.innerHTML = `<span><b>${num(ISSUES.open_issues)}</b> open issues</span><button>${ISSUES.unmapped.length} not on the map</button><span>updated ${timeAgo(ISSUES.generated_at)}</span>`;
     bar.querySelector("button").onclick = openUnmappedPanel;
   } else if (ci) {
     const count = st => CI.jobs.filter(j => j.state === st).length;
     const ok = CI.runners.filter(r => r.state !== "stale").length;
-    bar.innerHTML = `<span>Merge queue <span class="tag ${CI.queue.status}">${CI.queue.status}</span>${CI.queue.entries.length ? ` ${CI.queue.entries.length} waiting` : ""}</span>
+    bar.innerHTML = `<span>Merge queue <span class="tag ${esc(CI.queue.status)}">${esc(CI.queue.status)}</span>${CI.queue.entries.length ? ` ${CI.queue.entries.length} waiting` : ""}</span>
       <span><b>${count("failing")}</b> failing · <b>${count("recurring")}</b> recurring · <b>${count("flaky")}</b> flaky</span>
       <span>Lab machines <b>${ok}/${CI.runners.length}</b></span><button>Details</button><span>updated ${timeAgo(CI.generated_at)}</span>`;
     bar.querySelector("button").onclick = openCiPanel;
@@ -1193,18 +1199,27 @@ document.querySelectorAll(".lg").forEach(d => d.onclick = () => { switchView("ma
 
 const q = document.getElementById("q"), sr = document.getElementById("searchResults");
 let kb = 0, hits = [];
-const strip = s => (s || "").replace(/<[^>]+>/g, "").toLowerCase();
+// Descriptions are HTML; search and result rows need their text. Parsing is done once per node.
+const plainText = html => new DOMParser().parseFromString(html || "", "text/html").body.textContent.toLowerCase();
+const searchIndex = new Map();
+function searchText(n) {
+  if (!searchIndex.has(n.id)) {
+    searchIndex.set(n.id, { name: n.name.toLowerCase(), sub: plainText(n.sub),
+      body: plainText(n.desc) + " " + plainText((n.facts || []).join(" ")) + " " + (n.files || []).join(" ").toLowerCase() });
+  }
+  return searchIndex.get(n.id);
+}
 q.addEventListener("input", () => {
   const s = q.value.trim().toLowerCase();
   if (!s) { sr.classList.remove("open"); return; }
   hits = ALLNODES.map(n => {
-    const name = n.name.toLowerCase(), sub = strip(n.sub), body = strip(n.desc) + " " + strip((n.facts || []).join(" ")) + " " + (n.files || []).join(" ").toLowerCase();
+    const { name, sub, body } = searchText(n);
     const score = name.startsWith(s) ? 4 : name.includes(s) ? 3 : sub.includes(s) ? 2 : body.includes(s) ? 1 : 0;
     return { n, score };
   }).filter(h => h.score).sort((a, b) => b.score - a.score).slice(0, 12);
   kb = 0;
-  sr.innerHTML = hits.length ? hits.map((h, i) => `<div class="sr ${i === 0 ? "kb" : ""}" data-id="${h.n.id}"><span class="dot" style="background:${G[h.n.g].color}"></span><div><b>${h.n.name}</b><br><small>${G[h.n.g].name} · ${strip(h.n.sub)}</small></div></div>`).join("")
-                         : `<div class="sr"><small>Nothing matches “${q.value}”</small></div>`;
+  sr.innerHTML = hits.length ? hits.map((h, i) => `<div class="sr ${i === 0 ? "kb" : ""}" data-id="${h.n.id}"><span class="dot" style="background:${G[h.n.g].color}"></span><div><b>${h.n.name}</b><br><small>${G[h.n.g].name} · ${esc(searchText(h.n).sub)}</small></div></div>`).join("")
+                         : `<div class="sr"><small>Nothing matches “${esc(q.value)}”</small></div>`;
   sr.classList.add("open");
   sr.querySelectorAll("[data-id]").forEach(d => d.onclick = () => go(d.dataset.id));
 });
@@ -1263,7 +1278,7 @@ function renderMatrix() {
         <td style="color:var(--text-3);font-size:12px">${n.fmt}</td>
         <td style="color:var(--text-3);font-size:12px">${n.os}</td>
         ${ISSUES ? `<td style="font-weight:700">${issueNums("nodes", n.id).length || ""}</td>` : ""}
-        ${CI ? `<td>${ciNode(n.id) ? `<span class="tag ${ciNode(n.id).state}" style="margin:0">${ciNode(n.id).state}</span>` : ""}</td>` : ""}
+        ${CI ? `<td>${ciNode(n.id) ? `<span class="tag ${esc(ciNode(n.id).state)}" style="margin:0">${esc(ciNode(n.id).state)}</span>` : ""}</td>` : ""}
       </tr>`).join("")).join("")}
     </tbody></table>`;
   box.querySelectorAll("tr[data-id]").forEach(r => r.onclick = () => openNodePanel(r.dataset.id));
@@ -1410,6 +1425,8 @@ function applyRelFilters() {
 }
 function clearRelSel() { relSel = null; if (document.querySelector("#releaseInner .rbox")) applyRelFilters(); }
 function focusRel(id) {
+  if (!N[id]) return;
+  id = N[id].id;
   if (view !== "release") switchView("release");
   relSel = id; applyRelFilters();
   openNodePanel(id);
