@@ -33,6 +33,21 @@ async function main() {
   const [outputA] = await registry.addOutputs('branch', [dataUrl(10)], 'generated', [], 'prompt A', undefined, 'turn-a');
   const [laterUpload] = registry.addUploads('branch', [file(2)], 'turn-b');
   const [outputB] = await registry.addOutputs('branch', [dataUrl(20)], 'edited', [outputA], 'prompt B', undefined, 'turn-b');
+  registry.forkConversation('branch', 'answer-fork', ['turn-a']);
+  registry.forkConversation('branch', 'user-fork', ['turn-a', 'turn-b'], 'turn-b');
+  registry.forkConversation('branch', 'second-fork', ['turn-a']);
+  registry.forkConversation('answer-fork', 'nested-fork', ['turn-a']);
+  assert.deepEqual(registry.resolve('answer-fork', [original, outputA]).map(image => image.id), [original, outputA]);
+  assert.throws(() => registry.resolve('answer-fork', [laterUpload]), /unavailable/);
+  assert.throws(() => registry.resolve('user-fork', [outputB]), /unavailable/);
+  assert.deepEqual(registry.defaultsForMessage('user-fork', 'turn-b'), [laterUpload]);
+  assert.notEqual(registry.resolve('branch', [original])[0], registry.resolve('answer-fork', [original])[0]);
+  assert.equal(registry.resolve('branch', [original])[0].original, registry.resolve('answer-fork', [original])[0].original);
+  registry.clearConversation('answer-fork');
+  assert.deepEqual(registry.resolve('nested-fork', [outputA]).map(image => image.id), [outputA]);
+  assert.deepEqual(registry.resolve('second-fork', [outputA]).map(image => image.id), [outputA]);
+  assert.deepEqual(registry.resolve('branch', [outputB]).map(image => image.id), [outputB]);
+
   registry.pruneForRestart('branch', ['turn-a', 'turn-b'], 'turn-b');
   assert.deepEqual(registry.resolve('branch', [original, outputA, laterUpload]).map(image => image.id),
     [original, outputA, laterUpload]);
@@ -46,6 +61,9 @@ async function main() {
     assert.throws(() => registry.resolve('branch', [removed]), /unavailable/);
   }
   assert.equal(registry.selectForAnalysis('branch', undefined, 'turn-a'), original);
+  registry.clearConversation('branch');
+  assert.deepEqual(registry.resolve('user-fork', [original, outputA, laterUpload]).map(image => image.id),
+    [original, outputA, laterUpload]);
 
   const cap = 64 * 1024 * 1024;
   const nearLimit = new ConversationImageRegistry();

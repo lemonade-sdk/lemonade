@@ -64,6 +64,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"image", "video", "3d"},
     /*required_checkpoints*/ {"main"},  // Additional checkpoints depend on the deployment mode.
+    /*optional_checkpoints*/ {"text_encoder", "vae", "dit_low", "audio_vae", "spatial_upscaler", "text_projection"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "thenoise",
     /*rocm_channels*/   {},  // single rocm artifact, no stable/nightly channels

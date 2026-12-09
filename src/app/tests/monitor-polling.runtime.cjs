@@ -413,7 +413,7 @@ const tests = [
         await oldPoll;
         const data = monitor.data();
         assert.equal(data.slotsUnsupported, false);
-        assert.equal(data.slotStatus, 'Load a llama.cpp or vLLM chat model to see slot telemetry.');
+        assert.equal(data.slotStatus, 'Load a llama.cpp, vLLM or Strata chat model to see slot telemetry.');
         assert.equal(data.lastError, null);
         assert.equal(data.stats.request_count_total, 3);
       } finally { monitor.dispose(); }
