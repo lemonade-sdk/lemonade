@@ -146,6 +146,23 @@ int main() {
         expect_absent_key_answers_default("disable_model_filtering", config.disable_model_filtering());
         expect_absent_key_answers_default("enable_dgpu_gtt", config.enable_dgpu_gtt());
     }
+    {
+        RuntimeConfig config(json::object());
+        const json first = {{"strata", {{"runtime", "inkling"}}},
+                            {"telemetry", {{"otlp", {{"headers", {{"Old", "value"}}}}}}}};
+        try {
+            config.set(first, [](const json&) { throw std::runtime_error("effect failed"); });
+        } catch (const std::runtime_error&) {}
+        const json second = {{"telemetry", {{"otlp", {{"headers", json::object()}}}}}};
+        json retried;
+        const auto result = config.set(second, [&](const json& applied) { retried = applied; });
+        if (retried["telemetry"]["otlp"]["headers"] != json::object() ||
+            retried["strata"]["runtime"] != "inkling" ||
+            result["updated"]["telemetry"]["otlp"]["headers"] != json::object()) {
+            std::puts("[FAIL] Retry retains replaced telemetry headers or loses unrelated effects");
+            ++failures;
+        }
+    }
 
     try {
         RuntimeConfig::validate_backend_choice("llamacpp", "system");

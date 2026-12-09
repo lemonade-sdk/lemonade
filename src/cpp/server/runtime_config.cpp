@@ -1419,6 +1419,15 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
 
     if (side_effect_cb || !pending_effects_.empty()) {
         pending_effects_ = utils::JsonUtils::merge(pending_effects_, applied_diff);
+        if (applied_diff.contains("telemetry")) {
+            for (const char* section : {"otlp", "usage_log"}) {
+                if (!applied_diff["telemetry"].contains(section) ||
+                    !applied_diff["telemetry"][section].is_object()) continue;
+                for (const auto& [key, value] : applied_diff["telemetry"][section].items()) {
+                    pending_effects_["telemetry"][section][key] = value;
+                }
+            }
+        }
     }
     if (side_effect_cb && !pending_effects_.empty()) {
         updated = utils::JsonUtils::merge(pending_effects_, updated);

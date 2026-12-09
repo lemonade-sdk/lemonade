@@ -149,6 +149,27 @@ class StrataModelsTest(unittest.TestCase):
                 "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/hf-revision/",
                 fetch_command,
             )
+            for arguments in (["--mtp", "off"], ["--mtp=off"], ["--spec", "0"]):
+                for offline in (False, True):
+                    with self.subTest(arguments=arguments, offline=offline):
+                        disabled = dict(
+                            request,
+                            args=arguments,
+                            drafting="mtp",
+                            offline=offline,
+                            cache=str(root / "disabled-cache"),
+                        )
+                        with patch.dict(
+                            sys.modules,
+                            {"strata_control": SimpleNamespace(qwen4_family=family)},
+                        ):
+                            bridge.prepare(setup, root, disabled)
+                        config = json.loads(
+                            Path(request["config"]).read_text(encoding="utf-8")
+                        )
+                        self.assertNotIn("qwen4_mtp", config)
+                        self.assertEqual(config["qwen4_mtp_mode"], "off")
+                        self.assertEqual(setup.run.call_count, 3)
             for quant, ple_quant in (
                 ("UD-Q5_K_XL", "UD-Q5_K_XL"),
                 ("UD-Q6_K_XL", "UD-Q6_K_XL"),

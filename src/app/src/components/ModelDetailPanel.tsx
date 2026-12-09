@@ -2879,7 +2879,13 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
     target: ModelInfo,
   ) => {
     const options = configLoadOptionsRef.current ? configLoadOptionsRef.current() : {};
-    if (options !== null) start(target, options);
+    if (options !== null) {
+      start(target, options);
+    } else {
+      setActiveTab('config');
+      const fieldId = `config-${mdName(target)}-strata_parallel`.replace(/[^a-zA-Z0-9_-]/g, '-');
+      window.requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
+    }
   }, []);
 
   const detailName = model ? mdName(model) : '';

@@ -142,16 +142,20 @@ def prepare_mtp(setup, control, cache, offline=False, metal=False):
     return runtime
 
 
+def parse_drafting_options(extra):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--mtp", default="auto")
+    parser.add_argument("--spec", type=int, default=4)
+    return parser.parse_known_args(extra)
+
+
 def prepare_drafting(setup, control, request, cfg, args, extra, family):
     from strata_control import drafting, drafting_fetch
 
     mode = request.get("drafting", "auto")
     if mode == "dflash2" and cfg["backend"] in ("hip", "rocm"):
         raise ValueError("DFlash2 is not supported on HIP")
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--mtp", default="auto")
-    parser.add_argument("--spec", type=int, default=4)
-    options, remaining = parser.parse_known_args(extra)
+    options, remaining = parse_drafting_options(extra)
     if options.mtp == "off" or options.spec <= 0:
         mode = "off"
     elif options.mtp != "auto":
@@ -438,6 +442,9 @@ def prepare(setup, control, request):
             qwen4_mtp_mode="off",
         )
         drafting = request.get("drafting", "auto")
+        drafting_options, _ = parse_drafting_options(extra)
+        if drafting_options.mtp == "off" or drafting_options.spec <= 0:
+            drafting = "off"
         if model_format == "gguf":
             profile = pack / qwen4_family.GGUF_PROFILE_FILE
             if not profile.is_file():
