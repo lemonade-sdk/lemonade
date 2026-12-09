@@ -393,7 +393,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
-      <td>Linux</td>
+      <td>Windows, Linux</td>
     </tr>
     <tr>
       <td rowspan="4"><strong>3D generation</strong></td>
