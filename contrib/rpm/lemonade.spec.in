@@ -285,6 +285,9 @@ fi
 if getent group video >/dev/null; then
     usermod -a -G video lemonade || true
 fi
+if getent group systemd-journal >/dev/null; then
+    usermod -a -G systemd-journal lemonade || true
+fi
 
 # Rootless Podman needs a subordinate ID range, which a system account does not get.
 subid_source=$(awk -F'[: \t]+' '$1 == "subid" { print $2; exit }' %{_sysconfdir}/nsswitch.conf 2>/dev/null)
