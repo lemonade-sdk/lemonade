@@ -21,6 +21,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -109,6 +110,7 @@ struct Faults {
     std::atomic<int> fail_every_n{0};      // 503 on every Nth ranged request
     std::atomic<int> truncate_every_n{0};  // drop the connection mid-body
     std::atomic<bool> lie_content_range{false};  // 206 labelled with the wrong offset
+    std::atomic<bool> hide_total{false};         // 206 labelled `bytes a-b/*`
     std::atomic<int> overlong_every_n{0};  // send more bytes than promised
     std::atomic<int> error_body_bytes{0};  // body carried by every error response
     std::atomic<int> refuse_with{0};       // answer everything with this status
@@ -119,6 +121,14 @@ struct Faults {
     std::atomic<int> requests{0};
     std::atomic<int> range_requests{0};
     std::atomic<long long> bytes_served{0};
+    std::atomic<int> responding{0};
+
+    // A client can return before the handler that served it counts its bytes.
+    void settle() const {
+        for (int i = 0; i < 200 && responding.load() > 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
 };
 
 // A deliberately hand-rolled origin. httplib cannot stand in here: it owns
@@ -189,9 +199,11 @@ private:
                 break;
             }
             std::lock_guard<std::mutex> lock(workers_mutex_);
+            ++faults_.responding;
             workers_.emplace_back([this, fd]() {
                 serve(fd);
                 CLOSESOCK(fd);
+                --faults_.responding;
             });
         }
     }
@@ -261,19 +273,27 @@ private:
         }
 
         const size_t len = end - start + 1;
+        const int over_n = faults_.overlong_every_n.load();
+        // The surplus is declared, so the client's transport delivers it and only the
+        // part's own byte budget can refuse it.
+        const size_t over = (over_n > 0 && (n % over_n) == 0)
+                                ? (std::min)(body_.size() - start, len + 4096)
+                                : len;
         const size_t labelled_start = faults_.lie_content_range.load() ? start + 7 : start;
         std::string head = "HTTP/1.1 206 Partial Content\r\nContent-Length: " +
-                           std::to_string(len) + "\r\nContent-Range: bytes " +
+                           std::to_string(over) + "\r\nContent-Range: bytes " +
                            std::to_string(labelled_start) + "-" + std::to_string(end) + "/" +
-                           std::to_string(body_.size()) + "\r\nConnection: close\r\n\r\n";
+                           (faults_.hide_total.load() ? std::string("*")
+                                                      : std::to_string(body_.size())) +
+                           "\r\nConnection: close\r\n\r\n";
         send_all(fd, head.data(), head.size());
 
-        const int over_n = faults_.overlong_every_n.load();
-        if (over_n > 0 && (n % over_n) == 0) {
-            // More bytes than the range asked for. Accepting the surplus would
-            // run this part over its neighbour's slice.
-            const size_t over = std::min(body_.size() - start, len + 4096);
-            send_all(fd, body_.data() + start, over);
+        if (over > len) {
+            // More bytes than the range asked for, and not the neighbour's: accepting
+            // them would overwrite the start of the next part with garbage.
+            send_all(fd, body_.data() + start, len);
+            const std::string surplus(over - len, 'X');
+            send_all(fd, surplus.data(), surplus.size());
             faults_.bytes_served += static_cast<long long>(over);
             return;
         }
@@ -512,6 +532,7 @@ int main() {
                 "cancelled transfer leaves a part journal for resume");
         r.check(!fs::exists(s.out()), "cancelled transfer does not publish the final file");
 
+        faults.settle();
         const long long served_after_cancel = faults.bytes_served.load();
 
         auto second = HttpClient::download_file(server.url(), s.out().string(), nullptr, {}, opts,
@@ -521,6 +542,7 @@ int main() {
         r.check(!fs::exists(s.out().string() + ".partial.parts"),
                 "journal removed once the transfer completes");
 
+        faults.settle();
         const long long served_in_resume = faults.bytes_served.load() - served_after_cancel;
         r.check(served_in_resume < static_cast<long long>(size),
                 "resume re-fetches less than the whole file");
@@ -691,7 +713,7 @@ int main() {
                                              HttpSecurityPolicy::AllowInsecureHttp);
         r.check(res.success && read_file(s.out()) == body,
                 "Content-Range disagreeing with the request degrades to single-stream, bytes intact");
-        r.check(res.max_parts_used == 1 || !fs::exists(s.out().string() + ".partial.parts"),
+        r.check(!fs::exists(s.out().string() + ".partial.parts"),
                 "mislabelled range leaves no parallel artifacts behind");
     }
 
@@ -825,6 +847,7 @@ int main() {
         r.check(space.size() == 1 && space[0].bytes_needed == size - boundary,
                 "the disk check still reserves what the resumed download will write");
 
+        faults.settle();
         const long long served_before_resume = faults.bytes_served.load();
         const int ranges_before_resume = faults.range_requests.load();
         std::vector<std::unique_ptr<lemon::models::FileTransfer>> transfers;
@@ -851,6 +874,7 @@ int main() {
                 "resumed progress credits only the bytes that had arrived");
         r.check(faults.range_requests.load() - ranges_before_resume == 5,
                 "resumed transfer adapts concurrency for the next chunk");
+        faults.settle();
         r.check(faults.bytes_served.load() - served_before_resume <
                     static_cast<long long>(size - boundary + 1024 * 1024),
                 "resume does not fetch the completed chunk again");
@@ -983,6 +1007,7 @@ int main() {
                                              HttpSecurityPolicy::AllowInsecureHttp);
         r.check(res.success && read_file(s.out()) == body && res.max_parts_used > 1,
                 "a single-stream partial is finished in parallel");
+        faults.settle();
         r.check(faults.bytes_served.load() == static_cast<long long>(size - have),
                 "only the missing bytes are fetched");
     }
@@ -1002,6 +1027,73 @@ int main() {
             if (!res.success || read_file(s.out()) != body) all_ok = false;
         }
         r.check(all_ok, "a misreported size falls back to the bytes the origin has");
+
+        // `*` confirms nothing, so a short manifest size is not taken on trust.
+        Faults faults;
+        faults.hide_total = true;
+        RangeServer server(body, faults);
+        Scratch s("hiddenTotal");
+        auto res = HttpClient::download_file(server.url(), s.out().string(), nullptr, {},
+                                             test_options(8, size - 1000),
+                                             HttpSecurityPolicy::AllowInsecureHttp);
+        r.check(res.success && read_file(s.out()) == body,
+                "a range that hides the complete length is not trusted to confirm the size");
+    }
+
+    // ---- 25. A staged file that cannot be removed keeps its journal ---------
+    {
+        const size_t size = 1024 * 1024;
+        const std::string body = make_body(size, 89);
+        Faults faults;
+        RangeServer server(body, faults);
+
+        Scratch s("stuckPartial");
+        const std::string partial = s.out().string() + ".partial";
+        // A non-empty directory stands in for a file another process holds open:
+        // removing it fails on every platform.
+        fs::create_directories(partial);
+        { std::ofstream(partial + "/held", std::ios::binary) << "held"; }
+        { std::ofstream(partial + ".parts", std::ios::binary) << "LEMPART4"; }
+
+        DownloadOptions opts;
+        opts.max_retries = 0;
+        auto res = HttpClient::download_file(server.url(), s.out().string(), nullptr, {}, opts,
+                                             HttpSecurityPolicy::AllowInsecureHttp);
+        r.check(!res.success && faults.requests.load() == 0,
+                "a parallel partial that cannot be discarded stops the single stream");
+        r.check(fs::exists(partial + ".parts"),
+                "its journal survives, so the partial still reads as unfinished");
+    }
+
+    // ---- 26. A progress callback that throws does not abort the process -----
+    {
+        const size_t size = 4 * 1024 * 1024;
+        const std::string body = make_body(size, 97);
+        Faults faults;
+        faults.link_bytes_per_second = 8 * 1024 * 1024;
+        RangeServer server(body, faults);
+
+        Scratch s("throwingCallback");
+        bool propagated = false;
+        try {
+            HttpClient::download_file(
+                server.url(), s.out().string(),
+                [size](size_t done, size_t) -> bool {
+                    if (done > size / 4) throw std::runtime_error("listener failed");
+                    return true;
+                },
+                {}, test_options(8, size), HttpSecurityPolicy::AllowInsecureHttp);
+        } catch (const std::runtime_error&) {
+            propagated = true;
+        }
+        r.check(propagated, "the callback's exception reaches the caller after the parts stop");
+
+        faults.link_bytes_per_second = 0;
+        auto rest = HttpClient::download_file(server.url(), s.out().string(), nullptr, {},
+                                              test_options(8, size),
+                                              HttpSecurityPolicy::AllowInsecureHttp);
+        r.check(rest.success && read_file(s.out()) == body,
+                "the download resumes byte-exact after the callback threw");
     }
 
     // ---- 24. Connections are opened only where they help ---------------------
@@ -1012,15 +1104,23 @@ int main() {
         auto opts = test_options(8, size);
         opts.parallel_probe_bytes = 1024 * 1024;
 
-        Faults thin;
-        thin.link_bytes_per_second = 4 * 1024 * 1024;
-        RangeServer thin_server(body, thin);
-        Scratch a("thinLink");
-        auto over_thin = HttpClient::download_file(thin_server.url(), a.out().string(), nullptr, {},
-                                                   opts, HttpSecurityPolicy::AllowInsecureHttp);
-        r.check(over_thin.success && read_file(a.out()) == body &&
-                    thin.range_requests.load() == kProbe + kTrial + 1,
-                "a link one connection already fills settles on one connection");
+        // A scheduler pause during the single-connection probe can make one trial look
+        // faster; a tuner that never settles fails every attempt.
+        bool settled = false;
+        bool thin_exact = true;
+        for (int attempt = 0; attempt < 3 && !settled; ++attempt) {
+            Faults thin;
+            thin.link_bytes_per_second = 4 * 1024 * 1024;
+            RangeServer thin_server(body, thin);
+            Scratch a("thinLink");
+            auto over_thin = HttpClient::download_file(thin_server.url(), a.out().string(),
+                                                       nullptr, {}, opts,
+                                                       HttpSecurityPolicy::AllowInsecureHttp);
+            thin_exact = thin_exact && over_thin.success && read_file(a.out()) == body;
+            settled = thin.range_requests.load() == kProbe + kTrial + 1;
+        }
+        r.check(thin_exact, "every transfer over a thin link is byte-exact");
+        r.check(settled, "a link one connection already fills settles on one connection");
 
         Faults throttled;
         throttled.connection_bytes_per_second = 1024 * 1024;

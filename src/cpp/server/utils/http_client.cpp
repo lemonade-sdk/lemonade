@@ -1590,12 +1590,15 @@ bool write_part_journal(const std::string& partial_path, const PartJournal& chun
 }
 
 bool read_part_journal(const std::string& partial_path, PartJournal& out) {
+    constexpr size_t kHeaderBytes = sizeof(kPartJournalMagic) + 16;
+    constexpr size_t kMaxJournalBytes = kHeaderBytes + kMaxConcurrency * 24;
+
     std::ifstream in(path_from_utf8(part_journal_path(partial_path)), std::ios::binary);
     if (!in) return false;
-    const std::string buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-
-    constexpr size_t kHeaderBytes = sizeof(kPartJournalMagic) + 16;
-    if (buf.size() < kHeaderBytes) return false;
+    std::string buf(kMaxJournalBytes + 1, '\0');
+    in.read(&buf[0], static_cast<std::streamsize>(buf.size()));
+    buf.resize(static_cast<size_t>(in.gcount()));
+    if (buf.size() < kHeaderBytes || buf.size() > kMaxJournalBytes) return false;
     if (std::memcmp(buf.data(), kPartJournalMagic, sizeof(kPartJournalMagic)) != 0) return false;
 
     const auto* p = reinterpret_cast<const unsigned char*>(buf.data()) + sizeof(kPartJournalMagic);
@@ -1614,6 +1617,7 @@ bool read_part_journal(const std::string& partial_path, PartJournal& out) {
         chunk.spans.emplace_back(start, last);
         chunk.offsets.push_back(done);
     }
+    if (chunk.end() - chunk.begin() > kChunkSize) return false;
     out = std::move(chunk);
     return true;
 }
@@ -1643,7 +1647,8 @@ public:
 
     uint64_t chunk_bytes() const {
         if (phase_ == Phase::Parallel || settled_ || probe_bytes_ == 0) return kChunkSize;
-        return (std::min)(probe_bytes_ * static_cast<uint64_t>(connections()), kChunkSize);
+        const uint64_t count = static_cast<uint64_t>(connections());
+        return probe_bytes_ > kChunkSize / count ? kChunkSize : probe_bytes_ * count;
     }
 
     void chunk_finished(double bytes_per_second) {
@@ -1697,6 +1702,7 @@ private:
 struct PartContext {
     FILE* fp = nullptr;
     uint64_t expected_start = 0;
+    uint64_t expected_last = 0;
     uint64_t expected_total = 0;
     uint64_t remaining = 0;
     uint64_t since_flush = 0;
@@ -1712,12 +1718,28 @@ struct PartContext {
     std::chrono::steady_clock::time_point last_progress{};
 };
 
+// The last byte `bytes 400-999/1000` covers.
+bool content_range_last(const std::string& value, uint64_t& last) {
+    const auto dash = value.find('-');
+    const auto slash = value.find('/', dash == std::string::npos ? 0 : dash);
+    if (dash == std::string::npos || slash == std::string::npos) return false;
+    const std::string digits = value.substr(dash + 1, slash - dash - 1);
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    try {
+        last = std::stoull(digits);
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
 bool content_range_total_matches(const std::string& value, uint64_t expected) {
     const auto slash = value.find('/');
     if (slash == std::string::npos) return false;
     const auto first = value.find_first_not_of(" \t", slash + 1);
-    if (first == std::string::npos) return false;
-    if (value[first] == '*') return true;
+    if (first == std::string::npos || value[first] == '*') return false;
     try {
         return std::stoull(value.substr(first)) == expected;
     } catch (const std::exception&) {
@@ -1745,8 +1767,10 @@ size_t part_header_callback(char* buffer, size_t size, size_t nitems, void* user
         same_ignore_case(std::string_view(line.data(), colon), "content-range")) {
         const std::string value = line.substr(colon + 1);
         curl_off_t offset = 0;
+        uint64_t last = 0;
         ctx->range_matches = content_range_offset(value, offset) &&
                              static_cast<uint64_t>(offset) == ctx->expected_start &&
+                             content_range_last(value, last) && last == ctx->expected_last &&
                              content_range_total_matches(value, ctx->expected_total);
     }
     return total;
@@ -1804,6 +1828,7 @@ struct PartOutcome {
     bool range_unusable = false;
     bool permanent = false;
     long http_code = 0;
+    CURLcode curl_code = CURLE_OK;
     std::string error;
 
     // Nothing the other parts still fetch can rescue the chunk.
@@ -1874,6 +1899,7 @@ PartOutcome run_part(const std::string& url,
         ctx.durable = &durable;
         ctx.stop = &stop;
         ctx.expected_start = start + done;
+        ctx.expected_last = last;
         ctx.expected_total = total_size;
         ctx.remaining = last - (start + done) + 1;
         ctx.no_progress_timeout = effective_timeout(options.no_progress_timeout);
@@ -1899,6 +1925,7 @@ PartOutcome run_part(const std::string& url,
 
         const HopResult hop = perform_following_hops(curl.get(), url, headers, nullptr, policy);
         curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &outcome.http_code);
+        outcome.curl_code = hop.code;
 
         if (fflush(fp.get()) != 0 || ctx.write_failed) {
             std::error_code space_ec;
@@ -1944,6 +1971,18 @@ PartOutcome run_part(const std::string& url,
     }
 
     return outcome;
+}
+
+// A finished download that cannot be moved into place stays staged, so a later run
+// publishes it instead of fetching it again.
+bool publish_staged_file(const fs::path& staged, const fs::path& target, std::error_code& ec) {
+    fs::rename(staged, target, ec);
+    if (!ec) return true;
+    fs::copy_file(staged, target, fs::copy_options::overwrite_existing, ec);
+    if (ec) return false;
+    std::error_code remove_ec;
+    fs::remove(staged, remove_ec);
+    return true;
 }
 
 // Returns 0 when the origin reports no usable Content-Length.
@@ -2053,7 +2092,11 @@ DownloadResult HttpClient::download_parallel(const std::string& url,
         resuming = false;
 
         const size_t count = chunk.spans.size();
-        result.max_parts_used = (std::max)(result.max_parts_used, static_cast<int>(count));
+        int opening = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (chunk.offsets[i] < chunk.spans[i].second - chunk.spans[i].first + 1) ++opening;
+        }
+        result.max_parts_used = (std::max)(result.max_parts_used, opening);
 
         std::vector<std::atomic<uint64_t>> received(count);
         std::vector<std::atomic<uint64_t>> durable(count);
@@ -2088,6 +2131,18 @@ DownloadResult HttpClient::download_parallel(const std::string& url,
         const uint64_t already_received = received_in_chunk();
         const auto chunk_started = std::chrono::steady_clock::now();
         std::vector<std::thread> workers;
+        // A callback or cancel predicate that throws must not leave a joinable
+        // thread behind: destroying one calls std::terminate.
+        struct JoinOnExit {
+            std::atomic<bool>& stop;
+            std::vector<std::thread>& workers;
+            ~JoinOnExit() {
+                stop.store(true);
+                for (auto& worker : workers) {
+                    if (worker.joinable()) worker.join();
+                }
+            }
+        } join_on_exit{stop, workers};
         workers.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             const auto [start, last] = chunk.spans[i];
@@ -2130,6 +2185,7 @@ DownloadResult HttpClient::download_parallel(const std::string& url,
         const double seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - chunk_started).count();
         for (auto& worker : workers) worker.join();
+        workers.clear();
         save_journal();
 
         const uint64_t fresh = received_in_chunk() - already_received;
@@ -2146,6 +2202,10 @@ DownloadResult HttpClient::download_parallel(const std::string& url,
         }
         if (failure) {
             result.http_code = failure->http_code;
+            result.curl_code = static_cast<int>(failure->curl_code);
+            if (failure->curl_code != CURLE_OK) {
+                result.curl_error = curl_easy_strerror(failure->curl_code);
+            }
             result.ranges_unsupported = failure->range_unusable;
             result.disk_full = failure->disk_full;
             result.permanent = failure->permanent;
@@ -2189,17 +2249,15 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // A partial is only worth keeping when a later call may resume it; otherwise a
     // failed or cancelled multi-GB download would stay on disk.
     struct DiscardPartialOnExit {
-        const fs::path& path;
-        const fs::path& journal;
+        const std::string& path;
         bool active;
         ~DiscardPartialOnExit() {
             if (active) {
                 std::error_code ec;
-                fs::remove(path, ec);
-                fs::remove(journal, ec);
+                remove_staged_download(path, ec);
             }
         }
-    } discard_partial_on_exit{partial_path_fs, journal_path_fs, !options.resume_partial};
+    } discard_partial_on_exit{partial_path, !options.resume_partial};
 
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
@@ -2207,8 +2265,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
         auto hash_result = verify_file_hash(output_path_fs, expected_hash);
         if (hash_result.ok) {
             std::error_code remove_partial_ec;
-            fs::remove(partial_path_fs, remove_partial_ec);
-            fs::remove(journal_path_fs, remove_partial_ec);
+            remove_staged_download(partial_path, remove_partial_ec);
             final_result.success = true;
             final_result.bytes_downloaded = 0;
             LOG(INFO, "Download") << "File already exists and hash verified; removed stale partial: "
@@ -2260,6 +2317,13 @@ DownloadResult HttpClient::download_file(const std::string& url,
         }
     }
 
+    if (cancel.cancelled() || g_download_cancelled.load()) {
+        final_result.cancelled = true;
+        final_result.can_resume = true;
+        final_result.error_message = "Download cancelled by user";
+        return final_result;
+    }
+
     if (options.parallel_parts > 1 && download_rate_limit_bytes_per_second_.load() == 0) {
         const size_t total = options.expected_total_bytes > 0
             ? options.expected_total_bytes
@@ -2283,14 +2347,13 @@ DownloadResult HttpClient::download_file(const std::string& url,
             if (!parallel.success && !parallel.ranges_unsupported) {
                 LOG(ERROR, "HttpClient") << "[Download] " << parallel.error_message << std::endl;
                 if (parallel.permanent && partial_bytes_on_disk(output_path) == 0) {
-                    fs::remove(partial_path_fs, ec);
-                    fs::remove(journal_path_fs, ec);
+                    remove_staged_download(partial_path, ec);
                 }
                 return parallel;
             }
             if (parallel.success && (!expected_hash.present() ||
                                      verify_file_hash(partial_path_fs, expected_hash).ok)) {
-                if (!atomic_replace_file(partial_path_fs, output_path_fs, ec)) {
+                if (!publish_staged_file(partial_path_fs, output_path_fs, ec)) {
                     parallel.success = false;
                     parallel.error_message =
                         "Download succeeded but failed to publish file: " + ec.message();
@@ -2302,8 +2365,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                                   << (parallel.success ? "failed verification"
                                                        : parallel.error_message)
                                   << "); using single-stream download" << std::endl;
-            fs::remove(partial_path_fs, ec);
-            fs::remove(journal_path_fs, ec);
+            remove_staged_download(partial_path, ec);
         }
     }
 
@@ -2311,8 +2373,13 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // it arrived, so the single stream cannot append to it.
     if (fs::exists(journal_path_fs)) {
         std::error_code ec;
-        fs::remove(partial_path_fs, ec);
-        fs::remove(journal_path_fs, ec);
+        if (!remove_staged_download(partial_path, ec)) {
+            final_result.error_message =
+                "Could not discard an unfinished parallel download: " + partial_path + " (" +
+                ec.message() + ")";
+            LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
+            return final_result;
+        }
     }
 
     // Check for existing partial file to resume
@@ -2492,6 +2559,14 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
 std::string part_journal_path(const std::string& partial_path) {
     return partial_path + ".parts";
+}
+
+bool remove_staged_download(const std::string& partial_path, std::error_code& ec) {
+    ec.clear();
+    fs::remove(path_from_utf8(partial_path), ec);
+    if (ec) return false;
+    fs::remove(path_from_utf8(part_journal_path(partial_path)), ec);
+    return !ec;
 }
 
 size_t partial_bytes_on_disk(const std::string& output_path) {

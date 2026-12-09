@@ -13,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace lemon {
@@ -307,6 +308,10 @@ size_t partial_bytes_on_disk(const std::string& output_path);
 
 // Where the progress of an unfinished parallel download is recorded.
 std::string part_journal_path(const std::string& partial_path);
+
+// Removes an unfinished download's staged file, then its journal. The journal stays
+// when the staged file cannot go: without it a pre-sized file reads as finished.
+bool remove_staged_download(const std::string& partial_path, std::error_code& ec);
 
 // Global flag: set from signal handler to cancel in-progress model downloads.
 // Checked by the libcurl progress callback during transfer.
