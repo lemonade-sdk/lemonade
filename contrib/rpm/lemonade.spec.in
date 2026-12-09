@@ -80,6 +80,8 @@ Requires:       pciutils
 # Required by prebuilt upstream llama-server binaries downloaded at runtime
 Requires:       libssl.so.3()(64bit)
 Requires:       libcrypto.so.3()(64bit)
+Recommends:     (podman unless docker)
+Recommends:     crun
 
 %description server
 The Lemonade server subpackage contains the core LLM server and web interface.
@@ -95,7 +97,7 @@ Requires:       tar
 Requires:       gzip
 Requires:       xz
 Requires:       pciutils
-# Required by prebuilt upstream llama-server binaries downloaded at runtime
+# Required by prebuilt upstream llama-server
 Requires:       libssl.so.3()(64bit)
 Requires:       libcrypto.so.3()(64bit)
 
