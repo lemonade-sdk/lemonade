@@ -82,6 +82,8 @@ Requires:       libssl.so.3()(64bit)
 Requires:       libcrypto.so.3()(64bit)
 Recommends:     (podman unless docker)
 Recommends:     crun
+Recommends:     vulkan-loader
+Recommends:     mesa-vulkan-drivers
 
 %description server
 The Lemonade server subpackage contains the core LLM server and web interface.
