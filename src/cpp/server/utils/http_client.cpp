@@ -1,5 +1,6 @@
 #include <lemon/utils/http_client.h>
 #include <lemon/utils/path_utils.h>
+#include <lemon/utils/safe_fs.h>
 #include <lemon/utils/aixlog.hpp>
 #include <curl/curl.h>
 #include <iomanip>
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -171,24 +173,26 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
         return result;
     }
 
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(open_private_file(path, "rb"),
+                                                            &std::fclose);
+    if (!file) {
         result.error = "failed to open file for hash verification";
         return result;
     }
 
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
-    while (file.good()) {
-        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
-        const std::streamsize count = file.gcount();
-        if (count > 0 &&
-            EVP_DigestUpdate(ctx.get(), buffer.data(), static_cast<size_t>(count)) != 1) {
+    for (;;) {
+        const size_t count = std::fread(buffer.data(), 1, buffer.size(), file.get());
+        if (count > 0 && EVP_DigestUpdate(ctx.get(), buffer.data(), count) != 1) {
             result.error = "failed while hashing file with OpenSSL";
             return result;
         }
+        if (count < buffer.size()) {
+            break;
+        }
     }
-    if (file.bad()) {
+    if (std::ferror(file.get())) {
         result.error = "failed while reading file for hash verification";
         return result;
     }
@@ -1089,12 +1093,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
     const char* mode = (resume_from > 0) ? "ab" : "wb";
     fs::path output_path_fs = path_from_utf8(output_path);
-#ifdef _WIN32
-    std::wstring wide_mode = (resume_from > 0) ? L"ab" : L"wb";
-    FILE* fp = _wfopen(output_path_fs.c_str(), wide_mode.c_str());
-#else
-    FILE* fp = fopen(output_path.c_str(), mode);
-#endif
+    FILE* fp = open_private_file(output_path_fs, mode);
     if (!fp) {
         result.error_message = "Failed to open file for writing: " + output_path;
         curl_easy_cleanup(curl);
@@ -1656,15 +1655,24 @@ DownloadResult HttpClient::download_file(const std::string& url,
             std::error_code ec;
             fs::rename(partial_path_fs, output_path_fs, ec);
             if (ec) {
-                // Rename failed - try copy and delete
-                fs::copy_file(partial_path_fs, output_path_fs, fs::copy_options::overwrite_existing, ec);
-                if (!ec) {
-                    fs::remove(partial_path_fs, ec);
+                // A copy that lands means the download is complete; a leftover
+                // .partial only earns a warning.
+                std::error_code copy_ec;
+                fs::copy_file(partial_path_fs, output_path_fs,
+                              fs::copy_options::overwrite_existing, copy_ec);
+                if (copy_ec) {
+                    final_result.success = false;
+                    final_result.error_message =
+                        "Download succeeded but failed to rename file: " + copy_ec.message();
+                    return final_result;
                 }
-            }
-            if (ec) {
-                final_result.success = false;
-                final_result.error_message = "Download succeeded but failed to rename file: " + ec.message();
+                std::error_code remove_ec;
+                fs::remove(partial_path_fs, remove_ec);
+                if (remove_ec) {
+                    LOG(WARNING, "Download")
+                        << "Downloaded file is complete but the partial could not be removed: "
+                        << partial_path << " (" << remove_ec.message() << ")" << std::endl;
+                }
             }
             return final_result;
         }
