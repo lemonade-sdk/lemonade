@@ -34,6 +34,10 @@ ref.current = () => ({ llamacpp_args: null, merge_args: false });
 load(start, model);
 assert.deepEqual(requests.at(-1), [model, { llamacpp_args: null, merge_args: false }],
   'an intentional clear after options arrive must retain its protected fields');
+ref.current = () => null;
+const count = requests.length;
+load(start, model);
+assert.equal(requests.length, count, 'invalid configuration must not start a load');
 ref.current = null;
 load(start, model);
 assert.deepEqual(requests.at(-1), [model, {}],

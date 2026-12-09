@@ -306,6 +306,7 @@ def prepare_qwen4_gguf_mtp(setup, qwen4_family, folder, build=None, source=None)
                 command[command.index("--out") + 1] = str(staging)
             print(f"  {description} ...", flush=True)
             setup.run(command)
+        setup.refresh_draft_vocab(staging)
     except (
         setup.acquisition.AcquisitionRefused,
         SystemExit,

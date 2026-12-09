@@ -117,6 +117,31 @@ int main() {
         }
     }
     {
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        const json change = {{"strata", {{"runtime", "inkling"}}}};
+        int calls = 0;
+        const auto effect = [&](const json& applied) {
+            ++calls;
+            if (calls == 1) throw std::runtime_error("unload failed");
+            if (applied != change) throw std::runtime_error("missing pending effect");
+        };
+        try {
+            config.set(change, effect);
+            std::puts("[FAIL] Failed runtime effect was not reported");
+            ++failures;
+        } catch (const std::runtime_error&) {}
+        const auto result = config.set(change, effect);
+        if (calls != 2 || result.at("updated") != change) {
+            std::puts("[FAIL] Failed runtime effect was not retried and returned for persistence");
+            ++failures;
+        }
+        config.set(change, effect);
+        if (calls != 2) {
+            std::puts("[FAIL] Completed runtime effect was repeated");
+            ++failures;
+        }
+    }
+    {
         RuntimeConfig config(json::object());
         expect_absent_key_answers_default("disable_model_filtering", config.disable_model_filtering());
         expect_absent_key_answers_default("enable_dgpu_gtt", config.enable_dgpu_gtt());

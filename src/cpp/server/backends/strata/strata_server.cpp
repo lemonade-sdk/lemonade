@@ -131,7 +131,9 @@ json release_assets(const std::string& version) {
         }
     }
     try {
-        const json feed = json::parse(fetch("strata-feed.json"), nullptr, false);
+        const json feed = json::parse(fetch(platform() == "linux-aarch64"
+                                               ? "strata-feed-linux-aarch64.json"
+                                               : "strata-feed.json"), nullptr, false);
         if (feed.is_object()) {
             for (const char* section : {"engine", "shape_engines", "control"}) {
                 if (!feed.contains(section) || !feed.at(section).is_object() ||

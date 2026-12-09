@@ -93,8 +93,9 @@ inline void remove_shared(const fs::path& asset) {
     fs::remove(marker);
 }
 
-inline void record(const fs::path& pack, const ModelInfo& info) {
-    const fs::path cache_root = pack.parent_path().parent_path().parent_path().parent_path();
+inline void record(const fs::path& pack, const ModelInfo& info, const fs::path& root = {}) {
+    const fs::path cache_root = root.empty()
+        ? pack.parent_path().parent_path().parent_path().parent_path() : root;
     for (fs::path path = pack;; path = path.parent_path()) {
         if (fs::is_symlink(fs::symlink_status(path))) {
             throw std::runtime_error("Strata cache contains a symbolic link: " + utils::path_to_utf8(path));
@@ -188,7 +189,6 @@ inline void remove(const fs::path& root, const ModelInfo& info,
                 for (const auto& entry : fs::directory_iterator(entries_root)) {
                     if (entries_root == version_entry.path() && entry.path().filename() == "packs") continue;
                     if (!real_directory(entry.path())) {
-                        if (entries_root != version_entry.path() / "packs") continue;
                         const std::string name = utils::path_to_utf8(entry.path().filename());
                         const std::string prefix = ".lemonade-owner-";
                         const std::string suffix = ".json";
@@ -249,7 +249,7 @@ inline void remove(const fs::path& root, const ModelInfo& info,
                     for (const auto& other : others) {
                         if (other.downloaded && other.resolved_path() == pack_source && !pack_source.empty() &&
                             fs::exists(utils::path_from_utf8(pack_source))) {
-                            record(entry.path(), other);
+                            record(entry.path(), other, root);
                             shared = true;
                             continue;
                         }

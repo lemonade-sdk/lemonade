@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -168,6 +169,8 @@ private:
     std::string allowed_origins_unlocked() const;
 
     mutable std::shared_mutex mutex_;
+    std::mutex set_mutex_;
+    json pending_effects_ = json::object();
 
     // Config stored as nested JSON matching config.json structure.
     json config_;

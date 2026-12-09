@@ -284,6 +284,46 @@ async function runConfigFlowChecks() {
 async function runBehaviorChecks() {
   await runConfigFlowChecks();
   {
+    const parsed = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let initializer;
+    function find(node) {
+      if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'handleInstall') {
+        initializer = node.initializer.getText(parsed);
+      }
+      ts.forEachChild(node, find);
+    }
+    find(parsed);
+    const output = ts.transpileModule(`module.exports = ${initializer};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const save = deferred();
+    const serverGenerationRef = { current: 0 };
+    const api = { baseUrl: 'server-a', installBackend: async () => { throw new Error('must not install'); } };
+    const messages = [];
+    const module = { exports: {} };
+    vm.runInNewContext(output, {
+      module, api, serverGenerationRef, AbortController,
+      useCallback: fn => fn,
+      backendKey: (recipe, backend) => `${recipe}:${backend}`,
+      backendDownloadName: (recipe, backend) => `${recipe}:${backend}`,
+      RECIPE_LABELS: {},
+      sysInfoRef: { current: null },
+      setInstalling: () => {},
+      strataRuntimeDraft: 'inkling',
+      handleRuntimeChange: () => save.promise,
+      setStrataRuntimeDraft: () => {},
+      fetchInfo: () => {},
+      syncBackendStatus: () => {},
+      toast: message => messages.push(message),
+    });
+    const pending = module.exports('strata', 'rocm', true);
+    serverGenerationRef.current++;
+    api.baseUrl = 'server-b';
+    save.resolve(true);
+    await pending;
+    assert.match(messages[0], /Server changed/);
+  }
+  {
     const store = createDownloadStore([backendItem('downloading', true)]);
     const { waitForBackendDownloadTerminal } = buildRuntimeHelpers(store);
     const controller = new AbortController();

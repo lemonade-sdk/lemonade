@@ -1547,8 +1547,10 @@ void Router::unload_model(const std::string& model_name) {
 
 void Router::unload_models_for_recipe(const std::string& recipe) {
     std::unique_lock<std::mutex> lock(load_mutex_);
-    wait_for_slot_clearance(lock);
-    load_cv_.wait(lock, [&] { return !is_loading_; });
+    load_cv_.wait(lock, [&] {
+        return !is_loading_ &&
+               (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+    });
 
     std::vector<WrappedServer*> matching;
     for (const auto& server : loaded_servers_) {

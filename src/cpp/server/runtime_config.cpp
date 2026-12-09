@@ -4,6 +4,7 @@
 #include "lemon/models/configured_catalog.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
+#include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/rate_limit_utils.h"
 #include <algorithm>
@@ -1402,6 +1403,7 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         validate(key, value);
     }
 
+    std::lock_guard<std::mutex> set_lock(set_mutex_);
     json applied_diff = json::object();
     json updated = json::object();
 
@@ -1415,9 +1417,13 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         }
     } // Lock released
 
-    // Execute side effects outside the lock
-    if (side_effect_cb && !applied_diff.empty()) {
-        side_effect_cb(applied_diff);
+    if (side_effect_cb || !pending_effects_.empty()) {
+        pending_effects_ = utils::JsonUtils::merge(pending_effects_, applied_diff);
+    }
+    if (side_effect_cb && !pending_effects_.empty()) {
+        updated = utils::JsonUtils::merge(pending_effects_, updated);
+        side_effect_cb(pending_effects_);
+        pending_effects_ = json::object();
     }
 
     json response = {{"status", "success"}, {"updated", updated}};

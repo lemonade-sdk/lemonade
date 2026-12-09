@@ -66,6 +66,9 @@ class StrataModelsTest(unittest.TestCase):
             acquisition=SimpleNamespace(AcquisitionRefused=AcquisitionRefused),
             qwen4_gguf_prepare=Mock(),
             run=Mock(),
+            refresh_draft_vocab=lambda runtime: (
+                runtime / "draft_vocab.bin"
+            ).write_text("vocab", encoding="utf-8"),
             qwen4_tokenizer_dir=lambda model, out, engine, data: out,
         )
         with tempfile.TemporaryDirectory() as temp:
@@ -85,6 +88,8 @@ class StrataModelsTest(unittest.TestCase):
                     runtime = Path(command[command.index("--out") + 1])
                     runtime.mkdir(parents=True, exist_ok=True)
                     for name in bridge.QWEN4_GGUF_MTP_RUNTIME_FILES:
+                        if name == "draft_vocab.bin":
+                            continue
                         (runtime / name).write_text("runtime", encoding="utf-8")
 
             setup.run.side_effect = prepare_mtp_runtime
@@ -386,6 +391,9 @@ class StrataModelsTest(unittest.TestCase):
             ROOT=None,
             acquisition=SimpleNamespace(AcquisitionRefused=AcquisitionRefused),
             run=Mock(),
+            refresh_draft_vocab=lambda runtime: (
+                runtime / "draft_vocab.bin"
+            ).write_text("vocab", encoding="utf-8"),
         )
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -405,6 +413,8 @@ class StrataModelsTest(unittest.TestCase):
                     if not complete:
                         names = names[:-2]
                     for name in names:
+                        if name == "draft_vocab.bin":
+                            continue
                         (staging / name).write_text("runtime", encoding="utf-8")
 
             setup.run.side_effect = lambda command: convert(command, complete=False)

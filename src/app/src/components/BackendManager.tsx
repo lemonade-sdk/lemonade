@@ -839,6 +839,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   const terminalBackendRefreshRef = useRef<Set<string>>(new Set());
   const systemInfoRequestRef = useRef(0);
   const runtimeConfigRequestRef = useRef(0);
+  const serverGenerationRef = useRef(0);
   const pendingBackendActionsRef = useRef<Map<string, PendingBackendAction>>(new Map());
   const backendSyncPromisesRef = useRef<Map<string, Promise<BackendSyncResult>>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
@@ -850,7 +851,10 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   }, [sysInfo]);
 
   useEffect(() => setStrataRuntimeDraft(null), [savedStrataRuntime]);
-  useEffect(() => api.onServerChange(() => setStrataRuntimeDraft(null)), []);
+  useEffect(() => api.onServerChange(() => {
+    serverGenerationRef.current += 1;
+    setStrataRuntimeDraft(null);
+  }), []);
 
   /* ── Fetch system-info ────────────────────────────────── */
 
@@ -1006,13 +1010,16 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     const initialInfo = sysInfoRef.current?.recipes?.[recipe]?.backends?.[backend];
     const downloadName = backendDownloadName(recipe, backend);
     const waitController = new AbortController();
+    const serverGeneration = serverGenerationRef.current;
+    const serverUrl = api.baseUrl;
     let actionUrl = '';
     let installError: Error | null = null;
 
     setInstalling(key);
     if (recipe === 'strata' && isUpdate && strataRuntimeDraft !== null) {
       const saved = await handleRuntimeChange('strata', strataRuntimeDraft);
-      if (!saved) {
+      if (!saved || serverGenerationRef.current !== serverGeneration || api.baseUrl !== serverUrl) {
+        if (saved) toast('Server changed during runtime update; installation was not started.');
         setInstalling(current => current === key ? null : current);
         return;
       }

@@ -163,6 +163,16 @@ int main() {
           !fs::exists(cache::marker_for(interrupted)) &&
           !fs::exists(root / "rocm" / "v7" / "dflash2"));
 
+    const fs::path direct_interrupted = root / "rocm" / "v15" / cache::key(model.resolved_path());
+    cache::record(direct_interrupted, model, root);
+    fs::create_directories(root / "rocm" / "v15" / "dflash2");
+    cache::record_new_shared(root / "rocm" / "v15" / "dflash2", false);
+    fs::remove_all(direct_interrupted);
+    cache::remove(root, model, {});
+    check("direct orphan marker triggers draft cleanup",
+          !fs::exists(cache::marker_for(direct_interrupted)) &&
+          !fs::exists(root / "rocm" / "v15" / "dflash2"));
+
     const fs::path unowned_pack = root / "rocm" / "v10" / "packs" / cache::key(model.resolved_path());
     cache::record(unowned_pack, model);
     fs::create_directories(root / "rocm" / "v10" / "dflash2");
@@ -190,6 +200,22 @@ int main() {
         check("preparation rejects a symlinked cache backend", rejected);
     } else {
         std::printf("SKIP symlink checks: %s\n", symlink_error.message().c_str());
+    }
+
+    fs::create_directories(test_dir / "real-cache" / "strata");
+    symlink_error.clear();
+    fs::create_directory_symlink(test_dir / "real-cache", test_dir / "linked-cache", symlink_error);
+    if (!symlink_error) {
+        const fs::path linked_root = test_dir / "linked-cache" / "strata";
+        for (const auto& layout : {fs::path("v16"), fs::path("v17") / "packs"}) {
+            const fs::path linked_pack = linked_root / "cuda" / layout / cache::key(model.resolved_path());
+            fs::create_directories(linked_pack);
+            cache::remove(linked_root, model, {alias});
+            check("legacy owner is recorded beneath a symlinked cache directory",
+                  fs::exists(cache::marker_for(linked_pack)));
+        }
+    } else {
+        std::printf("SKIP cache-directory symlink checks: %s\n", symlink_error.message().c_str());
     }
 
     fs::remove_all(test_dir);
