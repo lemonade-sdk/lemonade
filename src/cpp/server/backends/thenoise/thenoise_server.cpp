@@ -167,9 +167,11 @@ std::string resolve_thenoise_backend(const std::string& requested) {
 #ifdef _WIN32
 void launch_bundled_python(std::string& exe_path,
                            std::vector<std::string>& args,
-                           std::vector<std::pair<std::string, std::string>>& env_vars) {
+                           std::vector<std::pair<std::string, std::string>>& env_vars,
+                           const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"));
+        exe_path, get_environment_variable_utf8("PATH"), backend,
+        get_environment_variable_utf8("TORCHDYNAMO_DISABLE"));
     exe_path = launch.executable;
     args.insert(args.begin(), launch.args.begin(), launch.args.end());
     env_vars = launch.env_vars;
@@ -183,13 +185,15 @@ InstallParams TheNoiseServer::get_install_params(const std::string& backend, con
     if (backend == "cuda") {
 #if defined(__linux__) && defined(__x86_64__)
         params.filename = version + "-cuda-x64.tar.gz";
-        return params;
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+        params.filename = version + "-cuda-win-x64.zip";
 #else
-        throw std::runtime_error("TheNoise CUDA is supported on Linux x86_64 only");
+        throw std::runtime_error("TheNoise CUDA is supported on Linux and Windows x86_64 only");
 #endif
+        return params;
     }
     if (backend != "rocm") {
-        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda (Linux)");
+        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
 
     std::string target_arch = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
@@ -313,7 +317,7 @@ void TheNoiseServer::load(const std::string& model_name,
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
     LOG(DEBUG, "TheNoise") << "Launching bundled interpreter: " << exe_path << std::endl;
 #endif
     BackendUtils::apply_accelerator_device_env_vars(env_vars, "TheNoise", backend, selected_device);
@@ -1122,7 +1126,7 @@ std::string TheNoiseServer::upscale_via_cli(
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
 #endif
     const std::string selected_device = recipe_options_.has_option("thenoise_device")
         ? recipe_options_.get_option("thenoise_device").get<std::string>() : "";
