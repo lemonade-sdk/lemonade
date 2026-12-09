@@ -286,6 +286,21 @@ if getent group video >/dev/null; then
     usermod -a -G video lemonade || true
 fi
 
+# Rootless Podman needs a subordinate ID range, which a system account does not get.
+subid_source=$(awk -F'[: \t]+' '$1 == "subid" { print $2; exit }' %{_sysconfdir}/nsswitch.conf 2>/dev/null)
+if [ -z "$subid_source" ] || [ "$subid_source" = files ]; then
+    touch %{_sysconfdir}/subuid %{_sysconfdir}/subgid
+    subid_start=$(cat %{_sysconfdir}/subuid %{_sysconfdir}/subgid |
+        awk -F: 'BEGIN { m = 100000 } NF >= 3 { e = $2 + $3; if (e > m) m = e } END { print m }')
+    subid_range="$subid_start-$((subid_start + 65535))"
+    grep -qs '^lemonade:' %{_sysconfdir}/subuid || usermod --add-subuids "$subid_range" lemonade ||
+        echo "lemonade-server: could not allocate subordinate UIDs $subid_range to lemonade;" \
+            "container backends under lemond.service will not start until it has them" >&2
+    grep -qs '^lemonade:' %{_sysconfdir}/subgid || usermod --add-subgids "$subid_range" lemonade ||
+        echo "lemonade-server: could not allocate subordinate GIDs $subid_range to lemonade;" \
+            "container backends under lemond.service will not start until it has them" >&2
+fi
+
 %preun server
 %systemd_preun lemond.service
 %systemd_user_preun lemond.service
