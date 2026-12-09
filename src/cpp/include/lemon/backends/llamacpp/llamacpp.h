@@ -29,6 +29,9 @@ inline const BackendDescriptor descriptor = {
          "Comma-separated list of accelerator devices to use (e.g. Vulkan0)", "Llama.cpp Backend Options"},
         {"llamacpp_args", "--llamacpp-args", "", "ARGS",
          "Custom arguments to pass to llama-server", "Llama.cpp Backend Options"},
+        {"parallel_requests", "--parallel-requests", 0, "SIZE",
+         "Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required",
+         "Llama.cpp Backend Options"},
     },
     /*support*/ {
         {"system", BackendTier::Core, BackendFormat::Native, {"linux"}, {{"cpu", {"x86_64", "arm64"}}}, "x86_64/ARM64 CPU, GPU"},

@@ -3,6 +3,7 @@
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
 #include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -136,7 +137,8 @@ static bool is_dflash_draft_checkpoint(std::string checkpoint) {
 static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
                                                  const std::string& backend,
                                                  const std::string& custom_args,
-                                                 bool merge_args) {
+                                                 bool merge_args,
+                                                 int parallel_requests) {
     if (!merge_args) return custom_args;
 
     std::vector<RuntimeArgDefault> defaults;
@@ -159,8 +161,9 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
 
     // An auto slot count also enables the unified KV buffer, which advertises the
     // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets.
-    defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
+    // ctx_size the context a request actually gets. parallel_requests sets the
+    // count itself, with a separate KV cache per slot (see load()).
+    if (parallel_requests <= 1) defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -306,6 +309,7 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
 
     int ctx_size = options.get_option("ctx_size");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
     // "auto" is kept by the option layers so it can override an inherited device;
@@ -434,7 +438,23 @@ void LlamaCppServer::load(const std::string& model_name,
     } else {
         push_arg(args, reserved_flags, "-m", gguf_path, std::vector<std::string>{"--model"});
     }
-    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
+    push_arg(args, reserved_flags, "--ctx-size",
+             std::to_string(parallel::total_llama_context(ctx_size, parallel_requests)),
+             std::vector<std::string>{"-c"});
+    if (parallel_requests > 1) {
+        if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
+            decision_model_ || encoder_decision_model) {
+            throw std::invalid_argument(std::string(parallel::kOption) +
+                                        " is only available for chat models");
+        }
+        // A separate KV cache per slot gives every request the whole ctx_size.
+        // In a unified buffer, requests that together outgrow it all fail.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
+                 std::vector<std::string>{"-np"});
+        push_arg(args, reserved_flags, "--no-kv-unified",
+                 std::vector<std::string>{"-no-kvu", "--kv-unified", "-kvu"});
+        push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
+    }
 
     std::optional<CudaUuidSelection> cuda_uuid_selection;
     if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
@@ -602,6 +622,7 @@ void LlamaCppServer::load(const std::string& model_name,
                      command);
         if (!supports_embeddings && !supports_reranking && !decision_model_) {
             chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+            report_parallel_requests(parallel_requests, ctx_size);
         }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
@@ -792,7 +813,30 @@ void LlamaCppServer::load(const std::string& model_name,
         command);
     if (!supports_embeddings && !supports_reranking && !decision_model_) {
         chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+        report_parallel_requests(parallel_requests, ctx_size);
     }
+}
+
+void LlamaCppServer::report_parallel_requests(int requests, int ctx_size) {
+    const json slots = read_context_metadata("/slots");
+    if (requests > 1) {
+        const std::string problem = parallel::llama_slots_problem(slots, requests, ctx_size);
+        if (!problem.empty()) {
+            stop_server();
+            const std::string message =
+                "llama.cpp did not start " + std::to_string(requests) + " parallel requests of " +
+                std::to_string(ctx_size) + " tokens each: " + problem +
+                ". Check the llama.cpp backend version, llamacpp_args and memory.";
+            // A wrong slot count repeats on every attempt, so it must not evict
+            // other models. Slots that are too small may be short of memory.
+            if (!slots.is_array() || slots.size() != static_cast<std::size_t>(requests)) {
+                throw ConfigurationException(message);
+            }
+            throw std::runtime_error(message);
+        }
+    }
+    parallel_report_ =
+        parallel::llama_report(slots, get_launch_command(), chat_context_capacity_).to_json();
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -1256,7 +1300,8 @@ public:
             backend_value.is_string() ? backend_value.get<std::string>() : "";
         options.set_option(
             "llamacpp_args",
-            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args));
+            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args,
+                                          parallel::requested(options.get_option(parallel::kOption))));
     }
 
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {

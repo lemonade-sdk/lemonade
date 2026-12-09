@@ -381,6 +381,7 @@ The following options are available depending on the recipe being used:
 | `--llamacpp BACKEND` | LlamaCpp backend to use | Auto-detected |
 | `--llamacpp-device DEVICES` | Comma-separated list of accelerator devices to use (e.g. Vulkan0) | `""` |
 | `--llamacpp-args ARGS` | Custom arguments to pass to llama-server | `""` |
+| `--parallel-requests SIZE` | Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required | `0` |
 
 #### HRX GPU (`llamacpp-hrx` recipe)
 
@@ -394,6 +395,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+| `--parallel-requests SIZE` | Chat requests that compute at once on an elastic KV pool (0-8, 0 = the card's setting); reload required | `0` |
 
 #### Strata (`strata` recipe)
 
@@ -479,6 +481,7 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+| `--parallel-requests SIZE` | Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required | `0` |
 
 #### ThinkSound (`thinksound` recipe)
 
