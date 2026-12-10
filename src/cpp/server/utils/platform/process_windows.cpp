@@ -18,6 +18,7 @@
 #endif
 
 #include <lemon/utils/process_platform.h>
+#include <lemon/utils/cmd_command_line.h>
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
 #include <cctype>
@@ -689,8 +690,8 @@ public:
         si.hStdError = stdout_write;
 
         PROCESS_INFORMATION pi = {};
-        // Wrap in cmd /c so shell features (redirection, pipes) work
-        std::string cmdline = "cmd /c " + command;
+        // Run through cmd.exe so shell features (redirection, pipes) work
+        std::string cmdline = build_cmd_exe_command_line(command);
         BOOL success = CreateProcessA(
             nullptr, const_cast<char*>(cmdline.c_str()),
             nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
