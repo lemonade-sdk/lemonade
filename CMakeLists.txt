@@ -1097,6 +1097,8 @@ set(SOURCES_CORE
     src/cpp/server/wrapped_server.cpp
     src/cpp/server/server_process.cpp
     src/cpp/server/streaming_proxy.cpp
+    src/cpp/server/chat_context.cpp
+    src/cpp/server/parallel_requests.cpp
     src/cpp/server/system_info.cpp
     src/cpp/server/recipe_options.cpp
     src/cpp/server/routing_classifier_services.cpp
@@ -1350,6 +1352,26 @@ if(BUILD_TESTING AND EXISTS "${LLAMACPP_REQUEST_TEST_SOURCE}")
     )
     target_link_libraries(test_llamacpp_request PRIVATE nlohmann_json::nlohmann_json)
     add_cpp_ci_test(llamacpp_request CI OFF COMMAND test_llamacpp_request)
+endif()
+
+set(CHAT_CONTEXT_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_chat_context.cpp")
+if(BUILD_TESTING AND EXISTS "${CHAT_CONTEXT_TEST_SOURCE}")
+    add_executable(test_chat_context
+        ${CHAT_CONTEXT_TEST_SOURCE}
+        src/cpp/server/chat_context.cpp
+    )
+    target_link_libraries(test_chat_context PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(chat_context CI ON COMMAND test_chat_context)
+endif()
+
+set(PARALLEL_REQUESTS_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_parallel_requests.cpp")
+if(BUILD_TESTING AND EXISTS "${PARALLEL_REQUESTS_TEST_SOURCE}")
+    add_executable(test_parallel_requests
+        ${PARALLEL_REQUESTS_TEST_SOURCE}
+        src/cpp/server/parallel_requests.cpp
+    )
+    target_link_libraries(test_parallel_requests PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(parallel_requests CI ON COMMAND test_parallel_requests)
 endif()
 
 set(LLAMACPP_SYSTEMONE_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_systemone.cpp")

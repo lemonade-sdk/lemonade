@@ -2,6 +2,8 @@
 #include "lemon/backends/vllm/vllm.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/model_manager.h"
@@ -349,6 +351,7 @@ void VLLMServer::load(const std::string& model_name,
                      const ModelInfo& model_info,
                      const RecipeOptions& options,
                      bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     LOG(INFO, "vLLM") << "Loading model: " << model_name << std::endl;
 
     std::string vllm_backend = options.get_option("vllm_backend");
@@ -544,6 +547,13 @@ void VLLMServer::load(const std::string& model_name,
                    "(e.g. 'sudo apt install gcc' or 'sudo dnf install gcc')";
         }
         throw std::runtime_error(err);
+    }
+    chat_context_capacity_ = chat_context::model_capacity(
+        read_context_metadata("/v1/models"), model_name, "max_model_len");
+    // vLLM batches continuously; its own --max-num-seqs bounds the batch.
+    if (model_info.type == ModelType::LLM) {
+        parallel_report_ =
+            parallel::vllm_report(get_launch_command(), chat_context_capacity_).to_json();
     }
 }
 

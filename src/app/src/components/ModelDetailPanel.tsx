@@ -299,6 +299,7 @@ function draftFieldsEqual(
 
 const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Context size',
+  parallel_requests: 'Parallel requests',
   strata_backend: 'Backend',
   strata_parallel: 'Parallel slots',
   strata_args: 'Additional backend CLI arguments',
@@ -2159,7 +2160,7 @@ const ModelConfigurationTab: React.FC<{
     }
 
     if (recipeOptionIsNumeric(systemInfo, activeRecipe, String(key))) {
-      const max = key === 'strata_parallel' ? strataParallelMax(model) : undefined;
+      const max = key === 'strata_parallel' ? strataParallelMax(model) : key === 'parallel_requests' ? 8 : undefined;
       const stepNumericInput = (direction: -1 | 1) => {
         const input = document.getElementById(fieldId);
         if (!(input instanceof HTMLInputElement)) return;
@@ -2180,7 +2181,7 @@ const ModelConfigurationTab: React.FC<{
               id={fieldId}
               className="input detail-configuration__number-input"
               type="number"
-              min={key === 'strata_parallel' ? 1 : undefined}
+              min={key === 'strata_parallel' ? 1 : key === 'parallel_requests' ? 0 : undefined}
               max={max}
               value={draftValue}
               placeholder={optionalDisplayValue(baseValue) || ''}

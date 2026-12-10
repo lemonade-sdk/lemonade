@@ -2762,6 +2762,26 @@
             "height": 1024
         }
     },
+    "Ideogram-4.6": {
+        "checkpoints": {
+            "main": "AcademiaSD/Ideogram4.6_weights:Ideogram-4.6-dev_transformer_bf16.safetensors",
+            "text_encoder": "Comfy-Org/Qwen-Image-2.1:text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+            "vae": "Comfy-Org/Fibo-2.0:vae/flux2-vae.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "image",
+            "edit"
+        ],
+        "size": 26.31,
+        "recipe_options": {
+            "steps": 12,
+            "cfg_scale": 1,
+            "width": 1024,
+            "height": 1024
+        }
+    },
     "Z-Image-Turbo-TheNoise": {
         "checkpoints": {
             "main": "Comfy-Org/z_image_turbo:split_files/diffusion_models/z_image_turbo_bf16.safetensors",
