@@ -465,12 +465,27 @@ bool Router::ensure_loaded_model_residency_canonical(
         residency_class_for_load_purpose(load_purpose);
 
     std::unique_lock<std::mutex> lock(load_mutex_);
+    WrappedServer* reusable = nullptr;
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_ &&
-               (!exclusive_active_ ||
-                exclusive_owner_ == std::this_thread::get_id());
+        if (exclusive_active_ && exclusive_owner_ != std::this_thread::get_id()) {
+            return false;
+        }
+        if (!is_loading_) return true;
+
+        auto* existing = find_server_by_model_name(canonical_model_name);
+        if (existing && existing->is_backend_alive() &&
+            existing->get_residency_class() == requested_residency_class) {
+            reusable = existing;
+            return true;
+        }
+        return false;
     }, cancel);
     if (!ready) throw std::runtime_error("load cancelled");
+
+    if (reusable) {
+        reusable->update_access_time();
+        return true;
+    }
 
     prune_unavailable_servers_locked();
 
