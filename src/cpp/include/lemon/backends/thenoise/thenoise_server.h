@@ -38,7 +38,8 @@ public:
     json image_variations(const json& request) override;
 
     // IVideoServer implementation
-    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr) override;
+    json video_generations(const json& request, std::atomic<bool>* cancel = nullptr,
+                           const ProgressFn& progress = {}) override;
 
     void model_3d_generations(const json& request, httplib::DataSink& sink) override;
 
@@ -54,7 +55,8 @@ protected:
                  const utils::RequestCancelToken& cancel, json& status,
                  utils::HttpResponse& content, long content_timeout = 120,
                  std::chrono::milliseconds render_timeout = std::chrono::milliseconds::zero(),
-                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250));
+                 std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250),
+                 const ProgressFn& progress = {});
 
 private:
     std::mutex mesh_request_mutex_;

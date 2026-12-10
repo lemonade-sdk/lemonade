@@ -317,7 +317,8 @@ int main() {
     check("image jobs preserve n and b64_json", data.size() == 2 &&
           lemon::utils::JsonUtils::base64_decode(data[0].value("b64_json", "")) == png &&
           lemon::utils::JsonUtils::base64_decode(data[1].value("b64_json", "")) == png &&
-          calls == before_images + 2 && path() == "/jobs/text2image" && !body().contains("out"));
+          calls == before_images + 2 && path() == "/jobs/text2image" && !body().contains("out") &&
+          body().value("upscale", true) == false);
     const json edit = {{"prompt", "edit"}, {"image_files", json::array({
         {{"data", "first"}}, {{"data", "second"}}})}};
     mode = 9;
@@ -332,7 +333,17 @@ int main() {
     check("edit job preserves reference images and accepts image/x-png", edit_data.size() == 1 &&
           lemon::utils::JsonUtils::base64_decode(edit_data[0].value("b64_json", "")) == png &&
           path() == "/jobs/edit" && body().at("image") == json::array({"first", "second"}) &&
-          !body().contains("image_files") && !body().contains("out"));
+          !body().contains("image_files") && !body().contains("out") &&
+          body().value("upscale", true) == false);
+
+    mode = 0;
+    model.image_generations({{"prompt", "test"}, {"upscale", true}});
+    check("explicit upscale is forwarded", body().value("upscale", false) == true);
+    model.image_generations({{"prompt", "test"}, {"refine_steps", 2}});
+    check("a refine knob leaves the upscale answer to the backend",
+          body().contains("refine_steps") && !body().contains("upscale"));
+    model.image_generations({{"prompt", "test"}, {"upscale", nullptr}});
+    check("an explicit null asks the model", body().contains("upscale") && body()["upscale"].is_null());
 
     for (const bool editing : {false, true}) {
         mode = editing ? 7 : 6;

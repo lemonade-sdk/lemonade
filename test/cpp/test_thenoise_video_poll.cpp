@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -35,7 +36,7 @@ const std::string clip_bytes("\x1a\x45\xdf\xa3\0video", 10);
 struct FakeBackend {
     httplib::Server server;
     std::thread thread;
-    std::atomic<int> submits{0}, polls{0}, cancels{0}, downloads{0}, after_cancel{0};
+    std::atomic<int> submits{0}, polls{0}, cancels{0}, downloads{0}, after_cancel{0}, progress_polls{0};
     std::atomic<bool> fail_first_poll{false}, hold_running{false}, cancel_on_submit{false};
     std::atomic<bool> complete_on_cancel{false}, fail_all_polls{false};
     std::atomic<bool> stall_content{false}, release_content{false};
@@ -62,6 +63,15 @@ struct FakeBackend {
             if (fail_all_polls || fail_first_poll.exchange(false)) {
                 res.status = 503;
                 res.set_content("busy", "text/plain");
+                return;
+            }
+            if (progress_polls > 0) {
+                const int left = --progress_polls;
+                res.set_content(left == 3   ? R"({"status":"running","progress":{"stage":"loading","step":0,"of":0}})"
+                                : left == 2 ? R"({"status":"running","progress":{"stage":"sampling","step":2,"of":4}})"
+                                : left == 1 ? R"({"status":"running","progress":{"stage":"sampling","step":"2","of":4}})"
+                                            : R"({"status":"running","progress":{"stage":5,"step":"2","of":4.5}})",
+                                "application/json");
                 return;
             }
             if (hold_running) {
@@ -137,7 +147,8 @@ void test_success() {
         {"sampling_method", "euler"}, {"seed", -7}, {"fps", 24}, {"output_format", "mp4"}});
     const auto body = backend.body();
     check("request maps only video fields", body == json({{"prompt", "a cat"}, {"frames", 33},
-        {"guidance_scale", 1.0}, {"sampler", "euler"}, {"seed", -1}, {"fps", 24}, {"output_format", "mp4"}}));
+        {"guidance_scale", 1.0}, {"sampler", "euler"}, {"seed", -1}, {"fps", 24},
+        {"upscale", false}, {"output_format", "mp4"}}));
     check("transient poll failure retried, submit not repeated", backend.polls == 2 && backend.submits == 1);
     check("resolved metadata and MIME", result.value("frame_count", 0) == 33 &&
         result.value("fps", 0.0) == 24 && result.value("mime_type", "") == "video/mp4");
@@ -146,7 +157,7 @@ void test_success() {
     const auto next = model.video_generations({{"prompt", "another cat"}, {"duration", 2.0},
         {"image", "aW1hZ2U="}});
     check("duration and start image forwarded, no image defaults", backend.body() == json({{"prompt", "another cat"},
-        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"output_format", "webm"}}));
+        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"upscale", false}, {"output_format", "webm"}}));
     check("WebM content", next.value("mime_type", "") == "video/webm");
 
     model.options({{"video_frames", 65}, {"fps", 16}, {"width", 832}, {"height", 480},
@@ -156,7 +167,31 @@ void test_success() {
     check("explicit duration and steps override stored defaults", backend.body() == json({
         {"prompt", "recipe"}, {"duration", 2}, {"fps", 16}, {"width", 832}, {"height", 480},
         {"steps", 4}, {"guidance_scale", 1.0}, {"sampler", "unipc"}, {"flow_shift", 5.0},
-        {"output_format", "webm"}}));
+        {"upscale", false}, {"output_format", "webm"}}));
+
+    model.video_generations({{"prompt", "bigger"}, {"upscale", true}});
+    check("explicit upscale forwarded", backend.body().value("upscale", false) == true);
+    model.video_generations({{"prompt", "model answer"}, {"upscale", nullptr}});
+    check("explicit null asks the model", backend.body().contains("upscale") &&
+          backend.body()["upscale"].is_null());
+}
+
+void test_progress() {
+    FakeBackend backend;
+    FakeTheNoise model(backend.port);
+    backend.progress_polls = 4;
+    std::vector<json> seen;
+    const auto result = model.video_generations({{"prompt", "a cat"}}, nullptr,
+                                                [&](const json& p) { seen.push_back(p); });
+    check("progress: the clip still comes back", result.contains("b64_json"));
+    check("progress: an uncounted stage has null counts", seen.size() == 4 &&
+          seen[0] == json({{"stage", "loading"}, {"completed", nullptr}, {"total", nullptr}}));
+    check("progress: sampling steps are passed on", seen.size() == 4 &&
+          seen[1] == json({{"stage", "sampling"}, {"completed", 2}, {"total", 4}}));
+    check("progress: a malformed step has a null count", seen.size() == 4 &&
+          seen[2] == json({{"stage", "sampling"}, {"completed", nullptr}, {"total", 4}}));
+    check("progress: fields of the wrong type are dropped", seen.size() == 4 &&
+          seen[3] == json({{"stage", ""}, {"completed", nullptr}, {"total", nullptr}}));
 }
 
 void test_cancel(bool during_submit, bool completion_wins) {
@@ -211,6 +246,7 @@ void test_cancel_content() {
 int main() {
     test_shared_recipe_defaults();
     test_success();
+    test_progress();
     test_cancel(false, false);
     test_cancel(true, false);
     test_cancel(false, true);

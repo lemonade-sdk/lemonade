@@ -2,6 +2,7 @@
 #include "lemon/backends/llamacpp/llamacpp.h"
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
+#include "lemon/chat_context.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -299,6 +300,7 @@ void LlamaCppServer::load(const std::string& model_name,
                          const ModelInfo& model_info,
                          const RecipeOptions& options,
                          bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     LOG(INFO, "LlamaCpp") << "Loading model: " << model_name << std::endl;
 
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
@@ -478,16 +480,25 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Using backend: " << llamacpp_backend << "\n"
             << "[LlamaCpp] Use GPU: " << (use_gpu ? "true" : "false") << std::endl;
 
+    // --no-mmproj is the one projector flag users may pass: it loads a vision
+    // model text-only so the projector's memory is not spent.
+    const bool disable_mmproj =
+        custom_args_has_flag(parse_custom_args(llamacpp_args), "--no-mmproj");
+
     // Add mmproj file if present (for vision models). Skip when hf_load is set —
     // llama-server resolves the mmproj companion itself from the HF repo.
-    if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
+    if (disable_mmproj) {
+        if (!mmproj_path.empty()) {
+            LOG(INFO, "LlamaCpp") << "--no-mmproj requested, loading without the vision projector" << std::endl;
+        }
+    } else if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
         push_arg(args, reserved_flags, "--mmproj", mmproj_path);
         if (!use_gpu) {
             LOG(DEBUG, "LlamaCpp") << "Skipping mmproj argument since GPU mode is not enabled" << std::endl;
             push_arg(args, reserved_flags, "--no-mmproj-offload");
         }
     }
-    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--no-mmproj", "--mmproj-auto", "--no-mmproj-auto"});
+    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--mmproj-auto", "--no-mmproj-auto"});
 
     const bool has_dflash_label =
         std::find(model_info.labels.begin(), model_info.labels.end(), "dflash") != model_info.labels.end();
@@ -589,6 +600,9 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        if (!supports_embeddings && !supports_reranking && !decision_model_) {
+            chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -776,6 +790,9 @@ void LlamaCppServer::load(const std::string& model_name,
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    if (!supports_embeddings && !supports_reranking && !decision_model_) {
+        chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+    }
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -1309,6 +1326,11 @@ public:
     }
 
     std::string validate_load(const ModelInfo& info) const override {
+        if (is_dflash_draft_checkpoint(info.checkpoint("draft")) &&
+            !has_label(info.labels, "dflash")) {
+            return "model '" + info.model_name + "' has a DFlash draft checkpoint but no "
+                   "'dflash' label. Add the label or remove the draft checkpoint.";
+        }
         if (is_rule_head_router_model(info) &&
             (info.type != ModelType::CLASSIFICATION || has_label(info.labels, "systemone"))) {
             return "model '" + info.model_name + "' has a 'rulehead' checkpoint, which lemond "

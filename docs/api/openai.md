@@ -371,6 +371,14 @@ Runs the [server-side tools](#server-side-tools) loop on `LMX-Omni-5.5B-Lite`, w
   - `prompt_tokens_details` - Breakdown of the prompt tokens, such as `cached_tokens`, when the backend reports it.
 - `timings` - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 #### Event stream
 
@@ -396,6 +404,14 @@ A chunk of the assistant's message.
 - `usage` - Token counts for the request, on an extra last chunk with an empty `choices`. Sent when the request sets `stream_options.include_usage`, and always by vLLM models.
 - `timings` - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 ##### Error event
 
@@ -1803,6 +1819,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
       "downloaded": true,
       "update_available": false,
       "suggested": false,
+      "user_registered": false,
       "labels": ["classification"],
       "components": [],
       "checkpoints": {"main": "lemonade-sdk/phishing-email-detection-distilbert-ONNX"},
@@ -1828,6 +1845,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `owned_by` - Always `"lemonade"`.
   - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+  - `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
   - `size` - Size in GB; omitted when unknown.
   - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -1836,6 +1854,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1995,6 +2014,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   "downloaded": true,
   "update_available": false,
   "suggested": true,
+  "user_registered": false,
   "labels": ["chat", "reasoning", "tool-calling"],
   "components": [],
   "checkpoints": {"main": "unsloth/Qwen3-0.6B-GGUF:Q4_0"},
@@ -2015,6 +2035,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `owned_by` - Always `"lemonade"`.
 - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
 - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+- `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
 - `size` - Size in GB; omitted when unknown.
 - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
 - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -2023,6 +2044,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `downloaded` - Whether the model is downloaded.
 - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
 - `suggested` - Whether the model is recommended for general use.
+- `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
 - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
 - `components` - The names of a collection's component models, in order; empty for other models.
 - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).

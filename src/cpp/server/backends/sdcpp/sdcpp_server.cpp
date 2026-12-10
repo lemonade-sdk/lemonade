@@ -665,10 +665,11 @@ json SDServer::image_generations(const json& request) {
                   << sd_request.dump(2) << std::endl;
 
     // Image generation can take 20+ minutes for large models; avoid timeout.
-    return forward_request("/v1/images/generations", sd_request, 0);
+    return forward_request("/v1/images/generations", sd_request, HttpClient::kNoTimeout);
 }
 
-json SDServer::video_generations(const json& request, std::atomic<bool>* cancel) {
+json SDServer::video_generations(const json& request, std::atomic<bool>* cancel,
+                                 const ProgressFn& progress) {
     if (request.contains("output_format") && request["output_format"] == "mp4") {
         return ErrorResponse::from_exception(
             InvalidRequestException("stable-diffusion.cpp video supports output_format webm, webp or avi"));
@@ -897,6 +898,16 @@ json SDServer::video_generations(const json& request, std::atomic<bool>* cancel)
         failed_polls = 0;
         const std::string state = status.value("status", std::string());
         if (state == "queued" || state == "generating") {
+            if (progress && status.contains("progress") && status["progress"].is_object()) {
+                const json& reported = status["progress"];
+                auto count = [&](const char* key) {
+                    return reported.contains(key) && reported[key].is_number_integer() ? reported[key] : json(nullptr);
+                };
+                const bool named = reported.contains("stage") && reported["stage"].is_string();
+                progress({{"stage", named ? reported["stage"].get<std::string>() : std::string()},
+                          {"completed", count("completed")},
+                          {"total", count("total")}});
+            }
             continue;
         }
         if (!status.value("error", json()).is_null()) {
@@ -961,7 +972,7 @@ json SDServer::image_edits(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, 0);
+    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
 }
 
 json SDServer::image_variations(const json& request) {
@@ -993,7 +1004,7 @@ json SDServer::image_variations(const json& request) {
                   << " size=" << size
                   << std::endl;
 
-    return forward_multipart_request("/v1/images/edits", fields, 0);
+    return forward_multipart_request("/v1/images/edits", fields, HttpClient::kNoTimeout);
 }
 
 std::string SDServer::upscale_via_cli(

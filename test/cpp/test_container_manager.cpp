@@ -27,6 +27,13 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 using lemon::utils::ContainerHost;
 using lemon::utils::ContainerManager;
 using lemon::utils::ContainerRunSpec;
@@ -619,6 +626,26 @@ void test_model_mounts() {
         threw = true;
     }
     check("a missing model file is refused", threw);
+
+    check("a FIFO is created", ::mkfifo((repo / "fifo").c_str(), 0600) == 0);
+    const int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", (repo / "podman.sock").c_str());
+    check("a socket is created",
+          sock >= 0 && ::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    fs::create_symlink("fifo", repo / "model.gguf");
+    for (const char* name : {"fifo", "podman.sock", "model.gguf"}) {
+        std::string error;
+        try {
+            ContainerManager::model_mounts((repo / name).string(), "/mnt/models/x");
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        check(std::string("a model file that is not a regular file is refused: ") + name,
+              error.find("is not a regular file") != std::string::npos);
+    }
+    if (sock >= 0) ::close(sock);
     fs::remove_all(repo);
 }
 #endif
@@ -661,6 +688,48 @@ void test_gufo_argv() {
               join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf",
                                                             "dspark", 0, "127.0.0.1", 1, ""))
                       .find("--speculative dspark --dspark-model d.gguf") != std::string::npos);
+    const std::string own_head = join(lemon::backends::gufo::build_server_argv(
+        "m", "t.gguf", "", "", "mtp", 0, "127.0.0.1", 1, ""));
+    check("gufo drafts with the target's own MTP head when it has no MTP draft",
+          own_head.find("--speculative mtp") != std::string::npos &&
+              own_head.find("--mtp-model") == std::string::npos);
+    const auto gguf = std::filesystem::temp_directory_path() / "lemonade_gufo_mtp_test.gguf";
+    {
+        std::string bytes("GGUF", 4);
+        const auto put = [&bytes](auto value) {
+            bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
+        const auto put_string = [&](const std::string& value) {
+            put(static_cast<uint64_t>(value.size()));
+            bytes.append(value);
+        };
+        put(uint32_t{3});
+        put(uint64_t{0});
+        put(uint64_t{2});
+        put_string("general.architecture");
+        put(uint32_t{8});
+        put_string("qwen4exp");
+        put_string("qwen4exp.nextn_predict_layers");
+        put(uint32_t{4});
+        put(uint32_t{1});
+        std::ofstream(gguf, std::ios::binary | std::ios::trunc) << bytes;
+    }
+    lemon::ModelInfo found;
+    found.recipe = "gufo";
+    found.resolved_paths["main"] = lemon::utils::path_to_utf8(gguf);
+    lemon::ModelInfo declared = found;
+    declared.labels = {"mtp"};
+    lemon::backends::gufo::ops()->populate_metadata(found, {});
+    lemon::backends::gufo::ops()->populate_metadata(declared, {});
+    std::filesystem::remove(gguf);
+    check("gufo reads a GGUF's metadata but takes its mtp label only from the registry",
+          found.gguf.caps.mtp &&
+              std::find(found.labels.begin(), found.labels.end(), "mtp") == found.labels.end() &&
+              declared.labels == std::vector<std::string>{"mtp"});
+    check("gufo runs without speculative decoding when it has no mode",
+          join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "", "", 0,
+                                                        "127.0.0.1", 1, ""))
+                  .find("--speculative") == std::string::npos);
     using lemon::backends::gufo::speculative_mode;
     check("gufo reads a draft's mode from its GGUF architecture",
           speculative_mode("dflash", "qwen35") == "dflash2" &&

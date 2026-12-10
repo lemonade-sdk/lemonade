@@ -14,14 +14,17 @@
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/utils/safe_fs.h"
 #include "lemon/utils/version_utils.h"
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -38,6 +41,8 @@
     #include <winver.h>
     #pragma comment(lib, "version.lib")
 #else
+    #include <fcntl.h>
+    #include <sys/file.h>
     #include <unistd.h>
     #include <sys/stat.h>
 #endif
@@ -809,6 +814,14 @@ namespace lemon::backends {
             // Check if already installed with correct version
             exe_path = find_executable_in_install_dir(install_dir, spec.binary);
             needs_install = exe_path.empty();
+            if (!needs_install && spec.additional_assets_fn) {
+                for (const auto& asset : spec.additional_assets_fn(backend, expected_version)) {
+                    if (!asset.is_complete(install_dir)) {
+                        needs_install = true;
+                        break;
+                    }
+                }
+            }
 
             if (!needs_install && spec.build_matches && !spec.build_matches(install_dir, asset_pattern)) {
                 needs_install = true;
@@ -852,6 +865,9 @@ namespace lemon::backends {
         }
 
         if (needs_install) {
+            const auto additional_assets = spec.additional_assets_fn
+                ? spec.additional_assets_fn(backend, expected_version) : std::vector<BackendAsset>{};
+            const int asset_count = 1 + static_cast<int>(additional_assets.size());
             LOG(INFO, spec.log_name()) << "Installing " << spec.binary << " (version: "
                     << expected_version << ")" << std::endl;
 
@@ -931,8 +947,11 @@ namespace lemon::backends {
                     : url;
             };
             auto expected_hash_for = [&](const std::string& name) {
-                const std::string hash =
+                std::string hash =
                     lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
+                if (hash.empty() && spec.asset_hash_fn) {
+                    hash = spec.asset_hash_fn(expected_version, name);
+                }
                 if (!release_dir.empty() && hash.empty()) {
                     return published_sha256(source, endpoint, repo, expected_version, name);
                 }
@@ -1015,11 +1034,11 @@ namespace lemon::backends {
 
                 utils::ProgressCallback http_progress_cb;
                 if (progress_cb) {
-                    http_progress_cb = [&progress_cb, &filename](size_t downloaded, size_t total) -> bool {
+                    http_progress_cb = [&progress_cb, &filename, asset_count](size_t downloaded, size_t total) -> bool {
                         DownloadProgress p;
                         p.file = filename;
                         p.file_index = 1;
-                        p.total_files = 1;
+                        p.total_files = asset_count;
                         p.bytes_downloaded = downloaded;
                         p.bytes_total = total;
                         p.percent = total > 0 ? static_cast<int>((downloaded * 100) / total) : 0;
@@ -1135,6 +1154,49 @@ namespace lemon::backends {
                 throw std::runtime_error("Downloaded archive does not contain the requested backend build: " + filename);
             }
 
+            for (size_t i = 0; i < additional_assets.size(); ++i) {
+                const auto& asset = additional_assets[i];
+                if (!utils::is_safe_path_component(asset.directory)) {
+                    throw std::runtime_error("Invalid backend asset directory: " + asset.directory);
+                }
+                const std::string name = resolve_asset_wildcard(
+                    repo, expected_version, asset.filename, spec);
+                const std::string path = (fs::path(staging_dir).parent_path() /
+                    (spec.recipe + "_" + backend + "_" + name)).string();
+                ZipGuard extra_guard{path};
+                utils::ProgressCallback report;
+                if (progress_cb) {
+                    report = [&, i](size_t downloaded, size_t total) {
+                        DownloadProgress p;
+                        p.file = name;
+                        p.file_index = static_cast<int>(i) + 2;
+                        p.total_files = asset_count;
+                        p.bytes_downloaded = downloaded;
+                        p.bytes_total = total;
+                        p.percent = total > 0 ? static_cast<int>(downloaded * 100 / total) : 0;
+                        return progress_cb(p);
+                    };
+                }
+                utils::DownloadOptions opts;
+                opts.expected_hash = lookup_expected_asset_hash(
+                    source, spec.recipe, backend, expected_version, repo, name);
+                opts.expected_hash = backend_source::require_pinned_hash(
+                    source, opts.expected_hash, repo + "@" + expected_version + "/" + name);
+                if (opts.expected_hash.empty() && spec.asset_hash_fn) {
+                    opts.expected_hash = spec.asset_hash_fn(expected_version, name);
+                }
+                const auto result = utils::HttpClient::download_file(
+                    asset_url(name), path, report, {}, opts);
+                if (!result.success) {
+                    throw std::runtime_error("Failed to download " + name + ": " + result.error_message);
+                }
+                const std::string destination = (fs::path(staging_dir) / asset.directory).string();
+                if (!extract_archive(path, destination, spec.log_name()) ||
+                    !asset.is_complete(staging_dir)) {
+                    throw std::runtime_error("Incomplete backend asset: " + name);
+                }
+            }
+
             // Save version info into the staging tree so it travels with the
             // atomic swap below. Fail cleanly on a write error rather than
             // promoting a backend with no version.txt (which would make the next
@@ -1204,12 +1266,12 @@ namespace lemon::backends {
             // all parts have been downloaded, so intermediate progress events
             // intentionally do not claim a total_download_size.
             if (progress_cb) {
-                const int archive_total_files = is_split ? static_cast<int>(part_assets.size()) : 1;
+                const int archive_total_files = is_split ? static_cast<int>(part_assets.size()) : asset_count;
                 DownloadProgress p;
                 p.file = filename;
                 p.file_index = archive_total_files;
                 p.total_files = archive_total_files;
-                if (!is_split) {
+                if (!is_split && additional_assets.empty()) {
                     p.bytes_downloaded = static_cast<size_t>(file_size);
                     p.bytes_total = static_cast<size_t>(file_size);
                     p.total_download_size = static_cast<size_t>(file_size);
@@ -1559,76 +1621,9 @@ namespace lemon::backends {
             }
             return dirs;
         }
-
-        void cleanup_stale_version_dirs(const fs::path& base,
-                                        const std::string& keep) {
-            std::error_code ec;
-            if (!fs::exists(base, ec)) {
-                return;
-            }
-            for (fs::directory_iterator it(base, ec), end; it != end && !ec; it.increment(ec)) {
-                if (!it->is_directory(ec)) {
-                    continue;
-                }
-                if (it->path().filename().string() != keep) {
-                    LOG(DEBUG, "BackendUtils")
-                        << "Cleaning up old ROCm install: " << it->path().filename().string() << std::endl;
-                    fs::remove_all(it->path(), ec);
-                }
-            }
-        }
     }  // namespace
 
-    void BackendUtils::cleanup_old_therock_versions() {
-        const json& config = backend_versions_config();
-
-        if (!config.contains("therock") || !config["therock"].is_object() ||
-            !config["therock"].contains("version") || !config["therock"]["version"].is_string()) {
-            return;
-        }
-
-        std::string version = config["therock"]["version"].get<std::string>();
-#ifdef __linux__
-        fs::path therock_base = fs::path(utils::get_downloaded_bin_dir()) / "therock";
-
-        if (!fs::exists(therock_base)) {
-            return;
-        }
-
-        try {
-            for (const auto& entry : fs::directory_iterator(therock_base)) {
-                if (entry.is_directory()) {
-                    std::string dir_name = entry.path().filename().string();
-                    size_t dash_pos = dir_name.rfind('-');
-                    if (dash_pos != std::string::npos) {
-                        std::string dir_version = dir_name.substr(dash_pos + 1);
-                        if (dir_version != version) {
-                            LOG(DEBUG, "BackendUtils") << "Cleaning up old TheRock version: " << dir_name << std::endl;
-                            fs::remove_all(entry.path());
-                        }
-                    }
-                }
-            }
-        } catch (const std::exception& e) {
-            LOG(WARNING, "BackendUtils")
-                << "Failed to cleanup old TheRock versions: " << e.what() << std::endl;
-        }
-#else
-        (void)version;
-#endif
-    }
-
     namespace {
-#ifdef _WIN32
-        // Windows resolves a full path against MAX_PATH (260) including the
-        // terminator, so 259 usable characters.
-        constexpr size_t kMaxPathChars = 259;
-
-        // Depth of the longest rocBLAS path below the ROCm install directory.
-        // Stored relative, not absolute.
-        constexpr const char* kRocblasDepthFile = "rocblas_path_depth.txt";
-#endif
-
         // The \\?\ prefix below turns off Win32 path normalization, so a "." or
         // ".." component left in the path makes every call against it fail.
         // fs::absolute() does not remove them; lexically_normal() does.
@@ -1639,23 +1634,6 @@ namespace lemon::backends {
                 absolute = p;
             }
             return absolute.lexically_normal().make_preferred();
-        }
-
-#ifdef _WIN32
-        std::string resolved_cache_dir(const std::string& cache_dir) {
-            const std::string raw = cache_dir.empty() ? utils::get_cache_dir() : cache_dir;
-            return utils::path_to_utf8(normalized_absolute(utils::path_from_utf8(raw)));
-        }
-#endif
-
-        // Normalized here rather than at each use: the depth measured below is
-        // relative to this root, so both sides of that subtraction have to agree
-        // on the spelling.
-        fs::path therock_root(const std::string& arch, const std::string& version,
-                              bool wheel_layout) {
-            return normalized_absolute(utils::path_from_utf8(
-                wheel_layout ? BackendUtils::get_therock_wheel_dir(arch, version)
-                             : BackendUtils::get_therock_install_dir(arch, version)));
         }
 
         // MSVC's std::filesystem never applies the Win32 long-path prefix, so
@@ -1682,6 +1660,229 @@ namespace lemon::backends {
         void remove_rocm_tree(const fs::path& dir, std::error_code& ec) {
             ec.clear();
             fs::remove_all(long_path(dir), ec);
+        }
+    }  // namespace
+
+    namespace {
+        // OS-level lock keyed by TheRock version, held by every lemond for the
+        // runtime it was built against. The kernel drops it when the process
+        // exits, so a crash can never leave a runtime pinned forever.
+        class RuntimeLock {
+        public:
+            // `contended` is set only when another process holds a conflicting lock,
+            // so callers can tell that apart from the lock file being unopenable.
+            static std::unique_ptr<RuntimeLock> try_acquire(const std::string& version, bool exclusive,
+                                                            bool* contended = nullptr) {
+                if (contended) {
+                    *contended = false;
+                }
+                const fs::path dir = utils::path_from_utf8(utils::get_downloaded_bin_dir()) / "therock-locks";
+                std::error_code ec;
+                fs::create_directories(dir, ec);
+                const fs::path file = dir / (version + ".lock");
+#ifdef _WIN32
+                HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    return nullptr;
+                }
+                OVERLAPPED ov = {};
+                DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+                if (!LockFileEx(h, flags, 0, 1, 0, &ov)) {
+                    if (contended) {
+                        *contended = GetLastError() == ERROR_LOCK_VIOLATION;
+                    }
+                    CloseHandle(h);
+                    return nullptr;
+                }
+                return std::unique_ptr<RuntimeLock>(new RuntimeLock(h));
+#else
+                // NFS emulates flock() with fcntl() byte-range locks, and an exclusive
+                // one needs a descriptor opened for writing.
+                int fd = open(file.c_str(), (exclusive ? O_RDWR : O_RDONLY) | O_CREAT | O_CLOEXEC, 0644);
+                if (fd < 0) {
+                    return nullptr;
+                }
+                if (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+                    if (contended) {
+                        *contended = errno == EWOULDBLOCK;
+                    }
+                    close(fd);
+                    return nullptr;
+                }
+                return std::unique_ptr<RuntimeLock>(new RuntimeLock(fd));
+#endif
+            }
+
+            ~RuntimeLock() {
+#ifdef _WIN32
+                CloseHandle(handle_);
+#else
+                close(fd_);
+#endif
+            }
+
+            RuntimeLock(const RuntimeLock&) = delete;
+            RuntimeLock& operator=(const RuntimeLock&) = delete;
+
+        private:
+#ifdef _WIN32
+            explicit RuntimeLock(HANDLE h) : handle_(h) {}
+            HANDLE handle_;
+#else
+            explicit RuntimeLock(int fd) : fd_(fd) {}
+            int fd_;
+#endif
+        };
+    }  // namespace
+
+    BackendUtils::RuntimePin BackendUtils::ensure_runtime_pin() {
+        static std::mutex pin_mutex;
+        static std::unique_ptr<RuntimeLock> pin_lock;
+        std::lock_guard<std::mutex> guard(pin_mutex);
+        if (pin_lock) {
+            return RuntimePin::Held;
+        }
+
+        const json& config = backend_versions_config();
+        if (!config.contains("therock") || !config["therock"].is_object() ||
+            !config["therock"].contains("version") || !config["therock"]["version"].is_string()) {
+            return RuntimePin::Held;
+        }
+        bool contended = false;
+        pin_lock = RuntimeLock::try_acquire(config["therock"]["version"].get<std::string>(), false, &contended);
+        if (pin_lock) {
+            return RuntimePin::Held;
+        }
+        return contended ? RuntimePin::Contended : RuntimePin::Unavailable;
+    }
+
+    void BackendUtils::cleanup_old_therock_versions() {
+        const json& config = backend_versions_config();
+
+        if (!config.contains("therock") || !config["therock"].is_object() ||
+            !config["therock"].contains("version") || !config["therock"]["version"].is_string()) {
+            return;
+        }
+
+        std::string version = config["therock"]["version"].get<std::string>();
+
+        if (ensure_runtime_pin() != RuntimePin::Held) {
+            LOG(WARNING, "BackendUtils")
+                << "Could not lock TheRock " << version
+                << "; skipping cleanup of old runtimes" << std::endl;
+            return;
+        }
+
+        for (const char* subdir : {"therock", "therock-wheels"}) {
+            fs::path base = utils::path_from_utf8(utils::get_downloaded_bin_dir()) / subdir;
+
+            try {
+                if (!fs::exists(base)) {
+                    continue;
+                }
+                std::vector<fs::path> candidates;
+                for (const auto& dir_entry : fs::directory_iterator(base)) {
+                    if (dir_entry.is_directory()) {
+                        candidates.push_back(dir_entry.path());
+                    }
+                }
+                for (const auto& entry_path : candidates) {
+                    std::string dir_name = entry_path.filename().string();
+                    const std::string suffix = "-" + version;
+                    const bool has_dash = dir_name.find('-') != std::string::npos;
+                    const bool is_current = dir_name.size() >= suffix.size() &&
+                        dir_name.compare(dir_name.size() - suffix.size(), suffix.size(), suffix) == 0;
+                    if (!has_dash || is_current) {
+                        continue;
+                    }
+
+                    const std::string deleting_suffix = ".deleting";
+                    const bool leftover = dir_name.size() >= deleting_suffix.size() &&
+                        dir_name.compare(dir_name.size() - deleting_suffix.size(),
+                                         deleting_suffix.size(), deleting_suffix) == 0;
+
+                    std::unique_ptr<RuntimeLock> delete_lock;
+                    if (!leftover) {
+                        const std::string old_version = dir_name.substr(dir_name.find('-') + 1);
+                        bool contended = false;
+                        delete_lock = RuntimeLock::try_acquire(old_version, true, &contended);
+                        if (!delete_lock) {
+                            if (contended) {
+                                LOG(DEBUG, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
+                                                           << ": in use by a running server" << std::endl;
+                            } else {
+                                LOG(WARNING, "BackendUtils") << "Keeping TheRock " << subdir << "/" << dir_name
+                                                             << ": could not lock it for removal" << std::endl;
+                            }
+                            continue;
+                        }
+                    }
+
+                    LOG(INFO, "BackendUtils") << "Cleaning up old TheRock version: "
+                                              << subdir << "/" << dir_name << std::endl;
+
+                    // Rename first so a partial delete (locked file on Windows) can
+                    // never leave a tree whose version.txt still reads as installed.
+                    // A leftover ".deleting" dir is swept on the next run.
+                    fs::path target = entry_path;
+                    std::error_code ec;
+                    if (!leftover) {
+                        fs::path renamed = entry_path;
+                        renamed += ".deleting";
+                        fs::remove_all(long_path(renamed), ec);
+                        ec.clear();
+                        fs::rename(long_path(entry_path), long_path(renamed), ec);
+                        if (ec) {
+                            LOG(WARNING, "BackendUtils")
+                                << "Could not rename old TheRock directory "
+                                << utils::path_to_utf8(entry_path) << ", will retry next start: "
+                                << ec.message() << std::endl;
+                            continue;
+                        }
+                        target = renamed;
+                    }
+
+                    remove_rocm_tree(target, ec);
+                    if (ec) {
+                        LOG(WARNING, "BackendUtils")
+                            << "Failed to remove old TheRock directory "
+                            << utils::path_to_utf8(target) << ": " << ec.message() << std::endl;
+                    }
+                }
+            } catch (const std::exception& e) {
+                LOG(WARNING, "BackendUtils")
+                    << "Failed to cleanup old TheRock versions in " << subdir << ": " << e.what() << std::endl;
+            }
+        }
+    }
+
+    namespace {
+#ifdef _WIN32
+        // Windows resolves a full path against MAX_PATH (260) including the
+        // terminator, so 259 usable characters.
+        constexpr size_t kMaxPathChars = 259;
+
+        // Depth of the longest rocBLAS path below the ROCm install directory.
+        // Stored relative, not absolute.
+        constexpr const char* kRocblasDepthFile = "rocblas_path_depth.txt";
+#endif
+
+#ifdef _WIN32
+        std::string resolved_cache_dir(const std::string& cache_dir) {
+            const std::string raw = cache_dir.empty() ? utils::get_cache_dir() : cache_dir;
+            return utils::path_to_utf8(normalized_absolute(utils::path_from_utf8(raw)));
+        }
+#endif
+
+        // Normalized here rather than at each use: the depth measured below is
+        // relative to this root, so both sides of that subtraction have to agree
+        // on the spelling.
+        fs::path therock_root(const std::string& arch, const std::string& version,
+                              bool wheel_layout) {
+            return normalized_absolute(utils::path_from_utf8(
+                wheel_layout ? BackendUtils::get_therock_wheel_dir(arch, version)
+                             : BackendUtils::get_therock_install_dir(arch, version)));
         }
 
 #ifdef _WIN32
@@ -1941,6 +2142,18 @@ namespace lemon::backends {
         //   tarball - TheRock tarball only (no Python/pip)
         // method.txt records "wheel" or "tarball" at install time; when methods
         // disagree (e.g. user switched knobs), backend_manager triggers reinstall.
+        switch (ensure_runtime_pin()) {
+            case RuntimePin::Contended:
+                throw std::runtime_error("TheRock runtime " + version +
+                                         " is being removed by another Lemonade process; retry shortly");
+            case RuntimePin::Unavailable:
+                LOG(WARNING, "BackendUtils")
+                    << "Could not create the TheRock runtime lock; installing without protection" << std::endl;
+                break;
+            case RuntimePin::Held:
+                break;
+        }
+
         const std::string method = effective_rocm_install_method();
 
         reset_therock_wheels_cancelled();
@@ -2106,6 +2319,7 @@ namespace lemon::backends {
                 LOG(DEBUG, "BackendUtils")
                     << "ROCm wheels " << arch << "-" << version
                     << " already installed" << std::endl;
+                cleanup_old_therock_versions();
                 return true;
             }
         }
@@ -2322,10 +2536,7 @@ namespace lemon::backends {
             vf << version;
         }
 
-        // Drop other wheel versions for this base dir to bound disk usage.
-        cleanup_stale_version_dirs(
-            fs::path(utils::get_downloaded_bin_dir()) / "therock-wheels",
-            fs::path(wheel_dir).filename().string());
+        cleanup_old_therock_versions();
 
         if (progress_cb) {
             DownloadProgress p;
@@ -2358,6 +2569,7 @@ namespace lemon::backends {
 
             if (installed_version == version) {
                 LOG(DEBUG, "BackendUtils") << "TheRock " << arch << "-" << version << " already installed" << std::endl;
+                cleanup_old_therock_versions();
                 return;
             }
         }
