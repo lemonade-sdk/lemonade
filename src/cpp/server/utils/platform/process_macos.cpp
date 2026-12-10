@@ -116,7 +116,12 @@ ProcessHandle MacOSProcessPlatform::spawn(
     int stderr_pipe[2] = {-1, -1};
 
     if (inherit_output && filter_health_logs) {
-        if (pipe(stdout_pipe) < 0 || pipe(stderr_pipe) < 0) {
+        if (pipe(stdout_pipe) < 0) {
+            throw std::runtime_error("Failed to create pipes for output filtering");
+        }
+        if (pipe(stderr_pipe) < 0) {
+            close(stdout_pipe[0]);
+            close(stdout_pipe[1]);
             throw std::runtime_error("Failed to create pipes for output filtering");
         }
     }

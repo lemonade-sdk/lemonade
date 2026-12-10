@@ -355,8 +355,10 @@ public:
 
         // Start filter threads if needed
         if (inherit_output && use_filtered_output) {
-            CreateThread(nullptr, 0, output_filter_thread, stdout_read, 0, nullptr);
-            CreateThread(nullptr, 0, output_filter_thread, stderr_read, 0, nullptr);
+            HANDLE stdout_thread = CreateThread(nullptr, 0, output_filter_thread, stdout_read, 0, nullptr);
+            if (stdout_thread) CloseHandle(stdout_thread);
+            HANDLE stderr_thread = CreateThread(nullptr, 0, output_filter_thread, stderr_read, 0, nullptr);
+            if (stderr_thread) CloseHandle(stderr_thread);
         }
 
         if (inherit_output) {
