@@ -513,6 +513,18 @@ namespace lemon::backends {
         return ret.make_preferred().string();
     }
 
+    std::string BackendUtils::unchanneled_rocm_install_backend(
+        const std::string& recipe_dir, const std::string& active_backend,
+        const std::string& nightly_version_prefix) {
+        std::ifstream file(utils::path_from_utf8(recipe_dir) / "rocm" / "version.txt");
+        std::string version;
+        std::getline(file, version);
+        if (!nightly_version_prefix.empty() && version.rfind(nightly_version_prefix, 0) == 0) {
+            return "rocm-nightly";
+        }
+        return active_backend;
+    }
+
     void BackendUtils::adopt_unchanneled_rocm_install(const std::string& recipe_dir,
                                                       const std::string& channel_backend,
                                                       const std::string& configured_bin) {

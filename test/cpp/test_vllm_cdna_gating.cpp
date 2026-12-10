@@ -300,6 +300,36 @@ int main() {
             return text;
         };
 
+        // Every AMD bundle installed before the channels came from the nightly host.
+        const std::string amd_bundle =
+            "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261105.rocm103-py314-x64";
+        auto home_of = [&root](const std::string& active) {
+            return BackendUtils::unchanneled_rocm_install_backend(root.string(), active,
+                                                                  "vllm-portable-");
+        };
+        reset();
+        write(root / "rocm" / "version.txt", amd_bundle + "\n");
+        expect(home_of("rocm-stable") == "rocm-nightly" && home_of("rocm-nightly") == "rocm-nightly",
+               "an unchanneled AMD bundle belongs to the nightly channel on either channel");
+        expect(BackendUtils::unchanneled_rocm_install_backend(root.string(), "rocm-stable", "") ==
+                   "rocm-stable",
+               "a recipe without a nightly marker uses the active channel");
+        write(root / "rocm" / "version.txt", "vllm0.20.1-rocm7.12.0");
+        expect(home_of("rocm-stable") == "rocm-stable" && home_of("rocm-nightly") == "rocm-nightly",
+               "an unchanneled build that is not an AMD bundle follows the active channel");
+        reset();
+        expect(home_of("rocm-stable") == "rocm-stable",
+               "an install without a version follows the active channel");
+
+        reset();
+        write(root / "rocm" / "version.txt", amd_bundle);
+        write(root / "rocm" / "bin" / "vllm-server", "launcher");
+        BackendUtils::adopt_unchanneled_rocm_install(root.string(), home_of("rocm-stable"));
+        expect(!fs::exists(root / "rocm") && !fs::exists(root / "rocm-stable") &&
+                   read(root / "rocm-nightly" / "version.txt") == amd_bundle &&
+                   fs::exists(root / "rocm-nightly" / "bin" / "vllm-server"),
+               "on the stable channel a nightly bundle moves to rocm-nightly, not rocm-stable");
+
         reset();
         write(root / "rocm" / "version.txt", "old-pin");
         write(root / "rocm" / "bin" / "vllm-server", "launcher");
@@ -309,7 +339,7 @@ int main() {
         expect(!fs::exists(root / "rocm") &&
                    read(root / "rocm-stable" / "version.txt") == "old-pin" &&
                    fs::exists(root / "rocm-stable" / "bin" / "vllm-server"),
-               "an unchanneled install moves to the active channel with its version");
+               "an unchanneled install moves to the chosen channel with its version");
         expect(!fs::exists(root / "rocm.staging") && !fs::exists(root / "rocm.old"),
                "leftovers of an interrupted unchanneled install are removed");
 
@@ -431,6 +461,38 @@ int main() {
             missing = true;
         }
         expect(missing, "the bare name follows the current channel, which has no install");
+
+        // Without a connection the stable bundle cannot be installed, so the
+        // error names the bundle that is there and how to use it.
+        auto offline_error = [](const char* channel, const std::string& backend) {
+            lemon::RuntimeConfig config(nlohmann::json{
+                {"rocm_channel", channel}, {"offline", true}, {"no_fetch_executables", false}});
+            lemon::RuntimeConfig::set_global(&config);
+            lemon::BackendManager manager;
+            std::string message;
+            try {
+                manager.install_backend("vllm", backend);
+            } catch (const std::runtime_error& error) {
+                message = error.what();
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            return message;
+        };
+        const std::string hint =
+            "vllm:rocm-nightly is installed: to use it, run `lemonade config set rocm_channel=nightly`";
+        std::string message = offline_error("stable", "rocm");
+        expect(message.find("Cannot install vllm:rocm-stable: offline mode") != std::string::npos &&
+                   message.find(hint) != std::string::npos,
+               "an offline stable install points at the installed nightly bundle");
+        message = offline_error("nightly", "rocm-stable");
+        expect(message.find("offline mode") != std::string::npos &&
+                   message.find("rocm_channel=") == std::string::npos,
+               "no hint to switch to the channel that is already active");
+        fs::remove_all(cache / "bin" / "vllm" / "rocm-nightly");
+        message = offline_error("stable", "rocm");
+        expect(message.find("offline mode") != std::string::npos &&
+                   message.find("is installed") == std::string::npos,
+               "no hint when no other channel is installed");
 
         lemon::RuntimeConfig::set_global(nullptr);
         fs::remove_all(cache);

@@ -273,7 +273,7 @@ static void configure_vllm_rocm_env(
     const std::string& backend,
     std::vector<std::pair<std::string, std::string>>& env_vars,
     fs::path& shim_dir) {
-    if (backend != "rocm") {
+    if (backend.rfind("rocm", 0) != 0) {
         return;
     }
 
@@ -305,21 +305,10 @@ static bool host_c_toolchain_missing() {
 #endif
 }
 
-static std::string resolve_vllm_rocm_backend(const std::string& backend) {
-    if (backend != "rocm") {
-        return backend;
-    }
-    std::string channel = "stable";
-    if (auto* cfg = RuntimeConfig::global()) {
-        channel = cfg->rocm_channel_for_recipe("vllm");
-    }
-    return "rocm-" + channel;
-}
-
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
-    const std::string resolved_backend = resolve_vllm_rocm_backend(backend);
+    const std::string resolved_backend = BackendManager::canonical_backend_name("vllm", backend);
     if (resolved_backend != "rocm-stable" && resolved_backend != "rocm-nightly") {
         throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm");
     }
@@ -375,7 +364,8 @@ void VLLMServer::load(const std::string& model_name,
 
     // Read rocm_channel once: a change during a long install must not make the
     // launch look in the other channel's directory.
-    const std::string resolved_backend = resolve_vllm_rocm_backend(vllm_backend);
+    const std::string resolved_backend =
+        BackendManager::canonical_backend_name("vllm", vllm_backend);
 
     backend_manager_->install_backend(vllm::spec()->recipe, resolved_backend);
 
@@ -529,7 +519,7 @@ void VLLMServer::load(const std::string& model_name,
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 
-    configure_vllm_rocm_env(vllm_backend, env_vars, rocm_shim_dir_);
+    configure_vllm_rocm_env(resolved_backend, env_vars, rocm_shim_dir_);
 
     // Enable ROCm flash attention (the launcher script handles LD_LIBRARY_PATH).
     env_vars.push_back({"FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE"});

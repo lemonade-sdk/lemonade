@@ -127,6 +127,36 @@ std::string read_version_file(const fs::path& version_file) {
     return trim(version);
 }
 
+// What to do instead when `resolved_backend` cannot be installed but another
+// ROCm channel of the recipe is; empty when there is no such install, or when
+// that channel is already the active one.
+std::string installed_rocm_channel_hint(const backends::BackendSpec& spec,
+                                        const std::string& resolved_backend) {
+    const auto* desc = backends::descriptor_for(spec.recipe);
+    if (desc == nullptr || resolved_backend.rfind("rocm-", 0) != 0) {
+        return "";
+    }
+    for (const auto& channel : desc->rocm_channels) {
+        const std::string other = "rocm-" + channel;
+        if (other == resolved_backend || other == normalize_backend_name(spec.recipe, "rocm")) {
+            continue;
+        }
+        try {
+            const std::string install_dir =
+                backends::BackendUtils::get_install_directory(spec.recipe, other);
+            if (!backends::BackendUtils::find_executable_in_install_dir(install_dir, spec.binary)
+                     .empty()) {
+                return ". " + spec.recipe + ":" + other +
+                       " is installed: to use it, run `lemonade config set rocm_channel=" +
+                       channel + "`";
+            }
+        } catch (const std::exception&) {
+            // The hint is advice only: an unreadable directory must not fail the install.
+        }
+    }
+    return "";
+}
+
 std::string installed_backend_binary_path(const backends::BackendSpec& spec,
                                           const std::string& resolved_backend) {
     std::string external_binary = backends::BackendUtils::find_external_backend_binary(
@@ -475,13 +505,17 @@ std::string BackendManager::canonical_backend_name(const std::string& recipe,
 }
 
 void BackendManager::adopt_unchanneled_rocm_installs() {
-    for (const char* recipe : {"vllm"}) {
+    // Every AMD bundle installed before vllm had channels came from the nightly host.
+    const std::pair<const char*, const char*> recipes[] = {{"vllm", "vllm-portable-"}};
+    for (const auto& [recipe, nightly_version_prefix] : recipes) {
         try {
             // Built by hand: get_install_directory() creates bin/ and can throw.
-            const fs::path recipe_dir =
-                utils::path_from_utf8(utils::get_cache_dir()) / "bin" / recipe;
+            const std::string recipe_dir = utils::path_to_utf8(
+                utils::path_from_utf8(utils::get_cache_dir()) / "bin" / recipe);
             backends::BackendUtils::adopt_unchanneled_rocm_install(
-                utils::path_to_utf8(recipe_dir), normalize_backend_name(recipe, "rocm"),
+                recipe_dir,
+                backends::BackendUtils::unchanneled_rocm_install_backend(
+                    recipe_dir, normalize_backend_name(recipe, "rocm"), nightly_version_prefix),
                 backends::BackendUtils::get_bin_config_value(recipe, "rocm"));
         } catch (const std::exception& e) {
             LOG(WARNING, "BackendManager") << "Could not check " << recipe
@@ -857,6 +891,9 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             backends::BackendUtils::get_install_directory(recipe, resolved_backend), params.filename);
     };
 
+    const std::string channel_hint =
+        has_existing_backend ? "" : installed_rocm_channel_hint(*spec, resolved_backend);
+
     if (auto* cfg = RuntimeConfig::global()) {
         const bool offline = cfg->offline();
         const bool no_fetch = cfg->no_fetch_executables();
@@ -873,12 +910,12 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             throw std::runtime_error(
                 (offline ? "Cannot install " : "Fetching executable artifacts is disabled for ") +
                 recipe + ":" + resolved_backend +
-                (offline ? ": offline mode" : ""));
+                (offline ? ": offline mode" : "") + channel_hint);
         }
     }
 
     std::string direct_url;
-    if (!force && has_existing_backend && spec->install_params_fn) {
+    if (((!force && has_existing_backend) || !channel_hint.empty()) && spec->install_params_fn) {
         try {
             direct_url = spec->install_params_fn(
                 resolved_backend, get_version_from_config(recipe, resolved_backend)).url;
@@ -897,6 +934,14 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             << " and deferring update" << std::endl;
         report_backend_ready(recipe, resolved_backend, progress_cb);
         return;
+    }
+    // Only for a backend published at its own URL: the probe of that host is
+    // small, while the default probe is too slow to fail an install on.
+    if (!channel_hint.empty() && !direct_url.empty() &&
+        !backend_download_service_reachable(direct_url)) {
+        throw std::runtime_error("Cannot install " + recipe + ":" + resolved_backend +
+                                 ": the backend download service is not reachable" +
+                                 channel_hint);
     }
 
     InstallParams params;
