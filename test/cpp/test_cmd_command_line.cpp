@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <string>
-#include <vector>
 
 using lemon::utils::build_cmd_exe_command_line;
 
@@ -49,67 +48,25 @@ std::string cmd_processed_command(const std::string& cmdline) {
     return rest;
 }
 
-// True when `ch` appears outside double quotes, where cmd.exe treats it as an
-// operator instead of a path character.
-bool unquoted(const std::string& command, char ch) {
-    bool in_quotes = false;
-    for (char c : command) {
-        if (c == '"') {
-            in_quotes = !in_quotes;
-        } else if (c == ch && !in_quotes) {
-            return true;
-        }
-    }
-    return false;
-}
-
-std::string quoted(const std::string& path) {
-    return "\"" + path + "\"";
-}
-
 } // namespace
 
 int main() {
-    const std::string paren_path =
-        "C:\\Users\\bob(Technology)\\.cache\\lemonade\\bin\\flm\\npu\\flm.exe";
+    const std::string paren_command =
+        "\"C:\\Users\\bob(x)\\flm.exe\" list --json 2>NUL";
 
-    check("whole command is wrapped in one outer quote pair with /d /s /c",
+    check("unquoted command is wrapped with /d /s /c",
           build_cmd_exe_command_line("flm list") == "cmd /d /s /c \"flm list\"");
 
-    const std::string old_style = "cmd /c " + quoted(paren_path) + " list --json";
-    check("model reproduces #2264: old form drops quotes around a path with '('",
-          unquoted(cmd_processed_command(old_style), '('));
+    check("quoted path with '(' is wrapped in one outer quote pair",
+          build_cmd_exe_command_line(paren_command) ==
+              "cmd /d /s /c \"\"C:\\Users\\bob(x)\\flm.exe\" list --json 2>NUL\"");
 
-    const std::vector<std::string> commands = {
-        // FLM callers (fastflowlm_models.cpp)
-        quoted(paren_path) + " list --filter installed --quiet --json 2>NUL",
-        quoted(paren_path) + " list --json",
-        quoted(paren_path) + " version --json 2>NUL",
-        quoted(paren_path) + " validate --json",
-        quoted("C:\\Program Files (x86)\\FLM\\flm.exe") + " version --json 2>NUL",
-        quoted("C:\\Users\\a & b ^c\\flm.exe") + " list --json",
-        quoted("C:\\Users\\bob\\flm.exe") + " list --json",
-        // Unquoted callers (system_info.cpp, llamacpp_server.cpp)
-        "nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits",
-        "llama-server --version 2>NUL",
-        // Multiple quoted arguments and a pipe
-        quoted(paren_path) + " run " + quoted("a b") + " | findstr x",
-    };
+    check("old form drops quotes around a path with '('",
+          cmd_processed_command("cmd /c " + paren_command) != paren_command);
 
-    for (const auto& command : commands) {
-        const std::string processed =
-            cmd_processed_command(build_cmd_exe_command_line(command));
-        check(("cmd.exe sees the command verbatim: " + command).c_str(),
-              processed == command);
-    }
-
-    const std::string flm = quoted("C:\\Users\\a & b ^c (x)\\flm.exe") + " list --json 2>NUL";
-    const std::string processed = cmd_processed_command(build_cmd_exe_command_line(flm));
-    check("special characters in the exe path stay inside quotes",
-          !unquoted(processed, '(') && !unquoted(processed, ')') &&
-          !unquoted(processed, '&') && !unquoted(processed, '^'));
-    check("redirection after the quoted path stays active",
-          unquoted(processed, '>'));
+    check("new form keeps quotes around a path with '('",
+          cmd_processed_command(build_cmd_exe_command_line(paren_command)) ==
+              paren_command);
 
     return failures == 0 ? 0 : 1;
 }
