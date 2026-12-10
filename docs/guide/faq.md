@@ -55,11 +55,19 @@
 
    **Primary: Hugging Face Cache**
 
-   Models downloaded through Lemonade are stored using the Hugging Face Hub specification. By default, models are located at `~/.cache/huggingface/hub/`, where `~` is your home directory.
+   Models downloaded through Lemonade are stored using the Hugging Face Hub specification. Where that cache is depends on how Lemonade was installed:
 
-   For example, `Qwen/Qwen2.5-0.5B` is stored at `~/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B`.
+   | Install | Default model location |
+   |---|---|
+   | macOS system install (`.pkg` or Homebrew cask, server run by launchd) | `/Library/Application Support/lemonade/hub` |
+   | Linux `.deb`/`.rpm` (systemd service as the `lemonade` user) | `/var/lib/lemonade/.cache/huggingface/hub` |
+   | Windows, macOS user install, standalone `lemond` | `~/.cache/huggingface/hub`, where `~` is your home directory |
 
-   You can change this location by setting the `HF_HOME` env var, which will store your models in `$HF_HOME/hub` (e.g., `$HF_HOME/hub/models--Qwen--Qwen2.5-0.5B`). Alternatively, you can set `HF_HUB_CACHE` and your models will be in `$HF_HUB_CACHE` (e.g., `$HF_HUB_CACHE/models--Qwen--Qwen2.5-0.5B`).
+   The macOS service sets `HF_HOME` to `/Library/Application Support/lemonade` in its launchd property list, so models land in `$HF_HOME/hub` there. This doesn't depend on `sudo` or on your user's home directory.
+
+   For example, with the default location, `Qwen/Qwen2.5-0.5B` is stored at `~/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B`.
+
+   To change it, set `models_dir` (see [Server Configuration](./configuration/README.md)), e.g. `lemonade config set models_dir="/path/to/models"`. With `models_dir` left at `"auto"`, you can instead set the `HF_HOME` env var, which will store your models in `$HF_HOME/hub` (e.g., `$HF_HOME/hub/models--Qwen--Qwen2.5-0.5B`). Alternatively, you can set `HF_HUB_CACHE` and your models will be in `$HF_HUB_CACHE` (e.g., `$HF_HUB_CACHE/models--Qwen--Qwen2.5-0.5B`).
 
    You can use the official Hugging Face Hub utility (`pip install huggingface-hub`) to manage models outside of Lemonade, e.g., `hf cache ls` will print all models and their sizes.
 

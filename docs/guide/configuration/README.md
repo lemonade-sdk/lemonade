@@ -16,6 +16,8 @@ If you used an installer from the Lemonade release your `config.json` will be at
 - **Windows:** `%USERPROFILE%\.config\lemonade\config.json`
 - **macOS:** `~/.config/lemonade/config.json` (user install) or `/Library/Application Support/lemonade/.config/config.json` (system install)
 
+  > Note: The macOS system install runs the server from launchd with `HF_HOME` set to `/Library/Application Support/lemonade`, so models are cached under `/Library/Application Support/lemonade/hub`.
+
 If you are using a standalone `lemond` executable, the default location is `~/.config/lemonade/config.json`.
 
 On startup, Lemonade automatically migrates persistent JSON files from the legacy `.cache` location into the new `.config` location.
