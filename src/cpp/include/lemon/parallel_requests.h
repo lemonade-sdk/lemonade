@@ -19,6 +19,9 @@ inline constexpr int kMaxRequests = 8;
 // time for llama.cpp, gufo and Loom). Throws std::invalid_argument otherwise.
 int requested(const json& value);
 
+// drop a fixed --parallel 1 pin if more slots are requested
+std::string drop_legacy_parallel_pin(const std::string& llamacpp_args);
+
 // The recipes that can provide parallel_requests.
 bool recipe_supported(const std::string& recipe);
 

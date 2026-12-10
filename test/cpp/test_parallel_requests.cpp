@@ -1,4 +1,5 @@
 #include "lemon/parallel_requests.h"
+#include "lemon/utils/custom_args.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -49,6 +50,29 @@ void option() {
           "llama.cpp, gufo and Loom provide parallel requests");
     check(!parallel::recipe_supported("vllm") && !parallel::recipe_supported("flm"),
           "other recipes do not take the option");
+}
+
+void legacy_pin() {
+    using parallel::drop_legacy_parallel_pin;
+    check(drop_legacy_parallel_pin("--parallel 1") == "", "the saved pin alone is dropped");
+    check(drop_legacy_parallel_pin("-ub 2048 --parallel 1") == "-ub 2048", "the saved pin is dropped");
+    check(drop_legacy_parallel_pin("-np 1 --temp 0.7") == "--temp 0.7", "-np 1 is dropped");
+    check(drop_legacy_parallel_pin("--parallel=1 --temp 0.7") == "--temp 0.7", "--parallel=1 is dropped");
+    check(drop_legacy_parallel_pin("-np=1") == "", "-np=1 is dropped");
+    check(drop_legacy_parallel_pin("--parallel 2") == "--parallel 2", "another count stays a conflict");
+    check(drop_legacy_parallel_pin("-np 4 --temp 0.7") == "-np 4 --temp 0.7", "another -np stays a conflict");
+    check(drop_legacy_parallel_pin("--parallel") == "--parallel", "a flag without a value is kept");
+    check(drop_legacy_parallel_pin("--threads 1") == "--threads 1", "other flags with 1 are kept");
+    check(drop_legacy_parallel_pin("") == "", "empty args stay empty");
+
+    const std::string spaced = "--chat-template-kwargs  '{\"enable_thinking\": false}'   --temp 1";
+    check(drop_legacy_parallel_pin(spaced) == spaced, "args without the pin come back byte for byte");
+
+    const std::string quoted = "--parallel 1 --system-prompt-file \"/a b/p.txt\" --temp 1";
+    const std::string cleaned = drop_legacy_parallel_pin(quoted);
+    check(lemon::utils::parse_custom_args(cleaned) ==
+              std::vector<std::string>({"--system-prompt-file", "/a b/p.txt", "--temp", "1"}),
+          "quoted values survive when the pin is dropped");
 }
 
 void contexts() {
@@ -175,6 +199,7 @@ void launch_arguments() {
 
 int main() {
     option();
+    legacy_pin();
     contexts();
     verification();
     reports();

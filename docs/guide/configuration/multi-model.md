@@ -152,6 +152,8 @@ Each request gets the whole `ctx_size`, so memory for the context grows with the
 | `gufo` | `gufo serve llm --sessions N`. gufo's `--context` is already per request. Lemonade checks the session count in `/props`. |
 | `loom` | A deployment of the bundle's card with N rows on an elastic KV pool (Loom SDK 0.2 or later). The bundle's context limit holds per session, but the pool may not hold every session at full length at once. |
 
+Lemonade sets `--parallel` itself when `parallel_requests` is 1 or more. A `--parallel 1` that earlier versions saved into a model's `llamacpp_args` gives way to it; any other `--parallel` or `-np` there is refused.
+
 vLLM batches requests on its own and does not take the setting; its `--max-num-seqs` in `vllm_args` bounds the batch.
 
 [`/api/v1/health`](../../api/lemonade.md#get-v1health) reports, per loaded chat model, `parallel`: how many requests compute at once (`requests`), the context each may use (`context_tokens`), whether each has its own context (`kv`: `per_request`, `shared` or `paged`), what a full shared pool does (`on_overflow`: `queue` or `error`), and whether `requests` and `context_tokens` were read back from the running backend (`verified`; `kv` and `on_overflow` always follow from the launch arguments). A client can send that many requests side by side when `kv` is `per_request` or `on_overflow` is `queue`.

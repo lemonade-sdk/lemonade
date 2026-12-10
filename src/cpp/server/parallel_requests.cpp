@@ -1,5 +1,7 @@
 #include "lemon/parallel_requests.h"
 
+#include "lemon/utils/custom_args.h"
+
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -61,6 +63,28 @@ int requested(const json& value) {
                                     std::to_string(kMaxRequests));
     }
     return value.get<int>();
+}
+
+std::string drop_legacy_parallel_pin(const std::string& llamacpp_args) {
+    const auto tokens = utils::parse_custom_args(llamacpp_args, true);
+    std::string kept;
+    bool dropped = false;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& token = tokens[i];
+        if ((token == "--parallel" || token == "-np") && i + 1 < tokens.size() &&
+            tokens[i + 1] == "1") {
+            ++i;
+            dropped = true;
+            continue;
+        }
+        if (token == "--parallel=1" || token == "-np=1") {
+            dropped = true;
+            continue;
+        }
+        if (!kept.empty()) kept += ' ';
+        kept += token;
+    }
+    return dropped ? kept : llamacpp_args;
 }
 
 bool recipe_supported(const std::string& recipe) {

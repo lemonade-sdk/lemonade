@@ -1301,8 +1301,14 @@ public:
         const bool merge_args =
             merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
         const json custom_args_value = options.get_option("llamacpp_args");
-        const std::string custom_args =
+        std::string custom_args =
             custom_args_value.is_string() ? custom_args_value.get<std::string>() : "";
+        // Covers loads and the settings the app shows, so a saved legacy pin
+        // neither blocks an explicit count nor stays on display.
+        const json parallel_value = options.get_option(parallel::kOption);
+        if (parallel_value.is_number_integer() && parallel_value.get<std::int64_t>() >= 1) {
+            custom_args = parallel::drop_legacy_parallel_pin(custom_args);
+        }
         const json backend_value = options.get_option("llamacpp_backend");
         const std::string backend =
             backend_value.is_string() ? backend_value.get<std::string>() : "";
