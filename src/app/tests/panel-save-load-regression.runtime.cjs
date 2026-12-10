@@ -61,6 +61,7 @@ async function saveAndLoad(editDuringSave, { failure, showNotice = true, stale =
   let submitted;
   const dependencies = {
     serverOptionsLoaded: true,
+    validateParallel: () => true,
     saveSelectionRef,
     buildConfigOptions: () => ({ ...draft.recipe, ctx_size: 8192 }),
     serverSavedRecipeOptions: {},

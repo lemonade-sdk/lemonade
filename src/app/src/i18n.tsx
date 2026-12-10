@@ -942,6 +942,7 @@ const ZH_CN: Record<string, string> = {
   'Engine parameters': '引擎参数',
   'Parallel slots': '并行槽位',
   'Parallel requests': '并行请求',
+  'Parallel slots must be an integer between 1 and {max}.': '并行槽位必须是介于 1 和 {max} 之间的整数。',
   'MTP drafts': 'MTP 草稿数',
   'Prompt chunk size': '提示词分块大小',
   'Expert VRAM (GiB)': '专家显存 (GiB)',

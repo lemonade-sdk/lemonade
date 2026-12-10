@@ -194,8 +194,9 @@ class StreamingErrorTests(ServerTestBase):
                 "precondition for this streaming-termination test is not met."
             )
 
-        response = self._post_streaming(ENDPOINT_TEST_MODEL)
+        response = self._post_streaming("NotLoadedModel-After-Unload-XYZ")
         lines = self._consume_stream(response)
+        self.assertFalse(self._running_models(), "unknown-model stream loaded a backend")
         print(f"[OK] Post-unload: stream closed cleanly ({len(lines)} line(s))")
 
     def test_004_streaming_context_overflow_terminates_cleanly(self):

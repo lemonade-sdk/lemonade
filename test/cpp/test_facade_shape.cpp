@@ -216,7 +216,7 @@ std::vector<std::string> repo_files(const std::string& subdir) {
         if (!entry.is_regular_file()) continue;
         const std::string ext = entry.path().extension().string();
         if (ext != ".h" && ext != ".cpp") continue;
-        files.push_back(fs::relative(entry.path(), kRoot).string());
+        files.push_back(fs::relative(entry.path(), kRoot).generic_string());
     }
     std::sort(files.begin(), files.end());
     return files;
@@ -341,6 +341,7 @@ int main() {
         "src/cpp/include/lemon/backend_manager.h",    // DownloadProgressCallback
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_models.h",  // flm discovery rows
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_server.h",  // RegistryId it passes
+        "src/cpp/include/lemon/backends/strata/strata_cache.h",  // derived cache ownership records
         "src/cpp/server/model_registry.h",            // the adapter's own side
         "src/cpp/include/lemon/server/download_manager.h",  // DownloadProgressCallback
     };
