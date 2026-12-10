@@ -36,6 +36,16 @@ static bool should_filter_line(const std::string& line) {
             line.find("Enter 'exit' to stop the server") != std::string::npos);
 }
 
+// FastFlowLM frames every request, including watchdog probes, with these lines.
+static bool is_verbose_line(const std::string& line) {
+    return (line.rfind("================================================", 0) == 0 ||
+            line.find("]  TCP connection ") != std::string::npos ||
+            line.find("]  Closing TCP connection") != std::string::npos ||
+            line.rfind("[LOG]  Time stamp: ", 0) == 0 ||
+            line.rfind("[LOG]  Version: ", 0) == 0 ||
+            line.rfind("[LOG]  Keep-Alive: ", 0) == 0);
+}
+
 static bool is_error_line(const std::string& line) {
     std::string lowered = line;
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
@@ -50,6 +60,8 @@ static void log_process_line(const std::string& line) {
 
     if (is_error_line(line)) {
         LOG(ERROR, "Process") << line << std::endl;
+    } else if (is_verbose_line(line)) {
+        LOG(DEBUG, "Process") << line << std::endl;
     } else {
         LOG(INFO, "Process") << line << std::endl;
     }

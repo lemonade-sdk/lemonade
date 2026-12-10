@@ -204,7 +204,9 @@ void FastFlowLMServer::load(const std::string& model_name,
                                                                       : "/api/tags";
     try {
         // 5 minutes: large models can take time to load
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), true}), command, 300);
+        const bool inherit_output = (log_level_ == "info") || is_debug();
+        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command,
+                     300);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
         LOG(ERROR, "FastFlowLM") << "Troubleshooting tips:" << std::endl;
