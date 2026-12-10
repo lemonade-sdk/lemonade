@@ -158,9 +158,6 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
         defaults.push_back({"--spec-type draft-mtp", "--spec-type"});
     }
 
-    // No --parallel default here: generated launch flags must stay out of the
-    // editable arguments string, which the app copies into its settings draft.
-    // load() pins the slot count on the command line instead (see there).
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -450,12 +447,7 @@ void LlamaCppServer::load(const std::string& model_name,
             merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
         if (merge_args && !custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
             !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
-            // An auto slot count also enables the unified KV buffer, which
-            // advertises the full ctx_size to every slot instead of dividing it.
-            // Pinning one slot keeps ctx_size the context a request actually
-            // gets. The flag goes on the command line only: generated defaults
-            // must stay out of the editable arguments string the app copies into
-            // its settings draft, and merge_args=false drops them as documented.
+            // Keep the generated default out of editable llamacpp_args.
             push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
         }
     }
