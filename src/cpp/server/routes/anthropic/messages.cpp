@@ -889,7 +889,7 @@ public:
             "type": "object",
             "required": ["type"],
             "properties": {
-                "type": {"type": "string", "description": "Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A `ping` can be sent while content is buffered or by a relayed provider."},
+                "type": {"type": "string", "description": "Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A `ping` can be sent while content is buffered, during prompt processing, or by a relayed provider."},
                 "message": {"type": "object", "description": "In `message_start`: the message, with empty `content` and zero `usage`."},
                 "index": {"type": "integer", "description": "In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`."},
                 "content_block": {"type": "object", "description": "In `content_block_start`: the block, with empty `text`, `thinking` or `input`."},
