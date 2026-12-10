@@ -750,6 +750,51 @@ static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
           f.store.read()->find("Nimbus")->max_context_window == 1048576);
 }
 
+static void test_a_collection_is_never_corrected_to_not_downloaded() {
+    for (const char* recipe : {lemon::COLLECTION_ROUTER_MODEL_RECIPE,
+                               lemon::COLLECTION_OMNI_MODEL_RECIPE}) {
+        Fixture f;
+        ModelInfo component = row("Classifier");
+        component.downloaded = true;
+        ModelInfo kit = row("Kit", recipe);
+        kit.downloaded = true;
+        kit.components = {"Classifier"};
+        kit.checkpoints["main"] = "";
+        publish(f.store, {{"Classifier", component}, {"Kit", kit}});
+
+        const std::uint64_t generation = f.store.generation();
+        const std::string name = std::string("a ") + recipe;
+        check(name + " with its components here reports itself downloaded",
+              f.store.is_downloaded(f.artifacts, "Kit"));
+        check(name + " is not corrected for having no files of its own",
+              f.store.generation() == generation && f.store.read()->find("Kit")->downloaded);
+    }
+}
+
+static void test_deleting_a_component_takes_its_collections_down() {
+    Fixture f;
+    ModelInfo component = row("Classifier");
+    component.downloaded = true;
+    ModelInfo bystander = row("Bystander");
+    bystander.downloaded = true;
+    ModelInfo kit = row("Kit", lemon::COLLECTION_ROUTER_MODEL_RECIPE);
+    kit.downloaded = true;
+    kit.components = {"Classifier", "Bystander"};
+    ModelInfo other = row("Other", lemon::COLLECTION_ROUTER_MODEL_RECIPE);
+    other.downloaded = true;
+    other.components = {"Bystander"};
+    publish(f.store, {{"Classifier", component}, {"Bystander", bystander},
+                      {"Kit", kit}, {"Other", other}});
+
+    f.store.patch_removed("Classifier");
+    check("a collection whose built-in component was deleted is not downloaded",
+          !f.store.read()->find("Kit")->downloaded);
+    check("and the load-time check agrees", !f.store.is_downloaded(f.artifacts, "Kit"));
+    check("a collection that does not use the deleted model stays downloaded",
+          f.store.read()->find("Other")->downloaded &&
+              f.store.is_downloaded(f.artifacts, "Other"));
+}
+
 static void test_a_model_that_is_not_here() {
     Fixture f;
     publish(f.store, {{"Alpha", row("Alpha")}});
@@ -901,6 +946,8 @@ int run() {
     store_patch::test_what_a_delete_takes_and_leaves();
     store_patch::test_options_land_on_the_live_row();
     store_patch::test_a_cloud_row_is_never_corrected_to_not_downloaded();
+    store_patch::test_a_collection_is_never_corrected_to_not_downloaded();
+    store_patch::test_deleting_a_component_takes_its_collections_down();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
