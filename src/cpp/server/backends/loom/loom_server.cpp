@@ -1,6 +1,7 @@
 #include "lemon/backends/loom/loom_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
@@ -501,6 +502,7 @@ InstallParams LoomServer::get_install_params(const std::string& backend, const s
 
 void LoomServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     (void)do_not_upgrade;
     const std::string target = require_supported_gpu();
     device_type_ = DEVICE_GPU;
@@ -572,6 +574,9 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         if (detail.empty()) throw;
         throw std::runtime_error("loom-serve failed to start: " + detail);
     }
+    // Older bundle releases may omit context_length from the catalog. The
+    // selected compiled preset fixes this limit; prefer the deployed value.
+    chat_context_capacity_ = loom::preset_limits(card, quick_start.preset).context_capacity;
     wait_for_bundle(model_name);
 }
 
@@ -586,10 +591,12 @@ void LoomServer::wait_for_bundle(const std::string& model_name) {
             stop_server();
             throw std::runtime_error("loom-serve exited while preparing " + model_name);
         }
+        const json models = get_loopback_json(port_, "/v1/models");
         const loom::ReadinessState state = loom::parse_readiness(
-            get_loopback_json(port_, "/v1/models"), get_loopback_json(port_, "/v1/status"),
-            served_model_id_);
+            models, get_loopback_json(port_, "/v1/status"), served_model_id_);
         if (state.state == loom::Readiness::Ready) {
+            const auto deployed = chat_context::model_capacity(models, served_model_id_, "context_length");
+            if (deployed > 0) chat_context_capacity_ = deployed;
             LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
             return;
         }
