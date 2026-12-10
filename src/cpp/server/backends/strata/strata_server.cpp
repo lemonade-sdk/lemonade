@@ -157,7 +157,9 @@ json release_assets(const std::string& version) {
                 }
             }
         }
+    } catch (const NetworkException&) {
     } catch (const json::exception&) {
+    } catch (const std::invalid_argument&) {
     }
     cache.emplace(version, assets);
     return assets;
@@ -537,10 +539,9 @@ std::string engine_asset(const std::string& target, const std::string& backend,
     return select_asset(assets, prefix, suffix);
 }
 
-std::vector<BackendAsset> additional_assets(const std::string& backend, const std::string&) {
+std::vector<BackendAsset> additional_assets(const std::string& backend, const std::string& asset_version) {
     const auto target = platform();
-    const auto pins = utils::JsonUtils::load_from_file(utils::get_resource_path("resources/backend_versions.json"));
-    const std::string version = pins.at("strata").at(backend).get<std::string>();
+    const std::string version = asset_version;
     std::vector<BackendAsset> assets{{select_asset(release_assets(version), "strata-control-", "-" + target +
              (target == "windows-x86_64" ? ".zip" : ".tar.gz")), "control",
              control_files(), version}};
@@ -767,7 +768,7 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
             python, {"-E", "-s", utils::path_to_utf8(prepare_script),
                      "--control", utils::path_to_utf8(control), "--request", utils::path_to_utf8(request_path)},
             [](const std::string& line) { LOG(INFO, "Strata") << line << std::endl; return true; },
-            control.string(), 3600);
+            utils::path_to_utf8(control), 3600);
         strata::cache::record_new_shared(draft, draft_existed);
         strata::cache::record_new_shared(mtp, mtp_existed);
         if (result != 0) throw std::runtime_error("Strata model preparation failed: " + std::to_string(result));

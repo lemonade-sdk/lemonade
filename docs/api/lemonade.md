@@ -2756,6 +2756,7 @@ A `progress` event reports one file; a `complete` event follows the last one, an
 | `400` | `insecure_http_requires_opt_in` | The provider's base URL is `http://`, an API key would be sent to it, and neither this request nor an earlier install sets `allow_insecure_http` |
 | `403` |  | Changing the Strata runtime requires admin authorization |
 | `500` |  | The request fails unexpectedly |
+| `503` | `backend_install_busy` | A backend installation is already in progress |
 <!-- END GENERATED: lemonade.install -->
 
 <!-- BEGIN GENERATED: lemonade.install_dry_run -->

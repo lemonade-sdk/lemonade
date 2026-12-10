@@ -1404,12 +1404,16 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         validate(key, value);
     }
 
-    std::lock_guard<std::mutex> set_lock(set_mutex_);
+    std::unique_lock<std::mutex> set_lock(set_mutex_);
     json applied_diff = json::object();
     json updated = json::object();
+    json previous;
+    json previous_pending_effects;
 
     {
         std::unique_lock lock(mutex_);
+        previous = config_;
+        previous_pending_effects = pending_effects_;
         apply_changes(normalized_changes, applied_diff);
 
         // Build updated response
@@ -1432,11 +1436,38 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
     }
     if (side_effect_cb && !pending_effects_.empty()) {
         updated = utils::JsonUtils::merge(pending_effects_, updated);
-        side_effect_cb(pending_effects_);
-        pending_effects_ = json::object();
+        json pending = pending_effects_;
+        try {
+            set_lock.unlock();
+            side_effect_cb(pending);
+            set_lock.lock();
+            {
+                std::unique_lock lock(mutex_);
+                pending_effects_ = json::object();
+            }
+        } catch (...) {
+            set_lock.lock();
+            {
+                std::unique_lock lock(mutex_);
+                config_ = previous;
+                pending_effects_ = previous_pending_effects;
+            }
+            throw;
+        }
     }
 
-    if (persist_cb) persist_cb(updated);
+    if (persist_cb) {
+        try {
+            persist_cb(updated);
+        } catch (...) {
+            {
+                std::unique_lock lock(mutex_);
+                config_ = previous;
+                pending_effects_ = previous_pending_effects;
+            }
+            throw;
+        }
+    }
     json response = {{"status", "success"}, {"updated", updated}};
     if (!message.empty()) {
         response["message"] = message;

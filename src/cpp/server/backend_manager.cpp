@@ -850,8 +850,8 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     }
 
     std::unique_lock<std::mutex> serialized_install(install_mutex(recipe, resolved_backend), std::defer_lock);
-    if (recipe == "strata") {
-        // A runtime promotion may need the model load or config setter that called us to finish.
+    if (recipe == "strata" && !requested_strata_runtime.empty()) {
+        // Runtime promotion uses fail-fast locking because promotion waits on router/transaction state.
         if (!serialized_install.try_lock()) {
             throw BackendInstallBusyException("A Strata backend installation is already in progress; retry later");
         }

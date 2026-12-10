@@ -197,6 +197,10 @@ int main() {
             std::puts("[FAIL] Failed runtime effect was not reported");
             ++failures;
         } catch (const std::runtime_error&) {}
+        if (config.backend_string("strata", "runtime") != "qwen") {
+            std::puts("[FAIL] Failed runtime effect was not rolled back");
+            ++failures;
+        }
         const auto result = config.set(change, effect);
         if (calls != 2 || result.at("updated") != change) {
             std::puts("[FAIL] Failed runtime effect was not retried and returned for persistence");
@@ -265,18 +269,19 @@ int main() {
         } catch (const std::runtime_error&) {
             rejected = true;
         }
-        bool pending_rejected = false;
+        bool pending_rejected = true;
         try {
             config.set_strata_runtime_transactionally(
                 "qwen", "inkling", [](const std::function<void()>& commit) { commit(); }, nullptr);
+            pending_rejected = false;
         } catch (const std::runtime_error&) {
             pending_rejected = true;
         }
         release.store(true);
         downloads.cancel_all();
         const json retried = config.set(change, [](const json&) {});
-        if (!rejected || !pending_rejected || retried["updated"] != change) {
-            std::puts("[FAIL] Conflicting install did not preserve retryable configuration effects");
+        if (!rejected || pending_rejected || retried["updated"] != change) {
+            std::puts("[FAIL] Conflicting install did not allow a clean runtime retry");
             ++failures;
         }
     }
@@ -336,13 +341,16 @@ int main() {
         try {
             config.set(first, [](const json&) { throw std::runtime_error("effect failed"); });
         } catch (const std::runtime_error&) {}
+        if (config.backend_string("strata", "runtime") == "inkling") {
+            std::puts("[FAIL] Failed combined effect was not rolled back");
+            ++failures;
+        }
         const json second = {{"telemetry", {{"otlp", {{"headers", json::object()}}}}}};
         json retried;
         const auto result = config.set(second, [&](const json& applied) { retried = applied; });
         if (retried["telemetry"]["otlp"]["headers"] != json::object() ||
-            retried["strata"]["runtime"] != "inkling" ||
             result["updated"]["telemetry"]["otlp"]["headers"] != json::object()) {
-            std::puts("[FAIL] Retry retains replaced telemetry headers or loses unrelated effects");
+            std::puts("[FAIL] Retry loses the replacement telemetry headers");
             ++failures;
         }
     }

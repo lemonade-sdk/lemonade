@@ -5310,7 +5310,7 @@
             "generation_config": "strata-engine/Qwen4-35B-A3B-Strata:tokenizer/generation_config.json"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling", "mtp"],
         "size": 26.6,
         "strata": {
@@ -5338,7 +5338,7 @@
             "generation_config": "strata-engine/Qwen4-35B-A3B-Strata:tokenizer/generation_config.json"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling", "mtp"],
         "size": 25.5,
         "strata": {
@@ -5366,7 +5366,7 @@
             "generation_config": "strata-engine/Qwen4-35B-A3B-Strata:tokenizer/generation_config.json"
         },
         "recipe": "strata",
-        "suggested": true,
+        "suggested": false,
         "labels": ["chat", "reasoning", "tool-calling", "mtp"],
         "size": 29.8,
         "strata": {

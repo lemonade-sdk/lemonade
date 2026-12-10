@@ -10,6 +10,7 @@
 #include "lemon/backends/install_staging.h"
 #include "lemon/cloud_provider_registry.h"
 #include "lemon/config_file.h"
+#include "lemon/error_types.h"
 #include "lemon/model_manager.h"
 #include "lemon/router.h"
 #include "lemon/runtime_config.h"
@@ -44,6 +45,8 @@ const RouteError kInvalidCloudOption{
     "`auth_header_prefix` is over 128 characters or contains a control character"};
 const RouteError kRuntimeAdminRequired{
     403, "", "Changing the Strata runtime requires admin authorization"};
+const RouteError kBackendInstallBusy{
+    503, "backend_install_busy", "A backend installation is already in progress"};
 
 ordered_json install_schema() {
     auto local = ordered_json::parse(R"({
@@ -219,7 +222,7 @@ public:
         s.errors = {kBodyNotJson, kArgMissing, kArgInvalid, kMissingRecipe,
                     kUnsupportedBackend, kMissingCloudFields, kInvalidProviderName,
                     kInvalidBaseUrl, kInvalidCloudOption, kInsecureHttpError, kRuntimeAdminRequired,
-                    kUnexpectedException};
+                    kBackendInstallBusy, kUnexpectedException};
         s.request_format = RequestFormat::Json;
         return s;
     }
@@ -371,6 +374,9 @@ public:
                 res.set_content(response.dump(), "application/json");
             }
 
+        } catch (const BackendInstallBusyException& e) {
+            LOG(WARNING, "Server") << "Backend install busy: " << e.what() << std::endl;
+            write_plain_error(res, kBackendInstallBusy, e.what());
         } catch (const std::exception& e) {
             LOG(ERROR, "Server") << "ERROR in handle_install: " << e.what() << std::endl;
             write_plain_error(res, kUnexpectedException, e.what());

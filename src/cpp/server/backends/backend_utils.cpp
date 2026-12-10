@@ -1195,7 +1195,7 @@ namespace lemon::backends {
                 opts.expected_hash = lookup_expected_asset_hash(
                     source, spec.recipe, backend, asset_version, repo, name);
                 if (opts.expected_hash.empty() && spec.asset_hash_fn) {
-                    opts.expected_hash = spec.asset_hash_fn(expected_version, name);
+                    opts.expected_hash = spec.asset_hash_fn(asset_version, name);
                 }
                 opts.expected_hash = backend_source::require_pinned_hash(
                     source, opts.expected_hash, repo + "@" + asset_version + "/" + name);
