@@ -2454,7 +2454,8 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
 endif()
 
 # cmd.exe command-line construction used by the Windows run_command().
-if(BUILD_TESTING)
+set(_CMD_COMMAND_LINE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cmd_command_line.cpp")
+if(BUILD_TESTING AND EXISTS "${_CMD_COMMAND_LINE_TEST_SRC}")
     add_executable(test_cmd_command_line
         test/cpp/test_cmd_command_line.cpp
     )
