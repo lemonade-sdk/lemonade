@@ -1658,7 +1658,7 @@ const ModelConfigurationTab: React.FC<{
     () => modelBaseTuningForModel(model, serverDefaultCtxSize),
     [model, serverDefaultCtxSize],
   );
-  const supportsContextSize = modelSupportsContextSize(model);
+  const supportsContextSize = modelSupportsContextSize(model, systemInfo);
   const activeRecipe = activeRecipeForModel(model);
   const recipeKeys = useMemo(() => tuningKeysForModel(model, systemInfo), [model, systemInfo]);
   // A selector labels its own resolved value, and voice keeps a custom entry

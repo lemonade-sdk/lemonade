@@ -1,4 +1,5 @@
 import type { ModelInfo } from './api';
+import { recipeUsesContextSize } from './features/backends/recipeMetadata';
 import { capabilityFromModelInfo, type ModelCapability } from './modelCapabilities';
 import { storageKey } from './storage';
 
@@ -434,9 +435,9 @@ function activeRecipeName(model: ModelInfo | null | undefined): string {
   return recipeName(recipesForModel(model)[0]);
 }
 
-export function modelSupportsContextSize(model: ModelInfo | null | undefined): boolean {
-  if (!model) return false;
-  return capabilityFromModelInfo(model) === 'chat';
+export function modelSupportsContextSize(model: ModelInfo | null | undefined, systemInfo?: unknown): boolean {
+  if (!model || capabilityFromModelInfo(model) !== 'chat') return false;
+  return recipeUsesContextSize(systemInfo, activeRecipeName(model)) ?? true;
 }
 
 function readNumberFromActiveRecipe(model: ModelInfo | null | undefined, paths: string[][]): number | undefined {
