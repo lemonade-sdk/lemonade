@@ -828,8 +828,8 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         download_manager_->run_tracked("backend:" + name, "backend", name,
             backend_source::carry_to_worker(
                 [this, recipe, resolved_backend, force, requested_strata_runtime, promote](DownloadProgressCallback report,
-                                                        utils::CancelToken) {
-                    install_backend(recipe, resolved_backend, force, report, nullptr,
+                                                        utils::CancelToken cancel) {
+                    install_backend(recipe, resolved_backend, force, report, cancel.flag,
                                     requested_strata_runtime, promote);
                 }),
             cancel, !requested_strata_runtime.empty(), requested_strata_runtime);
@@ -839,6 +839,18 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     // System backend uses a pre-installed binary from PATH - nothing to install
     if (resolved_backend == "system") {
         return;
+    }
+
+    struct StrataSwitchGuard {
+        std::atomic<bool>* active;
+        ~StrataSwitchGuard() { if (active) active->store(false); }
+    };
+    StrataSwitchGuard switch_guard{
+        (recipe == "strata" && !requested_strata_runtime.empty()) ? &strata_switch_active_ : nullptr};
+    if (switch_guard.active) switch_guard.active->store(true);
+    if (recipe == "strata" && requested_strata_runtime.empty() &&
+        progress_cb && strata_switch_active_.load()) {
+        throw BackendInstallBusyException("A Strata runtime switch is in progress; retry later");
     }
 
     std::unique_lock<std::mutex> serialized_install(install_mutex(recipe, resolved_backend), std::defer_lock);

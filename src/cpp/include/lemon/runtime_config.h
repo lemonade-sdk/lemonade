@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -181,6 +182,8 @@ private:
 
     mutable std::shared_mutex mutex_;
     std::mutex set_mutex_;
+    std::condition_variable effect_cv_;
+    bool effect_in_progress_ = false;
     json pending_effects_ = json::object();
 
     // Config stored as nested JSON matching config.json structure.

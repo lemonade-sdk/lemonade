@@ -131,9 +131,10 @@ json release_assets(const std::string& version) {
         }
     }
     try {
-        const json feed = json::parse(fetch(platform() == "linux-aarch64"
+        const std::string feed_body = fetch(platform() == "linux-aarch64"
                                                ? "strata-feed-linux-aarch64.json"
-                                               : "strata-feed.json"), nullptr, false);
+                                               : "strata-feed.json");
+        const json feed = json::parse(feed_body, nullptr, false);
         if (feed.is_object()) {
             for (const char* section : {"engine", "shape_engines", "control"}) {
                 if (!feed.contains(section) || !feed.at(section).is_object() ||
@@ -157,9 +158,13 @@ json release_assets(const std::string& version) {
                 }
             }
         }
-    } catch (const NetworkException&) {
-    } catch (const json::exception&) {
-    } catch (const std::invalid_argument&) {
+    } catch (const NetworkException& e) {
+        LOG(WARNING, "Strata") << "Strata release feed unavailable for " << version
+                               << "; using manifest assets only: " << e.what() << std::endl;
+        return assets;
+    } catch (const json::exception& e) {
+        LOG(WARNING, "Strata") << "Invalid Strata release feed for " << version
+                               << "; using manifest assets only: " << e.what() << std::endl;
     }
     cache.emplace(version, assets);
     return assets;

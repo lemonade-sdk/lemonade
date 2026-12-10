@@ -92,6 +92,7 @@ private:
     std::mutex& install_mutex(const std::string& recipe, const std::string& backend);
     std::mutex install_locks_mutex_;
     std::unordered_map<std::string, std::mutex> install_locks_;
+    std::atomic<bool> strata_switch_active_{false};
 
     // Cached backend_versions.json (loaded once at construction)
     json backend_versions_;

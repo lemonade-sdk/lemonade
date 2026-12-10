@@ -185,6 +185,35 @@ int main() {
     }
     {
         RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
+        std::atomic<bool> effect_started{false};
+        std::atomic<bool> release_effect{false};
+        std::thread first([&] {
+            try {
+                config.set({{"strata", {{"runtime", "inkling"}}}}, [&](const json&) {
+                    effect_started.store(true);
+                    while (!release_effect.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    throw std::runtime_error("effect failed");
+                });
+            } catch (const std::runtime_error&) {}
+        });
+        for (int i = 0; i < 200 && !effect_started.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        std::thread concurrent([&] {
+            config.set({{"log_level", "debug"}});
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        release_effect.store(true);
+        first.join();
+        concurrent.join();
+        if (config.backend_string("strata", "runtime") != "qwen" ||
+            config.log_level() != "debug") {
+            std::puts("[FAIL] Failed effect rollback overwrote or lost a concurrent setting");
+            ++failures;
+        }
+    }
+    {
+        RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
         const json change = {{"strata", {{"runtime", "inkling"}}}};
         int calls = 0;
         const auto effect = [&](const json& applied) {

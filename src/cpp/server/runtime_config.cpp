@@ -122,6 +122,23 @@ static void validate_extra_models_dir_access(const std::string& raw_dir) {
     }
 }
 
+static void restore_applied_diff(json& current, const json& previous, const json& diff) {
+    for (auto& [key, changed] : diff.items()) {
+        if (changed.is_object()) {
+            if (!current.contains(key) || !current[key].is_object() ||
+                !previous.contains(key) || !previous[key].is_object()) {
+                if (previous.contains(key)) current[key] = previous[key];
+                else current.erase(key);
+                continue;
+            }
+            restore_applied_diff(current[key], previous[key], changed);
+            continue;
+        }
+        if (previous.contains(key)) current[key] = previous[key];
+        else current.erase(key);
+    }
+}
+
 static std::pair<json, std::string> normalize_config_set_changes(const json& changes) {
     json normalized = changes;
     std::string message;
@@ -1405,14 +1422,15 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
     }
 
     std::unique_lock<std::mutex> set_lock(set_mutex_);
+    effect_cv_.wait(set_lock, [this] { return !effect_in_progress_; });
     json applied_diff = json::object();
     json updated = json::object();
-    json previous;
+    json previous_config_before_applied_diff;
     json previous_pending_effects;
 
     {
         std::unique_lock lock(mutex_);
-        previous = config_;
+        previous_config_before_applied_diff = config_;
         previous_pending_effects = pending_effects_;
         apply_changes(normalized_changes, applied_diff);
 
@@ -1438,6 +1456,7 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         updated = utils::JsonUtils::merge(pending_effects_, updated);
         json pending = pending_effects_;
         try {
+            effect_in_progress_ = true;
             set_lock.unlock();
             side_effect_cb(pending);
             set_lock.lock();
@@ -1445,13 +1464,23 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
                 std::unique_lock lock(mutex_);
                 pending_effects_ = json::object();
             }
+            effect_in_progress_ = false;
+            effect_cv_.notify_all();
         } catch (...) {
             set_lock.lock();
             {
                 std::unique_lock lock(mutex_);
-                config_ = previous;
+                restore_applied_diff(config_, previous_config_before_applied_diff, applied_diff);
                 pending_effects_ = previous_pending_effects;
+                if (applied_diff.contains("broadcast")) broadcast_override_ = std::nullopt;
+                if (applied_diff.contains("allowed_origins")) {
+                    allowed_origins_override_ = previous_config_before_applied_diff.contains("allowed_origins")
+                        ? previous_config_before_applied_diff["allowed_origins"].get<std::string>()
+                        : std::string{};
+                }
             }
+            effect_in_progress_ = false;
+            effect_cv_.notify_all();
             throw;
         }
     }
@@ -1462,8 +1491,14 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         } catch (...) {
             {
                 std::unique_lock lock(mutex_);
-                config_ = previous;
+                restore_applied_diff(config_, previous_config_before_applied_diff, applied_diff);
                 pending_effects_ = previous_pending_effects;
+                if (applied_diff.contains("broadcast")) broadcast_override_ = std::nullopt;
+                if (applied_diff.contains("allowed_origins")) {
+                    allowed_origins_override_ = previous_config_before_applied_diff.contains("allowed_origins")
+                        ? previous_config_before_applied_diff["allowed_origins"].get<std::string>()
+                        : std::string{};
+                }
             }
             throw;
         }
