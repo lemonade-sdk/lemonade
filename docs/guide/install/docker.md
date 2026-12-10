@@ -292,10 +292,12 @@ services:
     # group_add:
     #   - video
     #   - render
-    # For AMD NPU (FastFlowLM) on Linux, add to the same lists (do not repeat
-    # the devices:/group_add: keys); see "Docker Run with AMD NPU" above:
-    #   devices:   - /dev/accel/accel0:/dev/accel/accel0
-    #   group_add: - "<GID from: stat -c %g /dev/accel/accel0>" (skip if same as render)
+    # For AMD NPU (FastFlowLM) on Linux, append these items to the same lists
+    # (do not repeat the devices:/group_add: keys); see "Docker Run with AMD NPU" above.
+    # Under devices:
+    #   - /dev/accel/accel0:/dev/accel/accel0
+    # Under group_add (skip if it is the same GID as render):
+    #   - "<GID from: stat -c %g /dev/accel/accel0>"
 
 volumes:
   lemonade-cache:
