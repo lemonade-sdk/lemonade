@@ -137,8 +137,7 @@ static bool is_dflash_draft_checkpoint(std::string checkpoint) {
 static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
                                                  const std::string& backend,
                                                  const std::string& custom_args,
-                                                 bool merge_args,
-                                                 int parallel_requests) {
+                                                 bool merge_args) {
     if (!merge_args) return custom_args;
 
     std::vector<RuntimeArgDefault> defaults;
@@ -159,12 +158,9 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
         defaults.push_back({"--spec-type draft-mtp", "--spec-type"});
     }
 
-    // An auto slot count also enables the unified KV buffer, which advertises the
-    // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets. A positive parallel_requests
-    // is applied explicitly in load() (see there), so only an unset option needs
-    // this default; with a separate KV cache per slot (see load()).
-    if (parallel_requests <= 0) defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
+    // No --parallel default here: generated launch flags must stay out of the
+    // editable arguments string, which the app copies into its settings draft.
+    // load() pins the slot count on the command line instead (see there).
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -448,6 +444,15 @@ void LlamaCppServer::load(const std::string& model_name,
         // verify what actually started. Zero keeps llama-server's own default.
         push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
                  std::vector<std::string>{"-np"});
+    } else if (!custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
+               !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
+        // An auto slot count also enables the unified KV buffer, which advertises
+        // the full ctx_size to every slot instead of dividing it. Pinning one
+        // slot keeps ctx_size the context a request actually gets. The flag goes
+        // on the command line only: generated defaults must stay out of the
+        // editable arguments string the app copies into its settings draft, and
+        // a user's own -np still wins here as it did before.
+        push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
     }
     if (parallel_requests > 1) {
         if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
@@ -1306,8 +1311,7 @@ public:
             backend_value.is_string() ? backend_value.get<std::string>() : "";
         options.set_option(
             "llamacpp_args",
-            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args,
-                                          parallel::requested(options.get_option(parallel::kOption))));
+            resolve_llamacpp_runtime_args(info, backend, custom_args, merge_args));
     }
 
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
