@@ -59,12 +59,17 @@ static bool should_filter_line(const std::string& line) {
             line.find("GET /v1/health") != std::string::npos ||
             // idle heartbeat returned by llamma cpp when its /metrics is scrapped. supressed to decrease visual clutering
             line.find("srv  update_slots: all slots are idle") != std::string::npos ||
-            line.find("Enter 'exit' to stop the server") != std::string::npos);
+            line.find("Enter 'exit' to stop the server") != std::string::npos ||
+            // Blank (or whitespace-only) lines carry no information
+            line.find_first_not_of(" \t\r\n") == std::string::npos);
 }
 
-// FastFlowLM frames every request, including watchdog probes, with these lines.
+// Per-request framing lines printed by FastFlowLM (including for readiness and
+// watchdog probes). Applies to every backend with filtered output; these are
+// demoted to DEBUG rather than dropped.
 static bool is_verbose_line(const std::string& line) {
-    return (line.rfind("================================================", 0) == 0 ||
+    return ((line.size() >= 48 && line.find_first_not_of("=\r") == std::string::npos) ||
+            line.rfind("flm.http_response ", 0) == 0 ||
             line.find("]  TCP connection ") != std::string::npos ||
             line.find("]  Closing TCP connection") != std::string::npos ||
             line.rfind("[LOG]  Time stamp: ", 0) == 0 ||
