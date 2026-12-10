@@ -2423,7 +2423,7 @@ The same backend can carry different labels on different operating systems. Each
   - `cpu` - CPU information (name, cores, threads)
   - `amd_gpu` - Usable AMD GPUs, both integrated and discrete, integrated first; empty when there are none. Each entry may carry `hip_index`, the number HIP gives the GPU (`ROCm<hip_index>` is what the `*_device` options select), which need not follow this list's order; `pci_bus_id`, such as `0000:c3:00.0`; and, on Linux, `uuid`, the ROCr agent UUID. Each is absent when it could not be determined.
   - `nvidia_gpu` - NVIDIA GPUs. When none is found, it holds one entry whose `available` is `false` and whose `error` says why.
-  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why.
+  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why. `error` may also be set while `available` is `true` when the NPU is present but cannot be opened (e.g. permission denied).
 - `recipes` - Software recipes and their backend support status
   - One entry per recipe, such as `llamacpp` or `flm`.
     - `default_backend` - Preferred backend for this system: the one set in `config.json`, else the first in preference order that this system's devices can run, favoring an installed one. Absent when none is set and none can run here.
