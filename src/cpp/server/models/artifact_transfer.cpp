@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <tuple>
 
@@ -536,8 +537,9 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         throw TransferError("Could not open local source file: " + source_path);
     }
 
-    std::FILE* staged = open_private_file(path_from_utf8(partial_path), "wb");
-    if (staged == nullptr) {
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> staged(
+        open_private_file(path_from_utf8(partial_path), "wb"), &std::fclose);
+    if (!staged) {
         throw TransferError("Could not create staged file: " + partial_path);
     }
 
@@ -550,26 +552,23 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         if (read <= 0) {
             break;
         }
-        if (std::fwrite(buffer.data(), 1, static_cast<std::size_t>(read), staged) !=
+        if (std::fwrite(buffer.data(), 1, static_cast<std::size_t>(read), staged.get()) !=
             static_cast<std::size_t>(read)) {
-            std::fclose(staged);
             throw TransferError("Could not write staged file: " + partial_path);
         }
         copied += static_cast<std::uint64_t>(read);
         if (progress &&
             !progress(static_cast<std::size_t>(copied), static_cast<std::size_t>(source_size))) {
-            std::fclose(staged);
             throw TransferError("Download cancelled", true);
         }
         if (cancel.cancelled()) {
-            std::fclose(staged);
             throw TransferError("Download cancelled", true);
         }
         if (read < static_cast<std::streamsize>(buffer.size())) {
             break;
         }
     }
-    if (std::fclose(staged) != 0) {
+    if (std::fclose(staged.release()) != 0) {
         throw TransferError("Could not write staged file: " + partial_path);
     }
     source.close();

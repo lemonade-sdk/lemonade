@@ -59,6 +59,10 @@ static void check_private_file_survives_child(const fs::path& dir, const char* m
     const fs::path moved = dir / (std::string("moved-") + mode + ".bin");
     if (mode[0] == 'r') {
         std::FILE* seed = std::fopen(file.string().c_str(), "wb");
+        if (seed == nullptr) {
+            check(false, name);
+            return;
+        }
         std::fputs("seed", seed);
         std::fclose(seed);
     }
