@@ -51,7 +51,6 @@
 #endif
 
 #ifdef __linux__
-#include <atomic>
 #include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -610,7 +609,7 @@ std::string identify_rocm_arch_from_name(const std::string& device_name);
 std::string identify_cuda_arch_from_name(const std::string& device_name);
 std::string identify_npu_arch();
 #ifdef __linux__
-static std::atomic<bool> g_npu_access_denied{false};
+static bool g_npu_access_denied = false;
 #endif
 static const char* const NPU_ACCESS_DENIED_ERROR = "NPU present but not accessible (permission denied)";
 static std::string compute_cap_to_sm(const std::string& compute_cap);
@@ -1638,7 +1637,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     }
                 } else if (device_type == "amd_npu" && devices.contains("amd_npu") &&
                            devices["amd_npu"].value("error", "") == NPU_ACCESS_DENIED_ERROR) {
-                    message = std::string(NPU_ACCESS_DENIED_ERROR) + ": add the device's group, see docs";
+                    // Kept short to fit the `lemonade backends` Message column; the server log has the full hint.
+                    message = "NPU present but permission denied";
                 } else if (!required_families.empty()) {
                     // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
                     message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
@@ -2269,11 +2269,16 @@ static std::string identify_npu_arch_linux() {
         int fd = open(accel_dev.c_str(), O_RDWR);
         if (fd < 0) {
             if (errno == EACCES || errno == EPERM) {
+                const int open_errno = errno;
                 g_npu_access_denied = true;
                 LOG(WARNING, "SystemInfo") << "AMD NPU found at " << accel_dev
-                    << " but it cannot be opened (permission denied). Add this user to the"
-                    << " group owning the device (in Docker: --group-add <GID from stat -c %g "
-                    << accel_dev << ">); see the Docker guide." << std::endl;
+                    << " but it cannot be opened (" << (open_errno == EPERM ? "operation not permitted" : "permission denied") << "). "
+                    << (open_errno == EPERM
+                        ? "This usually means a container device policy blocked it; pass it with "
+                          "--device=" + accel_dev + " instead of a volume mount."
+                        : "Add this user to the group owning the device (in Docker: --group-add "
+                          "<GID from stat -c %g " + accel_dev + ">).")
+                    << " See https://lemonade-server.ai/docs/guide/install/docker/" << std::endl;
             }
             continue;
         }
