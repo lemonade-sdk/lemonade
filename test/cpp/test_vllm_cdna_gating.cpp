@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -464,9 +465,10 @@ int main() {
 
         // Without a connection the stable bundle cannot be installed, so the
         // error names the bundle that is there and how to use it.
-        auto offline_error = [](const char* channel, const std::string& backend) {
-            lemon::RuntimeConfig config(nlohmann::json{
-                {"rocm_channel", channel}, {"offline", true}, {"no_fetch_executables", false}});
+        auto install_error = [](const char* channel, const std::string& backend, bool offline) {
+            lemon::RuntimeConfig config(nlohmann::json{{"rocm_channel", channel},
+                                                       {"offline", offline},
+                                                       {"no_fetch_executables", false}});
             lemon::RuntimeConfig::set_global(&config);
             lemon::BackendManager manager;
             std::string message;
@@ -480,6 +482,9 @@ int main() {
         };
         const std::string hint =
             "vllm:rocm-nightly is installed: to use it, run `lemonade config set rocm_channel=nightly`";
+        auto offline_error = [&install_error](const char* channel, const std::string& backend) {
+            return install_error(channel, backend, true);
+        };
         std::string message = offline_error("stable", "rocm");
         expect(message.find("Cannot install vllm:rocm-stable: offline mode") != std::string::npos &&
                    message.find(hint) != std::string::npos,
@@ -488,6 +493,19 @@ int main() {
         expect(message.find("offline mode") != std::string::npos &&
                    message.find("rocm_channel=") == std::string::npos,
                "no hint to switch to the channel that is already active");
+
+#ifdef __linux__
+        // A bundle whose SHA-256 is not pinned is refused before any download,
+        // which stands in for an install that fails once it is under way.
+        setenv("LEMONADE_VLLM_ROCM_BIN",
+               "vllm-portable-rocm-device-all-9.9.9_gabc.d20990101.rocm103-py314-x64", 1);
+        message = install_error("stable", "rocm", false);
+        unsetenv("LEMONADE_VLLM_ROCM_BIN");
+        expect(message.find("No SHA-256") != std::string::npos &&
+                   message.find(hint) != std::string::npos &&
+                   message.find("..") == std::string::npos,
+               "a failed stable install points at the installed nightly bundle");
+#endif
         fs::remove_all(cache / "bin" / "vllm" / "rocm-nightly");
         message = offline_error("stable", "rocm");
         expect(message.find("offline mode") != std::string::npos &&

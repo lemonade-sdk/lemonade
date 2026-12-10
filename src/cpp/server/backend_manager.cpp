@@ -25,6 +25,7 @@
 #include <map>
 #include <optional>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 #include <lemon/utils/aixlog.hpp>
 
@@ -915,7 +916,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     }
 
     std::string direct_url;
-    if (((!force && has_existing_backend) || !channel_hint.empty()) && spec->install_params_fn) {
+    if (!force && has_existing_backend && spec->install_params_fn) {
         try {
             direct_url = spec->install_params_fn(
                 resolved_backend, get_version_from_config(recipe, resolved_backend)).url;
@@ -934,14 +935,6 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             << " and deferring update" << std::endl;
         report_backend_ready(recipe, resolved_backend, progress_cb);
         return;
-    }
-    // Only for a backend published at its own URL: the probe of that host is
-    // small, while the default probe is too slow to fail an install on.
-    if (!channel_hint.empty() && !direct_url.empty() &&
-        !backend_download_service_reachable(direct_url)) {
-        throw std::runtime_error("Cannot install " + recipe + ":" + resolved_backend +
-                                 ": the backend download service is not reachable" +
-                                 channel_hint);
     }
 
     InstallParams params;
@@ -1170,6 +1163,17 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         }
     } catch (const std::exception& e) {
         if (handle_install_failure(e.what())) return;
+        // Only a plain failure gets the hint: a derived type may be matched by a
+        // caller, and a cancelled download needs no advice.
+        std::string message = e.what();
+        if (!channel_hint.empty() && !backend_committed &&
+            typeid(e) == typeid(std::runtime_error) &&
+            message.find("cancelled") == std::string::npos) {
+            while (!message.empty() && message.back() == '.') {
+                message.pop_back();
+            }
+            throw std::runtime_error(message + channel_hint);
+        }
         throw;
     } catch (...) {
         if (handle_install_failure("unknown")) return;
