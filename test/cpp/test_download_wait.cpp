@@ -1,3 +1,4 @@
+#include "lemon/error_types.h"
 #include "lemon/server/download_manager.h"
 
 #include <atomic>
@@ -79,13 +80,14 @@ static void test_exclusive_install_rejects_joiners() {
         try {
             downloads.run_tracked("backend:strata:rocm", "backend", "strata:rocm",
                                   install, nullptr, !existing_exclusive);
-        } catch (const std::runtime_error&) {
+        } catch (const lemon::BackendInstallBusyException&) {
             rejected = true;
         }
         check(existing_exclusive ? "wait: ordinary install cannot join a runtime switch"
                                  : "wait: runtime switch cannot join an ordinary install",
               rejected);
         release.store(true);
+        downloads.cancel_all();
     }
 }
 
@@ -110,12 +112,28 @@ static void test_runtime_metadata_follows_job() {
     check("wait: replacement ordinary install clears old runtime metadata",
           restarted.contains("strata_runtime") && restarted["strata_runtime"] == "");
     release.store(true);
+    downloads.cancel_all();
+}
+
+static void test_contention_type_survives_worker() {
+    DownloadManager downloads;
+    bool caught = false;
+    try {
+        downloads.run_tracked("backend:strata:rocm", "backend", "strata:rocm",
+            [](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+                throw lemon::BackendInstallBusyException("install in progress");
+            });
+    } catch (const lemon::BackendInstallBusyException& e) {
+        caught = std::string(e.what()) == "install in progress";
+    }
+    check("wait: installation contention retains its type through the worker", caught);
 }
 
 int main() {
     test_canceled_waiter_leaves_the_install_running();
     test_exclusive_install_rejects_joiners();
     test_runtime_metadata_follows_job();
+    test_contention_type_survives_worker();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;

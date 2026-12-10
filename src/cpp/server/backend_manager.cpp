@@ -853,7 +853,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     if (recipe == "strata") {
         // A runtime promotion may need the model load or config setter that called us to finish.
         if (!serialized_install.try_lock()) {
-            throw std::runtime_error("A Strata backend installation is already in progress; retry later");
+            throw BackendInstallBusyException("A Strata backend installation is already in progress; retry later");
         }
     } else {
         serialized_install.lock();

@@ -1326,6 +1326,7 @@ void Router::load_model(const std::string& model_name,
         LOG(DEBUG, "Router") << "Starting backend (this may take a moment)..." << std::endl;
         bool load_success = false;
         bool unrecoverable_config = false;
+        bool install_busy = false;
         std::string error_message;
         auto load_start = std::chrono::steady_clock::now();
 
@@ -1337,6 +1338,10 @@ void Router::load_model(const std::string& model_name,
             auto load_end = std::chrono::steady_clock::now();
             new_server->set_load_duration_ms(std::chrono::duration_cast<std::chrono::milliseconds>(load_end - load_start).count());
             LOG(DEBUG, "Router") << "Backend started successfully in " << new_server->get_load_duration_ms() << "ms" << std::endl;
+        } catch (const BackendInstallBusyException& e) {
+            error_message = e.what();
+            install_busy = true;
+            LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
         } catch (const ConfigurationException& e) {
             error_message = e.what();
             load_success = false;
@@ -1403,6 +1408,11 @@ void Router::load_model(const std::string& model_name,
             if (cancel_flag && cancel_flag->load()) {
                 LOG(INFO, "Router") << "Load cancelled, skipping nuclear retry" << std::endl;
                 throw std::runtime_error("load cancelled");
+            }
+
+            if (install_busy) {
+                LOG(INFO, "Router") << "Backend installation is busy, preserving resident models" << std::endl;
+                throw BackendInstallBusyException(error_message);
             }
 
             // Checked before the substring sniff below: the exception type is

@@ -14,12 +14,24 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
 using lemon::RuntimeConfig;
 using nlohmann::json;
+
+namespace lemon {
+struct RuntimeConfigTestHook {
+    static void activate(RuntimeConfig& config, const std::function<void()>& on_wait,
+                         ConfigSideEffectCallback persist) {
+        config.set_strata_runtime_transactionally_impl(
+            "qwen", "inkling", [](const std::function<void()>& commit) { commit(); },
+            std::move(persist), on_wait);
+    }
+};
+}
 
 namespace {
 
@@ -126,10 +138,11 @@ int main() {
     }
     {
         RuntimeConfig config({{"strata", {{"runtime", "qwen"}}}});
-        std::atomic<bool> persisting{false};
         std::atomic<bool> release{false};
-        std::atomic<bool> activation_attempted{false};
-        std::atomic<bool> activation_entered{false};
+        std::promise<void> persisting;
+        auto persisting_ready = persisting.get_future();
+        std::promise<void> blocked;
+        auto blocked_ready = blocked.get_future();
         std::mutex persisted_mutex;
         json persisted = {{"strata", {{"runtime", "qwen"}}}};
         std::thread settings([&] {
@@ -139,37 +152,35 @@ int main() {
                     std::lock_guard<std::mutex> lock(persisted_mutex);
                     snapshot = persisted;
                 }
-                persisting.store(true);
+                persisting.set_value();
                 while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 snapshot["log_level"] = updated["log_level"];
                 std::lock_guard<std::mutex> lock(persisted_mutex);
                 persisted = snapshot;
             });
         });
-        while (!persisting.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        std::thread activation([&] {
-            activation_attempted.store(true);
-            config.set_strata_runtime_transactionally(
-                "qwen", "inkling",
-                [&](const std::function<void()>& commit) {
-                    activation_entered.store(true);
-                    commit();
-                }, [&](const json& applied) {
-                    std::lock_guard<std::mutex> lock(persisted_mutex);
-                    persisted["strata"]["runtime"] = applied["strata"]["runtime"];
-                });
-        });
-        while (!activation_attempted.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        const bool waited = !activation_entered.load();
-        release.store(true);
-        settings.join();
-        activation.join();
-        if (!waited || !activation_entered.load() ||
-            config.backend_string("strata", "runtime") != "inkling" ||
-            persisted["strata"]["runtime"] != "inkling" || persisted["log_level"] != "debug") {
-            std::puts("[FAIL] Runtime activation did not wait for settings persistence");
+        if (persisting_ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+            release.store(true);
+            settings.join();
+            std::puts("[FAIL] Settings persistence did not start");
             ++failures;
+        } else {
+            std::thread activation([&] {
+                lemon::RuntimeConfigTestHook::activate(config, [&] { blocked.set_value(); },
+                    [&](const json& applied) {
+                        std::lock_guard<std::mutex> lock(persisted_mutex);
+                        persisted["strata"]["runtime"] = applied["strata"]["runtime"];
+                    });
+            });
+            const bool waited = blocked_ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+            release.store(true);
+            settings.join();
+            activation.join();
+            if (!waited || config.backend_string("strata", "runtime") != "inkling" ||
+                persisted["strata"]["runtime"] != "inkling" || persisted["log_level"] != "debug") {
+                std::puts("[FAIL] Runtime activation did not wait for settings persistence");
+                ++failures;
+            }
         }
     }
     {
@@ -262,6 +273,7 @@ int main() {
             pending_rejected = true;
         }
         release.store(true);
+        downloads.cancel_all();
         const json retried = config.set(change, [](const json&) {});
         if (!rejected || !pending_rejected || retried["updated"] != change) {
             std::puts("[FAIL] Conflicting install did not preserve retryable configuration effects");

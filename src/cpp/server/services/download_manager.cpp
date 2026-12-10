@@ -6,6 +6,7 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/error_types.h"
 #include "lemon/models/model_errors.h"
 #include "lemon/models/registry_types.h"
 #include "lemon/server/api_route.h"
@@ -151,7 +152,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::start_job(
         if (existing != jobs_.end()) {
             if (existing->second->running || existing->second->status == "downloading") {
                 if (exclusive || existing->second->exclusive) {
-                    throw std::runtime_error("Conflicting backend installation is already in progress: " + download_id);
+                    throw BackendInstallBusyException("Conflicting backend installation is already in progress: " + download_id);
                 }
                 return existing->second;
             }
@@ -262,6 +263,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::start_job(
                 job->terminal_since = std::chrono::steady_clock::time_point{};
                 job->error = e.what();
                 job->progress["error"] = e.what();
+                job->install_busy = dynamic_cast<const BackendInstallBusyException*>(&e) != nullptr;
             }
             job->running = false;
             if (job->status == "cancelled") {
@@ -293,6 +295,7 @@ void DownloadManager::run_tracked(const std::string& id, const std::string& type
         }
     }
     if (job->status == "completed") return;
+    if (job->install_busy) throw BackendInstallBusyException(job->error);
     if (!job->error.empty()) throw std::runtime_error(job->error);
     throw std::runtime_error("Backend installation " + job->status + ": " + id);
 }

@@ -153,6 +153,12 @@ public:
                                   const std::string& value);
 
 private:
+    friend struct RuntimeConfigTestHook;
+    void set_strata_runtime_transactionally_impl(
+        const std::string& expected, const std::string& runtime,
+        const std::function<void(const std::function<void()>&)>& transaction,
+        ConfigSideEffectCallback side_effect_cb, const std::function<void()>& on_wait);
+
     // Validate a single key/value pair. Throws std::invalid_argument on failure.
     void validate(const std::string& key, const json& value) const;
 

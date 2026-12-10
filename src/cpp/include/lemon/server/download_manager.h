@@ -74,6 +74,7 @@ private:
         std::string cancel_action;
         std::string error;
         std::string strata_runtime;
+        bool install_busy = false;
         nlohmann::json progress;
         uint64_t completed_files_bytes = 0;
         uint64_t current_file_bytes_total = 0;

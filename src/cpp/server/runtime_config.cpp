@@ -1448,8 +1448,19 @@ void RuntimeConfig::set_strata_runtime_transactionally(
     const std::string& expected, const std::string& runtime,
     const std::function<void(const std::function<void()>&)>& transaction,
     ConfigSideEffectCallback side_effect_cb) {
+    set_strata_runtime_transactionally_impl(expected, runtime, transaction, side_effect_cb, {});
+}
+
+void RuntimeConfig::set_strata_runtime_transactionally_impl(
+    const std::string& expected, const std::string& runtime,
+    const std::function<void(const std::function<void()>&)>& transaction,
+    ConfigSideEffectCallback side_effect_cb, const std::function<void()>& on_wait) {
     validate_backend("strata", "runtime", runtime);
-    std::lock_guard<std::mutex> set_lock(set_mutex_);
+    std::unique_lock<std::mutex> set_lock(set_mutex_, std::defer_lock);
+    if (!set_lock.try_lock()) {
+        if (on_wait) on_wait();
+        set_lock.lock();
+    }
     if (!pending_effects_.empty()) {
         throw std::runtime_error("Pending configuration effects must be retried before switching Strata");
     }

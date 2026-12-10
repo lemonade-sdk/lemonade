@@ -2,11 +2,17 @@
 
 #include <string>
 #include <exception>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
 
 namespace lemon {
 
 using json = nlohmann::json;
+
+class BackendInstallBusyException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 // Error types as constants
 namespace ErrorType {
