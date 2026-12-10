@@ -1458,7 +1458,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
 
                 <div className="backend-card__footer">
                   <div className="backend-card__actions">
-                    {info.state === 'installable' && (
+                    {info.state === 'installable' && !hasStrataRuntimeDraft && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="secondary"
@@ -1472,7 +1472,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                       </WorkspaceActionButton>
                     )}
                     {(info.state === 'update_required' || info.state === 'update_available'
-                      || (hasStrataRuntimeDraft && info.state !== 'unsupported' && info.state !== 'installable')) && (
+                      || (hasStrataRuntimeDraft && info.state !== 'unsupported')) && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="primary"

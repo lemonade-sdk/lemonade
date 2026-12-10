@@ -63,6 +63,8 @@ assert.match(strataRuntimeSelector, /setStrataRuntimeDraft/);
 assert.doesNotMatch(strataRuntimeSelector, /handleRuntimeChange/);
 assert.match(strataRuntimeSelector, /disabled=\{isInstalling \|\| showBackendProgress \|\| !runtimeConfig\.strata\}/);
 assert.doesNotMatch(strataRuntimeSelector, /runtimeConfig\.flm|handleRuntimeChange\('flm'/);
+assert.match(source, /info\.state === 'installable' && !hasStrataRuntimeDraft/);
+assert.match(source, /hasStrataRuntimeDraft && info\.state !== 'unsupported'/);
 assert.match(
   installBlock,
   /strataRuntime: runtimeSwitch/,

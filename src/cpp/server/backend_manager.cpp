@@ -735,15 +735,6 @@ BackendManager::InstallParams BackendManager::get_install_params(const std::stri
     if (!spec->install_params_fn) {
         throw std::runtime_error("No install params function for recipe: " + recipe);
     }
-    if (!strata_runtime.empty()) {
-        auto* current_config = RuntimeConfig::global();
-        const std::string current = normalize_strata_runtime(
-            current_config ? current_config->backend_string("strata", "runtime") : "");
-        if (current != strata_runtime) {
-            throw std::runtime_error("Strata runtime changed while resolving install parameters");
-        }
-    }
-
     const auto params_for_version = [&](const std::string& version) {
         if (!strata_runtime.empty() && spec->install_params_for_runtime_fn) {
             return spec->install_params_for_runtime_fn(resolved_backend, version, strata_runtime);
