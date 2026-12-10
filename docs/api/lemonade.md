@@ -1126,6 +1126,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `height` | No | `sd-cpp`: image height in pixels. Defaults to the model's own, else `512`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `merge_args` | No | If `true`, server-wide `*_args` still apply when the request sends `*_args`. If `false`, the request's `*_args` are the only arguments passed: server-wide, saved and architecture `*_args` are dropped, as are the arguments Lemonade adds to `llama-server` by default, such as `--parallel 1`. Defaults to `true`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `backend_source` | No | Where to download the model's backend from if this load installs it, `github` or `modelscope`, for this load only. Defaults to the server's `backend_source`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `parallel_requests` | No | Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` is shared among the requests. Takes effect on load. See `parallel` in [`GET /v1/health`](#get-v1health). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 Loading a collection (`recipe: "collection.omni"`) loads each component in turn with the component's own saved options; options in the request are not forwarded. A `collection.router` model loads nothing until a request routes to a candidate.
 
@@ -2018,6 +2019,12 @@ This endpoint does not take any parameters.
   - `watchdog_reset` - Always `false` for a listed model, since a model whose backend the watchdog reset is left out.
   - `watchdog_reset_reason` - Why the watchdog reset the backend; present after a reset.
   - `max_context_window` - Largest context the model supports, when known.
+  - `parallel` - How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (`llamacpp`, `gufo`, `loom`, `vllm`). See `parallel_requests` in [`POST /v1/load`](#post-v1load).
+    - `requests` - Requests that compute at once. Further requests wait for a free one. Absent when unknown.
+    - `context_tokens` - Context each request may use, in tokens.
+    - `kv` - `per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache.
+    - `on_overflow` - For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown.
+    - `verified` - `true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.

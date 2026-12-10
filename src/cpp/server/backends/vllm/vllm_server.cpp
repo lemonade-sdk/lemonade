@@ -3,6 +3,7 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/model_manager.h"
@@ -549,6 +550,11 @@ void VLLMServer::load(const std::string& model_name,
     }
     chat_context_capacity_ = chat_context::model_capacity(
         read_context_metadata("/v1/models"), model_name, "max_model_len");
+    // vLLM batches continuously; its own --max-num-seqs bounds the batch.
+    if (model_info.type == ModelType::LLM) {
+        parallel_report_ =
+            parallel::vllm_report(get_launch_command(), chat_context_capacity_).to_json();
+    }
 }
 
 void VLLMServer::unload() {
