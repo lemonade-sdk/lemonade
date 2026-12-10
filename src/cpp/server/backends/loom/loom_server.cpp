@@ -240,6 +240,14 @@ fs::path bundle_dir(const std::string& checkpoint) {
     return {};
 }
 
+fs::path extra_cache_of(const std::string& checkpoint, const fs::path& dir) {
+    const std::vector<fs::path> caches = bundle_caches(bundle_repo_id(checkpoint));
+    if (caches.size() < 2 || dir.empty() || !utils::path_inside_lexically(dir, caches[1])) {
+        return {};
+    }
+    return caches[1];
+}
+
 bool bundle_complete(const std::string& checkpoint) {
     return !bundle_dir(checkpoint).empty();
 }
@@ -319,9 +327,10 @@ public:
           target_(std::move(target)) {}
 
     void run() {
+        const fs::path cache = loom::fetch_cache(repo_id_);
         const models::RepoListing listing = supported_listing(*repository_, repo_id_);
         const models::Placement placement{
-            utils::path_to_utf8(hf_cache_root() / repository_->cache_dir_name(repo_id_)),
+            utils::path_to_utf8(cache),
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id, ""};
         const std::string snapshot = models::hf_hub_layout().directory(placement);
         if (snapshot.empty()) {
@@ -367,7 +376,8 @@ public:
 
         models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
         for (const auto& file : bundle_files) plan.files.push_back(bundle_download(file, listing.revision));
-        const fs::path previous = hf_cache::active_snapshot_path(repo_cache(repo_id_));
+        fs::path previous = bundle_dir(repo_id_);
+        if (previous.empty()) previous = hf_cache::active_snapshot_path(cache);
         for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file, previous));
         execute(plan, progress_);
         for (const auto& file : bundle.locked_files) {
@@ -675,10 +685,8 @@ public:
     void remove_self_managed_model(const ModelInfo& info) const override {
         // A bundle read from extra_models_dir is the operator's, as an imported
         // model is, so the delete names it instead of removing it.
-        const std::vector<fs::path> caches =
-            bundle_caches(bundle_repo_id(info.checkpoint()));
         const fs::path dir = bundle_dir(info.checkpoint());
-        if (caches.size() > 1 && !dir.empty() && utils::path_inside_lexically(dir, caches[1])) {
+        if (!extra_cache_of(info.checkpoint(), dir).empty()) {
             throw std::runtime_error(
                 "Cannot delete the Loom bundle for " + info.checkpoint() +
                 ": it is stored in extra_models_dir, whose files are user-managed. Delete " +
@@ -728,6 +736,23 @@ public:
 };
 
 }  // namespace
+
+fs::path fetch_cache(const std::string& checkpoint) {
+    const fs::path extra = extra_cache_of(checkpoint, bundle_dir(checkpoint));
+    if (extra.empty()) return bundle_cache(checkpoint);
+    if (const std::error_code ec = utils::probe_directory_writable(extra)) {
+        throw std::runtime_error(
+            "Cannot update the Loom bundle for " + checkpoint + " in place: it is stored in " +
+            utils::path_to_utf8(extra) + " (extra_models_dir), which the Lemonade server "
+            "cannot write to (" + ec.message() + "). Grant the server write access to that "
+            "directory, or delete the bundle there and pull it again to download it into the "
+            "models directory.");
+    }
+    LOG(INFO, "Loom") << "Updating " << bundle_repo_id(checkpoint)
+                      << " in place in extra_models_dir: " << utils::path_to_utf8(extra)
+                      << std::endl;
+    return extra;
+}
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
     return make_server<LoomServer>(ctx);

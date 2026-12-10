@@ -7,10 +7,13 @@
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/models/artifact_fetch.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/safe_fs.h"
 
 #include "support/test_state_isolation.h"
 
@@ -22,6 +25,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -922,6 +927,139 @@ void check_cache_layout() {
     lemon::utils::set_models_dir("");
 }
 
+class OfflineRepository : public lemon::models::FetchableRepository {
+public:
+    OfflineRepository(const lemon::models::ArtifactRef& ref, int* listings)
+        : FetchableRepository(ref, lemon::models::SourcePlacement{}), listings_(listings) {}
+
+    lemon::models::ArtifactKind kind() const override {
+        return lemon::models::ArtifactKind::Registry;
+    }
+    std::string resolve() const override { return ""; }
+    lemon::models::Presence present() const override { return {}; }
+    lemon::models::Acquisition acquisition() const override { return {}; }
+    lemon::models::Deletion deletion() const override {
+        return lemon::models::Deletion{lemon::models::Deletion::Kind::Delegate, ""};
+    }
+    lemon::models::RegistryId id() const override {
+        return lemon::models::huggingface_descriptor().id;
+    }
+    lemon::models::Revision default_revision() const override { return {"main", false}; }
+    lemon::models::RepoListing list(const std::string&, const std::string&) const override {
+        ++*listings_;
+        throw std::runtime_error("this test has no registry");
+    }
+    std::string file_url(const lemon::models::RepoRef&) const override { return ""; }
+    bool can_go_stale() const override { return true; }
+    lemon::models::Revision active_revision(const lemon::models::LocalRef&) const override {
+        return {};
+    }
+    void set_active_revision(const lemon::models::LocalRef&,
+                             const lemon::models::Revision&) override {}
+    lemon::models::Staleness compare(const lemon::models::LocalRef&,
+                                     const lemon::models::RepoListing&) const override {
+        return {};
+    }
+    void commit(const lemon::models::LocalRef&, const lemon::models::Revision&) override {}
+    std::string cache_dir_name(const std::string&) const override { return ""; }
+
+private:
+    int* listings_;
+};
+
+class OfflineFetch : public lemon::models::ArtifactFetchService {
+public:
+    lemon::models::RegistryId download_source_for(const lemon::ModelInfo&) const override {
+        return lemon::models::huggingface_descriptor().id;
+    }
+    void fetch_registry_artifacts(const lemon::ModelInfo&, lemon::DownloadProgressCallback,
+                                  const lemon::utils::CancelToken&) override {}
+    std::unique_ptr<lemon::models::FetchableRepository> repository_for(
+        const lemon::models::ArtifactRef& ref) const override {
+        return std::make_unique<OfflineRepository>(ref, &listings);
+    }
+
+    mutable int listings = 0;
+};
+
+fs::path moved_bundle_with_weights(FixtureHub& hub, const fs::path& extra) {
+    hub.write_bundle();
+    FixtureHub::write(hub.snapshot() / "parameter" / "model.gguf", "gguf");
+    hub.write_ref_main(FixtureHub::kSnapshot);
+    return relocate_bundle(hub, extra);
+}
+
+void check_fetch_destination() {
+    const auto fetch_cache = [] { return loom::fetch_cache(FixtureHub::kBundleRepo); };
+    {
+        FixtureHub hub("loom_fetch_absent");
+        check("A bundle downloaded nowhere is fetched into the managed cache",
+              same_path(fetch_cache(), hub.bundle_cache()));
+    }
+    {
+        FixtureHub hub("loom_fetch_managed");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        check("A bundle in the managed cache is updated there",
+              same_path(fetch_cache(), hub.bundle_cache()));
+    }
+    {
+        FixtureHub hub("loom_fetch_extra");
+        hub.write_gguf_snapshot();
+        const fs::path extra = lemon::test::make_scratch_dir("loom_fetch_extra_models");
+        const fs::path moved = moved_bundle_with_weights(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        check("A bundle read from extra_models_dir is updated there, not in the managed cache",
+              same_path(fetch_cache(), moved));
+        hub.write_bundle();
+        check("With a complete managed copy too, the managed copy is the one updated",
+              same_path(fetch_cache(), hub.bundle_cache()));
+    }
+    {
+        FixtureHub hub("loom_fetch_extra_incomplete");
+        hub.write_bundle();
+        hub.write_ref_main(FixtureHub::kSnapshot);
+        const fs::path extra = lemon::test::make_scratch_dir("loom_fetch_extra_incomplete_models");
+        relocate_bundle(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        check("A moved bundle missing its weights is fetched into the managed cache",
+              same_path(fetch_cache(), hub.bundle_cache()));
+    }
+    {
+        FixtureHub hub("loom_fetch_extra_readonly");
+        const fs::path extra = lemon::test::make_scratch_dir("loom_fetch_extra_readonly_models");
+        const fs::path moved = moved_bundle_with_weights(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        const fs::perms write = fs::perms::owner_write | fs::perms::group_write |
+                                fs::perms::others_write;
+        fs::permissions(moved, write, fs::perm_options::remove);
+        if (!lemon::utils::probe_directory_writable(moved)) {
+            std::printf("SKIP an unwritable extra_models_dir bundle: this process can still "
+                        "write to a read-only directory\n");
+        } else {
+            OfflineFetch fetch;
+            lemon::backends::BackendOpsContext ctx;
+            ctx.fetch = &fetch;
+            std::string error;
+            try {
+                loom::ops()->download_model(FixtureHub::model(), false, nullptr, ctx);
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            check("Updating a bundle in an unwritable extra_models_dir fails naming its folder",
+                  error.find("extra_models_dir") != std::string::npos &&
+                      error.find(lemon::utils::path_to_utf8(moved)) != std::string::npos);
+            check("It fails before the registry is asked for a listing", fetch.listings == 0);
+            check("It leaves nothing in the managed cache", !fs::exists(hub.bundle_cache()));
+            check("It keeps the bundle in extra_models_dir",
+                  FixtureHub::downloaded() &&
+                      same_path(FixtureHub::resolved(), moved / "snapshots" / FixtureHub::kSnapshot));
+        }
+        fs::permissions(moved, fs::perms::owner_write, fs::perm_options::add);
+    }
+    lemon::utils::set_models_dir("");
+}
+
 }  // namespace
 
 int main() {
@@ -942,6 +1080,7 @@ int main() {
         check_descriptor_contract();
         check_catalog_contract();
         check_cache_layout();
+        check_fetch_destination();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);
     }

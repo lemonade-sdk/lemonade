@@ -307,6 +307,10 @@ Experimental; maintained by Julian Xhokaxhiu. Runs supported Qwen models using s
 
 To upgrade Strata, bump its release pins. Exact asset names and hashes come from that release's checksum and Control install manifests, cached in memory without GitHub API lookups. A complete pinned install can be reused on metadata fetch failure unless installation is forced.
 
+### Loom (`loom`)
+
+A bundle is fetched into the repository cache it is read from. `loom::fetch_cache()` returns the `extra_models_dir` cache when the snapshot in use sits there, which happens only when `models_dir` holds no complete copy; otherwise it returns the `models_dir` cache. A copy fetched into `models_dir` would be read first from then on and leave the operator's copy stale with nothing to show it, so an update never falls back there. When `lemond` cannot write to the `extra_models_dir` cache, the fetch fails before it contacts the registry, as an in-place update of a registry model in `extra_models_dir` does. Origin weights that the new card still pins are hard-linked (or copied, where the file system has no hard links) from the snapshot in use once their SHA-256 matches, so unchanged weights are not downloaded again.
+
 ### Backend auto-selection
 
 When a recipe's backend is not pinned in `config.json` (the `backend` key is absent or `"auto"`), the default backend reported in `system-info` — and used by `RecipeOptions` when resolving `*_backend` options — is chosen as follows: the first supported backend in `RECIPE_DEFS` preference order wins, unless a later supported backend is already locally installed (state `installed`, `update_available`, or `update_required`) while the earlier candidates are merely installable. In that case the first installed one wins. This makes explicitly installing a variant (e.g. the Vulkan build of a GPU backend) an effective override: auto-selection uses what is on disk instead of downloading the preference-order winner. An explicit `backend` value in `config.json` always takes precedence over both rules. The llamacpp `system` variant is never auto-selected unless `prefer_system` is set.
