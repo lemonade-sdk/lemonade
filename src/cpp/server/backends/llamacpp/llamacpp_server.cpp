@@ -444,15 +444,20 @@ void LlamaCppServer::load(const std::string& model_name,
         // verify what actually started. Zero keeps llama-server's own default.
         push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
                  std::vector<std::string>{"-np"});
-    } else if (!custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
-               !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
-        // An auto slot count also enables the unified KV buffer, which advertises
-        // the full ctx_size to every slot instead of dividing it. Pinning one
-        // slot keeps ctx_size the context a request actually gets. The flag goes
-        // on the command line only: generated defaults must stay out of the
-        // editable arguments string the app copies into its settings draft, and
-        // a user's own -np still wins here as it did before.
-        push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
+    } else {
+        const json merge_args_value = options.get_option("merge_args");
+        const bool merge_args =
+            merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
+        if (merge_args && !custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
+            !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
+            // An auto slot count also enables the unified KV buffer, which
+            // advertises the full ctx_size to every slot instead of dividing it.
+            // Pinning one slot keeps ctx_size the context a request actually
+            // gets. The flag goes on the command line only: generated defaults
+            // must stay out of the editable arguments string the app copies into
+            // its settings draft, and merge_args=false drops them as documented.
+            push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
+        }
     }
     if (parallel_requests > 1) {
         if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
