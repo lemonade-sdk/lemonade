@@ -5,6 +5,7 @@
 #include <d3dkmthk.h>
 #include <psapi.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace lemon {
@@ -27,9 +28,13 @@ public:
             reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTCloseAdapter")));
     }
 
-    // Bytes the process has committed in every GPU memory segment of every
-    // adapter: device-local segments and the system-memory aperture segments.
-    std::optional<uint64_t> process_committed_bytes(HANDLE process) const {
+    struct Committed {
+        uint64_t dedicated = 0;  // device-local segments
+        uint64_t shared = 0;     // system-memory aperture segments
+    };
+
+    // Bytes the process has committed in the GPU memory segments of every adapter.
+    std::optional<Committed> process_committed(HANDLE process) const {
         if (!enum_ || !query_ || !close_) return std::nullopt;
 
         D3DKMT_ENUMADAPTERS2 adapters{};
@@ -39,11 +44,10 @@ public:
         if (!NT_SUCCESS(enum_(&adapters))) return std::nullopt;
         infos.resize(adapters.NumAdapters);
 
-        std::optional<uint64_t> total = 0;
+        std::optional<Committed> total = Committed{};
         for (const auto& info : infos) {
-            if (total) {
-                const auto bytes = adapter_committed_bytes(info.AdapterLuid, process);
-                total = bytes ? std::optional<uint64_t>(*total + *bytes) : std::nullopt;
+            if (total && !add_adapter_committed(info.AdapterLuid, process, *total)) {
+                total.reset();
             }
             D3DKMT_CLOSEADAPTER close{};
             close.hAdapter = info.hAdapter;
@@ -57,24 +61,39 @@ private:
     using QueryFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
     using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
-    std::optional<uint64_t> adapter_committed_bytes(const LUID& luid, HANDLE process) const {
+    bool add_adapter_committed(const LUID& luid, HANDLE process, Committed& total) const {
+        // Fails for an adapter the process has never opened: it holds nothing there.
+        D3DKMT_QUERYSTATISTICS uses{};
+        uses.Type = D3DKMT_QUERYSTATISTICS_PROCESS_ADAPTER;
+        uses.AdapterLuid = luid;
+        uses.hProcess = process;
+        if (!NT_SUCCESS(query_(&uses))) return true;
+
         D3DKMT_QUERYSTATISTICS adapter{};
         adapter.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
         adapter.AdapterLuid = luid;
-        if (!NT_SUCCESS(query_(&adapter))) return std::nullopt;
+        if (!NT_SUCCESS(query_(&adapter))) return false;
 
-        uint64_t total = 0;
         const ULONG segments = adapter.QueryResult.AdapterInformation.NbSegments;
         for (ULONG segment = 0; segment < segments; ++segment) {
+            D3DKMT_QUERYSTATISTICS info{};
+            info.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+            info.AdapterLuid = luid;
+            info.QuerySegment.SegmentId = segment;
             D3DKMT_QUERYSTATISTICS stats{};
             stats.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
             stats.AdapterLuid = luid;
             stats.hProcess = process;
             stats.QueryProcessSegment.SegmentId = segment;
-            if (!NT_SUCCESS(query_(&stats))) return std::nullopt;
-            total += stats.QueryResult.ProcessSegmentInformation.BytesCommitted;
+            if (!NT_SUCCESS(query_(&info)) || !NT_SUCCESS(query_(&stats))) return false;
+            const uint64_t bytes = stats.QueryResult.ProcessSegmentInformation.BytesCommitted;
+            if (info.QueryResult.SegmentInformation.Aperture) {
+                total.shared += bytes;
+            } else {
+                total.dedicated += bytes;
+            }
         }
-        return total;
+        return true;
     }
 
     EnumFn enum_ = nullptr;
@@ -94,10 +113,15 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid) {
     std::optional<uint64_t> result;
     PROCESS_MEMORY_COUNTERS counters{};
     DWORD exit_code = 0;
-    const std::optional<uint64_t> gpu = graphics.process_committed_bytes(process);
+    const auto gpu = graphics.process_committed(process);
     if (gpu && GetProcessMemoryInfo(process, &counters, sizeof(counters)) &&
         GetExitCodeProcess(process, &exit_code) && exit_code == STILL_ACTIVE) {
-        result = static_cast<uint64_t>(counters.WorkingSetSize) + *gpu;
+        // Shared GPU memory is system RAM, and the pages the process maps are in
+        // its working set too: on a Radeon 8060S, Vulkan's 5.8 GB of shared
+        // memory raised the working set by the same amount, while HIP mapped
+        // only part of its 6.0 GB. Dedicated memory is outside the working set.
+        const uint64_t working_set = counters.WorkingSetSize;
+        result = (working_set > gpu->shared ? working_set : gpu->shared) + gpu->dedicated;
     }
     CloseHandle(process);
     return result;
