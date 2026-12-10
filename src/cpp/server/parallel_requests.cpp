@@ -66,25 +66,75 @@ int requested(const json& value) {
 }
 
 std::string drop_legacy_parallel_pin(const std::string& llamacpp_args) {
-    const auto tokens = utils::parse_custom_args(llamacpp_args, true);
-    std::string kept;
-    bool dropped = false;
-    for (std::size_t i = 0; i < tokens.size(); ++i) {
-        const std::string& token = tokens[i];
-        if ((token == "--parallel" || token == "-np") && i + 1 < tokens.size() &&
-            tokens[i + 1] == "1") {
-            ++i;
-            dropped = true;
+    // Split as utils::parse_custom_args does, keeping where each argument sits
+    // in the string, so only the pin is cut and every other byte stays as written.
+    struct Argument {
+        std::string text;
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+    std::vector<Argument> arguments;
+    Argument current;
+    bool started = false;
+    bool in_quotes = false;
+    char quote = '\0';
+    for (std::size_t i = 0; i < llamacpp_args.size(); ++i) {
+        const char c = llamacpp_args[i];
+        if (!in_quotes && c == ' ') {
+            if (!current.text.empty()) {
+                current.end = i;
+                arguments.push_back(current);
+            }
+            current = Argument{};
+            started = false;
             continue;
         }
-        if (token == "--parallel=1" || token == "-np=1") {
-            dropped = true;
-            continue;
+        if (!started) {
+            current.begin = i;
+            started = true;
         }
-        if (!kept.empty()) kept += ' ';
-        kept += token;
+        if (!in_quotes && (c == '"' || c == '\'')) {
+            in_quotes = true;
+            quote = c;
+        } else if (in_quotes && c == quote) {
+            in_quotes = false;
+        } else {
+            current.text += c;
+        }
     }
-    return dropped ? kept : llamacpp_args;
+    if (!current.text.empty()) {
+        current.end = llamacpp_args.size();
+        arguments.push_back(current);
+    }
+
+    std::string kept;
+    std::size_t copied = 0;
+    bool dropped = false;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        const std::string& text = arguments[i].text;
+        std::size_t last = i;
+        if ((text == "--parallel" || text == "-np") && i + 1 < arguments.size() &&
+            arguments[i + 1].text == "1") {
+            last = i + 1;
+        } else if (text != "--parallel=1" && text != "-np=1") {
+            continue;
+        }
+        // The spaces after the pin go with it, or those before it at the end.
+        std::size_t cut_begin = arguments[i].begin;
+        std::size_t cut_end = arguments[last].end;
+        if (last + 1 < arguments.size()) {
+            cut_end = arguments[last + 1].begin;
+        } else if (i > 0) {
+            cut_begin = std::max(arguments[i - 1].end, copied);
+        }
+        kept.append(llamacpp_args, copied, cut_begin - copied);
+        copied = cut_end;
+        dropped = true;
+        i = last;
+    }
+    if (!dropped) return llamacpp_args;
+    kept.append(llamacpp_args, copied, std::string::npos);
+    return kept;
 }
 
 bool recipe_supported(const std::string& recipe) {

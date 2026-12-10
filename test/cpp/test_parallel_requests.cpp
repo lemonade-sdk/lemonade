@@ -68,6 +68,17 @@ void legacy_pin() {
     const std::string spaced = "--chat-template-kwargs  '{\"enable_thinking\": false}'   --temp 1";
     check(drop_legacy_parallel_pin(spaced) == spaced, "args without the pin come back byte for byte");
 
+    const std::string shell_quoted = "--chat-template-kwargs '{\"name\":\"O'\"'\"'Brien\"}'";
+    check(drop_legacy_parallel_pin("--parallel 1 " + shell_quoted) == shell_quoted,
+          "concatenated shell quotes stay as written when the pin is dropped");
+    check(lemon::utils::parse_custom_args(drop_legacy_parallel_pin(shell_quoted + " -np 1")) ==
+              std::vector<std::string>({"--chat-template-kwargs", "{\"name\":\"O'Brien\"}"}),
+          "the JSON still parses with O'Brien in it");
+    check(drop_legacy_parallel_pin("--temp  0.7 --parallel 1 --top-k 40") == "--temp  0.7 --top-k 40",
+          "only the pin and its separator are cut");
+    check(drop_legacy_parallel_pin("--parallel 1 -np 1 --temp 1") == "--temp 1", "two pins are both cut");
+    check(drop_legacy_parallel_pin("\"--parallel=1\" --temp 1") == "--temp 1", "a quoted pin is cut");
+
     const std::string quoted = "--parallel 1 --system-prompt-file \"/a b/p.txt\" --temp 1";
     const std::string cleaned = drop_legacy_parallel_pin(quoted);
     check(lemon::utils::parse_custom_args(cleaned) ==

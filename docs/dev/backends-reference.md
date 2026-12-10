@@ -133,7 +133,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 |--------|----------|------|---------|-------------|
 | `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
 | `gufo_args` | `--gufo-args` | ARGS | "" | Custom arguments to pass to gufo serve llm |
-| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required |
 
 #### `llamacpp` — Llama.cpp GPU
 
@@ -143,7 +143,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp_backend` | `--llamacpp` | BACKEND | "" | LlamaCpp backend to use |
 | `llamacpp_device` | `--llamacpp-device` | DEVICES | "" | Comma-separated list of accelerator devices to use (e.g. Vulkan0) |
 | `llamacpp_args` | `--llamacpp-args` | ARGS | "" | Custom arguments to pass to llama-server |
-| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required |
 
 #### `llamacpp-hrx` — HRX GPU
 
@@ -157,7 +157,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | Option | CLI flag | Type | Default | Description |
 |--------|----------|------|---------|-------------|
 | `loom_args` | `--loom-args` | ARGS | "" | Custom arguments to pass to loom-serve |
-| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that compute at once on an elastic KV pool (0-8, 0 = the card's setting); reload required |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required |
 
 #### `moonshine` — Moonshine
 

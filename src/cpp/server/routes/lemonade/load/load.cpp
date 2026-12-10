@@ -96,7 +96,7 @@ const RouteArg kBackendSource{"backend_source", ArgIn::JsonBody, {{"enum", json:
 const RouteArg kParallelRequests{"parallel_requests", ArgIn::JsonBody,
     {{"type", json::array({"integer", "null"})}, {"minimum", 0}, {"maximum", lemon::parallel::kMaxRequests}},
     false, Support::Available,
-    "Chat requests that compute at once (`0` keeps the backend's default of one). Each request gets "
+    "Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets "
     "the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` "
     "that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` "
     "is shared among the requests. Takes effect on load. See `parallel` in "

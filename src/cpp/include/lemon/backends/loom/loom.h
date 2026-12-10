@@ -38,7 +38,7 @@ inline const BackendDescriptor descriptor = {
         {"loom_args", "--loom-args", "", "ARGS",
          "Custom arguments to pass to loom-serve", "Loom Options"},
         {"parallel_requests", "--parallel-requests", 0, "SIZE",
-         "Chat requests that compute at once on an elastic KV pool (0-8, 0 = the card's setting); reload required",
+         "Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required",
          "Loom Options"},
     },
     /*support*/ {

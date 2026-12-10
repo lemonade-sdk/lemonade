@@ -142,7 +142,7 @@ To prevent frequently used models from being auto-evicted by the LRU policy, you
 
 ## Parallel Requests
 
-A loaded chat model computes one request at a time by default; further requests wait. Agents that hand work to helpers on the same model, and other clients that send requests side by side, can raise that with the `parallel_requests` per-model setting (0 to 8, `0` keeps one), for example `lemonade load MODEL --parallel-requests 4` or `"parallel_requests": 4` in [`/api/v1/load`](../../api/lemonade.md#post-v1load). It takes effect when the model loads.
+A loaded chat model computes one request at a time by default; further requests wait. Agents that hand work to helpers on the same model, and other clients that send requests side by side, can raise that with the `parallel_requests` per-model setting: the total number of requests that run at the same time, 1 to 8 (`0` leaves it to the backend, usually one), for example `lemonade load MODEL --parallel-requests 4` or `"parallel_requests": 4` in [`/api/v1/load`](../../api/lemonade.md#post-v1load). It takes effect when the model loads.
 
 Each request gets the whole `ctx_size`, so memory for the context grows with the number of requests. An automatic `ctx_size` is the memory budget shared equally among them.
 

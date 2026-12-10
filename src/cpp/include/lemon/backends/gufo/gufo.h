@@ -47,7 +47,7 @@ inline const BackendDescriptor descriptor = {
         {"gufo_args", "--gufo-args", "", "ARGS",
          "Custom arguments to pass to gufo serve llm", "Gufo Options"},
         {"parallel_requests", "--parallel-requests", 0, "SIZE",
-         "Chat requests that compute at once, each with the full context size (0-8, 0 = one); reload required",
+         "Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required",
          "Gufo Options"},
     },
     /*support*/ {
