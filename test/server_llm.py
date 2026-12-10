@@ -20,6 +20,7 @@ Usage:
 
 import asyncio
 import os
+import sys
 import time
 import requests
 import numpy as np
@@ -1009,6 +1010,19 @@ class LLMTests(ServerTestBase):
         model_names = {m["model_name"] for m in health_data["all_models_loaded"]}
         self.assertIn(model1, model_names)
         self.assertIn(model2, model_names)
+
+        wrapped_server, backend, _ = get_current_config()
+        expect_memory = (
+            wrapped_server == "llamacpp"
+            and backend in {"vulkan", "rocm", "cpu"}
+            and sys.platform in {"linux", "win32"}
+        )
+        for loaded in health_data["all_models_loaded"]:
+            used = loaded["memory_used_bytes"]
+            if expect_memory:
+                self.assertIsInstance(used, int, loaded)
+            if used is not None:
+                self.assertGreater(used, 0, loaded)
 
     @skip_if_unsupported("host_exclusive")
     def test_019b_host_exclusive(self):
