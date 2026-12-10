@@ -161,9 +161,10 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
 
     // An auto slot count also enables the unified KV buffer, which advertises the
     // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets. parallel_requests sets the
-    // count itself, with a separate KV cache per slot (see load()).
-    if (parallel_requests <= 1) defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
+    // ctx_size the context a request actually gets. A positive parallel_requests
+    // is applied explicitly in load() (see there), so only an unset option needs
+    // this default; with a separate KV cache per slot (see load()).
+    if (parallel_requests <= 0) defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -441,6 +442,13 @@ void LlamaCppServer::load(const std::string& model_name,
     push_arg(args, reserved_flags, "--ctx-size",
              std::to_string(parallel::total_llama_context(ctx_size, parallel_requests)),
              std::vector<std::string>{"-c"});
+    if (parallel_requests >= 1) {
+        // An explicit count is applied even when it is one, so a custom -np in
+        // llamacpp_args cannot silently replace it and the slot check below can
+        // verify what actually started. Zero keeps llama-server's own default.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
+                 std::vector<std::string>{"-np"});
+    }
     if (parallel_requests > 1) {
         if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
             decision_model_ || encoder_decision_model) {
@@ -449,8 +457,6 @@ void LlamaCppServer::load(const std::string& model_name,
         }
         // A separate KV cache per slot gives every request the whole ctx_size.
         // In a unified buffer, requests that together outgrow it all fail.
-        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
-                 std::vector<std::string>{"-np"});
         push_arg(args, reserved_flags, "--no-kv-unified",
                  std::vector<std::string>{"-no-kvu", "--kv-unified", "-kvu"});
         push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
@@ -819,7 +825,7 @@ void LlamaCppServer::load(const std::string& model_name,
 
 void LlamaCppServer::report_parallel_requests(int requests, int ctx_size) {
     const json slots = read_context_metadata("/slots");
-    if (requests > 1) {
+    if (requests >= 1) {
         const std::string problem = parallel::llama_slots_problem(slots, requests, ctx_size);
         if (!problem.empty()) {
             stop_server();

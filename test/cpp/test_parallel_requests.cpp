@@ -116,9 +116,12 @@ void reports() {
     r = parallel::gufo_report(json(), {"gufo", "serve", "llm"}, 65536).to_json();
     check(r.value("requests", 0) == 1 && r.value("verified", true) == false,
           "gufo's default is one unverified session");
+    check(!r.contains("kv") && !r.contains("on_overflow"),
+          "an unverified gufo report does not guess the allocation mode");
     r = parallel::gufo_report(json(), {"gufo", "serve", "llm", "--sessions", "4"}, 65536).to_json();
     check(r.value("requests", 0) == 4 && r.value("verified", true) == false,
           "unread gufo sessions come from the launch arguments");
+    check(!r.contains("kv"), "the launch-argument fallback keeps no kv claim");
 
     r = parallel::loom_report(3, 32768).to_json();
     check(r == json({{"requests", 3}, {"context_tokens", 32768}, {"kv", "shared"}, {"verified", false}}),

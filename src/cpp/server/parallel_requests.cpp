@@ -169,11 +169,13 @@ Report gufo_report(const json& props, const std::vector<std::string>& launch_arg
         r.requests = sessions ? whole_number(sessions) : 1;  // gufo's default is one session
     }
     // Sessions that share their state admit a request when its prompt and the
-    // start of its reply fit, and make it wait otherwise.
+    // start of its reply fit, and make it wait otherwise. Gufo can also share
+    // session memory without reporting it (v0.40.0 on Linux), so an unverified
+    // fallback report says nothing about allocation rather than guess.
     if (count(props, "max_prompt_tokens") > 0) {
         r.kv = "shared";
         r.on_overflow = "queue";
-    } else {
+    } else if (r.verified) {
         r.kv = "per_request";
     }
     return r;
