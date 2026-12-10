@@ -55,7 +55,7 @@ static void test_split_comment_frame(TestResult& r) {
 
     r.check(adapter.feed(": pi", 4), "partial comment line is buffered");
     r.check(events.empty(), "no ping before the comment line completes");
-    r.check(adapter.feed("ng\n\n", 5), "completed comment line is accepted");
+    r.check(adapter.feed("ng\n\n", 4), "completed comment line is accepted");
     r.check(events.size() == 1 && events[0].event == "ping",
             "split comment frame yields exactly one ping event");
 }
@@ -103,6 +103,7 @@ static void test_write_failure_stops_on_ping(TestResult& r) {
     const std::string heartbeat = ": ping\n\n";
     r.check(!adapter.feed(heartbeat.data(), heartbeat.size()),
             "failed write on a heartbeat stops the adapter");
+    adapter.finish([]() {});
     r.check(writes == 1, "exactly one write was attempted after disconnect");
 }
 
