@@ -69,6 +69,8 @@ export interface NexusSignInInput {
   deviceName: string;
   source: string;
   invitation?: string;
+  // A headless server's setup code (status.setup_code_required), read on that server.
+  setupCode?: string;
 }
 export interface NexusAccountService {
   disconnect: (session: VerifiedNexusAccount) => Promise<void>;
@@ -203,7 +205,7 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
         prepared = current;
         if (input.action === 'create' && current.registered && current.has_network !== false) throw new Error(MESSAGES.keyAlreadyRegistered);
         if (input.action === 'return' && !current.registered) throw new Error(MESSAGES.noKeyToReturn);
-      }, dependencies.desktop());
+      }, dependencies.desktop(), input.setupCode);
       if (input.action === 'join') {
         const code = normalizeNexusInvitation(input.invitation!);
         if (prepared?.mesh_up) await acceptNexusInvite(code, controller.request);
