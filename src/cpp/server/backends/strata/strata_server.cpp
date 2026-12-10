@@ -276,7 +276,7 @@ public:
         const auto selection = strata::checkpoint_selection(info.checkpoint());
         if (selection.empty()) return false;
         const std::string family = selection.at("family");
-        return selected_runtime() == runtime_for_family(family);
+        return info.downloaded || selected_runtime() == runtime_for_family(family);
     }
 
     std::string device_family(const std::string& family, const std::string& name) const override {

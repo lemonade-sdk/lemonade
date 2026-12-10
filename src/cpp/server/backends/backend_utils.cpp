@@ -803,7 +803,9 @@ namespace lemon::backends {
                                            const std::string& release_dir,
                                            std::function<void()> pre_promotion_check,
                                            std::function<std::string(const std::string&, const std::string&,
-                                                                     const std::string&)> promote) {
+                                                                     const std::string&,
+                                                                     std::atomic<bool>*)> promote,
+                                           std::atomic<bool>* cancel) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
@@ -1276,7 +1278,7 @@ namespace lemon::backends {
             // a swap (rename) failure it rolls the backup back and throws — so a
             // botched download/extraction/swap never destroys the working binary.
             if (pre_promotion_check) pre_promotion_check();
-            exe_path = promote ? promote(staging_dir, install_dir, spec.binary) :
+            exe_path = promote ? promote(staging_dir, install_dir, spec.binary, cancel) :
                 commit_staged_install(staging_dir, install_dir, spec.binary);
             if (exe_path.empty()) {
                 LOG(ERROR, spec.log_name()) << "Extraction completed but executable not found" << std::endl;

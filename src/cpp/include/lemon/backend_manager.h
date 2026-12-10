@@ -30,7 +30,8 @@ public:
                          std::atomic<bool>* cancel = nullptr,
                          const std::string& strata_runtime = "",
                          std::function<std::string(const std::string&, const std::string&,
-                                                   const std::string&)> promote = nullptr);
+                                                   const std::string&,
+                                                   std::atomic<bool>*)> promote = nullptr);
     std::string ensure_loom_release(const backends::loom::SdkRelease& release,
                                     std::atomic<bool>* cancel = nullptr);
     void uninstall_backend(const std::string& recipe, const std::string& backend);

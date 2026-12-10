@@ -56,7 +56,7 @@ assert.match(flmBuildSelector, /disabled=\{isInstalling \|\| showBackendProgress
 assert.doesNotMatch(flmBuildSelector, /info\.state|Uninstall FastFlowLM before changing its build/);
 assert.match(flmBuildSelector, /Changing the runtime requires an update before FastFlowLM can run/);
 const strataRuntimeSelector = source.match(
-  /recipe === 'strata' && \([\s\S]*?<select[\s\S]*?<\/select>/,
+  /recipe === 'strata' && variantIndex === 0 && \([\s\S]*?<select[\s\S]*?<\/select>/,
 )?.[0];
 assert.ok(strataRuntimeSelector, 'Strata runtime selector not found');
 assert.match(strataRuntimeSelector, /setStrataRuntimeDraft/);
@@ -326,6 +326,7 @@ async function runBehaviorChecks() {
         backendDownloadName: (recipe, backend) => `${recipe}:${backend}`,
         RECIPE_LABELS: {}, sysInfoRef: { current: null },
         setInstalling: () => {}, strataRuntimeDraft: 'inkling',
+        setSavingRuntime: () => {},
         handleRuntimeChange: () => { throw new Error('must not save before install'); },
         setStrataRuntimeDraft: update => {
           draft = typeof update === 'function' ? update(draft) : update;

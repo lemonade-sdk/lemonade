@@ -850,7 +850,12 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
             resolve_all(other);
             others.push_back(std::move(other));
         }
-        ops->remove_derived_artifacts(current, others);
+        try {
+            ops->remove_derived_artifacts(current, others);
+        } catch (const std::exception& e) {
+            LOG(WARNING, "ModelStore") << "Failed to clean derived artifacts for "
+                                       << info.model_name << ": " << e.what() << std::endl;
+        }
     };
 
     // A download that never resolved can still leave resumable .partial files and

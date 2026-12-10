@@ -269,6 +269,12 @@ public:
                 std::string message = backend_info.value("message", "Backend is not supported on this system.");
                 std::string action = backend_info.value("action", "");
 
+                if (state == "unsupported" && !strata_runtime.empty()) {
+                    write_plain_error(res, kUnsupportedBackend,
+                        "Cannot activate Strata runtime " + strata_runtime +
+                        ": " + recipe + ":" + backend + " is not supported on this system: " + message);
+                    return;
+                }
                 if (state == "unsupported" && !force && strata_runtime.empty()) {
                     res.status = kUnsupportedBackend.status;
                     json error = {
@@ -296,7 +302,8 @@ public:
 
             BackendManager* backend_manager = ctx_.backend_manager;
             ModelManager* model_manager = ctx_.model_manager;
-            std::function<std::string(const std::string&, const std::string&, const std::string&)> promote;
+            std::function<std::string(const std::string&, const std::string&, const std::string&,
+                                      std::atomic<bool>*)> promote;
             if (!strata_runtime.empty()) {
                 RuntimeConfig* config = ctx_.config;
                 ConfigEffects* effects = ctx_.config_effects;
@@ -305,12 +312,12 @@ public:
                 const std::string config_dir = ctx_.server->config_dir();
                 promote = [config, effects, router, model_manager, expected, strata_runtime, config_dir](
                               const std::string& staging, const std::string& install,
-                              const std::string& binary) {
+                              const std::string& binary, std::atomic<bool>* cancel) {
                     std::string result;
                     config->set_strata_runtime_transactionally(
                         expected, strata_runtime,
                         [&](const std::function<void()>& apply) {
-                            if (!router->begin_exclusive()) {
+                            if (!router->begin_exclusive(cancel)) {
                                 throw std::runtime_error("Could not acquire the model slot for Strata update");
                             }
                             struct ExclusiveGuard {
@@ -341,8 +348,8 @@ public:
             if (stream) {
                 DownloadManager::Operation operation = backend_source::carry_to_worker(
                     [backend_manager, model_manager, recipe, backend, force, strata_runtime, promote](
-                        DownloadProgressCallback progress_cb, utils::CancelToken) {
-                        backend_manager->install_backend(recipe, backend, force, progress_cb, nullptr,
+                        DownloadProgressCallback progress_cb, utils::CancelToken cancel) {
+                        backend_manager->install_backend(recipe, backend, force, progress_cb, cancel.flag,
                                                          strata_runtime, promote);
                         SystemInfoCache::invalidate_recipes();
                         model_manager->invalidate_models_cache();

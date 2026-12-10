@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -167,7 +168,9 @@ namespace lemon::backends {
                                         const std::string& release_dir = "",
                                         std::function<void()> pre_promotion_check = nullptr,
                                         std::function<std::string(const std::string&, const std::string&,
-                                                                  const std::string&)> promote = nullptr);
+                                                                  const std::string&,
+                                                                  std::atomic<bool>*)> promote = nullptr,
+                                        std::atomic<bool>* cancel = nullptr);
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

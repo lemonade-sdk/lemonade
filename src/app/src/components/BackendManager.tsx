@@ -1017,6 +1017,9 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     let installError: Error | null = null;
 
     setInstalling(key);
+    if (recipe === 'strata' && isUpdate) {
+      setSavingRuntime(current => ({ ...current, strata: true }));
+    }
     pendingBackendActionsRef.current.set(key, {
       isUpdate,
       initialVersion: cleanString(initialInfo?.version),
@@ -1119,6 +1122,9 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       waitController.abort();
       pendingBackendActionsRef.current.delete(key);
       setInstalling(current => current === key ? null : current);
+      if (recipe === 'strata' && isUpdate) {
+        setSavingRuntime(current => ({ ...current, strata: false }));
+      }
       if (runtimeSwitch) {
         setStrataRuntimeDraft(current => (
           current === runtimeSwitch
@@ -1130,7 +1136,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       }
       void downloadStore.refresh();
     }
-  }, [fetchInfo, handleRuntimeChange, strataRuntimeDraft, syncBackendStatus, toast]);
+  }, [fetchInfo, strataRuntimeDraft, syncBackendStatus, toast]);
 
   const handleUninstall = useCallback(async (recipe: string, backend: string) => {
     const key = backendKey(recipe, backend);
@@ -1300,7 +1306,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         </div>
 
         <div className="backend-card__variants">
-          {variants.map(({ backend, info }) => {
+          {variants.map(({ backend, info }, variantIndex) => {
             const badge = stateBadge(info.state);
             const cellKey = backendKey(recipe, backend);
             const canEditArgs = backendArgsTarget(runtimeConfig, cellKey) !== null;
@@ -1429,7 +1435,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                     </select>
                   </label>
                 )}
-                {recipe === 'strata' && (
+                {recipe === 'strata' && variantIndex === 0 && (
                   <label className="backend-card__variant-meta" title={t('Changing the runtime requires an update before Strata can run.')}>
                     <span>{t('Runtime')}</span>
                     <select
@@ -1452,7 +1458,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
 
                 <div className="backend-card__footer">
                   <div className="backend-card__actions">
-                    {info.state === 'installable' && !hasStrataRuntimeDraft && (
+                    {info.state === 'installable' && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="secondary"
@@ -1460,13 +1466,13 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                         className="cell__swap"
                         aria-label={`Install ${name}`}
                         disabled={isInstalling}
-                        onClick={() => handleInstall(recipe, backend)}
+                        onClick={() => handleInstall(recipe, backend, hasStrataRuntimeDraft)}
                       >
                         {isInstalling ? t('Installing…') : t('Install')}
                       </WorkspaceActionButton>
                     )}
                     {(info.state === 'update_required' || info.state === 'update_available'
-                      || (hasStrataRuntimeDraft && info.state !== 'unsupported')) && (
+                      || (hasStrataRuntimeDraft && info.state !== 'unsupported' && info.state !== 'installable')) && (
                       <WorkspaceActionButton
                         size="small"
                         appearance="primary"

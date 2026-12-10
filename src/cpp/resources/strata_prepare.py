@@ -544,6 +544,13 @@ def prepare(setup, control, request):
                 and saved_metadata == metadata
             )
             if not joined_matches:
+                required_bytes = sum(part["size"] for part in metadata)
+                free_bytes = shutil.disk_usage(joined.parent).free
+                if free_bytes < required_bytes:
+                    raise RuntimeError(
+                        f"Not enough free space to join Ling32 parts: "
+                        f"need {required_bytes} bytes, only {free_bytes} available"
+                    )
                 marker.unlink(missing_ok=True)
                 ling32_family.join_parts(parts, joined, keep_parts=True)
                 if (

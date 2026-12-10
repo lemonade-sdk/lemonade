@@ -149,13 +149,8 @@ function strataParallelMax(model: ModelInfo): number {
   const family = strata && typeof strata === 'object'
     ? String((strata as Record<string, unknown>).family || '').toLowerCase()
     : '';
-  const checkpoints = model.checkpoints;
-  const checkpoint = model.checkpoint || (checkpoints && typeof checkpoints === 'object'
-    ? (checkpoints as Record<string, unknown>).main
-    : '');
-  const identity = family || String(checkpoint || mdName(model)).toLowerCase();
-  if (identity.includes('inkling')) return 64;
-  if (identity.includes('hy4') || identity.includes('ling32') || /ling[-_.]?3[._]?2/.test(identity)) return 1;
+  if (family === 'inkling') return 64;
+  if (family === 'hy4' || family === 'ling32') return 1;
   return 8;
 }
 
@@ -1876,7 +1871,7 @@ const ModelConfigurationTab: React.FC<{
     const value = (recipeDraft.strata_parallel || '').trim();
     const max = strataParallelMax(model);
     if (validStrataParallel(model, value)) return true;
-    setNotice(`Parallel slots must be an integer between 1 and ${max}.`);
+    setNotice(t('Parallel slots must be an integer between 1 and {max}.', { max }));
     return false;
   };
 

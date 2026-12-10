@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
                     family != "ling32" && family != "qwen4" :
                     (runtime == "qwen4" || runtime == "qwen4-lite") ?
                     family == "qwen4" : family == runtime;
-                if (strata::ops()->model_visible(model) != expected) {
+                if (strata::ops()->model_visible(model) != (model.downloaded || expected)) {
                     std::fprintf(stderr, "Visibility mismatch: %s in runtime %s\n",
                                  name.c_str(), runtime.c_str());
                     check("Catalog preparation families select the correct engine runtime", false);
@@ -416,6 +416,12 @@ int main(int argc, char** argv) {
         unknown.checkpoints["main"] = "unsupported/model.gguf";
         check("Unknown checkpoints remain hidden in the Qwen runtime",
               !strata::ops()->model_visible(unknown));
+        lemon::ModelInfo downloaded_ling;
+        downloaded_ling.checkpoints["main"] =
+            "strata-engine/Ling-3.2-Air-Strata:Ling-3.2-Air-SQ-96.strata.part-aa";
+        downloaded_ling.downloaded = true;
+        check("Downloaded models remain visible outside the selected runtime",
+              strata::ops()->model_visible(downloaded_ling));
         const auto cache = std::filesystem::temp_directory_path() /
             ("strata-runtime-" + std::to_string(std::random_device{}()));
         const std::string previous_cache = lemon::utils::get_cache_dir();

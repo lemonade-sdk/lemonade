@@ -815,7 +815,8 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
                                      std::atomic<bool>* cancel,
                                      const std::string& requested_strata_runtime,
                                      std::function<std::string(const std::string&, const std::string&,
-                                                               const std::string&)> promote) {
+                                                               const std::string&,
+                                                               std::atomic<bool>*)> promote) {
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Installing " << recipe << ":" << resolved_backend << std::endl;
 
@@ -1129,7 +1130,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         ensure_strata_runtime_unchanged();
         backends::BackendUtils::install_from_github(
             *spec, params.version, params.repo, params.filename, resolved_backend, backend_progress_cb,
-            params.archive_subdir, params.url, "", ensure_strata_runtime_unchanged, promote);
+            params.archive_subdir, params.url, "", ensure_strata_runtime_unchanged, promote, cancel);
         // install_from_github only returns after atomically swapping the new
         // backend into place; from here on the working install is the new one.
         backend_committed = true;
