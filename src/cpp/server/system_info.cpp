@@ -51,6 +51,8 @@
 #endif
 
 #ifdef __linux__
+#include <atomic>
+#include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <libdrm/amdgpu.h>
@@ -607,6 +609,10 @@ std::string get_current_os() {
 std::string identify_rocm_arch_from_name(const std::string& device_name);
 std::string identify_cuda_arch_from_name(const std::string& device_name);
 std::string identify_npu_arch();
+#ifdef __linux__
+static std::atomic<bool> g_npu_access_denied{false};
+#endif
+static const char* const NPU_ACCESS_DENIED_ERROR = "NPU present but not accessible (permission denied)";
 static std::string compute_cap_to_sm(const std::string& compute_cap);
 static std::string read_version_file(const fs::path& version_file);
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend);
@@ -1140,6 +1146,11 @@ json SystemInfo::get_device_dict() {
             {"available", npu.available}
         };
         devices["amd_npu"]["family"] = identify_npu_arch();
+#ifdef __linux__
+        if (g_npu_access_denied) {
+            npu.error = NPU_ACCESS_DENIED_ERROR;
+        }
+#endif
         if (npu.tops_max > 0) {
             devices["amd_npu"]["tops_max_int"] = npu.tops_max;
         }
@@ -1625,6 +1636,9 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     } else {
                         message = "Unsupported GPU";
                     }
+                } else if (device_type == "amd_npu" && devices.contains("amd_npu") &&
+                           devices["amd_npu"].value("error", "") == NPU_ACCESS_DENIED_ERROR) {
+                    message = std::string(NPU_ACCESS_DENIED_ERROR) + ": add the device's group, see docs";
                 } else if (!required_families.empty()) {
                     // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
                     message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
@@ -2220,6 +2234,7 @@ std::string identify_rocm_arch_from_name(const std::string& device_name) {
 // If amdxdna not loaded, fall back to PCI device IDs
 static std::string identify_npu_arch_linux() {
 #ifdef __linux__
+    g_npu_access_denied = false;
     fs::path accel_path = "/sys/class/accel";
     if (!fs::exists(accel_path) || !fs::is_directory(accel_path)) {
         return "";
@@ -2252,8 +2267,16 @@ static std::string identify_npu_arch_linux() {
         }
 
         int fd = open(accel_dev.c_str(), O_RDWR);
-        if (fd < 0)
+        if (fd < 0) {
+            if (errno == EACCES || errno == EPERM) {
+                g_npu_access_denied = true;
+                LOG(WARNING, "SystemInfo") << "AMD NPU found at " << accel_dev
+                    << " but it cannot be opened (permission denied). Add this user to the"
+                    << " group owning the device (in Docker: --group-add <GID from stat -c %g "
+                    << accel_dev << ">); see the Docker guide." << std::endl;
+            }
             continue;
+        }
         amdxdna_drm_query_aie_metadata query_aie_metadata = {};
         amdxdna_drm_get_info get_info = {
             .param = DRM_AMDXDNA_QUERY_AIE_METADATA,
