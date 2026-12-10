@@ -195,6 +195,21 @@ static void test_backend_metric_prefix() {
                unchanged, true);
 }
 
+static void test_vllm_backend_metrics() {
+    const auto* desc = lemon::backends::descriptor_for("vllm");
+    check_bool("backend metrics: vllm is scraped", desc != nullptr && desc->exposes_prometheus_metrics, true);
+    const std::string prefix = desc != nullptr ? desc->prometheus_metrics_prefix : "";
+    check_eq("backend metrics: vllm metrics are named lemonade_vllm_*", prefix, "vllm");
+
+    const std::map<std::string, std::string> lemonade_labels = {{"model_name", "M"}, {"recipe", "vllm"}};
+    check_eq("backend sample: vllm's own model_name label is renamed",
+             lemon::rewrite_backend_metric_sample(
+                 "vllm:time_to_first_token_seconds_bucket{engine=\"0\",le=\"0.001\",model_name=\"M\"} 0.0",
+                 lemonade_labels, prefix),
+             "lemonade_vllm_time_to_first_token_seconds_bucket{engine=\"0\",le=\"0.001\",exported_model_name=\"M\","
+             "model_name=\"M\",recipe=\"vllm\"} 0.0");
+}
+
 int main() {
     using lemon::telemetry::hex_to_bytes;
     using lemon::telemetry::standardize_thinking;
@@ -1042,6 +1057,7 @@ int main() {
 
     test_backend_metric_sample_labels();
     test_backend_metric_prefix();
+    test_vllm_backend_metrics();
 
     std::printf("===========================================\n");
     if (g_failures > 0) {
