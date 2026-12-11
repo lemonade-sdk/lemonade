@@ -498,11 +498,31 @@ jobs:
           package-type: binary
           deb-version: ${{ steps.get_version.outputs.version }}
 
+      - name: Bundle the PPA-only runtime packages
+        shell: bash
+        env:
+          OUTPUT_DIR: ${{ steps.build_deb.outputs.output-dir }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ppa_debs=(/opt/lemonade-ppa-debs/*.deb)
+          if [ "${#ppa_debs[@]}" -eq 0 ]; then
+            echo "No PPA packages in this build image; test jobs will get them from the PPA."
+            exit 0
+          fi
+          mkdir -p "$OUTPUT_DIR/ppa-debs"
+          cp "${ppa_debs[@]}" "$OUTPUT_DIR/ppa-debs/"
+          ls -l "$OUTPUT_DIR/ppa-debs"
+
       - name: Upload .deb package
         uses: actions/upload-artifact@v7
         with:
           name: lemonade-deb
-          path: ${{ steps.build_deb.outputs.output-dir }}/*.deb
+          # The second pattern sits under the first one's directory, so the
+          # artifact root, and where the lemonade packages land, is unchanged.
+          path: |
+            ${{ steps.build_deb.outputs.output-dir }}/*.deb
+            ${{ steps.build_deb.outputs.output-dir }}/ppa-debs/*.deb
           retention-days: 7
 
       - name: Report compiler cache hit rate

@@ -78,12 +78,35 @@ runs:
             if [ "$SUDO" = "none" ]; then
                 echo "No root/passwordless sudo available; assuming runtime dependencies are already installed."
             else
+                # Some runtime deps exist only in the lemonade PPA. When the build
+                # shipped them next to the .deb, installing those copies means
+                # this step does not have to reach Launchpad.
+                BUNDLED_DEBS=()
+                DEP_NAMES=$(tr ',|' '\n\n' <<<"$DEB_DEPENDS" | sed -E 's/^[[:space:]]+//; s/[[:space:](:].*$//')
+                for f in ./ppa-debs/*.deb; do
+                    [ -e "$f" ] || continue
+                    pkg=$(dpkg-deb -f "$f" Package 2>/dev/null || true)
+                    arch=$(dpkg-deb -f "$f" Architecture 2>/dev/null || true)
+                    if [ -z "$pkg" ] || ! grep -qxF -- "$pkg" <<<"$DEP_NAMES"; then
+                        continue
+                    fi
+                    if [ "$arch" != "all" ] && [ "$arch" != "$(dpkg --print-architecture)" ]; then
+                        continue
+                    fi
+                    if [ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null)" = "installed" ]; then
+                        continue
+                    fi
+                    BUNDLED_DEBS+=("$f")
+                done
+                if [ "${#BUNDLED_DEBS[@]}" -gt 0 ]; then
+                    echo "Installing bundled runtime packages: ${BUNDLED_DEBS[*]}"
+                fi
                 # Launchpad serves 503s for hours at a time, but only on some requests, so retry.
                 # Each attempt overwrites APT_LOG, so the checks below see only the final attempt's output.
                 APT_LOG="$(mktemp)"
                 if ! bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" bash -c \
-                    '{ $1 apt-get update && $1 apt-get satisfy -y "$2"; } >"$3" 2>&1; rc=$?; cat "$3"; exit $rc' \
-                    _ "$SUDO" "$DEB_DEPENDS" "$APT_LOG"; then
+                    '{ $1 apt-get update && { [ "$#" -le 3 ] || $1 apt-get install -y "${@:4}" || echo "Bundled packages did not install; relying on the apt sources."; } && $1 apt-get satisfy -y "$2"; } >"$3" 2>&1; rc=$?; cat "$3"; exit $rc' \
+                    _ "$SUDO" "$DEB_DEPENDS" "$APT_LOG" "${BUNDLED_DEBS[@]}"; then
                     # A source whose index failed to download is missing from
                     # apt-cache policy too, so check for Launchpad errors first.
                     if grep -Eq '(^Err:|Failed to fetch).*ppa\.launchpad(content)?\.net/lemonade-team/bleeding-edge/' "$APT_LOG"; then
@@ -92,8 +115,10 @@ runs:
                     # 24.04) exist only in the lemonade PPA, so a runner
                     # provisioned without it fails here on every job.
                     # apt-cache policy lists only enabled sources, so disabled
-                    # entries don't count.
-                    elif ( . /etc/os-release 2>/dev/null && [ "${ID:-}" = "ubuntu" ] ) \
+                    # entries don't count. A runner that just installed the
+                    # PPA-only packages from the bundle failed for another reason.
+                    elif [ "${#BUNDLED_DEBS[@]}" -eq 0 ] \
+                        && ( . /etc/os-release 2>/dev/null && [ "${ID:-}" = "ubuntu" ] ) \
                         && ! grep -qs "lemonade-team/bleeding-edge/ubuntu" <<<"$(apt-cache policy 2>/dev/null)"; then
                         echo "::error title=Runner is missing the lemonade PPA::This runner's apt sources do not include ppa:lemonade-team/bleeding-edge, which provides some of this .deb's runtime dependencies on Ubuntu. Run: sudo add-apt-repository -y ppa:lemonade-team/bleeding-edge && sudo apt-get update"
                     fi
