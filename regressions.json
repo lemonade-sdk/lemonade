@@ -1,45 +1,6 @@
 {
-  "generated_at": "2026-12-10T06:44:44.459792+00:00",
+  "generated_at": "2026-12-11T06:30:37.144961+00:00",
   "regressions": [
-    {
-      "severity": "WARN",
-      "fork_id": "llamacpp-amd-ecosystem-gfx11",
-      "model": "Qwen3.8-27B-GGUF",
-      "scenario": "context-4k",
-      "metric": "tps",
-      "delta_pct": -5.11,
-      "prev": 22.65,
-      "curr": 21.5,
-      "timestamp": "2026-11-10T02:07:03.551174+00:00",
-      "run_id": "42705879705",
-      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/42705879705"
-    },
-    {
-      "severity": "WARN",
-      "fork_id": "llamacpp-rocm-stable",
-      "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
-      "scenario": "context-32k",
-      "metric": "tps",
-      "delta_pct": -7.07,
-      "prev": 72.02,
-      "curr": 66.93,
-      "timestamp": "2026-11-10T12:24:57.223131+00:00",
-      "run_id": "42778920819",
-      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/42778920819"
-    },
-    {
-      "severity": "WARN",
-      "fork_id": "llamacpp-rocm-stable",
-      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
-      "scenario": "context-32k",
-      "metric": "ttft_ms",
-      "delta_pct": 18.79,
-      "prev": 30985.45,
-      "curr": 36807.98,
-      "timestamp": "2026-11-10T12:24:57.223131+00:00",
-      "run_id": "42778920819",
-      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/42778920819"
-    },
     {
       "severity": "WARN",
       "fork_id": "llamacpp-rocm-nightly",
@@ -2600,6 +2561,45 @@
       "timestamp": "2026-12-10T06:44:44.459792+00:00",
       "run_id": "48454398495",
       "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48454398495"
+    },
+    {
+      "severity": "CRITICAL",
+      "fork_id": "llamacpp-amd-ecosystem-gfx11",
+      "model": "Gemma-4-26B-A4B-it-MTP-GGUF",
+      "scenario": "context-32k",
+      "metric": "tps",
+      "delta_pct": -17.84,
+      "prev": 62.32,
+      "curr": 51.2,
+      "timestamp": "2026-12-11T06:30:37.144961+00:00",
+      "run_id": "48695977897",
+      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48695977897"
+    },
+    {
+      "severity": "CRITICAL",
+      "fork_id": "llamacpp-rocm-nightly",
+      "model": "Gemma-4-26B-A4B-it-MTP-GGUF",
+      "scenario": "context-32k",
+      "metric": "tps",
+      "delta_pct": -20.8,
+      "prev": 65.06,
+      "curr": 51.53,
+      "timestamp": "2026-12-11T06:30:37.144961+00:00",
+      "run_id": "48695977897",
+      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48695977897"
+    },
+    {
+      "severity": "CRITICAL",
+      "fork_id": "llamacpp-rocm-stable",
+      "model": "Gemma-4-26B-A4B-it-MTP-GGUF",
+      "scenario": "context-32k",
+      "metric": "tps",
+      "delta_pct": -15.29,
+      "prev": 73.24,
+      "curr": 62.05,
+      "timestamp": "2026-12-11T06:30:37.144961+00:00",
+      "run_id": "48695977897",
+      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48695977897"
     }
   ]
 }
