@@ -153,6 +153,15 @@ public:
     /// and a bare top-level array. Returns an empty map on any shape mismatch.
     static std::map<std::string, nlohmann::json> parse_model_info_index(const nlohmann::json& body);
 
+    /// Build one discovered model from a /v1/models listing entry, optionally
+    /// enriched from the provider's /v1/model/info entry for the same model.
+    /// The listing entry is the primary source; model-info keys (minus `id`,
+    /// where LiteLLM puts the deployment id) are laid over it and the shared
+    /// parsers run once on the merged view.
+    static ModelInfo build_discovered_model(const std::string& provider,
+                                            const nlohmann::json& listing,
+                                            const nlohmann::json* model_info);
+
 private:
     struct ResolvedCreds {
         std::string api_key;

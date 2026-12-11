@@ -1,5 +1,7 @@
-// Unit tests for the CloudServer statics that address an outbound provider
-// request: discovery_policy(), upstream_headers(), and upstream_url().
+// Unit tests for the CloudServer discovery statics: discovery_policy(),
+// upstream_headers(), upstream_url(), and the listing/model-info parsers
+// (limits, reasoning effort tiers, modalities, temperature, capability
+// labels via build_discovered_model()).
 //
 // The invariant worth guarding: the AllowInsecureHttp opt-in must apply only to
 // plaintext http:// providers. An https:// provider stays HTTPS-only even when
@@ -553,11 +555,11 @@ int main() {
                 const auto& info = models[0];
                 r.check(info.max_context_window == 262144,
                         "integration: enriched context_window from model/info");
-                r.check(info.max_output_tokens == 4096,
-                        "integration: listing max_output_tokens retained over model/info");
+                r.check(info.max_output_tokens == 8192,
+                        "integration: model/info max_output_tokens replaces the listing value");
                 r.check(has_label(info.labels, "vision"),
                         "integration: enriched vision label from model/info");
-                r.check(info.reasoning_efforts.size() == 3,
+                r.check(info.reasoning_effort_levels.size() == 3,
                         "integration: enriched reasoning efforts from model/info");
             }
         }
@@ -599,247 +601,244 @@ int main() {
         }
     }
 
-    // Capability precedence regressions (fl0rianr):
-    // 1. An explicit negative from model-info wins over retained modalities.
-    // 2. Missing model-info metadata never disables a listing capability.
-    // 3. A listing-only model with generic `capabilities` gets no vision via
-    //    ID-inference (conservative, as on main).
+    // Capability precedence and merge rules as unit tests: the enrichment is
+    // JSON in / ModelInfo out, so these scenarios need no loopback server.
+    // One happy-path and one 404 loopback test above cover the fetch itself.
     {
-        httplib::Server svr;
-        const int port = svr.bind_to_any_port("127.0.0.1");
-        if (port <= 0) {
-            r.check(false, "cap precedence: failed to bind loopback test server");
-        } else {
-            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
-                res.set_content(R"json({"data": [
-                    {"id": "neg-vision", "owned_by": "test", "supports_chat": true,
-                     "input_modalities": ["text", "image"]},
-                    {"id": "neg-vision-refill", "owned_by": "test", "supports_chat": true},
-                    {"id": "reason-model", "owned_by": "test", "supports_chat": true,
-                     "supports_reasoning": true},
-                    {"id": "reason-object", "owned_by": "test", "supports_chat": true},
-                    {"id": "uppercase-vision", "owned_by": "test", "supports_chat": true},
-                    {"id": "gpt-4o-compatible", "owned_by": "test", "supports_chat": true,
-                     "capabilities": ["chat", "tools"]}
-                ]})json", "application/json");
-            });
-            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
-                res.set_content(R"json({"data": [
-                    {"model_name": "neg-vision", "model_info": {
-                        "supports_vision": false,
-                        "output_modalities": ["text"]
-                    }},
-                    {"model_name": "neg-vision-refill", "model_info": {
-                        "supports_vision": false,
-                        "input_modalities": ["text", "image"]
-                    }},
-                    {"model_name": "reason-model", "model_info": {
-                        "supported_parameters": ["temperature"]
-                    }},
-                    {"model_name": "reason-object", "model_info": {
-                        "reasoning": {"supported_efforts": ["low", "high"]}
-                    }},
-                    {"model_name": "uppercase-vision", "model_info": {
-                        "input_modalities": ["TEXT", "IMAGE"]
-                    }}
-                ]})json", "application/json");
-            });
-            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+        auto discover = [](const nlohmann::json& listing,
+                           const nlohmann::json& model_info) {
+            return CloudServer::build_discovered_model(
+                "test", listing, model_info.is_null() ? nullptr : &model_info);
+        };
+        auto has_image_input = [](const lemon::ModelInfo& info) {
+            return std::find(info.input_modalities.begin(),
+                             info.input_modalities.end(), "image") !=
+                   info.input_modalities.end();
+        };
 
-            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
-            auto models = CloudServer::discover_models("test", "test-key", base_url,
-                                                       /*allow_insecure_http=*/true);
-            svr.stop();
-            server_thread.join();
-
-            auto find = [&models](const std::string& id) -> const lemon::ModelInfo* {
-                for (const auto& m : models) {
-                    if (m.checkpoint() == id) return &m;
-                }
-                return nullptr;
-            };
-
-            // 1. Explicit `supports_vision:false` overrides retained image modalities.
-            const lemon::ModelInfo* neg = find("neg-vision");
-            r.check(neg != nullptr, "cap precedence: neg-vision discovered");
-            if (neg) {
-                r.check(!has_label(neg->labels, "vision"),
-                        "cap precedence: supports_vision:false drops the vision label");
-                const bool has_image = std::find(neg->input_modalities.begin(),
-                                                 neg->input_modalities.end(), "image") !=
-                                       neg->input_modalities.end();
-                r.check(!has_image,
-                        "cap precedence: negative vision strips the image input modality");
-            }
-
-            // 2. model-info with only parameter metadata leaves listing reasoning intact.
-            const lemon::ModelInfo* reason = find("reason-model");
-            r.check(reason != nullptr, "cap precedence: reason-model discovered");
-            if (reason) {
-                r.check(has_label(reason->labels, "reasoning"),
-                        "cap precedence: missing reasoning metadata keeps the listing label");
-            }
-
-            // 3. Listing-only `gpt-4o-compatible` with `capabilities` gets no vision.
-            const lemon::ModelInfo* gpt = find("gpt-4o-compatible");
-            r.check(gpt != nullptr, "cap precedence: gpt-4o-compatible discovered");
-            if (gpt) {
-                r.check(!has_label(gpt->labels, "vision"),
-                        "cap precedence: generic capabilities suppress vision ID-inference");
-            }
-
-            // 4. A reasoning object is not a false flag; effort tiers stay.
-            const lemon::ModelInfo* reasonObj = find("reason-object");
-            r.check(reasonObj != nullptr, "cap precedence: reason-object discovered");
-            if (reasonObj) {
-                r.check(reasonObj->reasoning_efforts.size() == 2,
-                        "cap precedence: reasoning object preserves parsed effort tiers");
-                r.check(has_label(reasonObj->labels, "reasoning"),
-                        "cap precedence: reasoning object implies the reasoning label");
-            }
-
-            // 5. Negative vision also strips an image vector refilled from model-info.
-            const lemon::ModelInfo* negRefill = find("neg-vision-refill");
-            r.check(negRefill != nullptr, "cap precedence: neg-vision-refill discovered");
-            if (negRefill) {
-                r.check(!has_label(negRefill->labels, "vision"),
-                        "cap precedence: negative vision drops the label even when model-info refills image");
-                const bool has_image = std::find(negRefill->input_modalities.begin(),
-                                                 negRefill->input_modalities.end(), "image") !=
-                                       negRefill->input_modalities.end();
-                r.check(!has_image,
-                        "cap precedence: negative vision strips refilled image input modality");
-            }
-
-            // 6. Uppercase input modalities still imply vision (case-insensitive).
-            const lemon::ModelInfo* upper = find("uppercase-vision");
-            r.check(upper != nullptr, "cap precedence: uppercase-vision discovered");
-            if (upper) {
-                r.check(has_label(upper->labels, "vision"),
-                        "cap precedence: uppercase IMAGE modality implies the vision label");
-                const bool has_image = std::find(upper->input_modalities.begin(),
-                                                 upper->input_modalities.end(), "image") !=
-                                       upper->input_modalities.end();
-                r.check(has_image,
-                        "cap precedence: uppercase IMAGE is normalized to lowercase image");
-            }
+        // 1. An explicit supports_vision:false from model-info wins over the
+        //    retained image modalities: the label drops and the image input
+        //    modality is stripped.
+        {
+            nlohmann::json listing = {
+                {"id", "neg-vision"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {
+                {"supports_vision", false},
+                {"output_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: supports_vision:false drops the vision label");
+            r.check(!has_image_input(info),
+                    "merge: supports_vision:false strips the image input modality");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: model-info output modalities are merged in");
         }
-    }
 
-    // Null / non-boolean flags in model-info are not decisions: a provider
-    // reporting {"supports_vision": null} says nothing about vision, so the
-    // listing's capability must survive the merge. Only explicit booleans
-    // decide (explicit false still disables — covered above). The same holds
-    // for modality keys: a non-array value is not a list and must not be read
-    // as an explicit absence, while an actual list still decides.
-    {
-        httplib::Server svr;
-        const int port = svr.bind_to_any_port("127.0.0.1");
-        if (port <= 0) {
-            r.check(false, "null flags: failed to bind loopback test server");
-        } else {
-            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
-                res.set_content(R"json({"data": [
-                    {"id": "null-flags", "owned_by": "test", "supports_chat": true,
-                     "input_modalities": ["text", "image"],
-                     "supported_parameters": ["tools"]},
-                    {"id": "string-flags", "owned_by": "test", "supports_chat": true},
-                    {"id": "null-modalities", "owned_by": "test", "supports_chat": true,
-                     "input_modalities": ["text", "image"]},
-                    {"id": "list-no-image", "owned_by": "test", "supports_chat": true,
-                     "input_modalities": ["text", "image"]}
-                ]})json", "application/json");
-            });
-            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
-                res.set_content(R"json({"data": [
-                    {"model_name": "null-flags", "model_info": {
-                        "supports_vision": null,
-                        "supports_image_input": null,
-                        "vision": null,
-                        "supports_tools": null,
-                        "function_calling": null,
-                        "supports_function_calling": null
-                    }},
-                    {"model_name": "string-flags", "model_info": {
-                        "supports_vision": "true",
-                        "supports_tools": "true"
-                    }},
-                    {"model_name": "null-modalities", "model_info": {
-                        "input_modalities": null,
-                        "modalities": {"input": null}
-                    }},
-                    {"model_name": "list-no-image", "model_info": {
-                        "input_modalities": ["text"]
-                    }}
-                ]})json", "application/json");
-            });
-            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+        // 2. Model-info without reasoning metadata leaves a listing reasoning
+        //    label intact; temperature support from the same entry is read.
+        {
+            nlohmann::json listing = {
+                {"id", "reason-model"}, {"supports_chat", true},
+                {"supports_reasoning", true}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "reasoning"),
+                    "merge: missing reasoning metadata keeps the listing label");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "merge: temperature support read from model-info parameter metadata");
+        }
 
-            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
-            auto models = CloudServer::discover_models("test", "test-key", base_url,
-                                                       /*allow_insecure_http=*/true);
-            svr.stop();
-            server_thread.join();
+        // 3. A reasoning object carrying effort tiers is not a false flag: the
+        //    tiers are parsed and imply the reasoning label.
+        {
+            nlohmann::json listing = {{"id", "reason-object"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"reasoning", {{"supported_efforts", nlohmann::json::array({"low", "high"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.size() == 2 &&
+                        info.reasoning_effort_levels[0] == "low" &&
+                        info.reasoning_effort_levels[1] == "high",
+                    "merge: reasoning object preserves parsed effort tiers");
+            r.check(has_label(info.labels, "reasoning"),
+                    "merge: reasoning object implies the reasoning label");
+        }
 
-            auto find = [&models](const std::string& id) -> const lemon::ModelInfo* {
-                for (const auto& m : models) {
-                    if (m.checkpoint() == id) return &m;
-                }
-                return nullptr;
-            };
+        // 4. An explicit reasoning:false clears the effort tiers the listing
+        //    reports and suppresses the reasoning label.
+        {
+            nlohmann::json listing = {
+                {"id", "no-reason"}, {"supports_chat", true},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"supports_reasoning", false}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: explicit reasoning:false clears the effort tiers");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: explicit reasoning:false suppresses the reasoning label");
+        }
 
-            // Null flags say nothing: the listing's vision / tool-calling
-            // labels and image input modality survive the merge.
-            const lemon::ModelInfo* nulls = find("null-flags");
-            r.check(nulls != nullptr, "null flags: model discovered");
-            if (nulls) {
-                r.check(has_label(nulls->labels, "vision"),
-                        "null flags: listing vision label preserved");
-                r.check(has_label(nulls->labels, "tool-calling"),
-                        "null flags: listing tool-calling label preserved");
-                const bool has_image = std::find(nulls->input_modalities.begin(),
-                                                 nulls->input_modalities.end(), "image") !=
-                                       nulls->input_modalities.end();
-                r.check(has_image, "null flags: listing image input modality preserved");
-            }
+        // 5. Uppercase modalities from model-info are matched
+        //    case-insensitively and normalised to lowercase.
+        {
+            nlohmann::json listing = {{"id", "uppercase-vision"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"input_modalities", nlohmann::json::array({"TEXT", "IMAGE"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: uppercase IMAGE modality implies the vision label");
+            r.check(info.input_modalities.size() == 2 &&
+                        info.input_modalities[0] == "text" &&
+                        info.input_modalities[1] == "image",
+                    "merge: uppercase modalities normalise to lowercase");
+        }
 
-            // Non-boolean strings are not decisions either: no label is added.
-            const lemon::ModelInfo* strings = find("string-flags");
-            r.check(strings != nullptr, "null flags: string-flag model discovered");
-            if (strings) {
-                r.check(!has_label(strings->labels, "vision"),
-                        "null flags: string 'true' adds no vision label");
-                r.check(!has_label(strings->labels, "tool-calling"),
-                        "null flags: string 'true' adds no tool-calling label");
-            }
+        // 6. A negative vision also strips an image vector refilled from
+        //    model-info itself.
+        {
+            nlohmann::json listing = {{"id", "neg-vision-refill"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"supports_vision", false},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: negative vision drops the label even when model-info refills image");
+            r.check(!has_image_input(info),
+                    "merge: negative vision strips the refilled image input modality");
+        }
 
-            // A non-array modality value is not a list either: the listing's
-            // vision label and image input modality survive.
-            const lemon::ModelInfo* nullm = find("null-modalities");
-            r.check(nullm != nullptr, "null flags: null-modalities model discovered");
-            if (nullm) {
-                r.check(has_label(nullm->labels, "vision"),
-                        "null flags: null input modalities preserve the vision label");
-                const bool has_image_nm = std::find(nullm->input_modalities.begin(),
-                                                    nullm->input_modalities.end(), "image") !=
-                                          nullm->input_modalities.end();
-                r.check(has_image_nm,
-                        "null flags: null input modalities preserve the image modality");
-            }
+        // 7. A listing-only model with generic `capabilities` gets no vision
+        //    via ID-inference (conservative, as on main), and without any
+        //    parameter metadata temperature support stays not-reported.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-compatible"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat", "tools"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: generic capabilities suppress vision ID-inference");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: capabilities list still reads as tool-calling");
+            r.check(!info.supports_temperature.has_value(),
+                    "merge: no parameter metadata leaves temperature not-reported");
+        }
 
-            // An actual list still decides: an explicit list without image
-            // removes the vision label and the image input modality.
-            const lemon::ModelInfo* noimg = find("list-no-image");
-            r.check(noimg != nullptr, "null flags: list-no-image model discovered");
-            if (noimg) {
-                r.check(!has_label(noimg->labels, "vision"),
-                        "null flags: explicit list without image drops the vision label");
-                const bool has_image_li = std::find(noimg->input_modalities.begin(),
-                                                    noimg->input_modalities.end(), "image") !=
-                                          noimg->input_modalities.end();
-                r.check(!has_image_li,
-                        "null flags: explicit list without image strips the image modality");
-            }
+        // 8. Parameter metadata from model-info counts the same way it does in
+        //    the listing: supported_openai_params ["tools"] reads as
+        //    tool-calling through the merged view.
+        {
+            nlohmann::json listing = {{"id", "openai-params"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"tools", "temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: model-info supported_openai_params counts for tool-calling");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "merge: model-info supported_openai_params counts for temperature");
+        }
+
+        // 9. Null flag keys are skipped in the overlay, so the listing's
+        //    capabilities survive; non-boolean string values decide nothing.
+        {
+            nlohmann::json listing = {
+                {"id", "null-flags"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})},
+                {"supported_parameters", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {
+                {"supports_vision", nullptr}, {"supports_image_input", nullptr},
+                {"vision", nullptr}, {"supports_tools", nullptr},
+                {"function_calling", nullptr},
+                {"supports_function_calling", nullptr}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: null vision flags keep the listing label");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: null tools flags keep the listing label");
+            r.check(has_image_input(info),
+                    "merge: null vision flags keep the image input modality");
+        }
+        {
+            nlohmann::json listing = {{"id", "string-flags"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"supports_vision", "true"}, {"supports_tools", "true"}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a string 'true' flag adds no vision label");
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "merge: a string 'true' flag adds no tool-calling label");
+        }
+
+        // 10. A null modality list is skipped in the overlay (the listing's
+        //    arrays survive); a non-null list without image replaces the
+        //    listing's and drops the vision label and image modality.
+        {
+            nlohmann::json listing = {
+                {"id", "null-modalities"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nullptr},
+                                 {"modalities", {{"input", nullptr}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: null input modalities preserve the vision label");
+            r.check(has_image_input(info),
+                    "merge: null input modalities preserve the image modality");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "list-no-image"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicit list without image drops the vision label");
+            r.check(!has_image_input(info),
+                    "merge: an explicit list without image strips the image modality");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info modality list replaces the listing's");
+        }
+
+        // 11. Limits: model/info wins per component when it reports one; a
+        //     stock LiteLLM model_info (max_input_tokens / max_output_tokens,
+        //     no context_window) still yields a context window.
+        {
+            nlohmann::json listing = {
+                {"id", "limits"}, {"supports_chat", true},
+                {"max_input_tokens", 100000}, {"max_output_tokens", 4096}};
+            nlohmann::json mi = {{"context_window", 262144}, {"max_output_tokens", 8192}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 262144,
+                    "merge: model/info context_window overrides the listing value");
+            r.check(info.max_output_tokens == 8192,
+                    "merge: model/info max_output_tokens replaces the listing value");
+        }
+        {
+            nlohmann::json listing = {{"id", "litellm-stock"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}, {"max_output_tokens", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 100000,
+                    "merge: stock LiteLLM model_info max_input_tokens yields a context window");
+            r.check(info.max_output_tokens == 4096,
+                    "merge: stock LiteLLM model_info max_output_tokens is read");
+        }
+        {
+            nlohmann::json listing = {{"id", "max-model-len"}, {"supports_chat", true},
+                                      {"max_model_len", 4096}};
+            nlohmann::json mi = {{"context_window", 262144}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 262144,
+                    "merge: model/info context_window beats a listing max_model_len");
+        }
+
+        // 12. Deployment ids: the model-info `id` (LiteLLM puts the deployment
+        //     id there) never overlays the listing entry's id.
+        {
+            nlohmann::json listing = {{"id", "gpt-4o"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"id", "deployment-123"}, {"context_window", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(info.checkpoint() == "gpt-4o",
+                    "merge: the model-info deployment id does not overlay the listing id");
+            r.check(info.max_context_window == 4096,
+                    "merge: model-info limits are read even when its id is skipped");
         }
     }
 
