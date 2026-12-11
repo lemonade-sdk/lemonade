@@ -8,6 +8,12 @@ inputs:
   codename:
     description: Debian codename (e.g., noble, resolute)
     required: true
+  bundled-httplib:
+    description: >-
+      Put the cpp-httplib pinned in CMakeLists.txt in the source package and build with it
+      instead of the distribution's shared library, whose ABI can change without a soname bump
+    required: false
+    default: 'false'
 
 outputs:
   version:
@@ -36,3 +42,33 @@ runs:
             -e "s|@@DEB_CODENAME@@|${{ inputs.codename }}|g" \
             -e "s|@@DEB_DATE@@|$(date -R)|g" \
             debian/changelog.in > debian/changelog
+
+    - name: Add the pinned cpp-httplib to the source package
+      if: inputs.bundled-httplib == 'true'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        set -euo pipefail
+        pin=$(awk '/FetchContent_Declare\(httplib/ {f = 1}
+          f && /GIT_REPOSITORY/ {repo = $2}
+          f && /GIT_TAG/ {print repo, $2; exit}' CMakeLists.txt)
+        read -r repo rev <<<"$pin"
+        if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "ERROR: no pinned cpp-httplib commit in CMakeLists.txt (found '$pin')"
+          exit 1
+        fi
+        src=$(mktemp -d)
+        git init -q "$src"
+        git -C "$src" fetch -q --depth 1 "$repo" "$rev"
+        mkdir -p third_party/cpp-httplib
+        # Only the files the build needs, which are all under cpp-httplib's MIT license.
+        git -C "$src" archive "$rev" CMakeLists.txt LICENSE cmake httplib.h split.py \
+          | tar -x -C third_party/cpp-httplib
+        rm -rf "$src"
+        sed -i '/^ libcpp-httplib-dev\b/d' debian/control
+        cat >> debian/copyright <<'EOF'
+
+        Files: third_party/cpp-httplib/*
+        Copyright: 2017-2026 Yuji Hirose
+        License: Expat
+        EOF

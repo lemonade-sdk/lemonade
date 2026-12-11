@@ -86,6 +86,7 @@ jobs:
         with:
           release: ${{ matrix.release }}
           codename: ${{ matrix.codename }}
+          bundled-httplib: 'true'
 
       - name: Get short SHA
         id: short_sha
@@ -104,6 +105,18 @@ jobs:
         with:
           package-type: binary
           deb-version: ${{ steps.get_version.outputs.version }}
+
+      - name: Check lemond does not link the system cpp-httplib
+        if: steps.build_binary.outcome == 'success'
+        run: |
+          set -euo pipefail
+          dpkg-deb -x ${{ steps.build_binary.outputs.output-dir }}/lemonade-server_*.deb "$RUNNER_TEMP/lemonade-server"
+          needed=$(readelf -d "$RUNNER_TEMP/lemonade-server/usr/bin/lemond" | grep NEEDED)
+          echo "$needed"
+          if grep -q libcpp-httplib <<<"$needed"; then
+            echo "ERROR: lemond links the system cpp-httplib"
+            exit 1
+          fi
 
       - name: Build source package
         id: build_source
@@ -219,6 +232,7 @@ jobs:
         with:
           release: ${{ matrix.release }}
           codename: ${{ matrix.codename }}
+          bundled-httplib: 'true'
 
       - name: Build binary package
         id: build_binary

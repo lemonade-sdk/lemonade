@@ -190,3 +190,21 @@ When running CMake, you'll see:
 **Both options OFF but still seeing an app?**
 - The `/app` endpoint will serve a minimal fallback HTML page with instructions
 - This is intentional to guide users on how to enable the full app
+
+---
+
+## cpp-httplib Configuration
+
+### Build Options
+
+#### `USE_BUNDLED_HTTPLIB` (Default: **OFF**)
+Build the cpp-httplib commit pinned in `CMakeLists.txt` instead of using a system package.
+
+- When **OFF** (default): A system cpp-httplib 0.26.0 or newer is used when found. Otherwise, and always on macOS, the pinned commit is used.
+- When **ON**: The pinned commit is always used. The Launchpad PPA packages are built this way, so they do not depend on Ubuntu's `libcpp-httplib` shared library.
+
+CMake downloads the pinned commit unless you pass a local copy of it:
+
+```bash
+cmake -DUSE_BUNDLED_HTTPLIB=ON -DFETCHCONTENT_SOURCE_DIR_HTTPLIB=/path/to/cpp-httplib ..
+```

@@ -2,13 +2,19 @@
 
 DEB_BUILD_DIR := obj-$(DEB_HOST_GNU_TYPE)
 
+# Only PPA source packages carry this copy (.github/actions/prepare-debian-build),
+# because Launchpad builds have no network access.
+ifneq (,$(wildcard third_party/cpp-httplib/httplib.h))
+HTTPLIB_FLAGS := -DUSE_BUNDLED_HTTPLIB=ON -DFETCHCONTENT_SOURCE_DIR_HTTPLIB=$(CURDIR)/third_party/cpp-httplib
+endif
+
 %:
 	dh $@ --buildsystem=cmake+ninja
 
 override_dh_auto_configure:
 	# BUILD_TESTING=OFF: override_dh_auto_test is a no-op and no test binary is
 	# packaged, so the unit-test targets would be built and discarded.
-	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF $(HTTPLIB_FLAGS)
 
 override_dh_auto_test:
 	# No tests configured
