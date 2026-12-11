@@ -828,7 +828,8 @@ void CloudServer::forward_streaming_request(const std::string& endpoint,
             );
 
             if (result.curl_code != CURLE_OK) {
-                if (result.curl_code == CURLE_WRITE_ERROR) {
+                if (result.curl_code == CURLE_WRITE_ERROR ||
+                    result.curl_code == CURLE_ABORTED_BY_CALLBACK) {
                     LOG(WARNING, "Cloud") << "Client disconnected during stream: CURL error: " << result.curl_error << std::endl;
                     if (telemetry_callback) {
                         telemetry.error_message = "Client disconnected during stream";
@@ -906,10 +907,13 @@ void CloudServer::forward_streaming_request(const std::string& endpoint,
                 [&sink]() { return sink.is_writable && !sink.is_writable(); }
             );
             if (result.curl_code != CURLE_OK) {
-                if (result.curl_code == CURLE_WRITE_ERROR) {
+                if (result.curl_code == CURLE_WRITE_ERROR ||
+                    result.curl_code == CURLE_ABORTED_BY_CALLBACK) {
                     LOG(WARNING, "Cloud") << "Client disconnected during stream: CURL error: " << result.curl_error << std::endl;
                     if (telemetry_callback) {
-                        telemetry_callback(error_telemetry("Client disconnected during stream"));
+                        auto telemetry = error_telemetry("Client disconnected during stream");
+                        telemetry.client_disconnected = true;
+                        telemetry_callback(telemetry);
                     }
                     return;
                 } else {
