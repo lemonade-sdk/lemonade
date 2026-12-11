@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <memory>
 #include <thread>
 #include <stdexcept>
 
@@ -70,22 +71,43 @@ static bool is_error_line(const std::string& line) {
     return lowered.find("error") != std::string::npos;
 }
 
-// Helper function: filter and log process output
-static void log_process_line(const std::string& line) {
+static ProcessLineLevel classify_generic_line(const std::string& line) {
     if (should_filter_line(line)) {
-        return;
+        return ProcessLineLevel::Drop;
     }
+    return is_error_line(line) ? ProcessLineLevel::Error : ProcessLineLevel::Info;
+}
 
-    if (is_error_line(line)) {
-        LOG(ERROR, "Process") << line << std::endl;
-    } else {
+// Helper function: filter and log process output
+static void log_process_line(const std::string& line, const ProcessLineClassifier& classify_line) {
+    switch (classify_line ? classify_line(line) : classify_generic_line(line)) {
+    case ProcessLineLevel::Drop:
+        break;
+    case ProcessLineLevel::Debug:
+        LOG(DEBUG, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Info:
         LOG(INFO, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Warning:
+        LOG(WARNING, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Error:
+        LOG(ERROR, "Process") << line << std::endl;
+        break;
     }
 }
 
+struct OutputFilterArgs {
+    HANDLE pipe;
+    ProcessLineClassifier classify_line;
+};
+
 // Thread function to read from pipe and filter output
 static DWORD WINAPI output_filter_thread(LPVOID param) {
-    HANDLE pipe = static_cast<HANDLE>(param);
+    std::unique_ptr<OutputFilterArgs> filter_args(static_cast<OutputFilterArgs*>(param));
+    HANDLE pipe = filter_args->pipe;
+    const ProcessLineClassifier& classify_line = filter_args->classify_line;
     char buffer[4096];
     DWORD bytes_read;
     std::string line_buffer;
@@ -100,13 +122,13 @@ static DWORD WINAPI output_filter_thread(LPVOID param) {
             std::string line = line_buffer.substr(0, pos);
             line_buffer = line_buffer.substr(pos + 1);
 
-            log_process_line(line);
+            log_process_line(line, classify_line);
         }
     }
 
     // Print any remaining partial line
     if (!line_buffer.empty()) {
-        log_process_line(line_buffer);
+        log_process_line(line_buffer, classify_line);
     }
 
     CloseHandle(pipe);
@@ -181,7 +203,8 @@ public:
         const std::string& working_dir,
         bool inherit_output,
         bool filter_health_logs,
-        const std::vector<std::pair<std::string, std::string>>& env_vars) override {
+        const std::vector<std::pair<std::string, std::string>>& env_vars,
+        const ProcessLineClassifier& classify_line) override {
 
         ProcessHandle handle;
         handle.handle = nullptr;
@@ -339,8 +362,35 @@ public:
 
         // Start filter threads if needed
         if (inherit_output && use_filtered_output) {
-            CreateThread(nullptr, 0, output_filter_thread, stdout_read, 0, nullptr);
-            CreateThread(nullptr, 0, output_filter_thread, stderr_read, 0, nullptr);
+            auto fail_spawn = [&](HANDLE unread_pipe_1, HANDLE unread_pipe_2) {
+                const DWORD error = GetLastError();
+                TerminateProcess(pi.hProcess, 1);
+                WaitForSingleObject(pi.hProcess, 5000);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                if (unread_pipe_1) CloseHandle(unread_pipe_1);
+                if (unread_pipe_2) CloseHandle(unread_pipe_2);
+                const std::string full_error = "Failed to start output reader for '" + executable +
+                                               "' (Error code: " + std::to_string(error) + ")";
+                LOG(ERROR, "ProcessManager") << full_error << std::endl;
+                throw std::runtime_error(full_error);
+            };
+
+            auto stdout_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stdout_read, classify_line});
+            HANDLE stdout_thread = CreateThread(nullptr, 0, output_filter_thread, stdout_args.get(), 0, nullptr);
+            if (!stdout_thread) {
+                fail_spawn(stdout_read, stderr_read);
+            }
+            static_cast<void>(stdout_args.release());
+            CloseHandle(stdout_thread);
+
+            auto stderr_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stderr_read, classify_line});
+            HANDLE stderr_thread = CreateThread(nullptr, 0, output_filter_thread, stderr_args.get(), 0, nullptr);
+            if (!stderr_thread) {
+                fail_spawn(stderr_read, nullptr);
+            }
+            static_cast<void>(stderr_args.release());
+            CloseHandle(stderr_thread);
         }
 
         if (inherit_output) {

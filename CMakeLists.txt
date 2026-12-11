@@ -836,11 +836,15 @@ configure_file(
 
 # Generate manifest files from templates (Windows only)
 if(WIN32)
-    configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
-        ${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest
-        @ONLY
-    )
+    # src/cpp/tray embeds the LemonadeServer copy.
+    foreach(lemonade_manifest_target ${EXECUTABLE_NAME} LemonadeServer)
+        set(LEMONADE_MANIFEST_EXE "${lemonade_manifest_target}.exe")
+        configure_file(
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
+            ${CMAKE_CURRENT_BINARY_DIR}/server/${lemonade_manifest_target}.manifest
+            @ONLY
+        )
+    endforeach()
 
     # ============================================================
     # WiX Toolset Configuration (Windows MSI Installer)
@@ -1254,7 +1258,7 @@ if(WIN32)
         # Embed manifest file. /MANIFESTINPUT's path must be quoted; unquoted,
         # a path containing a space breaks the linker with LNK1181.
         set_target_properties(${EXECUTABLE_NAME} PROPERTIES
-            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest\""
+            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/${EXECUTABLE_NAME}.manifest\""
         )
     endif()
 
@@ -2517,6 +2521,17 @@ if(BUILD_TESTING AND EXISTS "${_FLM_ARG_RESOLVER_TEST_SRC}" AND EXISTS "${_FLM_A
     add_cpp_ci_test(FlmArgResolverTest CI ON COMMAND test_flm_arg_resolver)
 endif()
 
+set(_FLM_OUTPUT_LOG_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_flm_output_log.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_FLM_OUTPUT_LOG_TEST_SRC}")
+    add_executable(test_flm_output_log ${_FLM_OUTPUT_LOG_TEST_SRC})
+    target_include_directories(test_flm_output_log PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(FlmOutputLogTest CI ON COMMAND test_flm_output_log)
+endif()
+
 # Pure SystemInfo mapping/matching helpers. The production server calls the same
 # header-only implementation, so this replaces the old Python replica tests.
 set(_SYSTEM_INFO_HELPERS_TEST_SRC
@@ -2964,6 +2979,22 @@ if(BUILD_TESTING AND EXISTS "${_INSTALL_ATOMICITY_TEST_SRC}")
     # Enable testing and register the test with CTest
     include(CTest)
     add_cpp_ci_test(InstallAtomicityTest CI OFF COMMAND test_install_atomicity)
+endif()
+
+set(_LONG_PATH_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_long_path.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_LONG_PATH_TEST_SRC}")
+    add_executable(test_long_path
+        test/cpp/test_long_path.cpp
+    )
+    target_include_directories(test_long_path PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+
+    include(CTest)
+    add_cpp_ci_test(LongPathTest CI ON COMMAND test_long_path)
 endif()
 
 # Routing engine contract surface (issue #2407). Header-only foundation: the
@@ -4048,6 +4079,15 @@ if(BUILD_TESTING AND EXISTS "${_NVIDIA_DRIVER_GATING_TEST_SRC}")
     target_link_libraries(test_nvidia_driver_gating PRIVATE lemonade-server-core)
     add_dependencies(test_nvidia_driver_gating copy_resources)
     add_cpp_ci_test(NvidiaDriverGatingTest CI ON COMMAND test_nvidia_driver_gating)
+endif()
+
+set(_NPU_ACCESS_DENIED_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_access_denied.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_ACCESS_DENIED_TEST_SRC}")
+    add_executable(test_npu_access_denied test/cpp/test_npu_access_denied.cpp)
+    target_link_libraries(test_npu_access_denied PRIVATE lemonade-server-core)
+    target_include_directories(test_npu_access_denied PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server)
+    add_dependencies(test_npu_access_denied copy_resources)
+    add_cpp_ci_test(NpuAccessDeniedTest CI ON COMMAND test_npu_access_denied)
 endif()
 
 set(_DLL_VERSION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_utils_dll_version.cpp")
