@@ -60,6 +60,7 @@ jobs:
     # Label a PR `ci:upgrades` to opt it back in.
     if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:upgrades')) && always() && !failure() && !cancelled()
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -100,7 +101,7 @@ jobs:
   validate:
     name: Validate vllm (rocm)
     needs: [get-latest-releases, build]
-    if: always() && needs.build.result == 'success'
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: [self-hosted, stx-halo, Linux, X64, lemon-prod]
     # A cold install downloads ~10 GB; this leaves room for ~2.3 MB/s on average.
     timeout-minutes: 90
@@ -438,8 +439,9 @@ jobs:
   gpu-offload-gate:
     name: GPU offload gate
     needs: validate
-    if: always() && needs.validate.result == 'success'
+    if: ${{ !cancelled() && needs.validate.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -460,6 +462,7 @@ jobs:
     needs: [build, validate, gpu-offload-gate]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check gated jobs
         env:

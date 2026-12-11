@@ -306,6 +306,7 @@ jobs:
     # Label a PR `ci:upgrades` to opt it back in.
     if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:upgrades')) && always() && !failure() && !cancelled()
     runs-on: windows-latest
+    timeout-minutes: 60
     outputs:
       lite: ${{ steps.lite.outputs.lite }}
     steps:
@@ -463,8 +464,9 @@ jobs:
   validate:
     name: Validate ${{ matrix.backend }}${{ matrix.channel && format(' ({0})', matrix.channel) || '' }}
     needs: [get-latest-releases, build]
-    if: always() && needs.build.result == 'success'
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ github.event_name == 'merge_group' && 60 || 360 }}
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
@@ -1002,7 +1004,7 @@ jobs:
   validate-linux:
     name: Validate cuda (Linux ${{ matrix.arch }})
     needs: [get-latest-releases, build-linux]
-    if: always() && needs.build-linux.result == 'success'
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 420
     strategy:
@@ -1634,8 +1636,9 @@ jobs:
   gpu-offload-gate:
     name: GPU offload gate
     needs: [validate, validate-linux]
-    if: always() && needs.validate.result == 'success'
+    if: ${{ !cancelled() && needs.validate.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -1656,6 +1659,7 @@ jobs:
     needs: [build, validate, build-linux, validate-linux, gpu-offload-gate]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
