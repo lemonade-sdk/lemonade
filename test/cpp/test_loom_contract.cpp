@@ -596,7 +596,9 @@ public:
     static constexpr const char* kGgufContentSha256 =
         "1cb1b7e0f8b96cee3445e317b8064d8805bf35c7dc7de82cddcb9f78d4c95e0e";
 
-    explicit FixtureHub(const std::string& name) : root_(lemon::test::make_scratch_dir(name)) {
+    explicit FixtureHub(const std::string& name, const fs::path& root = {})
+        : root_(root.empty() ? lemon::test::make_scratch_dir(name) : root) {
+        fs::create_directories(root_);
         lemon::utils::set_models_dir(root_.string());
     }
 
@@ -991,6 +993,8 @@ fs::path moved_bundle_with_weights(FixtureHub& hub, const fs::path& extra) {
 
 void check_fetch_destination() {
     const auto fetch_cache = [] { return loom::fetch_cache(FixtureHub::kBundleRepo); };
+    const fs::perms write =
+        fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
     {
         FixtureHub hub("loom_fetch_absent");
         check("A bundle downloaded nowhere is fetched into the managed cache",
@@ -1030,8 +1034,6 @@ void check_fetch_destination() {
         const fs::path extra = lemon::test::make_scratch_dir("loom_fetch_extra_readonly_models");
         const fs::path moved = moved_bundle_with_weights(hub, extra);
         ExtraModelsDirScope scope(extra);
-        const fs::perms write = fs::perms::owner_write | fs::perms::group_write |
-                                fs::perms::others_write;
         fs::permissions(moved, write, fs::perm_options::remove);
         if (!lemon::utils::probe_directory_writable(moved)) {
             std::printf("SKIP an unwritable extra_models_dir bundle: this process can still "
@@ -1056,6 +1058,42 @@ void check_fetch_destination() {
                       same_path(FixtureHub::resolved(), moved / "snapshots" / FixtureHub::kSnapshot));
         }
         fs::permissions(moved, fs::perms::owner_write, fs::perm_options::add);
+    }
+    {
+        FixtureHub hub("loom_fetch_extra_readonly_ref");
+        const fs::path extra =
+            lemon::test::make_scratch_dir("loom_fetch_extra_readonly_ref_models");
+        const fs::path moved = moved_bundle_with_weights(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        const fs::path ref = moved / "refs" / "main";
+        fs::permissions(ref, write, fs::perm_options::remove);
+        if (std::ofstream(ref, std::ios::binary | std::ios::app).is_open()) {
+            std::printf("SKIP a read-only refs/main in extra_models_dir: this process can still "
+                        "write to a read-only file\n");
+        } else {
+            std::string error;
+            try {
+                fetch_cache();
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            check("A read-only refs/main in extra_models_dir refuses the update before it downloads",
+                  error.find(lemon::utils::path_to_utf8(moved)) != std::string::npos);
+        }
+        fs::permissions(ref, fs::perms::owner_write, fs::perm_options::add);
+    }
+    {
+        const fs::path extra = lemon::test::make_scratch_dir("loom_fetch_nested_models");
+        FixtureHub hub("loom_fetch_nested", extra / "models--loom-fun--fixture-bundle-loom" / "managed");
+        hub.write_bundle();
+        hub.write_gguf_snapshot();
+        ExtraModelsDirScope scope(extra);
+        check("A managed cache inside an extra_models_dir repository folder is updated as managed",
+              same_path(fetch_cache(), hub.bundle_cache()));
+        check("Deleting that managed copy removes it instead of refusing",
+              !throws_exception([] {
+                  loom::ops()->remove_self_managed_model(FixtureHub::model());
+              }) && !fs::exists(hub.bundle_cache()));
     }
     lemon::utils::set_models_dir("");
 }
