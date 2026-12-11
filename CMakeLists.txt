@@ -4031,6 +4031,7 @@ set(_NPU_ACCESS_DENIED_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_a
 if(BUILD_TESTING AND EXISTS "${_NPU_ACCESS_DENIED_TEST_SRC}")
     add_executable(test_npu_access_denied test/cpp/test_npu_access_denied.cpp)
     target_link_libraries(test_npu_access_denied PRIVATE lemonade-server-core)
+    target_include_directories(test_npu_access_denied PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server)
     add_dependencies(test_npu_access_denied copy_resources)
     add_cpp_ci_test(NpuAccessDeniedTest CI ON COMMAND test_npu_access_denied)
 endif()

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -573,6 +574,106 @@ inline std::string kfd_gpu_properties(const std::filesystem::path& kfd_nodes_dir
         }
     }
     return "";
+}
+
+// Outcome of opening one /dev/accel node: `open_errno` is 0 when it opened, and `cols`
+// is the AIE column count the driver reported (0 when unknown).
+struct NpuOpenResult {
+    int open_errno = 0;
+    uint32_t cols = 0;
+};
+
+// `access_denied` is set only when no node yielded a compatible NPU and at least one
+// amdxdna node failed to open with EACCES or EPERM.
+struct NpuDetection {
+    std::string family;
+    bool access_denied = false;
+    int access_errno = 0;
+    std::string denied_device;
+    std::vector<std::string> missing_devices;
+};
+
+inline bool pci_has_xdna2_npu(const std::filesystem::path& pci_devices_dir) {
+    namespace fs = std::filesystem;
+
+    if (!fs::exists(pci_devices_dir) || !fs::is_directory(pci_devices_dir)) {
+        return false;
+    }
+    auto read_sysfs = [](const fs::path& p) {
+        std::ifstream is(p);
+        std::string s;
+        is >> s;
+        return s;
+    };
+    for (const auto& pci_entry : fs::directory_iterator(pci_devices_dir)) {
+        if (!pci_entry.is_directory()) continue;
+
+        const fs::path class_path = pci_entry.path() / "class";
+        const fs::path vendor_path = pci_entry.path() / "vendor";
+        const fs::path device_path = pci_entry.path() / "device";
+        const fs::path revision_path = pci_entry.path() / "revision";
+        if (!fs::exists(class_path) || !fs::exists(vendor_path) || !fs::exists(device_path) ||
+            !fs::exists(revision_path)) {
+            continue;
+        }
+        if (read_sysfs(class_path) != "0x118000" || read_sysfs(vendor_path) != "0x1022") {
+            continue;
+        }
+        const std::string revision = read_sysfs(revision_path);
+        if (read_sysfs(device_path) == "0x17f0" &&
+            (revision == "0x10" || revision == "0x11" || revision == "0x20")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Walks the amdxdna nodes under `accel_sysfs_dir`, opening each matching node in
+// `dev_accel_dir` through `open_node`. A node that opens and reports 8 columns, or
+// one that opens on a machine whose PCI IDs identify an XDNA2 NPU, is XDNA2.
+inline NpuDetection detect_npu_arch_linux(
+    const std::filesystem::path& accel_sysfs_dir,
+    const std::filesystem::path& dev_accel_dir,
+    const std::filesystem::path& pci_devices_dir,
+    const std::function<NpuOpenResult(const std::filesystem::path& device)>& open_node) {
+    namespace fs = std::filesystem;
+
+    NpuDetection result;
+    if (!fs::exists(accel_sysfs_dir) || !fs::is_directory(accel_sysfs_dir)) {
+        return result;
+    }
+
+    for (const auto& entry : fs::directory_iterator(accel_sysfs_dir)) {
+        if (!entry.is_directory() && !entry.is_symlink()) {
+            continue;
+        }
+        const fs::path driver_link = entry.path() / "device" / "driver";
+        if (!fs::exists(driver_link) || fs::read_symlink(driver_link).filename() != "amdxdna") {
+            continue;
+        }
+
+        const fs::path accel_dev = dev_accel_dir / entry.path().filename();
+        if (!fs::exists(accel_dev)) {
+            result.missing_devices.push_back(accel_dev.string());
+            continue;
+        }
+
+        const NpuOpenResult opened = open_node(accel_dev);
+        if (opened.open_errno != 0) {
+            if ((opened.open_errno == EACCES || opened.open_errno == EPERM) && !result.access_denied) {
+                result.access_denied = true;
+                result.access_errno = opened.open_errno;
+                result.denied_device = accel_dev.string();
+            }
+            continue;
+        }
+        if (opened.cols == 8 || pci_has_xdna2_npu(pci_devices_dir)) {
+            NpuDetection found;
+            found.family = "XDNA2";
+            return found;
+        }
+    }
+    return result;
 }
 
 }  // namespace lemon::system_info_detail
