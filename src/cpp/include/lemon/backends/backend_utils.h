@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include "lemon/backends/backend_descriptor.h"
+#include "lemon/utils/long_path.h"
 
 namespace fs = std::filesystem;
 
@@ -26,7 +27,9 @@ namespace lemon::backends {
 
         bool is_complete(const std::string& root) const {
             for (const auto& file : required_files) {
-                if (!fs::is_regular_file(fs::path(root) / directory / file)) return false;
+                if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
+                    return false;
+                }
             }
             return !required_files.empty();
         }
