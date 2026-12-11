@@ -664,8 +664,15 @@ int main() {
                 ]})json", "application/json");
             });
             svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
-                // 9 MB: past kMaxModelInfoBodyBytes (8 MB).
-                res.set_content(std::string(9 * 1024 * 1024, 'a'), "application/json");
+                // Valid JSON padded with whitespace past the cap: with the
+                // cap the fetch throws into the listing fallback; without it
+                // the parse would succeed and the enriched context window
+                // would fail the listing-window assertion below.
+                std::string body =
+                    R"json({"data": [{"model_name": "test-model", "model_info": {"context_window": 262144}},)json";
+                body.append(9 * 1024 * 1024, ' ');
+                body += R"json({"model_name": "pad", "model_info": {}}]})json";
+                res.set_content(body, "application/json");
             });
             std::thread server_thread([&svr]() { svr.listen_after_bind(); });
             svr.wait_until_ready();
@@ -1156,6 +1163,61 @@ int main() {
                     "merge: a listing reasoning:false clears tiers a reasoning object reports");
             r.check(!has_label(info.labels, "reasoning"),
                     "merge: a listing reasoning:false suppresses the reasoning label");
+        }
+
+        // 22. Vision follows the same input-array resolution the stored
+        //     modalities use: an architecture input list outranks the legacy
+        //     flat array, on the listing-only path and through enrichment
+        //     alike.
+        {
+            nlohmann::json listing = {
+                {"id", "arch-vs-legacy"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text"})}}},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            const auto listing_only = discover(listing, nlohmann::json());
+            r.check(!has_label(listing_only.labels, "vision"),
+                    "merge: an architecture input list outranks the legacy array for vision");
+            r.check(listing_only.input_modalities.size() == 1 &&
+                        listing_only.input_modalities[0] == "text",
+                    "merge: the stored input modalities match the vision decision");
+            nlohmann::json mi = {{"context_window", 4096}};
+            const auto enriched = discover(listing, mi);
+            r.check(!has_label(enriched.labels, "vision"),
+                    "merge: enrichment keeps the listing-only vision decision");
+            r.check(enriched.input_modalities.size() == 1 &&
+                        enriched.input_modalities[0] == "text",
+                    "merge: enrichment keeps the listing-only stored input modalities");
+        }
+
+        // 23. Canonicalization keeps the architecture.modality summary: a
+        //     text-only summary suppresses the ID fallback with and without
+        //     enrichment.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-summary"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text->text"}}}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: the text-only summary suppresses vision on the listing-only path");
+            nlohmann::json mi = {{"context_window", 4096}};
+            r.check(!has_label(discover(listing, mi).labels, "vision"),
+                    "merge: the summary survives canonicalization and still suppresses vision");
+        }
+
+        // 24. The effective reasoning decision governs the label as well as
+        //     the tiers: a listing reasoning:false beats parameter metadata
+        //     plus a model-info reasoning object.
+        {
+            nlohmann::json listing = {
+                {"id", "neg-reason-params"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"supported_parameters", nlohmann::json::array({"reasoning"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: the listing reasoning:false clears tiers from a reasoning object");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: the listing reasoning:false suppresses the label parameter metadata adds");
         }
     }
 

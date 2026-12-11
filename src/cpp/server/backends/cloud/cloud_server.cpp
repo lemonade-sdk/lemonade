@@ -178,42 +178,28 @@ std::vector<std::string> capability_labels(const json& m) {
         return false;
     };
 
-    // Whether any of the entry's modality containers (top-level `modalities`,
-    // `input_modalities`, nested `architecture.input_modalities`, or the
-    // LiteLLM-style `modalities.input` object) lists `image`.
-    auto input_has_image = [&]() -> bool {
-        if (array_has(m.value("modalities", json::array()), "image") ||
-            array_has(m.value("input_modalities", json::array()), "image")) {
-            return true;
-        }
-        if (m.contains("modalities") && m["modalities"].is_object() &&
-            array_has(m["modalities"].value("input", json::array()), "image")) {
-            return true;
-        }
-        if (m.contains("architecture") && m["architecture"].is_object() &&
-            array_has(m["architecture"].value("input_modalities", json::array()), "image")) {
-            return true;
-        }
-        return false;
-    };
-
-    // Tri-state over the same containers: nullopt when none carries an input
-    // list at all, so a coarse summary (architecture.modality) can still
-    // decide; a list without image is an explicit negative and outranks the
-    // summary.
-    auto input_modality_decision = [&]() -> std::optional<bool> {
+    // The input-modality evidence, resolved in the same precedence the stored
+    // modalities use (parse_cloud_modalities: architecture lists, then
+    // modalities.input, then the legacy flat array, then top-level) so the
+    // vision label and the stored input vector can never disagree about which
+    // array decided. Tri-state: nullopt when no input list is reported,
+    // letting the coarse architecture.modality summary decide.
+    std::optional<bool> input_decision;
+    {
         const bool has_input_list =
-            (m.contains("modalities") &&
-             (m["modalities"].is_array() ||
-              (m["modalities"].is_object() && m["modalities"].contains("input") &&
-               m["modalities"]["input"].is_array()))) ||
-            (m.contains("input_modalities") && m["input_modalities"].is_array()) ||
             (m.contains("architecture") && m["architecture"].is_object() &&
              m["architecture"].contains("input_modalities") &&
-             m["architecture"]["input_modalities"].is_array());
-        if (!has_input_list) return std::nullopt;
-        return input_has_image();
-    };
+             m["architecture"]["input_modalities"].is_array()) ||
+            (m.contains("modalities") && m["modalities"].is_object() &&
+             m["modalities"].contains("input") && m["modalities"]["input"].is_array()) ||
+            (m.contains("modalities") && m["modalities"].is_array()) ||
+            (m.contains("input_modalities") && m["input_modalities"].is_array());
+        if (has_input_list) {
+            const auto resolved = CloudServer::parse_cloud_modalities(m).first;
+            input_decision = std::find(resolved.begin(), resolved.end(), "image") !=
+                             resolved.end();
+        }
+    }
 
     // OpenRouter-style architecture.modality "input->output": the input side is
 
@@ -237,12 +223,11 @@ std::vector<std::string> capability_labels(const json& m) {
         }
     }
 
-    // Vision: an explicit boolean flag decides; input modality lists are the
+    // Vision: an explicit boolean flag decides; the resolved input list is the
     // next evidence (more specific than the modality summary string), the
     // summary string after them — never an override of an explicit false.
     std::optional<bool> vision_flag =
         explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
-    const std::optional<bool> input_decision = input_modality_decision();
     bool vision = vision_flag.has_value() ? *vision_flag
                   : input_decision.has_value() ? *input_decision
                   : modality_string_says_image.value_or(false);
@@ -721,10 +706,22 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
             mi_modalities.first.empty() ? listing_modalities.first : mi_modalities.first;
         const std::vector<std::string>& resolved_output =
             mi_modalities.second.empty() ? listing_modalities.second : mi_modalities.second;
-        merged.erase("architecture");
         merged.erase("modalities");
         merged.erase("input_modalities");
         merged.erase("output_modalities");
+        if (merged.contains("architecture") && merged["architecture"].is_object()) {
+            // Only the arrays were canonicalized; the coarse modality summary
+            // stays available to the vision chain (a text-only summary must
+            // keep suppressing the ID fallback after enrichment too).
+            json& arch = merged["architecture"];
+            arch.erase("input_modalities");
+            arch.erase("output_modalities");
+            if (arch.empty()) {
+                merged.erase("architecture");
+            }
+        } else {
+            merged.erase("architecture");
+        }
         // Only non-empty arrays are set back: an absent key keeps the
         // "not reported" semantics the capability ID fallback relies on.
         if (!resolved_input.empty()) {
@@ -788,6 +785,11 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         reasoning_flag.has_value() ? reasoning_flag : listing_reasoning;
     if (effective_reasoning.has_value() && !*effective_reasoning) {
         info.reasoning_effort_levels.clear();
+        // The label follows the same explicit decision: parameter metadata in
+        // the merged view must not re-enable what a provider declared off.
+        info.labels.erase(
+            std::remove(info.labels.begin(), info.labels.end(), "reasoning"),
+            info.labels.end());
     }
     const auto modalities = parse_cloud_modalities(merged);
     info.input_modalities = modalities.first;
