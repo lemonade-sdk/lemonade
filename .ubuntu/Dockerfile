@@ -15,6 +15,11 @@ RUN if [ -n "$UBUNTU_PPA" ]; then \
     fi
 
 # Install all build dependencies
+#
+# The .deb of every package installed from the PPA is kept in
+# /opt/lemonade-ppa-debs, so a job can install those packages on another
+# machine without reaching Launchpad. Selected by origin rather than by name so
+# a new or renamed PPA package is picked up without a change here.
 COPY contrib /contrib
 RUN apt update && apt install -y \
     build-essential \
@@ -28,6 +33,16 @@ RUN apt update && apt install -y \
     && \
     cd /contrib && \
     apt build-dep . -y && \
+    mkdir -p /opt/lemonade-ppa-debs && \
+    if [ -n "$UBUNTU_PPA" ]; then \
+        cd /opt/lemonade-ppa-debs && \
+        dpkg-query -W -f='${db:Status-Abbrev} ${Package}=${Version}\n' | sed -n 's/^ii  *//p' > /tmp/installed && \
+        cut -d= -f1 /tmp/installed | xargs apt-cache madison > /tmp/madison && \
+        awk -F' *[|] *' -v ppa="ppa.launchpadcontent.net/${UBUNTU_PPA#ppa:}/" \
+            'index($3, ppa) { sub(/^ +/, "", $1); print $1 "=" $2 }' /tmp/madison | \
+            sort -u | grep -Fxf - /tmp/installed | xargs -r apt-get download && \
+        rm -f /tmp/installed /tmp/madison; \
+    fi && \
     rm -rf /var/lib/apt/lists/*
 
 # Temporary Ubuntu 26.04 workaround for node-commander version

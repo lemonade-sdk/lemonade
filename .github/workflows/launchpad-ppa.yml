@@ -63,6 +63,7 @@ jobs:
     # Label a PR `ci:distros` to opt it back in.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-matrix.outputs.package_matrix) }}
     container:
       image: ghcr.io/lemonade-sdk/lemonade/build-environment:${{ matrix.distro }}${{ matrix.release }}
@@ -131,10 +132,9 @@ jobs:
 
   package-arm64:
     name: Build (ARM64)
-    # Uses official ubuntu:${{ matrix.release }} images from Docker Hub instead of
-    # the custom build-environment images, because the latter do not yet carry
-    # linux/arm64 manifests. build-container.yml will publish multi-arch images
-    # post-merge; once that happens this can revert to the custom build-environment.
+    # Runs in the build-environment image, which build-container.yml publishes
+    # for linux/arm64 too, so the toolchain and build dependencies are not
+    # fetched from the Ubuntu ports mirror and the PPA on every run.
     needs: prepare-matrix
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -142,34 +142,20 @@ jobs:
     # Label a PR `ci:distros` to opt it back in.
     if: github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-matrix.outputs.package_matrix) }}
     # A hang should fail this job well before the merge queue's check timeout.
-    # Normal runs take under 17 minutes; the rest leaves room for one apt step
-    # to use its whole retry window (.github/scripts/retry.sh).
+    # The limit leaves room for one apt step to use its whole retry window
+    # (.github/scripts/retry.sh).
     timeout-minutes: 45
     container:
-      image: ubuntu:${{ matrix.release }}
+      image: ghcr.io/lemonade-sdk/lemonade/build-environment:${{ matrix.distro }}${{ matrix.release }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install checkout prerequisites
-        run: |
-          set -e
-          # The Ubuntu ports mirror occasionally serves a package index that
-          # is briefly out of sync with its pool (esp. on arm64 runners),
-          # causing 404s on individual .deb files. Retry a few times.
-          success=false
-          for i in 1 2 3; do
-            if apt-get update && \
-                apt-get install -y git ca-certificates software-properties-common; then
-              success=true
-              break
-            fi
-            echo "apt-get failed (attempt $i/3), retrying..."
-            sleep 10
-          done
-          $success
-
       - name: Checkout code
         uses: actions/checkout@v5
         with:
@@ -179,39 +165,6 @@ jobs:
 
       - name: Configure git safe directory
         run: git config --global --add safe.directory $(pwd)
-
-      # add-apt-repository queries the Launchpad API, which can hang or
-      # return 5xx, so each attempt is time-limited and retried.
-      - name: Add PPA for build dependencies
-        if: matrix.ppa != ''
-        run: bash .github/scripts/retry.sh timeout 300 add-apt-repository -y ${{ matrix.ppa }}
-
-      - name: Install build dependencies
-        run: |
-          set -e
-          # The Ubuntu ports mirror occasionally serves a package index that
-          # is briefly out of sync with its pool (esp. on arm64 runners),
-          # causing 404s on individual .deb files. Retry a few times.
-          success=false
-          for i in 1 2 3; do
-            if apt-get update && \
-                apt-get install -y \
-                  build-essential \
-                  curl \
-                  debhelper \
-                  devscripts \
-                  dpkg-dev \
-                  git \
-                  python3-pip \
-                  python3-venv \
-                  unzip; then
-              success=true
-              break
-            fi
-            echo "apt-get failed (attempt $i/3), retrying..."
-            sleep 10
-          done
-          $success
 
       - name: Prepare Debian build
         id: get_version
@@ -285,8 +238,18 @@ jobs:
         run: |
           set -e
           bash .github/scripts/retry.sh timeout 300 add-apt-repository -y ppa:lemonade-team/stable
-          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get install -y lemonade-server'
-          echo "Installed stable version: $(dpkg-query -W -f='${Version}' lemonade-server)"
+          # apt-get update exits 0 when an index fails to download, and Ubuntu
+          # ships its own lemonade-server, so without the candidate check apt
+          # would install that one whenever the PPA index is missing.
+          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-cache madison lemonade-server | grep -q "lemonade-team/stable" && apt-get install -y lemonade-server'
+          installed="$(dpkg-query -W -f='${Version}' lemonade-server)"
+          echo "Installed stable version: ${installed}"
+          candidates="$(apt-cache madison lemonade-server)"
+          if ! awk -F' *[|] *' '$3 ~ /lemonade-team\/stable/ { print $2 }' <<<"$candidates" | grep -Fx -- "$installed" >/dev/null; then
+            echo "::error title=Stable baseline is not from the PPA::lemonade-server ${installed} is not a version offered by ppa:lemonade-team/stable, so this would not test an upgrade from the last stable release."
+            echo "$candidates"
+            exit 1
+          fi
 
       - name: Start stable lemond
         uses: ./.github/actions/start-lemond-service
