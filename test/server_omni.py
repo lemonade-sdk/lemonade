@@ -356,7 +356,7 @@ class OmniTests(ServerTestBase):
         model = self.get_test_model("omni")
 
         image_uri = self._solid_color_png_data_uri(0, 255, 0)
-        completion = client.chat.completions.create(
+        request = dict(
             model=model,
             messages=[
                 {
@@ -374,18 +374,29 @@ class OmniTests(ServerTestBase):
                     ],
                 }
             ],
-            temperature=0.0,
             stream=False,
         )
 
-        content = completion.choices[0].message.content or ""
-        print(f"Response (image input): {content[:200]}")
-        normalized = content.lower()
-        self.assertTrue(
-            any(word in normalized for word in ("green", "lime")),
-            "Planner must receive the uploaded image_url and identify the solid green image; "
-            "a text placeholder leaves it blind to the pixels",
+        runs = 200
+        misses = {}
+        for label, sampling in (("default", {}), ("temp0", {"temperature": 0.0})):
+            misses[label] = 0
+            for i in range(1, runs + 1):
+                completion = client.chat.completions.create(**request, **sampling)
+                content = completion.choices[0].message.content or ""
+                hit = any(word in content.lower() for word in ("green", "lime"))
+                misses[label] += 0 if hit else 1
+                answer = " ".join(content.split())[:200]
+                print(
+                    f"OMNI_LOOP {label} {i}/{runs} {'ok' if hit else 'MISS'}: {answer}",
+                    flush=True,
+                )
+        print(
+            f"OMNI_LOOP default_misses={misses['default']}/{runs} "
+            f"temp0_misses={misses['temp0']}/{runs}",
+            flush=True,
         )
+        self.assertEqual(misses["temp0"], 0, "temperature=0.0 answers lacked green")
 
     # =========================================================================
     # APP-TOOL RESUME (MULTI-TURN) TESTS
