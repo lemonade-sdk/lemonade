@@ -117,7 +117,7 @@ runs:
                     # apt-cache policy lists only enabled sources, so disabled
                     # entries don't count. A runner that just installed the
                     # PPA-only packages from the bundle failed for another reason.
-                    elif [ "${#BUNDLED_DEBS[@]}" -eq 0 ] \
+                    elif { [ "${#BUNDLED_DEBS[@]}" -eq 0 ] || grep -qF -- "Bundled packages did not install" "$APT_LOG"; } \
                         && ( . /etc/os-release 2>/dev/null && [ "${ID:-}" = "ubuntu" ] ) \
                         && ! grep -qs "lemonade-team/bleeding-edge/ubuntu" <<<"$(apt-cache policy 2>/dev/null)"; then
                         echo "::error title=Runner is missing the lemonade PPA::This runner's apt sources do not include ppa:lemonade-team/bleeding-edge, which provides some of this .deb's runtime dependencies on Ubuntu. Run: sudo add-apt-repository -y ppa:lemonade-team/bleeding-edge && sudo apt-get update"
