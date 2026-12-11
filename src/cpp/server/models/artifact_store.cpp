@@ -828,9 +828,21 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     const Ownership ownership = ownership_of(info);
 
     // A backend that fetched its own weights removes them; lemond held only the
-    // registration.
+    // registration. The backend keys its files by checkpoint alone, so another row
+    // naming the same one reads the same files.
     if (!ownership.delegated_recipe.empty()) {
-        backends::ops_for(ownership.delegated_recipe)->remove_self_managed_model(info);
+        const bool shared =
+            std::any_of(all_models.begin(), all_models.end(), [&info](const auto& entry) {
+                const auto& [name, other] = entry;
+                return name != info.model_name && other.recipe == info.recipe &&
+                       other.checkpoint() == info.checkpoint();
+            });
+        if (shared) {
+            LOG(INFO, kLog) << "Keeping " << info.checkpoint()
+                            << ", another registered model uses the same checkpoint" << std::endl;
+        } else {
+            backends::ops_for(ownership.delegated_recipe)->remove_self_managed_model(info);
+        }
         report.delegated = true;
         return report;
     }
