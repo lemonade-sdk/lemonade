@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <string>
 
-using lemon::backends::classify_flm_output_line;
+using lemon::backends::FlmOutputClassifier;
 using lemon::utils::ProcessLineLevel;
 
 namespace {
@@ -21,14 +21,19 @@ const char* level_name(ProcessLineLevel level) {
 
 int failures = 0;
 
-void expect(const std::string& line, ProcessLineLevel expected) {
-    const ProcessLineLevel actual = classify_flm_output_line(line);
+void expect(FlmOutputClassifier& classify, const std::string& line, ProcessLineLevel expected) {
+    const ProcessLineLevel actual = classify(line);
     const bool ok = actual == expected;
     std::printf("[%s] %-8s <- %s\n", ok ? "PASS" : "FAIL", level_name(actual), line.c_str());
     if (!ok) {
         std::printf("  want: %s\n", level_name(expected));
         ++failures;
     }
+}
+
+void expect(const std::string& line, ProcessLineLevel expected) {
+    FlmOutputClassifier classify;
+    expect(classify, line, expected);
 }
 
 }  // namespace
@@ -56,6 +61,77 @@ int main() {
            "{\"messages\":\"<3 items>\",\"model\":\"llama3.2:1b\",\"stream\":true}",
            ProcessLineLevel::Debug);
     expect("[LOG]  Body: ", ProcessLineLevel::Debug);
+
+    // Older FLM, and newer FLM with FLM_LOG_CONTENT set, print the body as indented JSON.
+    {
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stdout_stream, "{", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"messages\": [", ProcessLineLevel::Debug);
+        expect(stdout_stream, "        {", ProcessLineLevel::Debug);
+        expect(stdout_stream, "            \"content\": \"my secret ...failed error\",", ProcessLineLevel::Debug);
+        expect(stdout_stream, "            \"role\": \"user\"", ProcessLineLevel::Debug);
+        expect(stdout_stream, "        }", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    ],", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"options\": {", ProcessLineLevel::Debug);
+        expect(stdout_stream, "        \"stop\": [\"Error\"]", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    },", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"stream\": true", ProcessLineLevel::Debug);
+        expect(stdout_stream, "}", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[ERROR]  Failed to load model: llama3.2:1b", ProcessLineLevel::Error);
+        expect(stdout_stream, "    indented text after the body", ProcessLineLevel::Info);
+    }
+    {
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: \r", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[\r", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"failed\"\r", ProcessLineLevel::Debug);
+        expect(stdout_stream, "]\r", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[FLM]  WebServer started", ProcessLineLevel::Info);
+    }
+    {
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stdout_stream, "\"error text\"", ProcessLineLevel::Debug);
+        expect(stdout_stream, "Failed to load model: llama3.2:1b", ProcessLineLevel::Error);
+    }
+    {
+        // A body cut short by another line ends there; the line itself is still classified.
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stdout_stream, "{", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"model\": \"llama3.2:1b\",", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[ERROR]  NPU device not found", ProcessLineLevel::Error);
+        expect(stdout_stream, "}", ProcessLineLevel::Info);
+    }
+    {
+        // A header with no body behind it does not hide the next line.
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[ERROR]  NPU device not found", ProcessLineLevel::Error);
+    }
+    {
+        // The single-line summary opens no body record.
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body (812 bytes; FLM_LOG_CONTENT=1 shows the text): "
+                              "{\"messages\":\"<3 items>\",\"stream\":true}",
+               ProcessLineLevel::Debug);
+        expect(stdout_stream, "{", ProcessLineLevel::Info);
+        expect(stdout_stream, "    indented", ProcessLineLevel::Info);
+    }
+    {
+        // Each stream keeps its own state.
+        FlmOutputClassifier stdout_stream;
+        FlmOutputClassifier stderr_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stderr_stream, "{", ProcessLineLevel::Info);
+        expect(stdout_stream, "{", ProcessLineLevel::Debug);
+        expect(stderr_stream, "    stderr text", ProcessLineLevel::Info);
+        expect(stdout_stream, "    \"content\": \"secret\"", ProcessLineLevel::Debug);
+        FlmOutputClassifier copy = stdout_stream;
+        expect(copy, "}", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"stream\": true", ProcessLineLevel::Debug);
+    }
 
     // Failures stay visible.
     expect("flm.http_response id=req-2 method=POST route=/v1/chat/completions status=500",

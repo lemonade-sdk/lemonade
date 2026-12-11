@@ -17,7 +17,8 @@ using OutputLineCallback = std::function<bool(const std::string& line)>;
 
 enum class ProcessLineLevel { Drop, Debug, Info, Warning, Error };
 
-// Picks the log level of each line of filtered child output.
+// Picks the log level of each line of filtered child output. Every output
+// stream is read with its own copy, so a classifier may keep per-stream state.
 using ProcessLineClassifier = std::function<ProcessLineLevel(const std::string& line)>;
 
 class ProcessManager {

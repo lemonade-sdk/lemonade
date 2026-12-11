@@ -207,7 +207,7 @@ void FastFlowLMServer::load(const std::string& model_name,
         // 5 minutes: large models can take time to load
         const bool inherit_output = (log_level_ == "info") || is_debug();
         start_server(std::make_unique<NativeProcess>(
-                         ProcessOutput{inherit_output, true, classify_flm_output_line}),
+                         ProcessOutput{inherit_output, true, FlmOutputClassifier{}}),
                      command, 300);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
