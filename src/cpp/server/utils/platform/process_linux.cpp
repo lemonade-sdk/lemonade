@@ -284,8 +284,18 @@ ProcessHandle LinuxProcessPlatform::spawn(
         }
     }
 
-    pid_t pid = spawn_process(executable, args, working_dir, inherit_output,
-                              filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    pid_t pid;
+    try {
+        pid = spawn_process(executable, args, working_dir, inherit_output,
+                            filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    } catch (...) {
+        for (int fd : {stdout_pipe[0], stdout_pipe[1], stderr_pipe[0], stderr_pipe[1]}) {
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+        throw;
+    }
 
     handle.pid = pid;
 
