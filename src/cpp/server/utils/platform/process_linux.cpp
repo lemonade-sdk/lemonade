@@ -69,6 +69,30 @@ static void log_process_line(const std::string& line, const ProcessLineClassifie
     }
 }
 
+static void forward_output(int fd, ProcessLineClassifier classify_line) {
+    char buffer[4096];
+    std::string line_buffer;
+    ssize_t bytes_read;
+
+    while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
+        buffer[bytes_read] = '\0';
+        line_buffer += buffer;
+
+        size_t pos;
+        while ((pos = line_buffer.find('\n')) != std::string::npos) {
+            std::string line = line_buffer.substr(0, pos);
+            line_buffer = line_buffer.substr(pos + 1);
+            log_process_line(line, classify_line);
+        }
+    }
+
+    if (!line_buffer.empty()) {
+        log_process_line(line_buffer, classify_line);
+    }
+
+    close(fd);
+}
+
 #ifdef HAVE_LIBCAP
 static void preserve_capabilities_for_exec() {
     cap_t caps = cap_get_proc();
@@ -274,53 +298,24 @@ ProcessHandle LinuxProcessPlatform::spawn(
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
 
-        std::thread([fd = stdout_pipe[0], classify_line]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line, classify_line);
-                }
+        int unread_fds[2] = {stdout_pipe[0], stderr_pipe[0]};
+        try {
+            std::thread(forward_output, stdout_pipe[0], classify_line).detach();
+            unread_fds[0] = -1;
+            std::thread(forward_output, stderr_pipe[0], classify_line).detach();
+        } catch (const std::exception& e) {
+            // A pipe nobody reads would block the child once it fills, so a
+            // reader that cannot start ends the child. Killing it closes the
+            // write ends, which lets an already started reader reach EOF.
+            ::kill(pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+            for (int fd : unread_fds) {
+                if (fd >= 0) close(fd);
             }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer, classify_line);
-            }
-
-            close(fd);
-        }).detach();
-
-        std::thread([fd = stderr_pipe[0], classify_line]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line, classify_line);
-                }
-            }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer, classify_line);
-            }
-
-            close(fd);
-        }).detach();
+            const std::string error = "Failed to start output reader for '" + executable + "': " + e.what();
+            LOG(ERROR, "ProcessManager") << error << std::endl;
+            throw std::runtime_error(error);
+        }
     }
 
     return handle;
