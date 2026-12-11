@@ -836,11 +836,15 @@ configure_file(
 
 # Generate manifest files from templates (Windows only)
 if(WIN32)
-    configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
-        ${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest
-        @ONLY
-    )
+    # src/cpp/tray embeds the LemonadeServer copy.
+    foreach(lemonade_manifest_target ${EXECUTABLE_NAME} LemonadeServer)
+        set(LEMONADE_MANIFEST_EXE "${lemonade_manifest_target}.exe")
+        configure_file(
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
+            ${CMAKE_CURRENT_BINARY_DIR}/server/${lemonade_manifest_target}.manifest
+            @ONLY
+        )
+    endforeach()
 
     # ============================================================
     # WiX Toolset Configuration (Windows MSI Installer)
@@ -1254,7 +1258,7 @@ if(WIN32)
         # Embed manifest file. /MANIFESTINPUT's path must be quoted; unquoted,
         # a path containing a space breaks the linker with LNK1181.
         set_target_properties(${EXECUTABLE_NAME} PROPERTIES
-            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest\""
+            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/${EXECUTABLE_NAME}.manifest\""
         )
     endif()
 
@@ -2964,6 +2968,22 @@ if(BUILD_TESTING AND EXISTS "${_INSTALL_ATOMICITY_TEST_SRC}")
     # Enable testing and register the test with CTest
     include(CTest)
     add_cpp_ci_test(InstallAtomicityTest CI OFF COMMAND test_install_atomicity)
+endif()
+
+set(_LONG_PATH_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_long_path.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_LONG_PATH_TEST_SRC}")
+    add_executable(test_long_path
+        test/cpp/test_long_path.cpp
+    )
+    target_include_directories(test_long_path PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+
+    include(CTest)
+    add_cpp_ci_test(LongPathTest CI ON COMMAND test_long_path)
 endif()
 
 # Routing engine contract surface (issue #2407). Header-only foundation: the
