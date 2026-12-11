@@ -139,6 +139,95 @@ docker run -d \
 >
 > Then use the numbers, e.g. `--group-add 992 --group-add 44`.
 
+### Docker Run with AMD NPU (FastFlowLM)
+
+The FastFlowLM (`flm`) backend needs read/write access to the NPU device node
+`/dev/accel/accel0`. On the host this is usually `root:render` with mode
+`0660`, and desktop sessions get access via `uaccess` ACLs, which do not
+apply inside a container. If the container user (UID 10001) can't open the
+device, Lemonade logs `AMD NPU found at /dev/accel/accel0 but it cannot be
+opened (permission denied)` and `lemonade backends --all` reports `flm` as
+`unsupported` with `NPU present but permission denied`. (Plain
+`lemonade backends` hides unsupported backends, so use `--all`.)
+
+**Rootful Docker / Podman:** pass the device and add the numeric GID of the
+host group that owns it:
+
+```bash
+stat -c %g /dev/accel/accel0   # e.g. 992
+
+docker run -d \
+  --name lemonade-server \
+  -p 13305:13305 \
+  -v lemonade-cache:/opt/lemonade/.cache/huggingface \
+  -v lemonade-llama:/opt/lemonade/llama \
+  -v lemonade-data:/opt/lemonade/.cache/lemonade \
+  -v lemonade-config:/opt/lemonade/.config/lemonade \
+  --device=/dev/accel/accel0 \
+  --group-add 992 \
+  ghcr.io/lemonade-sdk/lemonade-server:latest
+```
+
+The equivalent `docker-compose.yml` lines are:
+
+```yml
+    devices:
+      - /dev/accel/accel0:/dev/accel/accel0
+    group_add:
+      - "992"   # output of: stat -c %g /dev/accel/accel0
+```
+
+If you also pass through an AMD GPU, merge these into the existing `devices:` and
+`group_add:` lists instead of adding a second `devices:`/`group_add:` key. The
+accel GID is often the same as `render`'s, in which case no extra `group_add`
+entry is needed.
+
+If `/dev/accel` is bind-mounted as a volume instead of passed with `--device`,
+the container's device policy blocks access (the log says `operation not
+permitted`) and no `--group-add` will help; use `--device` as shown above.
+
+> If `stat` prints `0` (the device is owned by the `root` group), adding GID 0
+> gives the container user the root group. Prefer giving the device a dedicated
+> group on the host (e.g. `render`) with a udev rule, then use that GID.
+
+**Rootless Docker / Podman:** the device shows up inside the container as
+`nobody:nogroup`, so `--group-add <GID>` cannot help. With rootless Podman
+(crun runtime), the simplest option is `--group-add keep-groups`, which keeps
+your host user's supplementary groups (e.g. `render`) in the container and
+needs no host changes. Otherwise, add a narrow ACL on
+the host for the host GID that the container's `lemonade` group maps to. Find
+the container GID with `docker exec lemonade-server id -g` (e.g. `999`); the
+host GID is `<start of your range in /etc/subgid> + <container GID> - 1`
+(e.g. `100000 + 999 - 1 = 100998`). This assumes the default subordinate-ID
+mapping; with `--userns=keep-id` or a custom mapping, read the actual mapping
+from `cat /proc/<container PID>/gid_map` (or `podman unshare cat /proc/self/gid_map`).
+Then create a host udev rule such as
+`/etc/udev/rules.d/99-accel-lemonade.rules`:
+
+```
+SUBSYSTEM=="accel", KERNEL=="accel*", GROUP="render", MODE="0660", RUN+="/usr/bin/setfacl -m g:100998:rw $env{DEVNAME}"
+```
+
+and reload it:
+
+```bash
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=accel
+```
+
+> Do not use `MODE="0666"` to work around this: it gives every user on the
+> host access to the NPU.
+
+**Verify** from inside the container:
+
+```bash
+docker exec lemonade-server lemonade backends --all | grep flm   # should not be "unsupported"
+# after installing flm:npu:
+docker exec lemonade-server sh -c '$(find /opt/lemonade/.cache/lemonade/bin/flm -name flm -type f | head -n1) validate'
+```
+
+`flm validate` should list `NPU: /dev/accel/accel0` instead of
+`No NPU device found`.
+
 ### Docker Run with AMD GPU Passthrough using ROCm on WSL
 
 Make sure you follow install steps described in [ROCm for WSL](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html)
@@ -203,6 +292,12 @@ services:
     # group_add:
     #   - video
     #   - render
+    # For AMD NPU (FastFlowLM) on Linux, append these items to the same lists
+    # (do not repeat the devices:/group_add: keys); see "Docker Run with AMD NPU" above.
+    # Under devices:
+    #   - /dev/accel/accel0:/dev/accel/accel0
+    # Under group_add (skip if it is the same GID as render):
+    #   - "<GID from: stat -c %g /dev/accel/accel0>"
 
 volumes:
   lemonade-cache:
