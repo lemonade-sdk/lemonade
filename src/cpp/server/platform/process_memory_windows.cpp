@@ -12,7 +12,7 @@ namespace lemon {
 namespace {
 
 // The kernel graphics statistics behind Task Manager's per-process "Dedicated
-// GPU memory" and "Shared GPU memory" columns. gdi32 exports them; they are
+// GPU memory" and "Shared GPU memory" columns, for GPUs and NPUs alike. gdi32 exports them; they are
 // resolved at runtime because the import library omits some on older SDKs.
 class GraphicsStatistics {
 public:
@@ -20,8 +20,10 @@ public:
         HMODULE gdi = GetModuleHandleA("gdi32.dll");
         if (!gdi) gdi = LoadLibraryExA("gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!gdi) return;
-        enum_ = reinterpret_cast<EnumFn>(
+        enum2_ = reinterpret_cast<Enum2Fn>(
             reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTEnumAdapters2")));
+        enum3_ = reinterpret_cast<Enum3Fn>(
+            reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTEnumAdapters3")));
         query_ = reinterpret_cast<QueryFn>(
             reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTQueryStatistics")));
         close_ = reinterpret_cast<CloseFn>(
@@ -35,17 +37,12 @@ public:
 
     // Bytes the process has committed in the GPU memory segments of every adapter.
     std::optional<Committed> process_committed(HANDLE process) const {
-        if (!enum_ || !query_ || !close_) return std::nullopt;
-
-        D3DKMT_ENUMADAPTERS2 adapters{};
-        if (!NT_SUCCESS(enum_(&adapters))) return std::nullopt;
-        std::vector<D3DKMT_ADAPTERINFO> infos(adapters.NumAdapters);
-        adapters.pAdapters = infos.data();
-        if (!NT_SUCCESS(enum_(&adapters))) return std::nullopt;
-        infos.resize(adapters.NumAdapters);
+        if (!query_ || !close_) return std::nullopt;
+        const std::optional<std::vector<D3DKMT_ADAPTERINFO>> infos = enumerate();
+        if (!infos) return std::nullopt;
 
         std::optional<Committed> total = Committed{};
-        for (const auto& info : infos) {
+        for (const auto& info : *infos) {
             if (total && !add_adapter_committed(info.AdapterLuid, process, *total)) {
                 total.reset();
             }
@@ -57,7 +54,32 @@ public:
     }
 
 private:
-    using EnumFn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS2*);
+    using Enum2Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS2*);
+    using Enum3Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS3*);
+
+    // EnumAdapters2 lists only graphics adapters; EnumAdapters3 can include
+    // compute-only adapters such as the NPU, on Windows versions that have it.
+    std::optional<std::vector<D3DKMT_ADAPTERINFO>> enumerate() const {
+        if (enum3_) {
+            D3DKMT_ENUMADAPTERS3 adapters{};
+            adapters.Filter.IncludeComputeOnly = 1;
+            if (NT_SUCCESS(enum3_(&adapters))) {
+                std::vector<D3DKMT_ADAPTERINFO> infos(adapters.NumAdapters);
+                adapters.pAdapters = infos.data();
+                if (!NT_SUCCESS(enum3_(&adapters))) return std::nullopt;
+                infos.resize(adapters.NumAdapters);
+                return infos;
+            }
+        }
+        if (!enum2_) return std::nullopt;
+        D3DKMT_ENUMADAPTERS2 adapters{};
+        if (!NT_SUCCESS(enum2_(&adapters))) return std::nullopt;
+        std::vector<D3DKMT_ADAPTERINFO> infos(adapters.NumAdapters);
+        adapters.pAdapters = infos.data();
+        if (!NT_SUCCESS(enum2_(&adapters))) return std::nullopt;
+        infos.resize(adapters.NumAdapters);
+        return infos;
+    }
     using QueryFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
     using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
@@ -96,7 +118,8 @@ private:
         return true;
     }
 
-    EnumFn enum_ = nullptr;
+    Enum2Fn enum2_ = nullptr;
+    Enum3Fn enum3_ = nullptr;
     QueryFn query_ = nullptr;
     CloseFn close_ = nullptr;
 };

@@ -1,10 +1,13 @@
 #include <lemon/process_memory.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace lemon {
 namespace {
@@ -76,8 +79,41 @@ DrmClientMemory read_drm_client(const std::string& fdinfo_path) {
     return client;
 }
 
-// GPU memory the process holds through its DRM files, or nullopt when it holds
-// a GPU handle whose memory cannot be attributed.
+// amdxdna prints no memory stats in fdinfo. Its buffers are shmem the process
+// maps through the accel node and keeps resident, outside its RSS, so their
+// mapped size is their memory. A buffer mapped twice shares one offset.
+std::optional<uint64_t> read_accel_mapped_bytes(const std::string& proc_dir) {
+    std::ifstream in(proc_dir + "/maps");
+    if (!in) return std::nullopt;
+    std::map<std::pair<std::string, uint64_t>, uint64_t> buffers;
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream fields(line);
+        std::string range, perms, offset, dev, inode, path;
+        if (!(fields >> range >> perms >> offset >> dev >> inode >> path)) continue;
+        if (path.rfind("/dev/accel/", 0) != 0) continue;
+        const size_t dash = range.find('-');
+        if (dash == std::string::npos) continue;
+        const uint64_t start = std::stoull(range.substr(0, dash), nullptr, 16);
+        const uint64_t end = std::stoull(range.substr(dash + 1), nullptr, 16);
+        uint64_t& size = buffers[{path, std::stoull(offset, nullptr, 16)}];
+        size = std::max(size, end - start);
+    }
+    uint64_t total = 0;
+    for (const auto& [key, size] : buffers) total += size;
+    return total;
+}
+
+std::string accel_driver(const std::string& device_path) {
+    std::error_code ec;
+    const std::string node = fs::path(device_path).filename().string();
+    return fs::read_symlink("/sys/class/accel/" + node + "/device/driver", ec)
+        .filename()
+        .string();
+}
+
+// GPU and NPU memory the process holds through its DRM files, or nullopt when
+// it holds a device handle whose memory cannot be attributed.
 std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
     std::error_code ec;
     fs::directory_iterator fds(proc_dir + "/fd", ec);
@@ -86,6 +122,7 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
     uint64_t total = 0;
     bool has_kfd = false;
     bool has_amdgpu_client = false;
+    bool has_npu = false;
     std::set<std::string> seen;
     for (const auto& entry : fds) {
         std::error_code link_ec;
@@ -94,6 +131,11 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
         if (target.rfind("/dev/nvidia", 0) == 0) return std::nullopt;
         if (target == "/dev/kfd") {
             has_kfd = true;
+            continue;
+        }
+        if (target.rfind("/dev/accel/", 0) == 0) {
+            if (accel_driver(target) != "amdxdna") return std::nullopt;
+            has_npu = true;
             continue;
         }
         if (target.rfind("/dev/dri/", 0) != 0) continue;
@@ -117,6 +159,11 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
     // ROCm allocates through /dev/kfd, and the kernel books those buffers
     // against the process's render-node client.
     if (has_kfd && !has_amdgpu_client) return std::nullopt;
+    if (has_npu) {
+        const std::optional<uint64_t> npu = read_accel_mapped_bytes(proc_dir);
+        if (!npu) return std::nullopt;
+        total += *npu;
+    }
     return total;
 }
 
