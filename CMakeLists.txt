@@ -2521,6 +2521,17 @@ if(BUILD_TESTING AND EXISTS "${_FLM_ARG_RESOLVER_TEST_SRC}" AND EXISTS "${_FLM_A
     add_cpp_ci_test(FlmArgResolverTest CI ON COMMAND test_flm_arg_resolver)
 endif()
 
+set(_FLM_OUTPUT_LOG_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_flm_output_log.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_FLM_OUTPUT_LOG_TEST_SRC}")
+    add_executable(test_flm_output_log ${_FLM_OUTPUT_LOG_TEST_SRC})
+    target_include_directories(test_flm_output_log PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(FlmOutputLogTest CI ON COMMAND test_flm_output_log)
+endif()
+
 # Pure SystemInfo mapping/matching helpers. The production server calls the same
 # header-only implementation, so this replaces the old Python replica tests.
 set(_SYSTEM_INFO_HELPERS_TEST_SRC
