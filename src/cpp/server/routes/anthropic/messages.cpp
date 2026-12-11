@@ -327,6 +327,7 @@ void forward_anthropic_upstream(AnthropicUpstream upstream,
                                        httplib::Response& res) {
     if (!stream) {
         try {
+            auto cancel = cancel_on_disconnect(req);
             auto response = utils::HttpClient::post(
                 upstream.url, upstream.body, upstream.headers,
                 utils::HttpClient::kNoTimeout, upstream.policy,

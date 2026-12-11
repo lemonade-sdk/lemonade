@@ -1,5 +1,6 @@
 #include "lemon/server/config_effects.h"
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,9 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         }
         utils::HttpClient::set_download_rate_limit(bps);
     } else if (key == "global_timeout" || key == "inference_inactivity_timeout_seconds") {
+        // Callbacks can overlap. Serialize the configuration reads and mirror updates.
+        static std::mutex timeout_refresh_mutex;
+        const std::lock_guard<std::mutex> lock(timeout_refresh_mutex);
         utils::HttpClient::set_legacy_global_timeout_seconds(config.legacy_global_timeout_seconds());
         utils::HttpClient::set_inference_inactivity_timeout_seconds(
             config.inference_inactivity_timeout_seconds());
