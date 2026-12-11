@@ -41,6 +41,8 @@ TIMEOUT_INSTALL_IDLE = 900
 CHAT_PROMPT = [
     {"role": "user", "content": "What is 2+2? Reply in one sentence."},
 ]
+# vLLM serves user models under their user.* name while /models lists them without it.
+USER_MODEL_NAME = "user.vLLM-Validate-User-Model"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_RE = re.compile(
@@ -188,6 +190,41 @@ def get_hot_vllm_models(base_url):
 
     hot_models.sort(key=lambda model: model["id"])
     return hot_models
+
+
+def register_user_model(base_url, checkpoint):
+    """Register `checkpoint` as a user vllm model and return the id /models lists for it."""
+    response, body = request_json(
+        "POST",
+        f"{base_url}/models/register",
+        timeout=TIMEOUT_DEFAULT,
+        json={
+            "model_name": USER_MODEL_NAME,
+            "recipe": "vllm",
+            "checkpoint": checkpoint,
+        },
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to register {USER_MODEL_NAME}: HTTP {response.status_code} - {body}"
+        )
+
+    response, body = request_json(
+        "GET",
+        f"{base_url}/models?show_all=true",
+        timeout=TIMEOUT_DEFAULT,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to query model catalog: HTTP {response.status_code} - {body}"
+        )
+    public_name = USER_MODEL_NAME.removeprefix("user.")
+    for model in body.get("data", []):
+        if model.get("id") in (USER_MODEL_NAME, public_name):
+            return model["id"]
+    raise RuntimeError(
+        f"{USER_MODEL_NAME} is not listed by /models after registering it"
+    )
 
 
 def set_rocm_channel(base_url, channel):
@@ -512,11 +549,18 @@ def main():
     if args.expected_pin:
         require_installed_pin(base_url, args.backend, args.expected_pin)
 
+    user_model_id = register_user_model(base_url, hot_models[0]["checkpoint"])
+    print(
+        f"Registered {USER_MODEL_NAME} ({hot_models[0]['checkpoint']}), "
+        f"listed as {user_model_id}",
+        flush=True,
+    )
+    model_names = [model["id"] for model in hot_models] + [user_model_id]
+
     results = []
     all_passed = True
     try:
-        for model in hot_models:
-            model_name = model["id"]
+        for model_name in model_names:
             print(f"\nTesting: {model_name}", flush=True)
             # Only lines written during this model's test count as its GPU evidence.
             for path in gpu_log_paths:
