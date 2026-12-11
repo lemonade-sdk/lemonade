@@ -30,18 +30,32 @@ struct StreamResult {
     std::string downstream;
     std::string error_message;
     bool done_called = false;
+    bool client_disconnected = false;
 };
 
 // Runs one SSE proxy request against a mock backend that answers 200
 // text/event-stream with backend_body, and reports what reached the client.
-StreamResult run_proxy(const std::string& backend_body) {
+StreamResult run_proxy(const std::string& backend_body, bool reject_done = false,
+                       size_t split_at = std::string::npos) {
+    std::atomic<bool> split_received{false};
     httplib::Server backend;
     backend.Post("/v1/chat/completions",
         [&](const httplib::Request&, httplib::Response& res) {
             res.set_chunked_content_provider(
                 "text/event-stream",
                 [&](size_t, httplib::DataSink& sink) {
-                    if (!backend_body.empty()) {
+                    if (split_at != std::string::npos) {
+                        sink.write(backend_body.data(), split_at);
+                        // Ensure separate transport callbacks without relying on TCP chunking.
+                        const auto deadline = std::chrono::steady_clock::now() +
+                                              std::chrono::seconds(3);
+                        while (!split_received.load() && std::chrono::steady_clock::now() < deadline) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+                        if (split_received.load()) {
+                            sink.write(backend_body.data() + split_at, backend_body.size() - split_at);
+                        }
+                    } else if (!backend_body.empty()) {
                         sink.write(backend_body.data(), backend_body.size());
                     }
                     sink.done();
@@ -62,8 +76,10 @@ StreamResult run_proxy(const std::string& backend_body) {
     backend.wait_until_ready();
 
     httplib::DataSink downstream;
-    downstream.write = [&result](const char* data, size_t len) {
+    downstream.write = [&result, reject_done, &split_received, split_at](const char* data, size_t len) {
+        if (reject_done && std::string(data, len) == "data: [DONE]\n\n") return false;
         result.downstream.append(data, len);
+        if (result.downstream.size() == split_at) split_received.store(true);
         return true;
     };
     downstream.done = [&result]() { result.done_called = true; };
@@ -75,6 +91,7 @@ StreamResult run_proxy(const std::string& backend_body) {
         downstream,
         [&result](const lemon::StreamingProxy::TelemetryData& telemetry) {
             result.error_message = telemetry.error_message;
+            result.client_disconnected = telemetry.client_disconnected;
         },
         10,
         nullptr,
@@ -176,6 +193,36 @@ static void test_backend_done_marker_is_not_duplicated() {
     check(count(result.downstream, "data: [DONE]") == 1, "backend [DONE]: marker is not duplicated");
     check(!contains(result.downstream, "\"error\""), "backend [DONE]: no error event");
     check(result.error_message.empty(), "backend [DONE]: telemetry reports success");
+}
+
+static void test_fragmented_done_marker_is_not_duplicated() {
+    const std::string first = kEvent + "\n\ndata: [DO";
+    const std::string body = first + "NE]\n\n";
+    // A redundant synthetic DONE would be rejected after the original marker.
+    const StreamResult result = run_proxy(body, true, first.size());
+    check(result.downstream == body, "fragmented [DONE]: exact stream is forwarded");
+    check(!result.client_disconnected && result.error_message.empty(),
+          "fragmented [DONE]: telemetry reports success");
+    check(result.done_called, "fragmented [DONE]: sink is finalized");
+
+    const std::string no_space = kEvent + "\n\ndata:[DONE]\r\n\r\n";
+    const StreamResult compact = run_proxy(no_space);
+    check(compact.downstream == no_space && compact.error_message.empty(),
+          "[DONE] without optional space is recognized");
+
+    const std::string multiline = kEvent + "\n\ndata: [DONE]\ndata: extra\n\n";
+    const StreamResult not_done = run_proxy(multiline);
+    check(not_done.downstream == multiline + "data: [DONE]\n\n",
+          "[DONE] within multiline data is not a terminal event");
+}
+
+static void test_synthetic_done_write_failure_is_aborted() {
+    const StreamResult result = run_proxy(kEvent + "\n\n", true);
+    check(contains(result.downstream, "Hello"), "failed [DONE]: preceding content is forwarded");
+    check(!contains(result.downstream, "[DONE]"), "failed [DONE]: marker is not delivered");
+    check(result.client_disconnected && !result.error_message.empty(),
+          "failed [DONE]: telemetry reports client disconnect instead of success");
+    check(result.done_called, "failed [DONE]: sink is finalized");
 }
 
 // Chunk boundaries are arbitrary, so a CRLF may be split between two reads. The
@@ -338,6 +385,8 @@ int main() {
     test_delivered_events_are_forwarded();
     test_streams_that_delivered_nothing_are_errors();
     test_backend_done_marker_is_not_duplicated();
+    test_fragmented_done_marker_is_not_duplicated();
+    test_synthetic_done_write_failure_is_aborted();
     test_line_parser_handles_every_terminator();
     test_cancellation_during_backend_silence(false, false);
     test_cancellation_during_backend_silence(false, true);

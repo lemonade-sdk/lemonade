@@ -204,13 +204,17 @@ void StreamingProxy::forward_sse_stream(
     // off before that is discarded by the client, so it delivered nothing.
     bool has_data_event = false;
     bool has_pending_data_field = false;
+    bool pending_done_marker = false;
     bool forwarded_error_event = false;
 
     auto process_line = [&telemetry, &has_data_event, &has_pending_data_field, &time_to_first_token,
-                         &start_time, &forwarded_error_event](const std::string& line) {
+                         &start_time, &forwarded_error_event, &has_done_marker,
+                         &pending_done_marker](const std::string& line) {
         if (line.empty()) {
             has_data_event = has_data_event || has_pending_data_field;
+            has_done_marker = has_done_marker || pending_done_marker;
             has_pending_data_field = false;
+            pending_done_marker = false;
             return;
         }
 
@@ -221,6 +225,8 @@ void StreamingProxy::forward_sse_stream(
 
         const Field field = parse_field(line);
         if (field.name == "data") {
+            // DONE must be an entire SSE event, not a transport substring.
+            pending_done_marker = !has_pending_data_field && field.value == "[DONE]";
             has_pending_data_field = true;
         } else if (field.name == "ChatCompletionChunk") {
             // Not SSE, so there is no blank-line terminator to wait for.
@@ -253,7 +259,7 @@ void StreamingProxy::forward_sse_stream(
     utils::HttpResponse result = utils::HttpClient::post_stream(
         backend_url,
         request_body,
-        [&sink, &line_buffer, &has_done_marker, &last_activity_time, &on_chunk, &process_line,
+        [&sink, &line_buffer, &last_activity_time, &on_chunk, &process_line,
          &backend_status, &error_body](const char* data, size_t length) {
             last_activity_time = std::chrono::steady_clock::now();
 
@@ -270,11 +276,6 @@ void StreamingProxy::forward_sse_stream(
 
             line_buffer.append(data, length);
             process_sse_lines(line_buffer, process_line);
-
-            std::string chunk(data, length);
-            if (chunk.find("data: [DONE]") != std::string::npos) {
-                has_done_marker = true;
-            }
 
             if (!sink.write(data, length)) {
                 return false;
@@ -418,7 +419,15 @@ void StreamingProxy::forward_sse_stream(
         if (!has_done_marker) {
             LOG(WARNING, "StreamingProxy") << "WARNING: Backend did not send [DONE] marker, adding it" << std::endl;
             const char* done_marker = "data: [DONE]\n\n";
-            sink.write(done_marker, strlen(done_marker));
+            if (!sink.write(done_marker, strlen(done_marker))) {
+                // The downstream may still be holding the final choice until
+                // this marker arrives. Do not record that failed write as success.
+                telemetry.error_message = "Client disconnected during stream";
+                telemetry.client_disconnected = true;
+                sink.done();
+                if (on_complete) on_complete(telemetry);
+                return;
+            }
         }
 
         sink.done();

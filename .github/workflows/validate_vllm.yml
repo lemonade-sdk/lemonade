@@ -30,22 +30,25 @@ env:
 
 jobs:
   # ========================================================================
-  # Discover AMD's newest vLLM device-all bundle
+  # Discover AMD's best vLLM device-all bundle for each ROCm channel
   # ========================================================================
   get-latest-releases:
-    name: Get latest vLLM bundle
+    name: Get latest vLLM bundles
     # Only the auto-update runs resolve upstream releases. Everywhere else the
     # build validates the pins committed in backend_versions.json, so a bad
     # upstream release can't fail a merge or hide a broken pin.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
-      vllm_rocm_release: ${{ steps.vllm_rocm.outputs.stem }}
-      vllm_rocm_sha256: ${{ steps.vllm_rocm.outputs.sha256 }}
+      # Empty when that channel keeps its current pin.
+      stable_stem: ${{ steps.vllm_rocm.outputs.stable_stem }}
+      stable_sha256: ${{ steps.vllm_rocm.outputs.stable_sha256 }}
+      nightly_stem: ${{ steps.vllm_rocm.outputs.nightly_stem }}
+      nightly_sha256: ${{ steps.vllm_rocm.outputs.nightly_sha256 }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Find the newest dated bundle and its SHA-256
+      - name: Find each channel's best bundle and its SHA-256
         id: vllm_rocm
         run: |
           set -euo pipefail
@@ -69,9 +72,18 @@ jobs:
       - name: Update backend_versions.json
         if: needs.get-latest-releases.result == 'success'
         env:
-          VLLM_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.vllm_rocm_release }}
-          VLLM_ROCM_SHA256: ${{ needs.get-latest-releases.outputs.vllm_rocm_sha256 }}
-        run: python3 .github/scripts/update_vllm_pin.py write "$VLLM_ROCM_RELEASE" "$VLLM_ROCM_SHA256"
+          STABLE_STEM: ${{ needs.get-latest-releases.outputs.stable_stem }}
+          STABLE_SHA256: ${{ needs.get-latest-releases.outputs.stable_sha256 }}
+          NIGHTLY_STEM: ${{ needs.get-latest-releases.outputs.nightly_stem }}
+          NIGHTLY_SHA256: ${{ needs.get-latest-releases.outputs.nightly_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$STABLE_STEM" ]; then
+            python3 .github/scripts/update_vllm_pin.py write stable "$STABLE_STEM" "$STABLE_SHA256"
+          fi
+          if [ -n "$NIGHTLY_STEM" ]; then
+            python3 .github/scripts/update_vllm_pin.py write nightly "$NIGHTLY_STEM" "$NIGHTLY_SHA256"
+          fi
 
       - name: Build lemond and the CLI
         run: |
@@ -98,12 +110,19 @@ jobs:
   # Validate backend on self-hosted runner
   # ========================================================================
   validate:
-    name: Validate vllm (rocm)
+    name: Validate vllm (rocm-${{ matrix.channel }})
     needs: [get-latest-releases, build]
     if: always() && needs.build.result == 'success'
     runs-on: [self-hosted, stx-halo, Linux, X64, lemon-prod]
     # A cold install downloads ~10 GB; this leaves room for ~2.3 MB/s on average.
     timeout-minutes: 90
+    strategy:
+      # The weekly bot bumps each channel on its own result, so one must not cancel the other.
+      fail-fast: false
+      matrix:
+        channel: [stable, nightly]
+    env:
+      ROCM_CHANNEL: ${{ matrix.channel }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -166,19 +185,26 @@ jobs:
           # would download the ~10 GB bundle. Each pin's SHA gets its own folder;
           # folders unused for 10 days are removed (a bot pin PR can wait days).
           ROOT="$HOME/.cache/lemonade-ci/vllm-bin"
-          SHA=$(python3 -c 'import json; d = json.load(open("build/resources/backend_versions.json")); pin = d["vllm"]["rocm"]; print(d["checksums"]["vllm"]["rocm"][pin][pin + ".tar.gz"].split(":")[1])')
+          BACKEND="rocm-$ROCM_CHANNEL"
+          SHA=$(python3 -c 'import json, sys; d = json.load(open("build/resources/backend_versions.json")); pin = d["vllm"][sys.argv[1]]; print(d["checksums"]["vllm"][sys.argv[1]][pin][pin + ".tar.gz"].split(":")[1])' "$BACKEND")
           KEY="$ROOT/${SHA:0:16}"
           mkdir -p "$KEY"
           exec 9>"$ROOT/.lock"
           flock -w 3600 9
+          # Before vLLM had ROCm channels this bundle was cached in "rocm". The
+          # folder is keyed by the bundle's SHA, so that is this channel's install.
+          if [ -d "$KEY/rocm" ] && [ ! -e "$KEY/$BACKEND" ]; then
+            mv "$KEY/rocm" "$KEY/$BACKEND"
+          fi
+          rm -rf "$KEY/rocm" "$KEY/rocm.staging" "$KEY/rocm.old"
           if [ "${{ github.event_name }}" = schedule ] || [ "${{ github.event_name }}" = workflow_dispatch ]; then
             echo "Forcing a cold install on ${{ github.event_name }} runs"
-            rm -rf "$KEY/rocm" "$KEY/rocm.staging" "$KEY/rocm.old"
+            rm -rf "$KEY/$BACKEND" "$KEY/$BACKEND.staging" "$KEY/$BACKEND.old"
           fi
           touch "$KEY"
           find "$ROOT" -mindepth 1 -maxdepth 1 -type d ! -path "$KEY" -mmin +$((10 * 24 * 60)) -print -exec rm -rf {} +
           df -h "$ROOT" "$RUNNER_TEMP"
-          if [ ! -f "$KEY/rocm/version.txt" ]; then
+          if [ ! -f "$KEY/$BACKEND/version.txt" ]; then
             avail=$(df -BG --output=avail "$KEY" | tail -1 | tr -dc 0-9)
             if [ "$avail" -lt 45 ]; then
               echo "::error::A cold vLLM install needs 45 GB free on $ROOT; runner $RUNNER_NAME has ${avail} GB"
@@ -197,7 +223,7 @@ jobs:
           echo "HOME=$HOME" >> "$GITHUB_ENV"
 
           CACHE_DIR="$(pwd)/ci-cache-vllm"
-          LOGS_DIR="$(pwd)/server-logs-rocm"
+          LOGS_DIR="$(pwd)/server-logs-rocm-$ROCM_CHANNEL"
           mkdir -p "$CACHE_DIR" "$LOGS_DIR"
 
           # One job at a time may install into or run from the shared backend cache.
@@ -205,7 +231,7 @@ jobs:
           flock -w 3600 9 || { echo "ERROR: timed out waiting for the vLLM backend cache lock"; exit 1; }
           mkdir -p "$CACHE_DIR/bin"
           ln -sfn "$VLLM_BIN_KEY" "$CACHE_DIR/bin/vllm"
-          VLLM_PIN=$(python3 -c 'import json; print(json.load(open("build/resources/backend_versions.json"))["vllm"]["rocm"])')
+          VLLM_PIN=$(python3 -c 'import json, sys; print(json.load(open("build/resources/backend_versions.json"))["vllm"][sys.argv[1]])' "rocm-$ROCM_CHANNEL")
           mkdir -p "$RUNNER_TEMP/xdg-runtime"
           chmod 700 "$RUNNER_TEMP/xdg-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
@@ -262,8 +288,9 @@ jobs:
           VALIDATION_ARGS=(
             test/validate_vllm.py
             --backend rocm
+            --channel "$ROCM_CHANNEL"
             --port "$PORT"
-            --output vllm_validation_rocm.json
+            --output "vllm_validation_rocm-$ROCM_CHANNEL.json"
             --logs-dir "$LOGS_DIR"
             --expected-pin "$VLLM_PIN"
           )
@@ -284,14 +311,22 @@ jobs:
 
       - name: Re-record the API examples the new backend serves
         # An example changes only when the new backend changes its response's shape,
-        # so the update PR carries no churn from new values.
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        # so the update PR carries no churn from new values. One channel records
+        # them: the default one, which is what the docs describe. A bundle that
+        # answered without the GPU is not bumped, so it must not change the docs.
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.channel == 'stable'
         run: |
+          set -euo pipefail
+          VLLM_PIN=$(python3 -c 'import json; print(json.load(open("build/resources/backend_versions.json"))["vllm"]["rocm-stable"])')
+          if ! python3 .github/scripts/update_vllm_pin.py validated vllm_validation_rocm-stable.json stable "$VLLM_PIN"; then
+            echo "The stable bundle did not pass on the GPU; keeping the recorded API examples."
+            exit 0
+          fi
           cp build/resources/backend_versions.json src/cpp/resources/backend_versions.json
           .venv/bin/python docs/tools/gen_api_boilerplate.py --lemond build/lemond
 
       - name: Upload recorded API examples
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.channel == 'stable'
         uses: actions/upload-artifact@v7
         with:
           name: api-examples
@@ -304,16 +339,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: validation-results-rocm
-          path: vllm_validation_rocm.json
+          name: validation-results-rocm-${{ matrix.channel }}
+          path: vllm_validation_rocm-${{ matrix.channel }}.json
           retention-days: 30
 
       - name: Upload server logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: server-logs-rocm
-          path: server-logs-rocm/
+          name: server-logs-rocm-${{ matrix.channel }}
+          path: server-logs-rocm-${{ matrix.channel }}/
           retention-days: 30
           if-no-files-found: ignore
 
@@ -323,64 +358,100 @@ jobs:
         uses: ./.github/actions/cleanup-processes-linux
 
   # ========================================================================
-  # Create PR if validation passed (schedule or workflow_dispatch only)
+  # Open one PR that bumps every channel whose new bundle passed validation
+  # (schedule, or workflow_dispatch from main)
   # ========================================================================
   create-pr:
     name: Create update PR
-    needs: [get-latest-releases, validate, gpu-offload-gate]
+    needs: [get-latest-releases, build, validate]
     runs-on: ubuntu-latest
+    # A dispatch from another branch only validates: a PR from it would carry
+    # that branch's commits to main.
     if: >-
+      always() &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.validate.result == 'success' &&
-      needs.gpu-offload-gate.result == 'success'
+      github.ref == 'refs/heads/main' &&
+      needs.get-latest-releases.result == 'success' &&
+      needs.build.result == 'success'
     steps:
       - uses: actions/checkout@v5
 
       - name: Download recorded API examples
+        # Recorded only from a stable bundle that passed; otherwise the docs stay.
+        continue-on-error: true
         uses: actions/download-artifact@v7
         with:
           name: api-examples
           path: docs
 
       - name: Download validation results
+        # A leg that failed before testing a model uploads no results.
+        continue-on-error: true
         uses: actions/download-artifact@v7
         with:
           pattern: validation-results-*
           merge-multiple: true
 
       - name: Update backend_versions.json
+        id: pins
         env:
-          VLLM_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.vllm_rocm_release }}
-          VLLM_ROCM_SHA256: ${{ needs.get-latest-releases.outputs.vllm_rocm_sha256 }}
-        run: python3 .github/scripts/update_vllm_pin.py write "$VLLM_ROCM_RELEASE" "$VLLM_ROCM_SHA256"
+          STABLE_STEM: ${{ needs.get-latest-releases.outputs.stable_stem }}
+          STABLE_SHA256: ${{ needs.get-latest-releases.outputs.stable_sha256 }}
+          NIGHTLY_STEM: ${{ needs.get-latest-releases.outputs.nightly_stem }}
+          NIGHTLY_SHA256: ${{ needs.get-latest-releases.outputs.nightly_sha256 }}
+        run: |
+          set -euo pipefail
+          bumped=""
+          rejected=""
+          bump() {
+            local channel=$1 stem=$2 sha256=$3
+            [ -n "$stem" ] || return 0
+            if python3 .github/scripts/update_vllm_pin.py validated "vllm_validation_rocm-$channel.json" "$channel" "$stem"; then
+              python3 .github/scripts/update_vllm_pin.py write "$channel" "$stem" "$sha256"
+              bumped="$bumped $channel"
+            else
+              echo "::error::rocm-$channel: $stem did not pass validation, so its pin is not bumped"
+              rejected="$rejected $channel"
+            fi
+          }
+          bump stable "$STABLE_STEM" "$STABLE_SHA256"
+          bump nightly "$NIGHTLY_STEM" "$NIGHTLY_SHA256"
+          echo "bumped=${bumped# }" >> "$GITHUB_OUTPUT"
+          echo "rejected=${rejected# }" >> "$GITHUB_OUTPUT"
 
       - name: Generate PR body
+        if: steps.pins.outputs.bumped != ''
         env:
-          VLLM_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.vllm_rocm_release }}
+          BUMPED: ${{ steps.pins.outputs.bumped }}
         run: |
           python3 << 'PYEOF'
           import json, os
 
-          lines = []
-          rocm = os.environ.get("VLLM_ROCM_RELEASE", "unknown")
+          with open("src/cpp/resources/backend_versions.json") as f:
+              pins = json.load(f)["vllm"]
 
-          lines.append("## Auto-update vLLM backend")
-          lines.append("")
-          lines.append(f"- **vLLM ROCm bundle**: `{rocm}`")
+          lines = ["## Auto-update vLLM backend", ""]
+          for channel in os.environ["BUMPED"].split():
+              lines.append(f"- **vLLM rocm-{channel} bundle**: `{pins['rocm-' + channel]}`")
           lines.append("")
           lines.append("## Validation Results")
           lines.append("")
           lines.append("| Model | Result | GPU | Response | input_tokens | output_tokens | time_to_first_token | tokens_per_second |")
           lines.append("|-------|--------|-----|----------|--------------|---------------|---------------------|-------------------|")
 
-          results_file = "vllm_validation_rocm.json"
-          if not os.path.isfile(results_file):
-              lines.append("| _rocm: no results_ | | | | | | | |")
-          else:
-              with open(results_file) as f:
-                  results = json.load(f)
+          for channel in ("stable", "nightly"):
+              # A leg that died mid-write leaves a truncated file; its channel is
+              # already rejected, and the other channel's PR must still open.
+              try:
+                  with open(f"vllm_validation_rocm-{channel}.json") as f:
+                      results = json.load(f)
+              except (OSError, ValueError):
+                  results = None
+              if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+                  lines.append(f"| _rocm-{channel}: no usable results_ | | | | | | | |")
+                  continue
               for r in results:
-                  status = "PASS" if r["pass"] else "FAIL"
+                  status = "PASS" if r.get("pass") is True else "FAIL"
                   gpu = r.get("gpu", "N/A")
                   resp = str(r.get("response", ""))[:80].replace("|", "\\|").replace("\n", " ")
                   ttft = r.get("time_to_first_token", "N/A")
@@ -390,7 +461,7 @@ jobs:
                   if isinstance(tps, float):
                       tps = f"{tps:.1f}"
                   lines.append(
-                      f"| {r['model']} (rocm) | {status} | {gpu} | {resp} | "
+                      f"| {r.get('model', '?')} (rocm-{channel}) | {status} | {gpu} | {resp} | "
                       f"{r.get('input_tokens', 'N/A')} | {r.get('output_tokens', 'N/A')} | "
                       f"{ttft} | {tps} |"
                   )
@@ -404,36 +475,53 @@ jobs:
           PYEOF
 
       - name: Create Pull Request
+        if: steps.pins.outputs.bumped != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VLLM_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.vllm_rocm_release }}
+          BUMPED: ${{ steps.pins.outputs.bumped }}
         run: |
-          BRANCH="auto/vllm-update-${VLLM_ROCM_RELEASE}"
+          set -euo pipefail
+          if git diff --quiet src/cpp/resources/backend_versions.json; then
+            echo "backend_versions.json is unchanged — nothing to update."
+            exit 0
+          fi
+
+          # The pins are long file names, so the branch is named after their digest.
+          PINS=$(python3 -c 'import json; d = json.load(open("src/cpp/resources/backend_versions.json"))["vllm"]; print(d["rocm-stable"], d["rocm-nightly"])')
+          BRANCH="auto/vllm-update-$(printf '%s' "$PINS" | sha256sum | cut -c1-12)"
+          TITLE="Update vLLM ROCm bundle: ${BUMPED// / and }"
 
           EXISTING_PR=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
           if [ -n "$EXISTING_PR" ]; then
             echo "PR #$EXISTING_PR already exists for branch $BRANCH. Skipping."
             exit 0
           fi
+          # A closed auto-PR may leave its branch behind. Do not force-push it.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            BRANCH="${BRANCH}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          if git diff --quiet src/cpp/resources/backend_versions.json; then
-            echo "backend_versions.json is unchanged — nothing to update."
-            exit 0
-          fi
-
           git checkout -b "$BRANCH"
           git add src/cpp/resources/backend_versions.json docs/tools/api_examples_cache.json docs/api
-          git commit -m "Update vLLM ROCm bundle to ${VLLM_ROCM_RELEASE}"
+          git commit -m "$TITLE"
           git push origin "$BRANCH"
 
           gh pr create \
-            --title "Update vLLM ROCm bundle to ${VLLM_ROCM_RELEASE}" \
+            --title "$TITLE" \
             --body-file pr_body.md \
             --base main \
             --head "$BRANCH"
+
+      - name: Fail when a new bundle was rejected
+        if: steps.pins.outputs.rejected != ''
+        env:
+          REJECTED: ${{ steps.pins.outputs.rejected }}
+        run: |
+          echo "New bundles failed validation on: $REJECTED"
+          exit 1
 
   gpu-offload-gate:
     name: GPU offload gate
@@ -461,6 +549,11 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
+      - name: Test vLLM bundle selection and pinning
+        run: python3 .github/scripts/test_update_vllm_pin.py -v
+
       - name: Check gated jobs
         env:
           NEEDS: ${{ toJSON(needs) }}

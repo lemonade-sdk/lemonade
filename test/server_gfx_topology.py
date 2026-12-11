@@ -46,9 +46,13 @@ ROCM_ASSET_BACKENDS = [
     ("llamacpp", "rocm-nightly"),
 ]
 # One "device-all" asset serves every supported arch, so the URL must not vary.
-DEVICE_ALL_BACKENDS = [
-    ("vllm", "rocm"),
-]
+# Each ROCm channel is published on its own host.
+DEVICE_ALL_CHANNEL_HOSTS = {
+    "vllm": {
+        "rocm-stable": "https://rocm.frameworks.amd.com/",
+        "rocm-nightly": "https://rocm.frameworks-nightlies.amd.com/",
+    },
+}
 
 
 def _workspace_root() -> Path:
@@ -242,42 +246,76 @@ class GfxTopologyTests(ServerTestBase):
                 + "\n  ".join(network_errors)
             )
 
+    def _device_all_url(self, recipe, backend):
+        """The one URL a device-all backend resolves to across every supported arch."""
+        urls = {}
+        for arch in arch_matrix():
+            response = self._dry_run(recipe, backend, arch)
+            self.assertEqual(
+                response.status_code,
+                200,
+                f"dry-run failed for {recipe}:{backend} arch={arch}: "
+                f"{response.text[:500]}",
+            )
+            body = response.json()
+            if body.get("supported"):
+                self.assertFalse(body.get("supports_split_archive"))
+                urls[arch] = body["url"]
+        self.assertTrue(urls, f"{recipe}:{backend} supports no arch")
+        self.assertEqual(
+            len(set(urls.values())),
+            1,
+            f"{recipe}:{backend} resolved different URLs per arch: {urls}",
+        )
+        return next(iter(urls.values()))
+
     def test_003_device_all_assets_resolve_to_one_live_url(self):
-        """A device-all backend resolves every supported arch to the same URL.
+        """Each ROCm channel of a device-all backend resolves every supported arch
+        to the same URL: that channel's pin, on that channel's host.
 
-        The liveness probe only skips on failure: AMD's nightly CDN answers 403 both
-        for a missing file and, transiently, for a valid one, so it must not block
-        every PR. validate_vllm.yml's weekly cold install catches a missing bundle.
+        The liveness probe only skips on failure: AMD's CDN answers 403 both for a
+        missing file and, transiently, for a valid one, so it must not block every
+        PR. validate_vllm.yml's weekly cold install catches a missing bundle.
         """
-        for recipe, backend in DEVICE_ALL_BACKENDS:
-            urls = {}
-            for arch in arch_matrix():
-                response = self._dry_run(recipe, backend, arch)
-                self.assertEqual(
-                    response.status_code,
-                    200,
-                    f"dry-run failed for {recipe}:{backend} arch={arch}: "
-                    f"{response.text[:500]}",
+        resolved = {}
+        for recipe, channel_hosts in DEVICE_ALL_CHANNEL_HOSTS.items():
+            pins = _backend_versions()[recipe]
+            for backend, host in channel_hosts.items():
+                with self.subTest(recipe=recipe, backend=backend):
+                    url = self._device_all_url(recipe, backend)
+                    self.assertTrue(
+                        url.startswith(host),
+                        f"{recipe}:{backend} should download from {host}, got {url}",
+                    )
+                    self.assertTrue(
+                        url.endswith(f"/{pins[backend]}.tar.gz"),
+                        f"{recipe}:{backend} should download its own pin "
+                        f"{pins[backend]}, got {url}",
+                    )
+                    resolved[(recipe, backend)] = url
+            with self.subTest(recipe=recipe, backend="rocm"):
+                # "rocm" is the public name; the server's rocm_channel picks the channel.
+                self.assertIn(
+                    self._device_all_url(recipe, "rocm"),
+                    [resolved.get((recipe, b)) for b in channel_hosts],
                 )
-                body = response.json()
-                if body.get("supported"):
-                    self.assertFalse(body.get("supports_split_archive"))
-                    urls[arch] = body["url"]
+            self.assertEqual(
+                len({resolved.get((recipe, b)) for b in channel_hosts}),
+                len(channel_hosts),
+                f"{recipe} channels must not share a URL: {resolved}",
+            )
 
-            with self.subTest(recipe=recipe, backend=backend):
-                self.assertTrue(urls, f"{recipe}:{backend} supports no arch")
-                self.assertEqual(
-                    len(set(urls.values())),
-                    1,
-                    f"{recipe}:{backend} resolved different URLs per arch: {urls}",
-                )
-                url = next(iter(urls.values()))
-                try:
-                    status = self._probe_not_404(url)
-                except requests.RequestException as exc:
-                    self.skipTest(f"Could not reach {url}: {exc}")
-                if status not in (200, 206):
-                    self.skipTest(f"{url} returned HTTP {status}")
+        unreachable = []
+        for url in resolved.values():
+            try:
+                status = self._probe_not_404(url)
+            except requests.RequestException as exc:
+                unreachable.append(f"{url}: {exc}")
+                continue
+            if status not in (200, 206):
+                unreachable.append(f"{url}: HTTP {status}")
+        if unreachable:
+            self.skipTest("Could not confirm:\n  " + "\n  ".join(unreachable))
 
 
 if __name__ == "__main__":

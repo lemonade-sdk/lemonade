@@ -371,6 +371,14 @@ Runs the [server-side tools](#server-side-tools) loop on `LMX-Omni-5.5B-Lite`, w
   - `prompt_tokens_details` - Breakdown of the prompt tokens, such as `cached_tokens`, when the backend reports it.
 - `timings` - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 #### Event stream
 
@@ -396,6 +404,14 @@ A chunk of the assistant's message.
 - `usage` - Token counts for the request, on an extra last chunk with an empty `choices`. Sent when the request sets `stream_options.include_usage`, and always by vLLM models.
 - `timings` - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 ##### Error event
 
