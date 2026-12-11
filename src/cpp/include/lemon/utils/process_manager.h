@@ -15,6 +15,11 @@ struct ProcessHandle {
 // Returns true to continue, false to kill the process
 using OutputLineCallback = std::function<bool(const std::string& line)>;
 
+enum class ProcessLineLevel { Drop, Debug, Info, Warning, Error };
+
+// Picks the log level of each line of filtered child output.
+using ProcessLineClassifier = std::function<ProcessLineLevel(const std::string& line)>;
+
 class ProcessManager {
 public:
     static ProcessHandle start_process(
@@ -23,7 +28,8 @@ public:
         const std::string& working_dir = "",
         bool inherit_output = false,
         bool filter_health_logs = false,
-        const std::vector<std::pair<std::string, std::string>>& env_vars = {});
+        const std::vector<std::pair<std::string, std::string>>& env_vars = {},
+        const ProcessLineClassifier& classify_line = {});
 
     // Blocks until process exits or callback returns false (which kills the process)
     // Returns exit code, or -1 if killed by callback

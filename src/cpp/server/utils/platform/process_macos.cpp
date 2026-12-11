@@ -29,22 +29,7 @@ static bool should_filter_line(const std::string& line) {
     return (line.find("GET /health") != std::string::npos ||
             line.find("GET /v1/health") != std::string::npos ||
             line.find("srv  update_slots: all slots are idle") != std::string::npos ||
-            line.find("Enter 'exit' to stop the server") != std::string::npos ||
-            // Blank (or whitespace-only) lines carry no information
-            line.find_first_not_of(" \t\r\n") == std::string::npos);
-}
-
-// Per-request framing lines printed by FastFlowLM (including for readiness and
-// watchdog probes). Applies to every backend with filtered output; these are
-// demoted to DEBUG rather than dropped.
-static bool is_verbose_line(const std::string& line) {
-    return ((line.size() >= 48 && line.find_first_not_of("=\r") == std::string::npos) ||
-            line.rfind("flm.http_response ", 0) == 0 ||
-            line.find("]  TCP connection ") != std::string::npos ||
-            line.find("]  Closing TCP connection") != std::string::npos ||
-            line.rfind("[LOG]  Time stamp: ", 0) == 0 ||
-            line.rfind("[LOG]  Version: ", 0) == 0 ||
-            line.rfind("[LOG]  Keep-Alive: ", 0) == 0);
+            line.find("Enter 'exit' to stop the server") != std::string::npos);
 }
 
 static bool is_error_line(const std::string& line) {
@@ -54,17 +39,29 @@ static bool is_error_line(const std::string& line) {
     return lowered.find("error") != std::string::npos;
 }
 
-static void log_process_line(const std::string& line) {
+static ProcessLineLevel classify_generic_line(const std::string& line) {
     if (should_filter_line(line)) {
-        return;
+        return ProcessLineLevel::Drop;
     }
+    return is_error_line(line) ? ProcessLineLevel::Error : ProcessLineLevel::Info;
+}
 
-    if (is_error_line(line)) {
-        LOG(ERROR, "Process") << line << std::endl;
-    } else if (is_verbose_line(line)) {
+static void log_process_line(const std::string& line, const ProcessLineClassifier& classify_line) {
+    switch (classify_line ? classify_line(line) : classify_generic_line(line)) {
+    case ProcessLineLevel::Drop:
+        break;
+    case ProcessLineLevel::Debug:
         LOG(DEBUG, "Process") << line << std::endl;
-    } else {
+        break;
+    case ProcessLineLevel::Info:
         LOG(INFO, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Warning:
+        LOG(WARNING, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Error:
+        LOG(ERROR, "Process") << line << std::endl;
+        break;
     }
 }
 
@@ -77,7 +74,8 @@ public:
         const std::string& working_dir,
         bool inherit_output,
         bool filter_health_logs,
-        const std::vector<std::pair<std::string, std::string>>& env_vars) override;
+        const std::vector<std::pair<std::string, std::string>>& env_vars,
+        const ProcessLineClassifier& classify_line) override;
 
     void terminate(ProcessHandle handle) override;
     bool is_running(ProcessHandle handle) override;
@@ -106,7 +104,8 @@ ProcessHandle MacOSProcessPlatform::spawn(
     const std::string& working_dir,
     bool inherit_output,
     bool filter_health_logs,
-    const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    const std::vector<std::pair<std::string, std::string>>& env_vars,
+    const ProcessLineClassifier& classify_line) {
 
     ProcessHandle handle;
     handle.handle = nullptr;
@@ -242,7 +241,7 @@ ProcessHandle MacOSProcessPlatform::spawn(
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
 
-        std::thread([fd = stdout_pipe[0]]() {
+        std::thread([fd = stdout_pipe[0], classify_line]() {
             char buffer[4096];
             std::string line_buffer;
             ssize_t bytes_read;
@@ -255,18 +254,18 @@ ProcessHandle MacOSProcessPlatform::spawn(
                 while ((pos = line_buffer.find('\n')) != std::string::npos) {
                     std::string line = line_buffer.substr(0, pos);
                     line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
+                    log_process_line(line, classify_line);
                 }
             }
 
             if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
+                log_process_line(line_buffer, classify_line);
             }
 
             close(fd);
         }).detach();
 
-        std::thread([fd = stderr_pipe[0]]() {
+        std::thread([fd = stderr_pipe[0], classify_line]() {
             char buffer[4096];
             std::string line_buffer;
             ssize_t bytes_read;
@@ -279,12 +278,12 @@ ProcessHandle MacOSProcessPlatform::spawn(
                 while ((pos = line_buffer.find('\n')) != std::string::npos) {
                     std::string line = line_buffer.substr(0, pos);
                     line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
+                    log_process_line(line, classify_line);
                 }
             }
 
             if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
+                log_process_line(line_buffer, classify_line);
             }
 
             close(fd);
