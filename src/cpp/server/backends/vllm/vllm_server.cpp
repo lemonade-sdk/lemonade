@@ -3,6 +3,7 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/model_manager.h"
@@ -274,7 +275,7 @@ static void configure_vllm_rocm_env(
     const std::string& backend,
     std::vector<std::pair<std::string, std::string>>& env_vars,
     fs::path& shim_dir) {
-    if (backend != "rocm") {
+    if (backend.rfind("rocm", 0) != 0) {
         return;
     }
 
@@ -309,26 +310,30 @@ static bool host_c_toolchain_missing() {
 InstallParams VLLMServer::get_install_params(const std::string& backend, const std::string& version) {
     InstallParams params;
 
-    if (backend == "rocm") {
-#ifdef __linux__
-        // AMD publishes one "device-all" bundle for every supported GPU, so the
-        // pin is the bundle's file name without ".tar.gz".
-        if (version.rfind("vllm-portable-", 0) != 0) {
-            throw std::runtime_error(
-                "vLLM ROCm version '" + version + "' is not an AMD vLLM bundle "
-                "(vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. "
-                "Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle.");
-        }
-        params.filename = version + ".tar.gz";
-        params.url =
-            "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/" +
-            params.filename;
-#else
-        throw std::runtime_error("vLLM ROCm is only supported on Linux");
-#endif
-    } else {
+    const std::string resolved_backend = BackendManager::canonical_backend_name("vllm", backend);
+    if (resolved_backend != "rocm-stable" && resolved_backend != "rocm-nightly") {
         throw std::runtime_error("vLLM backend '" + backend + "' is not supported. Supported: rocm");
     }
+
+#ifdef __linux__
+    // AMD publishes one "device-all" bundle for every supported GPU, so the
+    // pin is the bundle's file name without ".tar.gz".
+    if (version.rfind("vllm-portable-", 0) != 0) {
+        throw std::runtime_error(
+            "vLLM ROCm version '" + version + "' is not an AMD vLLM bundle "
+            "(vllm-portable-...); lemonade-sdk/vllm-rocm builds are no longer installed. "
+            "Set vllm.rocm_bin to 'builtin', or to the bin directory of an extracted bundle.");
+    }
+    // Each ROCm channel is published on its own AMD host.
+    const std::string base_url = resolved_backend == "rocm-nightly"
+        ? "https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/"
+        : "https://rocm.frameworks.amd.com/whl-multi-arch/vllm/tarball/";
+    params.filename = version + ".tar.gz";
+    params.url = base_url + params.filename;
+#else
+    (void)version;
+    throw std::runtime_error("vLLM ROCm is only supported on Linux");
+#endif
 
     return params;
 }
@@ -360,7 +365,12 @@ void VLLMServer::load(const std::string& model_name,
 
     RuntimeConfig::validate_backend_choice("vllm", vllm_backend);
 
-    backend_manager_->install_backend(vllm::spec()->recipe, vllm_backend);
+    // Read rocm_channel once: a change during a long install must not make the
+    // launch look in the other channel's directory.
+    const std::string resolved_backend =
+        BackendManager::canonical_backend_name("vllm", vllm_backend);
+
+    backend_manager_->install_backend(vllm::spec()->recipe, resolved_backend);
 
     std::string model_id = model_info.checkpoint();
     if (model_id.empty()) {
@@ -404,7 +414,7 @@ void VLLMServer::load(const std::string& model_name,
 
     port_ = choose_port();
 
-    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), vllm_backend);
+    std::string executable = BackendUtils::get_backend_binary_path(*vllm::spec(), resolved_backend);
 
     std::vector<std::string> args;
     args.push_back("--model");
@@ -512,7 +522,7 @@ void VLLMServer::load(const std::string& model_name,
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 
-    configure_vllm_rocm_env(vllm_backend, env_vars, rocm_shim_dir_);
+    configure_vllm_rocm_env(resolved_backend, env_vars, rocm_shim_dir_);
 
     // Enable ROCm flash attention (the launcher script handles LD_LIBRARY_PATH).
     env_vars.push_back({"FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE"});
@@ -549,6 +559,11 @@ void VLLMServer::load(const std::string& model_name,
     }
     chat_context_capacity_ = chat_context::model_capacity(
         read_context_metadata("/v1/models"), model_name, "max_model_len");
+    // vLLM batches continuously; its own --max-num-seqs bounds the batch.
+    if (model_info.type == ModelType::LLM) {
+        parallel_report_ =
+            parallel::vllm_report(get_launch_command(), chat_context_capacity_).to_json();
+    }
 }
 
 void VLLMServer::unload() {

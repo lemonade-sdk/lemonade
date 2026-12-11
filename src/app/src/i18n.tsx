@@ -938,6 +938,7 @@ const ZH_CN: Record<string, string> = {
   'Detailed sampling parameters': '详细采样参数',
   'Engine parameters': '引擎参数',
   'Parallel slots': '并行槽位',
+  'Parallel requests': '并行请求',
   'MTP drafts': 'MTP 草稿数',
   'Prompt chunk size': '提示词分块大小',
   'Expert VRAM (GiB)': '专家显存 (GiB)',

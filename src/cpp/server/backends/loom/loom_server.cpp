@@ -2,6 +2,7 @@
 
 #include "lemon/backend_manager.h"
 #include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
@@ -22,6 +23,7 @@
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/utils/safe_fs.h"
+#include "lemon/utils/custom_args.h"
 
 #include <lemon/utils/aixlog.hpp>
 
@@ -560,6 +562,42 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
+    // parallel_requests runs a deployment that references the bundle's card
+    // (Loom SDK >= 0.2) with that many rows, instead of changing the
+    // digest-locked bundle. loom-serve reads it at startup.
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
+    struct Deployment {
+        fs::path directory;
+        ~Deployment() {
+            if (!directory.empty()) {
+                std::error_code ec;
+                fs::remove_all(directory, ec);
+            }
+        }
+    } deployment;
+    if (parallel_requests > 1) {
+        const json document = parallel::loom_deployment(
+            served_model_id_, utils::path_to_utf8(fs::absolute(dir / loom::kCardFile)),
+            quick_start.preset, parallel_requests, utils::parse_custom_args(loom_args));
+        for (int attempt = 0; attempt < 32 && deployment.directory.empty(); ++attempt) {
+            const fs::path candidate =
+                fs::temp_directory_path() /
+                ("lemonade-loom-" + std::to_string(port_) + "-" +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+                 std::to_string(attempt));
+            std::error_code ec;
+            if (fs::create_directory(candidate, ec)) deployment.directory = candidate;
+        }
+        if (deployment.directory.empty()) {
+            throw std::runtime_error("Cannot create a Loom deployment directory");
+        }
+        const fs::path path = deployment.directory / "deployment.json";
+        std::ofstream out(path, std::ios::binary);
+        out << document.dump(2);
+        out.close();
+        if (!out) throw std::runtime_error("Cannot write the Loom deployment " + utils::path_to_utf8(path));
+        command.args = parallel::loom_deployment_args(command.args, utils::path_to_utf8(path));
+    }
     command.port = port_;
     command.ready_endpoint = "/readyz";
 
@@ -578,6 +616,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     // selected compiled preset fixes this limit; prefer the deployed value.
     chat_context_capacity_ = loom::preset_limits(card, quick_start.preset).context_capacity;
     wait_for_bundle(model_name);
+    parallel_report_ = parallel::loom_report(parallel_requests, chat_context_capacity_).to_json();
 }
 
 void LoomServer::wait_for_bundle(const std::string& model_name) {
