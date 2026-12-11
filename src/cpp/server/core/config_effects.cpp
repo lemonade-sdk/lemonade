@@ -70,6 +70,9 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         LOG(INFO, "Server") << "Models dir changed to: " << dir << std::endl;
         utils::set_models_dir(dir);
         ctx_.model_manager->invalidate_models_cache();
+    } else if (key == "rocm_channel") {
+        // Backends with ROCm channels report the active channel's install and pin.
+        SystemInfoCache::invalidate_recipes();
     } else if (key == "telemetry") {
         if (value.is_object()) {
             if (value.contains("enabled")) {

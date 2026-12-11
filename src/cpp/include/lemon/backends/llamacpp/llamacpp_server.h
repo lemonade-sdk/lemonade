@@ -62,6 +62,10 @@ public:
     json tokenize(const json& request) override;
 
 private:
+    // Checks that llama-server started `requests` slots of `ctx_size` tokens
+    // (when more than one was asked for) and records what /health reports.
+    void report_parallel_requests(int requests, int ctx_size);
+
     // llama-server echoes the local .gguf path it was launched with (`-m <path>`)
     // in the OpenAI `model` field. Rewrite it to the client-facing model id so
     // responses don't leak absolute filesystem paths (and usernames).
