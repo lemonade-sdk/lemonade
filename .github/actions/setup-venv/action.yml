@@ -14,6 +14,10 @@ inputs:
     description: 'Optional requirements file to install'
     required: false
     default: ''
+  constraints-file:
+    description: 'Optional pip constraints file applied when installing the requirements file'
+    required: false
+    default: ''
   install-package:
     description: 'Optional package specification to install (e.g., ".[dev]" or "package-name")'
     required: false
@@ -190,7 +194,11 @@ runs:
         $PIP = "$VENV_PATH\Scripts\pip.exe"
 
         Write-Host "Installing requirements from ${{ inputs.requirements-file }}..."
-        & $PIP install -r "${{ inputs.requirements-file }}"
+        if ("${{ inputs.constraints-file }}" -ne "") {
+          & $PIP install -r "${{ inputs.requirements-file }}" -c "${{ inputs.constraints-file }}"
+        } else {
+          & $PIP install -r "${{ inputs.requirements-file }}"
+        }
 
     - name: Install requirements file (Linux/macOS)
       if: inputs.requirements-file != '' && runner.os != 'Windows'
@@ -200,7 +208,11 @@ runs:
         PIP="$VENV_PATH/bin/pip"
 
         echo "Installing requirements from ${{ inputs.requirements-file }}..."
-        "$PIP" install -r "${{ inputs.requirements-file }}"
+        if [ -n "${{ inputs.constraints-file }}" ]; then
+          "$PIP" install -r "${{ inputs.requirements-file }}" -c "${{ inputs.constraints-file }}"
+        else
+          "$PIP" install -r "${{ inputs.requirements-file }}"
+        fi
 
     - name: Install package (Windows)
       if: inputs.install-package != '' && runner.os == 'Windows'

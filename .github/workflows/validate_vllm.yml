@@ -128,6 +128,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Set HF_HOME environment variable
         run: |

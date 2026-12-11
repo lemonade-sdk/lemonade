@@ -1,0 +1,53 @@
+# Pins every package (direct and transitive) that test/requirements.txt resolves to in CI.
+# To refresh: run `pip install -r test/requirements.txt && pip freeze` in fresh venvs on Python 3.10
+# and 3.12 (CI uses both; include Windows, which adds colorama), copy the versions here, and keep a
+# python_version marker on packages whose version differs between the two.
+
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+exceptiongroup==1.3.2
+filelock==4.1.0 ; python_version == "3.10"
+filelock==4.4.2 ; python_version == "3.12"
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore==1.0.9
+httpcore2==2.14.0 ; python_version == "3.10"
+httpcore2==2.18.1 ; python_version == "3.12"
+httpx==0.29.0
+httpx2==2.14.0 ; python_version == "3.10"
+httpx2==2.18.1 ; python_version == "3.12"
+huggingface-hub==2.7.0
+idna==3.21
+jiter==0.18.0 ; python_version == "3.10"
+jiter==0.19.0 ; python_version == "3.12"
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+numpy==2.2.6 ; python_version == "3.10"
+numpy==2.5.5 ; python_version == "3.12"
+ollama==0.6.5
+openai==3.66.0
+packaging==26.4
+prometheus-client==0.26.0
+psutil==7.2.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pyyaml==6.0.4
+referencing==0.37.0
+requests==2.34.2
+rpds-py==0.30.0 ; python_version == "3.10"
+rpds-py==2026.9.1 ; python_version == "3.12"
+sniffio==1.3.1
+tomli==2.5.0
+tqdm==4.70.1
+truststore==0.10.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+urllib3==2.8.0
+websockets==16.1.1 ; python_version == "3.10"
+websockets==17.4 ; python_version == "3.12"
