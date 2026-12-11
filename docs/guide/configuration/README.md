@@ -291,6 +291,7 @@ Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POS
 Backend-specific settings are nested under their backend name:
 
 **llamacpp** — LLM inference via llama.cpp:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -301,6 +302,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **whispercpp** — Audio transcription:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -309,6 +311,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **sdcpp** — Image generation:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -321,6 +324,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **flm** — FastFlowLM NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
@@ -330,11 +334,13 @@ Backend-specific settings are nested under their backend name:
 Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `server_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **kokoro** — Text-to-speech:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cpu_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
