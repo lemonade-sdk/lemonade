@@ -41,6 +41,8 @@ TIMEOUT_INSTALL_IDLE = 900
 CHAT_PROMPT = [
     {"role": "user", "content": "What is 2+2? Reply in one sentence."},
 ]
+# vLLM serves user models under their user.* name while /models lists them without it.
+USER_MODEL_NAME = "user.vLLM-Validate-User-Model"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_RE = re.compile(
@@ -190,6 +192,77 @@ def get_hot_vllm_models(base_url):
     return hot_models
 
 
+def register_user_model(base_url, checkpoint):
+    """Register `checkpoint` as a user vllm model and return the id /models lists for it."""
+    response, body = request_json(
+        "POST",
+        f"{base_url}/models/register",
+        timeout=TIMEOUT_DEFAULT,
+        json={
+            "model_name": USER_MODEL_NAME,
+            "recipe": "vllm",
+            "checkpoint": checkpoint,
+        },
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to register {USER_MODEL_NAME}: HTTP {response.status_code} - {body}"
+        )
+
+    response, body = request_json(
+        "GET",
+        f"{base_url}/models?show_all=true",
+        timeout=TIMEOUT_DEFAULT,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to query model catalog: HTTP {response.status_code} - {body}"
+        )
+    public_name = USER_MODEL_NAME.removeprefix("user.")
+    for model in body.get("data", []):
+        if model.get("id") in (USER_MODEL_NAME, public_name):
+            return model["id"]
+    raise RuntimeError(
+        f"{USER_MODEL_NAME} is not listed by /models after registering it"
+    )
+
+
+def is_downloaded(base_url, model_id):
+    """Return whether /models reports `model_id` as downloaded."""
+    response, body = request_json(
+        "GET",
+        f"{base_url}/models?show_all=true",
+        timeout=TIMEOUT_DEFAULT,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to query model catalog: HTTP {response.status_code} - {body}"
+        )
+    return any(
+        model.get("id") == model_id and model.get("downloaded")
+        for model in body.get("data", [])
+    )
+
+
+def delete_user_model(base_url, model_id, shared_model_id):
+    """Unregister the user model; the model sharing its checkpoint must keep its files."""
+    shared_was_downloaded = is_downloaded(base_url, shared_model_id)
+    response, body = request_json(
+        "POST",
+        f"{base_url}/delete",
+        timeout=TIMEOUT_DEFAULT,
+        json={"model_name": model_id},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to delete {model_id}: HTTP {response.status_code} - {body}"
+        )
+    if shared_was_downloaded and not is_downloaded(base_url, shared_model_id):
+        raise RuntimeError(
+            f"Deleting {model_id} removed the checkpoint {shared_model_id} uses"
+        )
+
+
 def set_rocm_channel(base_url, channel):
     """Select which ROCm channel's bundle `vllm:rocm` resolves to."""
     print(f"Setting rocm_channel={channel} via /internal/set", flush=True)
@@ -306,7 +379,50 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def test_model(base_url, model_name, backend, max_tokens=50):
+def stream_chat(base_url, model_name, max_tokens):
+    """Send a streaming chat/completions request; return an error string, or None."""
+    with requests.post(
+        f"{base_url}/chat/completions",
+        json={
+            "model": model_name,
+            "messages": CHAT_PROMPT,
+            "max_completion_tokens": max_tokens,
+            "stream": True,
+        },
+        headers=_auth_headers(),
+        stream=True,
+        timeout=TIMEOUT_INFERENCE,
+    ) as response:
+        if response.status_code != 200:
+            return f"Streaming HTTP {response.status_code}: {response.text[:1000]}"
+        text = ""
+        done = False
+        for raw_line in response.iter_lines(decode_unicode=True):
+            line = (raw_line or "").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:") :].strip()
+            if data == "[DONE]":
+                done = True
+                break
+            chunk = json.loads(data)
+            if chunk.get("error"):
+                return f"Streaming error event: {chunk['error']}"
+            for choice in chunk.get("choices", []):
+                delta = choice.get("delta") or {}
+                # vLLM streams thinking as `reasoning`, not `reasoning_content`.
+                text += "".join(
+                    delta.get(key) or ""
+                    for key in ("content", "reasoning", "reasoning_content")
+                )
+    if not done:
+        return "Streaming response ended without [DONE]"
+    if not text:
+        return "Streaming response had no content or reasoning_content"
+    return None
+
+
+def test_model(base_url, model_name, backend, max_tokens=50, stream=False):
     """Send a chat/completions request and return (success, response_text, stats)."""
     print(f"  Loading model: {model_name} (backend={backend})", flush=True)
     try:
@@ -383,6 +499,12 @@ def test_model(base_url, model_name, backend, max_tokens=50):
         # bool is a subclass of int, so `true` would otherwise count as 1 token.
         if type(output_tokens) is not int or output_tokens <= 0:
             return False, f"/stats reported no output tokens: {stats}", stats
+
+        if stream:
+            print("  Sending streaming chat/completions request...", flush=True)
+            stream_error = stream_chat(base_url, model_name, max_tokens)
+            if stream_error:
+                return False, stream_error, stats
 
         response_text = content if content else f"[reasoning] {reasoning}"
         return True, response_text, stats
@@ -512,17 +634,27 @@ def main():
     if args.expected_pin:
         require_installed_pin(base_url, args.backend, args.expected_pin)
 
+    user_model_id = register_user_model(base_url, hot_models[0]["checkpoint"])
+    print(
+        f"Registered {USER_MODEL_NAME} ({hot_models[0]['checkpoint']}), "
+        f"listed as {user_model_id}",
+        flush=True,
+    )
+    model_names = [model["id"] for model in hot_models] + [user_model_id]
+
     results = []
     all_passed = True
     try:
-        for model in hot_models:
-            model_name = model["id"]
+        for model_name in model_names:
             print(f"\nTesting: {model_name}", flush=True)
             # Only lines written during this model's test count as its GPU evidence.
             for path in gpu_log_paths:
                 log_offsets[path] = os.path.getsize(path) if os.path.isfile(path) else 0
             success, response_text, stats = test_model(
-                base_url, model_name, args.backend
+                base_url,
+                model_name,
+                args.backend,
+                stream=model_name == user_model_id,
             )
             # test_model unloads before returning, so this model's vLLM lines are flushed.
             log_chunk = ""
@@ -568,6 +700,12 @@ def main():
             unload_all_models(port=args.port)
         except requests.RequestException as exc:
             print(f"Warning: failed to unload models during cleanup: {exc}", flush=True)
+        try:
+            delete_user_model(base_url, user_model_id, hot_models[0]["id"])
+            print(f"Deleted {user_model_id}", flush=True)
+        except (RuntimeError, requests.RequestException) as exc:
+            all_passed = False
+            print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         if args.logs_dir:
             collect_server_logs(args.logs_dir)
 
