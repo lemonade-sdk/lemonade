@@ -2464,6 +2464,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
 endif()
 
+# cmd.exe command-line construction used by the Windows run_command().
+set(_CMD_COMMAND_LINE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cmd_command_line.cpp")
+if(BUILD_TESTING AND EXISTS "${_CMD_COMMAND_LINE_TEST_SRC}")
+    add_executable(test_cmd_command_line
+        test/cpp/test_cmd_command_line.cpp
+    )
+    target_include_directories(test_cmd_command_line PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(CmdCommandLineTest CI ON COMMAND test_cmd_command_line)
+endif()
+
 # ProcessManager zombie detection and non-mutating reap contract.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_PROCESS_MANAGER_TEST_SRC
