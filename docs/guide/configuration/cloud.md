@@ -145,7 +145,7 @@ Env vars always win. If you `POST /v1/cloud/auth` while the env var is set, the 
 
 When the provider serves `/v1/model/info`, discovery also fetches it (best-effort, 5 s timeout — shorter than the 15 s `/v1/models` fetch; a 404/405/501 from a provider without the endpoint is logged at debug level, network errors and other statuses at warning) and lays the non-null `model_info` keys over the listing entry before parsing, so both sources follow the same rules and `model/info` wins wherever both report a key: the authoritative full `context_window`, `max_output_tokens`, reasoning effort tiers (`reasoning_effort_levels`, `supports_<tier>_reasoning_effort` flags, and OpenRouter-style keys), vision/tool-calling/reasoning labels, temperature support, and input/output modalities. A failure of the `/v1/model/info` fetch never breaks discovery — the listing-only path is unchanged.
 
-LiteLLM-style load balancing (several deployments under one `model_name`) is not enriched: when the `model/info` entries for a name conflict, the name is skipped and discovery uses the listing metadata for it.
+LiteLLM-style load balancing (several deployments under one `model_name`) is not enriched: when the same `model_name` appears more than once in the `model/info` response — even with identical entries — the name is skipped and discovery uses the listing metadata for it.
 
 These enriched fields are captured on lemonade's internal model record but are not yet exposed on `/v1/models`; a follow-up change surfaces them for discovery clients (that is also what makes them useful to the desktop app, whose image/audio attachment gating already reads `input_modalities`). The exception is the context window: it is emitted today as `max_context_window`/`context_length`.
 
