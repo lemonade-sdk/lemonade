@@ -10,6 +10,7 @@
 #include "lemon/utils/session_utils.h"
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <curl/curl.h>
@@ -25,6 +26,12 @@ namespace lemon {
 namespace backends {
 
 namespace {
+
+// Cap for the optional /v1/model/info response, matching the fetched-catalog
+// limit in configured_catalog.cpp: display-only metadata must not grow the
+// server's peak memory, and exceeding the cap throws into the listing-only
+// fallback.
+constexpr std::size_t kMaxModelInfoBodyBytes = 8 * 1024 * 1024;
 
 bool id_contains(const std::string& id, const std::string& needle) {
     return id.find(needle) != std::string::npos;
@@ -171,7 +178,7 @@ std::vector<std::string> capability_labels(const json& m) {
         return false;
     };
 
-    // Whether any of the entry's modality arrays (top-level `modalities`,
+    // Whether any of the entry's modality containers (top-level `modalities`,
     // `input_modalities`, nested `architecture.input_modalities`, or the
     // LiteLLM-style `modalities.input` object) lists `image`.
     auto input_has_image = [&]() -> bool {
@@ -190,11 +197,55 @@ std::vector<std::string> capability_labels(const json& m) {
         return false;
     };
 
-    // Vision: an explicit boolean flag decides; modality arrays are the
-    // fallback evidence (never an override of an explicit false).
+    // Tri-state over the same containers: nullopt when none carries an input
+    // list at all, so a coarse summary (architecture.modality) can still
+    // decide; a list without image is an explicit negative and outranks the
+    // summary.
+    auto input_modality_decision = [&]() -> std::optional<bool> {
+        const bool has_input_list =
+            (m.contains("modalities") &&
+             (m["modalities"].is_array() ||
+              (m["modalities"].is_object() && m["modalities"].contains("input") &&
+               m["modalities"]["input"].is_array()))) ||
+            (m.contains("input_modalities") && m["input_modalities"].is_array()) ||
+            (m.contains("architecture") && m["architecture"].is_object() &&
+             m["architecture"].contains("input_modalities") &&
+             m["architecture"]["input_modalities"].is_array());
+        if (!has_input_list) return std::nullopt;
+        return input_has_image();
+    };
+
+    // OpenRouter-style architecture.modality "input->output": the input side is
+
+    // OpenRouter-style architecture.modality "input->output": the input side is
+    // explicit metadata about image input, so a text-only input side decides
+    // ahead of the ID fallback (an id like gpt-4o must not re-add vision that
+    // a text->text architecture reports away). Only a parsed pair counts;
+    // an unparseable value says nothing.
+    std::optional<bool> modality_string_says_image;
+    if (m.contains("architecture") && m["architecture"].is_object()) {
+        auto mod_it = m["architecture"].find("modality");
+        if (mod_it != m["architecture"].end() && mod_it->is_string()) {
+            std::string s = mod_it->get<std::string>();
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const auto arrow = s.find("->");
+            if (arrow != std::string::npos) {
+                modality_string_says_image =
+                    s.substr(0, arrow).find("image") != std::string::npos;
+            }
+        }
+    }
+
+    // Vision: an explicit boolean flag decides; input modality lists are the
+    // next evidence (more specific than the modality summary string), the
+    // summary string after them — never an override of an explicit false.
     std::optional<bool> vision_flag =
         explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
-    bool vision = vision_flag.value_or(input_has_image());
+    const std::optional<bool> input_decision = input_modality_decision();
+    bool vision = vision_flag.has_value() ? *vision_flag
+                  : input_decision.has_value() ? *input_decision
+                  : modality_string_says_image.value_or(false);
 
     const json params = m.value("supported_parameters", json::array());
     const json caps = m.value("capabilities", json::array());
@@ -228,10 +279,12 @@ std::vector<std::string> capability_labels(const json& m) {
     // Modality containers count as vision hints only when they actually speak
     // about input: an output-only object (modalities.output, a bare gpt-4o
     // plus model-info output_modalities) says nothing about image input and
-    // must not suppress the inference.
+    // must not suppress the inference. A parsed architecture.modality pair
+    // counts too — it decided above.
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
                                  m.contains("input_modalities") || m.contains("capabilities") ||
+                                 modality_string_says_image.has_value() ||
                                  (m.contains("modalities") &&
                                   (m["modalities"].is_array() ||
                                    (m["modalities"].is_object() &&
@@ -530,6 +583,10 @@ std::pair<std::vector<std::string>, std::vector<std::string>> CloudServer::parse
     if (mod_it != m.end() && mod_it->is_object()) {
         if (input.empty()) input = norm(mod_it->value("input", json::array()));
         if (output.empty()) output = norm(mod_it->value("output", json::array()));
+    } else if (mod_it != m.end() && mod_it->is_array() && input.empty()) {
+        // Legacy flat array (OpenAI-style "modalities": ["text", "image"]):
+        // input metadata, the same reading capability_labels gives it.
+        input = norm(*mod_it);
     }
     // Top-level input_modalities/output_modalities.
     if (input.empty()) input = norm(m.value("input_modalities", json::array()));
@@ -600,6 +657,12 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // the merged view, so listing and model/info follow the same rules and
     // model/info — the richer source — wins wherever both report a key.
     const std::string upstream_id = listing["id"].get<std::string>();
+    // The listing's own reasoning decision: when model-info sends only
+    // reasoning metadata (e.g. an effort-tier object) and no boolean, the
+    // merged entry carries no boolean and the listing's decision must still
+    // govern the effort tiers.
+    const std::optional<bool> listing_reasoning =
+        explicit_flag(listing, {"reasoning", "supports_reasoning"});
     json merged = listing;
     if (model_info != nullptr && model_info->is_object()) {
         for (auto it = model_info->begin(); it != model_info->end(); ++it) {
@@ -643,6 +706,32 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                 }
             }
             merged[group.canonical] = *mi_decision;
+        }
+
+        // Canonicalize modalities across the two original sources so the
+        // per-direction values do not depend on which field shape each
+        // source used (a model-info top-level list must weigh the same as
+        // one under architecture). Model-info wins per direction when it
+        // reports one; the legacy flat array counts as input metadata.
+        // The merged entry then carries only the resolved top-level arrays,
+        // so every parser sees the same evidence.
+        const auto listing_modalities = parse_cloud_modalities(listing);
+        const auto mi_modalities = parse_cloud_modalities(*model_info);
+        const std::vector<std::string>& resolved_input =
+            mi_modalities.first.empty() ? listing_modalities.first : mi_modalities.first;
+        const std::vector<std::string>& resolved_output =
+            mi_modalities.second.empty() ? listing_modalities.second : mi_modalities.second;
+        merged.erase("architecture");
+        merged.erase("modalities");
+        merged.erase("input_modalities");
+        merged.erase("output_modalities");
+        // Only non-empty arrays are set back: an absent key keeps the
+        // "not reported" semantics the capability ID fallback relies on.
+        if (!resolved_input.empty()) {
+            merged["input_modalities"] = resolved_input;
+        }
+        if (!resolved_output.empty()) {
+            merged["output_modalities"] = resolved_output;
         }
     }
 
@@ -690,10 +779,14 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.cost_output_per_million = cost.second;
     info.reasoning_effort_levels = parse_cloud_reasoning_efforts(merged);
     // An explicit reasoning:false clears the effort tiers the listing or
-    // model-info reports, keeping the label and its tiers consistent.
+    // model-info reports, keeping the label and its tiers consistent. The
+    // listing's decision applies when the overlay left no boolean (a
+    // model-info reasoning object is metadata, not a flag).
     const std::optional<bool> reasoning_flag =
         explicit_flag(merged, {"reasoning", "supports_reasoning"});
-    if (reasoning_flag.has_value() && !*reasoning_flag) {
+    const std::optional<bool> effective_reasoning =
+        reasoning_flag.has_value() ? reasoning_flag : listing_reasoning;
+    if (effective_reasoning.has_value() && !*effective_reasoning) {
         info.reasoning_effort_levels.clear();
     }
     const auto modalities = parse_cloud_modalities(merged);
@@ -1481,8 +1574,16 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
     if (!chat_models.empty()) {
         const std::string info_url = upstream_url(base_url, "/model/info");
         try {
+            // Redirects stay unfollowed: the request carries the provider's
+            // auth headers, and a cross-origin redirect (a scheme-only policy
+            // permits one) would deliver them to another host. A provider
+            // that redirects loses enrichment but keeps its listing.
+            // The body is capped: a hostile or broken catalog must not grow
+            // the server's peak memory in exchange for display-only metadata.
             utils::HttpResponse info_response = utils::HttpClient::get(
-                info_url, headers, /*timeout_seconds=*/5, policy);
+                info_url, headers, /*timeout_seconds=*/5, policy,
+                /*max_body_bytes=*/kMaxModelInfoBodyBytes,
+                /*cancel=*/{}, /*follow_redirects=*/false);
             if (info_response.status_code == 200) {
                 model_info_by_name = parse_model_info_index(json::parse(info_response.body));
             } else if (info_response.status_code == 404 || info_response.status_code == 405 ||

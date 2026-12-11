@@ -13,6 +13,7 @@
 
 #include <cstdio>
 #include <map>
+#include <atomic>
 #include <string>
 #include <thread>
 
@@ -603,6 +604,86 @@ int main() {
         }
     }
 
+    // A redirect on /v1/model/info is not followed: the request carries the
+    // provider's auth headers, so only the original origin sees them. The
+    // provider keeps its listing-only discovery.
+    {
+        httplib::Server svr;
+        std::atomic<int> redirect_target_hits{0};
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration redirect: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [&port](const httplib::Request&, httplib::Response& res) {
+                res.set_redirect("http://127.0.0.1:" + std::to_string(port) + "/v1/enriched");
+            });
+            svr.Get("/v1/enriched", [&redirect_target_hits](const httplib::Request&,
+                                                             httplib::Response& res) {
+                ++redirect_target_hits;
+                res.set_content(R"json({"data": [
+                    {"model_name": "test-model", "model_info": {"context_window": 262144}}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration redirect: discovers 1 model");
+            if (models.size() == 1) {
+                r.check(models[0].max_context_window == 100000,
+                        "integration redirect: listing context kept when model/info redirects");
+                r.check(redirect_target_hits.load() == 0,
+                        "integration redirect: the redirect target was never contacted");
+            }
+        }
+    }
+
+    // A model-info response past the size cap aborts the fetch and discovery
+    // falls back to the listing.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration size cap: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                // 9 MB: past kMaxModelInfoBodyBytes (8 MB).
+                res.set_content(std::string(9 * 1024 * 1024, 'a'), "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration size cap: discovers 1 model");
+            if (models.size() == 1) {
+                r.check(models[0].max_context_window == 100000,
+                        "integration size cap: listing context kept when model/info overshoots");
+            }
+        }
+    }
+
     // Capability precedence and merge rules as unit tests: the enrichment is
     // JSON in / ModelInfo out, so these scenarios need no loopback server.
     // One happy-path and one 404 loopback test above cover the fetch itself.
@@ -967,6 +1048,114 @@ int main() {
             const auto info = discover(listing, nlohmann::json());
             r.check(info.supports_temperature.has_value() && !*info.supports_temperature,
                     "merge: an empty supported_parameters list yields a reported false");
+        }
+
+        // 18. The architecture.modality summary string: a text-only input side
+        //     beats the ID-based vision inference, an image-bearing input side
+        //     counts as evidence, an image output side does not, and concrete
+        //     input arrays outweigh the coarse summary.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-text-arch"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text->text"}}}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: a text->text architecture suppresses gpt-4o vision inference");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "quiet-model"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text+image->text"}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: an image-bearing architecture.modality input side implies vision");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "image-output"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text->image"}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision") && info.input_modalities.empty(),
+                    "merge: an image output side implies no image input");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "arrays-vs-string"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text+image->text"},
+                                   {"input_modalities", nlohmann::json::array({"text"})}}}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: concrete input arrays outweigh the modality summary string");
+        }
+
+        // 19. Modality precedence is per direction across field shapes: a
+        //     model-info list replaces the listing's whichever shape each
+        //     source used.
+        {
+            nlohmann::json listing = {
+                {"id", "arch-vs-toplevel"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info top-level list beats a listing architecture list");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info top-level list is applied");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "toplevel-vs-arch"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"architecture",
+                                   {{"input_modalities", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info architecture list beats a listing top-level list");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info architecture list is applied");
+        }
+
+        // 20. The legacy flat modalities array is input metadata: an
+        //     output-only model-info object keeps it, and a bare listing
+        //     stores it directly.
+        {
+            nlohmann::json listing = {
+                {"id", "legacy-array"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat"})},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: an output-only model-info object keeps the legacy array's vision");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: the legacy array's image input survives the output-only overlay");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: the model-info output modalities are merged in");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "legacy-alone"}, {"supports_chat", true},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "merge: a bare legacy modalities array implies vision");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: a bare legacy modalities array is stored as input metadata");
+        }
+
+        // 21. A listing reasoning:false keeps governing when model-info sends
+        //     only a reasoning object (metadata, not a flag).
+        {
+            nlohmann::json listing = {
+                {"id", "neg-reason-object"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: a listing reasoning:false clears tiers a reasoning object reports");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: a listing reasoning:false suppresses the reasoning label");
         }
     }
 
