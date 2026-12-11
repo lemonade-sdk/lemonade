@@ -383,7 +383,7 @@ public:
             if (!stdout_thread) {
                 fail_spawn(stdout_read, stderr_read);
             }
-            stdout_args.release();
+            static_cast<void>(stdout_args.release());
             CloseHandle(stdout_thread);
 
             auto stderr_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stderr_read, classify_line});
@@ -391,7 +391,7 @@ public:
             if (!stderr_thread) {
                 fail_spawn(stderr_read, nullptr);
             }
-            stderr_args.release();
+            static_cast<void>(stderr_args.release());
             CloseHandle(stderr_thread);
         }
 

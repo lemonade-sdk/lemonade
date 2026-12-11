@@ -48,6 +48,8 @@ int main() {
     expect("\r", ProcessLineLevel::Drop);
     expect("flm.http_response id=req-1 method=GET route=/v1/systemone/models status=200",
            ProcessLineLevel::Debug);
+    expect("flm.http_response id=req-4 method=GET route=/v1/models status=304",
+           ProcessLineLevel::Debug);
 
     // Request bodies are summarized without user text, and the summary stays out of INFO.
     expect("[LOG]  Body (812 bytes; FLM_LOG_CONTENT=1 shows the text): "
@@ -60,6 +62,8 @@ int main() {
            ProcessLineLevel::Warning);
     expect("flm.http_response id=req-3 method=GET route=unmatched status=404",
            ProcessLineLevel::Warning);
+    expect("[WARNING]  --auto-model is enabled without --decision", ProcessLineLevel::Warning);
+    expect("[Warning]  Default model tag not found. Falling back", ProcessLineLevel::Warning);
     expect("[ERROR]  NPU device not found", ProcessLineLevel::Error);
     expect("Failed to load model: llama3.2:1b", ProcessLineLevel::Error);
     expect("[LOG]  Error parsing request body: <hidden>", ProcessLineLevel::Error);

@@ -30,7 +30,7 @@ inline utils::ProcessLineLevel classify_flm_output_line(const std::string& line)
             return ProcessLineLevel::Info;
         }
         const int status = std::atoi(line.c_str() + status_pos + 8);
-        return status >= 200 && status < 300 ? ProcessLineLevel::Debug : ProcessLineLevel::Warning;
+        return status < 400 ? ProcessLineLevel::Debug : ProcessLineLevel::Warning;
     }
 
     if (line.find_first_not_of("=\r") == std::string::npos ||
@@ -47,6 +47,9 @@ inline utils::ProcessLineLevel classify_flm_output_line(const std::string& line)
     std::string lowered = line;
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lowered.rfind("[warning]", 0) == 0) {
+        return ProcessLineLevel::Warning;
+    }
     if (lowered.find("error") != std::string::npos || lowered.find("failed") != std::string::npos) {
         return ProcessLineLevel::Error;
     }
