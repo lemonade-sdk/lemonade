@@ -4,6 +4,7 @@
 #include <string>
 
 using lemon::backends::FlmOutputClassifier;
+using lemon::utils::ProcessLineClassifier;
 using lemon::utils::ProcessLineLevel;
 
 namespace {
@@ -21,7 +22,8 @@ const char* level_name(ProcessLineLevel level) {
 
 int failures = 0;
 
-void expect(FlmOutputClassifier& classify, const std::string& line, ProcessLineLevel expected) {
+template <typename Classifier>
+void expect(Classifier& classify, const std::string& line, ProcessLineLevel expected) {
     const ProcessLineLevel actual = classify(line);
     const bool ok = actual == expected;
     std::printf("[%s] %-8s <- %s\n", ok ? "PASS" : "FAIL", level_name(actual), line.c_str());
@@ -90,19 +92,32 @@ int main() {
         expect(stdout_stream, "[FLM]  WebServer started", ProcessLineLevel::Info);
     }
     {
+        // Another I/O thread can print between the header and the body.
         FlmOutputClassifier stdout_stream;
         expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
-        expect(stdout_stream, "\"error text\"", ProcessLineLevel::Debug);
+        expect(stdout_stream, "[FLM]  Loading model", ProcessLineLevel::Info);
+        expect(stdout_stream, "", ProcessLineLevel::Drop);
+        expect(stdout_stream, "{", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    \"content\": \"secret error\"", ProcessLineLevel::Debug);
+        expect(stdout_stream, "}", ProcessLineLevel::Debug);
         expect(stdout_stream, "Failed to load model: llama3.2:1b", ProcessLineLevel::Error);
     }
     {
-        // A body cut short by another line ends there; the line itself is still classified.
+        // A line printed inside a body is classified on its own; the body stays hidden.
         FlmOutputClassifier stdout_stream;
         expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
         expect(stdout_stream, "{", ProcessLineLevel::Debug);
         expect(stdout_stream, "    \"model\": \"llama3.2:1b\",", ProcessLineLevel::Debug);
         expect(stdout_stream, "[ERROR]  NPU device not found", ProcessLineLevel::Error);
-        expect(stdout_stream, "}", ProcessLineLevel::Info);
+        expect(stdout_stream, "    \"content\": \"failed\"", ProcessLineLevel::Debug);
+        expect(stdout_stream, "}", ProcessLineLevel::Debug);
+        expect(stdout_stream, "    indented text after the body", ProcessLineLevel::Info);
+    }
+    {
+        FlmOutputClassifier stdout_stream;
+        expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
+        expect(stdout_stream, "{}", ProcessLineLevel::Debug);
+        expect(stdout_stream, "404 error not found", ProcessLineLevel::Error);
     }
     {
         // A header with no body behind it does not hide the next line.
@@ -116,7 +131,6 @@ int main() {
         expect(stdout_stream, "[LOG]  Body (812 bytes; FLM_LOG_CONTENT=1 shows the text): "
                               "{\"messages\":\"<3 items>\",\"stream\":true}",
                ProcessLineLevel::Debug);
-        expect(stdout_stream, "{", ProcessLineLevel::Info);
         expect(stdout_stream, "    indented", ProcessLineLevel::Info);
     }
     {
@@ -124,13 +138,24 @@ int main() {
         FlmOutputClassifier stdout_stream;
         FlmOutputClassifier stderr_stream;
         expect(stdout_stream, "[LOG]  Body: ", ProcessLineLevel::Debug);
-        expect(stderr_stream, "{", ProcessLineLevel::Info);
         expect(stdout_stream, "{", ProcessLineLevel::Debug);
         expect(stderr_stream, "    stderr text", ProcessLineLevel::Info);
         expect(stdout_stream, "    \"content\": \"secret\"", ProcessLineLevel::Debug);
         FlmOutputClassifier copy = stdout_stream;
         expect(copy, "}", ProcessLineLevel::Debug);
         expect(stdout_stream, "    \"stream\": true", ProcessLineLevel::Debug);
+    }
+    {
+        // The process layer copies one classifier per reader and keeps a pristine copy.
+        const ProcessLineClassifier pristine = FlmOutputClassifier{};
+        ProcessLineClassifier stdout_reader = pristine;
+        ProcessLineClassifier stderr_reader = pristine;
+        expect(stdout_reader, "{", ProcessLineLevel::Debug);
+        expect(stdout_reader, "    \"content\": \"secret error\"", ProcessLineLevel::Debug);
+        expect(stderr_reader, "    stderr error", ProcessLineLevel::Error);
+        ProcessLineClassifier restarted = pristine;
+        expect(restarted, "    restarted error", ProcessLineLevel::Error);
+        expect(stdout_reader, "}", ProcessLineLevel::Debug);
     }
 
     // Failures stay visible.
