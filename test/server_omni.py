@@ -374,6 +374,7 @@ class OmniTests(ServerTestBase):
                     ],
                 }
             ],
+            temperature=0.0,
             stream=False,
         )
 

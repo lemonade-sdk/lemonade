@@ -14,6 +14,7 @@ import json
 import platform
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
@@ -24,11 +25,14 @@ except ImportError:
     ollama_lib = None
 
 from utils.server_base import (
+    REGISTRY_THROTTLE_RETRY_SECONDS,
     ServerTestBase,
     _auth_headers,
+    is_registry_throttle_message,
     model_recipe_options,
     pull_model_with_retry,
     run_server_tests,
+    take_registry_throttle_delay,
     unload_all_models,
 )
 from utils.test_models import (
@@ -1766,20 +1770,30 @@ class OllamaTests(ServerTestBase):
     def test_031_pull_go_client_request(self):
         """`ollama pull X` streams /api/pull with name set and model empty."""
         self.ensure_model_pulled()
-        response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/pull",
-            json={
-                "model": "",
-                "username": "",
-                "password": "",
-                "name": ENDPOINT_TEST_MODEL,
-            },
-            timeout=TIMEOUT_MODEL_OPERATION,
-            stream=True,
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        chunks = [json.loads(line) for line in response.iter_lines() if line]
-        self.assertGreater(len(chunks), 0)
+        while True:
+            response = requests.post(
+                f"{OLLAMA_BASE_URL}/api/pull",
+                json={
+                    "model": "",
+                    "username": "",
+                    "password": "",
+                    "name": ENDPOINT_TEST_MODEL,
+                },
+                timeout=TIMEOUT_MODEL_OPERATION,
+                stream=True,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            chunks = [json.loads(line) for line in response.iter_lines() if line]
+            self.assertGreater(len(chunks), 0)
+            # This stream reports a throttled registry as a plain error line,
+            # with no registry_unavailable code and no retry_after.
+            if not is_registry_throttle_message(chunks[-1].get("error")):
+                break
+            delay = take_registry_throttle_delay(REGISTRY_THROTTLE_RETRY_SECONDS)
+            if delay <= 0:
+                break
+            print(f"Registry unavailable for /api/pull. Retrying in {delay}s.")
+            time.sleep(delay)
         self.assertEqual(chunks[-1].get("status"), "success", chunks[-1])
 
     def test_032_chat_think_levels(self):
