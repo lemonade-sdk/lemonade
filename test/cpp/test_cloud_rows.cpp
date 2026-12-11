@@ -9,10 +9,13 @@
 
 #include <algorithm>
 
+#include <condition_variable>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using lemon::ModelInfo;
@@ -133,12 +136,57 @@ static void test_evict_and_the_empty_ask() {
           CloudRows(store, nullptr).refresh("p1") == 0);
 }
 
+static void test_refresh_discarded_after_a_racing_evict() {
+    // The listing call parks until the evict has gone through, so the refresh
+    // fetches with the pre-eviction generation while holding no store lock.
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+
+    CloudRows rows(store, [&](const std::string&) {
+        std::unique_lock<std::mutex> lock(m);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+        return std::vector<ModelInfo>{listed("alpha", "p1")};
+    });
+
+    std::thread in_flight([&] { rows.refresh("p1"); });
+    {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return entered; });
+    }
+    check("an evict under an in-flight refresh has nothing to take yet",
+          rows.evict("p1") == 0);
+    {
+        std::lock_guard<std::mutex> lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    in_flight.join();
+
+    // The refresh raced the credential deletion: its result is discarded
+    // instead of republishing rows beside the deleted key.
+    check("the raced refresh publishes nothing",
+          store.read()->find("alpha") == nullptr && names_of(store).empty());
+
+    // A refresh started after the eviction captures the new generation and
+    // publishes normally.
+    check("a refresh started after the eviction publishes",
+          rows.refresh("p1") == 1 && store.read()->find("alpha") != nullptr);
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
     test_refresh_does_not_take_a_held_name();
     test_rows_a_listing_left_undressed();
     test_evict_and_the_empty_ask();
+    test_refresh_discarded_after_a_racing_evict();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
