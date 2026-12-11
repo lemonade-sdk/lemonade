@@ -702,10 +702,36 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         // so every parser sees the same evidence.
         const auto listing_modalities = parse_cloud_modalities(listing);
         const auto mi_modalities = parse_cloud_modalities(*model_info);
-        const std::vector<std::string>& resolved_input =
-            mi_modalities.first.empty() ? listing_modalities.first : mi_modalities.first;
-        const std::vector<std::string>& resolved_output =
-            mi_modalities.second.empty() ? listing_modalities.second : mi_modalities.second;
+        // An explicitly reported model-info list wins per direction even when
+        // it is empty: an empty input list is a decision against image input
+        // and must not fall back to the listing's arrays or the coarse
+        // modality summary. Presence is tracked per shape the parser reads,
+        // separately from the normalized contents.
+        auto reports_input_list = [](const json& m) {
+            return (m.contains("architecture") && m["architecture"].is_object() &&
+                    m["architecture"].contains("input_modalities") &&
+                    m["architecture"]["input_modalities"].is_array()) ||
+                   (m.contains("modalities") &&
+                    ((m["modalities"].is_object() && m["modalities"].contains("input") &&
+                      m["modalities"]["input"].is_array()) ||
+                     m["modalities"].is_array())) ||
+                   (m.contains("input_modalities") && m["input_modalities"].is_array());
+        };
+        auto reports_output_list = [](const json& m) {
+            return (m.contains("architecture") && m["architecture"].is_object() &&
+                    m["architecture"].contains("output_modalities") &&
+                    m["architecture"]["output_modalities"].is_array()) ||
+                   (m.contains("modalities") && m["modalities"].is_object() &&
+                    m["modalities"].contains("output") &&
+                    m["modalities"]["output"].is_array()) ||
+                   (m.contains("output_modalities") && m["output_modalities"].is_array());
+        };
+        const bool mi_reports_input = reports_input_list(*model_info);
+        const bool mi_reports_output = reports_output_list(*model_info);
+        const std::vector<std::string> resolved_input =
+            mi_reports_input ? mi_modalities.first : listing_modalities.first;
+        const std::vector<std::string> resolved_output =
+            mi_reports_output ? mi_modalities.second : listing_modalities.second;
         merged.erase("modalities");
         merged.erase("input_modalities");
         merged.erase("output_modalities");
@@ -722,12 +748,13 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         } else {
             merged.erase("architecture");
         }
-        // Only non-empty arrays are set back: an absent key keeps the
-        // "not reported" semantics the capability ID fallback relies on.
-        if (!resolved_input.empty()) {
+        // A non-empty resolved array is always set back. An empty one is set
+        // only when its source explicitly reported it, keeping the absent key
+        // as "not reported" for the capability ID fallback.
+        if (!resolved_input.empty() || mi_reports_input) {
             merged["input_modalities"] = resolved_input;
         }
-        if (!resolved_output.empty()) {
+        if (!resolved_output.empty() || mi_reports_output) {
             merged["output_modalities"] = resolved_output;
         }
     }

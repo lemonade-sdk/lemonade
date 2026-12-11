@@ -1219,6 +1219,34 @@ int main() {
             r.check(!has_label(info.labels, "reasoning"),
                     "merge: the listing reasoning:false suppresses the label parameter metadata adds");
         }
+
+        // 25. An explicitly empty model-info input list is a decision, not an
+        //     absence: it beats the architecture.modality summary, replaces
+        //     the listing's arrays, and fabricates nothing.
+        {
+            nlohmann::json listing = {
+                {"id", "summary-empty-mi"}, {"supports_chat", true},
+                {"architecture", {{"modality", "text+image->text"}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: without model-info the image-bearing summary implies vision");
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicitly empty model-info input list beats the summary");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty input list fabricates no input modalities");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "empty-replaces"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicitly empty model-info input list replaces the listing's");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty model-info input list strips the stored input");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
