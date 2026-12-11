@@ -543,6 +543,7 @@ int main() {
                 ]})json", "application/json");
             });
             std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
 
             const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
             auto models = CloudServer::discover_models("test", "test-key", base_url,
@@ -583,6 +584,7 @@ int main() {
                 res.set_content("not found", "text/plain");
             });
             std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
 
             const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
             auto models = CloudServer::discover_models("test", "test-key", base_url,
@@ -839,6 +841,132 @@ int main() {
                     "merge: the model-info deployment id does not overlay the listing id");
             r.check(info.max_context_window == 4096,
                     "merge: model-info limits are read even when its id is skipped");
+        }
+
+        // 13. Nested modality objects merge per sub-key: a model-info entry
+        //     that reports only output modalities preserves the listing's
+        //     input modalities, and an explicit text-only input list still
+        //     replaces them.
+        {
+            nlohmann::json listing = {
+                {"id", "out-only-mi"}, {"supports_chat", true},
+                {"modalities", {{"input", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: output-only model-info modalities keep the listing vision label");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: output-only model-info modalities keep the listing image input");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: output-only model-info modalities are merged in");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "input-replace"}, {"supports_chat", true},
+                {"modalities", {{"input", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"modalities", {{"input", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info input list replaces the listing's");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") == info.input_modalities.end(),
+                    "merge: a model-info text-only input list strips the image modality");
+        }
+
+        // 14. Capability aliases are resolved per source: a model-info decision
+        //     spelled under a different alias than the listing's still wins,
+        //     and the listing's decision stands when model-info has none.
+        {
+            nlohmann::json listing = {{"id", "alias-1"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"supports_image_input", false}};
+            r.check(!has_label(discover(listing, mi).labels, "vision"),
+                    "merge: model-info supports_image_input:false beats a listing supports_vision:true");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-2"}, {"supports_chat", true},
+                                      {"supports_image_input", true}};
+            nlohmann::json mi = {{"supports_vision", false}};
+            r.check(!has_label(discover(listing, mi).labels, "vision"),
+                    "merge: model-info supports_vision:false beats a listing supports_image_input:true");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-3"}, {"supports_chat", true},
+                                      {"reasoning", {{"supported_efforts",
+                                          nlohmann::json::array({"low", "high"})}}}};
+            nlohmann::json mi = {{"supports_reasoning", false}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: model-info supports_reasoning:false clears listing effort tiers");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: model-info supports_reasoning:false suppresses the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-4"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"supports_image_input", true}};
+            r.check(has_label(discover(listing, mi).labels, "vision"),
+                    "merge: agreeing aliases keep the capability on");
+        }
+
+        // 15. Output-only model-info metadata does not suppress the ID-based
+        //     vision inference: a bare gpt-4o with model-info output
+        //     modalities still infers vision from its id.
+        {
+            nlohmann::json listing = {{"id", "gpt-4o-out-only"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: output-only model-info metadata keeps the gpt-4o vision inference");
+        }
+
+        // 16. Limit precedence across the two sources: a zero model-info value
+        //     erases nothing, and a model-info max_input_tokens stays the last
+        //     resort behind an explicit listing context window.
+        {
+            nlohmann::json listing = {{"id", "zero-out"}, {"supports_chat", true},
+                                      {"max_output_tokens", 4096}};
+            nlohmann::json mi = {{"max_output_tokens", 0}};
+            r.check(discover(listing, mi).max_output_tokens == 4096,
+                    "merge: a zero model-info max_output_tokens keeps the listing value");
+        }
+        {
+            nlohmann::json listing = {{"id", "ctx-vs-budget"}, {"supports_chat", true},
+                                      {"context_length", 128000}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}};
+            r.check(discover(listing, mi).max_context_window == 128000,
+                    "merge: a model-info max_input_tokens never beats a listing context_length");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-ctx"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"context_window", 262144}};
+            r.check(discover(listing, mi).max_context_window == 262144,
+                    "merge: a model-info context_window beats a listing max_input_tokens");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-budget"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"max_input_tokens", 131072}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: with no explicit window anywhere, the model-info budget wins");
+        }
+
+        // 17. Temperature support stays unset unless a real parameter list is
+        //     reported: a null list is not a list, an empty array is one.
+        {
+            nlohmann::json listing = {{"id", "null-params"}, {"supports_chat", true},
+                                      {"supported_parameters", nullptr}};
+            r.check(!discover(listing, nlohmann::json()).supports_temperature.has_value(),
+                    "merge: a null supported_parameters list leaves temperature not-reported");
+        }
+        {
+            nlohmann::json listing = {{"id", "empty-params"}, {"supports_chat", true},
+                                      {"supported_parameters", nlohmann::json::array()}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(info.supports_temperature.has_value() && !*info.supports_temperature,
+                    "merge: an empty supported_parameters list yields a reported false");
         }
     }
 

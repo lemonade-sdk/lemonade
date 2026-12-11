@@ -225,10 +225,20 @@ std::vector<std::string> capability_labels(const json& m) {
     // (supported_parameters, supported_openai_params) also suppresses the
     // fallback — it marks the provider as publishing structured metadata —
     // while its values contribute positive evidence only, never a negative.
+    // Modality containers count as vision hints only when they actually speak
+    // about input: an output-only object (modalities.output, a bare gpt-4o
+    // plus model-info output_modalities) says nothing about image input and
+    // must not suppress the inference.
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
-                                 m.contains("architecture") || m.contains("modalities") ||
-                                 m.contains("input_modalities") || m.contains("capabilities");
+                                 m.contains("input_modalities") || m.contains("capabilities") ||
+                                 (m.contains("modalities") &&
+                                  (m["modalities"].is_array() ||
+                                   (m["modalities"].is_object() &&
+                                    m["modalities"].contains("input") &&
+                                    m["modalities"]["input"].is_array()))) ||
+                                 (m.contains("architecture") && m["architecture"].is_object() &&
+                                  m["architecture"].contains("input_modalities"));
     const bool has_tools_meta = m.contains("supports_tools") ||
                                 m.contains("function_calling") ||
                                 m.contains("supports_function_calling") ||
@@ -369,7 +379,8 @@ int64_t safe_to_int64(const json& v) {
 
 } // namespace
 
-std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
+std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m,
+                                                            bool include_input_budget) {
     if (!m.is_object()) {
         return {0, 0};
     }
@@ -404,8 +415,10 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
         ctx = find_first_positive(cap_scopes, {"max_model_len"});
     }
     // max_input_tokens is the last fallback: LiteLLM reports the window minus
-    // the output budget, so it must never beat an explicit context key.
-    if (ctx <= 0) {
+    // the output budget, so it must never beat an explicit context key. Callers
+    // that combine limits from two sources turn it off here and apply the
+    // budget themselves as the last resort across both sources.
+    if (ctx <= 0 && include_input_budget) {
         ctx = find_first_positive(cap_scopes, {"max_input_tokens"});
     }
     int64_t max_out = find_first_positive(
@@ -591,7 +604,45 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     if (model_info != nullptr && model_info->is_object()) {
         for (auto it = model_info->begin(); it != model_info->end(); ++it) {
             if (it.key() == "id" || it.value().is_null()) continue;
-            merged[it.key()] = it.value();
+            auto listed = merged.find(it.key());
+            if (listed != merged.end() && listed->is_object() && it.value().is_object()) {
+                // One level deep: a model-info object that reports only some
+                // sub-keys (modalities.output without modalities.input, ...)
+                // must not erase the listing's other sub-keys.
+                for (auto sub = it.value().begin(); sub != it.value().end(); ++sub) {
+                    if (sub.value().is_null()) continue;
+                    (*listed)[sub.key()] = sub.value();
+                }
+            } else {
+                merged[it.key()] = it.value();
+            }
+        }
+        // Capability aliases are resolved per source: an OR across sources
+        // would let a listing "true" survive a model-info "false" merely
+        // because the provider spelled the decision under a different alias
+        // key. The model-info decision, when it has one, wins; without one
+        // the listing's flags stay. Only boolean-valued aliases are erased —
+        // a `reasoning` object carrying effort tiers is metadata, not a flag.
+        struct FlagGroup {
+            const char* canonical;
+            std::initializer_list<const char*> aliases;
+        };
+        for (const FlagGroup& group : {FlagGroup{"supports_vision",
+                                                    {"supports_image_input", "supports_vision", "vision"}},
+                                       FlagGroup{"supports_tools",
+                                                    {"supports_tools", "function_calling",
+                                                     "supports_function_calling"}},
+                                       FlagGroup{"supports_reasoning",
+                                                    {"reasoning", "supports_reasoning"}}}) {
+            const std::optional<bool> mi_decision = explicit_flag(*model_info, group.aliases);
+            if (!mi_decision.has_value()) continue;
+            for (const char* alias : group.aliases) {
+                auto alias_it = merged.find(alias);
+                if (alias_it != merged.end() && alias_it->is_boolean()) {
+                    merged.erase(alias_it);
+                }
+            }
+            merged[group.canonical] = *mi_decision;
         }
     }
 
@@ -611,14 +662,26 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     for (auto& cap : capability_labels(merged)) {
         info.labels.push_back(std::move(cap));
     }
-    // Display-only metadata; never affects routing. The model-info parse wins
-    // per component when it reports one; the listing's parse (including its
-    // per_request_limits cap) fills the gaps.
-    auto limits = parse_cloud_limits(merged);
+    // Display-only metadata; never affects routing. Limits are parsed from the
+    // original sources, not the overlay: a zero or budget-tier value in
+    // model-info must not erase a listing value it does not actually replace,
+    // and a model-info max_input_tokens stays the last resort across both
+    // sources — it must never beat an explicit listing context window.
+    auto limits = parse_cloud_limits(listing);
     if (model_info != nullptr && model_info->is_object()) {
+        const auto mi_explicit_ctx = parse_cloud_limits(*model_info, /*include_input_budget=*/false).first;
         const auto mi_limits = parse_cloud_limits(*model_info);
-        if (mi_limits.first > 0) limits.first = mi_limits.first;
-        if (mi_limits.second > 0) limits.second = mi_limits.second;
+        if (mi_explicit_ctx > 0) {
+            limits.first = mi_explicit_ctx;
+        } else if (parse_cloud_limits(listing, /*include_input_budget=*/false).first <= 0 &&
+                   mi_limits.first > 0) {
+            // No explicit window in either source: the model-info budget wins,
+            // else the listing's own parse (possibly its budget) stands.
+            limits.first = mi_limits.first;
+        }
+        if (mi_limits.second > 0) {
+            limits.second = mi_limits.second;
+        }
     }
     info.max_context_window = limits.first;
     info.max_output_tokens = limits.second;
@@ -636,9 +699,18 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     const auto modalities = parse_cloud_modalities(merged);
     info.input_modalities = modalities.first;
     info.output_modalities = modalities.second;
-    // nullopt when no parameter metadata exists at all: "not reported" and
-    // "reported without temperature" stay distinguishable.
-    if (merged.contains("supported_parameters") || merged.contains("supported_openai_params")) {
+    // nullopt when no usable parameter metadata exists: "not reported" and
+    // "reported without temperature" stay distinguishable. A key carrying a
+    // non-array (e.g. JSON null) is not a list and must not produce a
+    // reported-negative; an empty array is a real list and yields false.
+    auto has_parameter_list = [](const json& m) {
+        for (const char* key : {"supported_parameters", "supported_openai_params"}) {
+            auto it = m.find(key);
+            if (it != m.end() && it->is_array()) return true;
+        }
+        return false;
+    };
+    if (has_parameter_list(merged)) {
         info.supports_temperature = parse_cloud_temperature(merged);
     }
 
@@ -1389,13 +1461,24 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         return models;
     }
 
+    // Chat-only by design; embeddings/audio/reranking/image belong in
+    // sibling backends with diverging wire formats. Filter first so the
+    // optional /v1/model/info fetch below is skipped entirely when the
+    // catalog has no chat model (empty listing, embeddings-only provider).
+    std::vector<const json*> chat_models;
+    for (const auto& m : *model_array) {
+        if (is_chat_model(m)) {
+            chat_models.push_back(&m);
+        }
+    }
+
     // Best-effort enrichment from /v1/model/info. Providers that expose richer
     // per-model metadata there (e.g. LiteLLM) publish it only in that endpoint,
     // not in the /v1/models listing. This is optional and runs synchronously,
     // so it gets a shorter timeout than the listing fetch — providers that
     // don't implement the endpoint fail fast and discovery proceeds unenriched.
     std::map<std::string, json> model_info_by_name;
-    {
+    if (!chat_models.empty()) {
         const std::string info_url = upstream_url(base_url, "/model/info");
         try {
             utils::HttpResponse info_response = utils::HttpClient::get(
@@ -1423,16 +1506,11 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         }
     }
 
-    for (const auto& m : *model_array) {
-        // Chat-only by design; embeddings/audio/reranking/image belong in
-        // sibling backends with diverging wire formats.
-        if (!is_chat_model(m)) {
-            continue;
-        }
-        const std::string upstream_id = m["id"].get<std::string>();
+    for (const json* m : chat_models) {
+        const std::string upstream_id = (*m)["id"].get<std::string>();
         auto info_it = model_info_by_name.find(upstream_id);
         models.push_back(build_discovered_model(
-            provider, m, info_it == model_info_by_name.end() ? nullptr : &info_it->second));
+            provider, *m, info_it == model_info_by_name.end() ? nullptr : &info_it->second));
     }
 
     LOG(INFO, "Cloud") << "Discovered " << models.size()

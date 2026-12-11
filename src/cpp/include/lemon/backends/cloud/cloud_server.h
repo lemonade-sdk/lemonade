@@ -129,7 +129,11 @@ public:
 
     /// Parse context window and completion token limits from a provider's model
     /// JSON entry. Returns {max_context_window, max_output_tokens}.
-    static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m);
+    /// `include_input_budget`=false skips the max_input_tokens last resort —
+    /// for callers that combine limits from two sources and apply the budget
+    /// themselves across both.
+    static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m,
+                                                          bool include_input_budget = true);
 
     /// Parse the reasoning effort tiers a provider reports for a model,
     /// normalised to lowercase ("none", "minimal", "low", "medium", "high",
