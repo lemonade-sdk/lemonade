@@ -838,6 +838,7 @@ const ZH_CN: Record<string, string> = {
   'No files found for this model.': '未找到此模型的文件。',
   'Files appear here once the model has been downloaded.': '模型下载后，文件会显示在这里。',
   'File': '文件',
+  'Location': '位置',
   'Role': '角色',
   'Size': '大小',
   'Not downloaded': '未下载',

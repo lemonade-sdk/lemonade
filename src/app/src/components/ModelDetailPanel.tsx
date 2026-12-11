@@ -2350,6 +2350,23 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
+function parentDir(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (cut < 0) return trimmed;
+  return cut === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, cut);
+}
+
+function fileLocations(files: ModelFileInfo[]): string[] {
+  const dirs: string[] = [];
+  for (const file of files) {
+    if (!file.exists || !file.path) continue;
+    const dir = parentDir(file.path);
+    if (dir && !dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
+}
+
 const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: boolean }> = ({ model, isActive }) => {
   const { t } = useI18n();
   const modelId = model ? String(model.id || '') : '';
@@ -2403,8 +2420,23 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     );
   }
 
+  const locations = fileLocations(files);
+
   return (
     <div className="detail-tab-content detail-files">
+      {locations.length > 0 && (
+        <div className="detail-files__location">
+          <span className="detail-files__location-label">{t('Location')}</span>
+          <ul className="detail-files__location-list">
+            {locations.map(dir => (
+              <li key={dir} className="detail-files__location-path" title={dir}>
+                <Icon name="hard-drive" size={14} aria-hidden="true" />
+                <span>{dir}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <table className="detail-files__table">
         <caption className="sr-only">Files backing {mdName(model) || modelId}</caption>
         <thead>
