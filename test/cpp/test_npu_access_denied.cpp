@@ -3,12 +3,15 @@
 
 #include <cerrno>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <map>
-#include <random>
 #include <string>
 #include <system_error>
+
+#ifndef _WIN32
+#include <fstream>
+#include <map>
+#include <random>
+#endif
 
 #include <lemon/config_file.h>
 #include <lemon/runtime_config.h>
