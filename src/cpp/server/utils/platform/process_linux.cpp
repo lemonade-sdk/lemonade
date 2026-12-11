@@ -308,7 +308,7 @@ ProcessHandle LinuxProcessPlatform::spawn(
             // reader that cannot start ends the child. Killing it closes the
             // write ends, which lets an already started reader reach EOF.
             ::kill(pid, SIGKILL);
-            waitpid(pid, nullptr, 0);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
             for (int fd : unread_fds) {
                 if (fd >= 0) close(fd);
             }
