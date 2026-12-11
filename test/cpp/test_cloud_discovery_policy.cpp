@@ -1057,41 +1057,6 @@ int main() {
                     "merge: an empty supported_parameters list yields a reported false");
         }
 
-        // 18. The architecture.modality summary string: a text-only input side
-        //     beats the ID-based vision inference, an image-bearing input side
-        //     counts as evidence, an image output side does not, and concrete
-        //     input arrays outweigh the coarse summary.
-        {
-            nlohmann::json listing = {
-                {"id", "gpt-4o-text-arch"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text->text"}}}};
-            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
-                    "merge: a text->text architecture suppresses gpt-4o vision inference");
-        }
-        {
-            nlohmann::json listing = {
-                {"id", "quiet-model"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text+image->text"}}}};
-            r.check(has_label(discover(listing, nlohmann::json()).labels, "vision"),
-                    "merge: an image-bearing architecture.modality input side implies vision");
-        }
-        {
-            nlohmann::json listing = {
-                {"id", "image-output"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text->image"}}}};
-            const auto info = discover(listing, nlohmann::json());
-            r.check(!has_label(info.labels, "vision") && info.input_modalities.empty(),
-                    "merge: an image output side implies no image input");
-        }
-        {
-            nlohmann::json listing = {
-                {"id", "arrays-vs-string"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text+image->text"},
-                                   {"input_modalities", nlohmann::json::array({"text"})}}}};
-            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
-                    "merge: concrete input arrays outweigh the modality summary string");
-        }
-
         // 19. Modality precedence is per direction across field shapes: a
         //     model-info list replaces the listing's whichever shape each
         //     source used.
@@ -1189,20 +1154,6 @@ int main() {
                     "merge: enrichment keeps the listing-only stored input modalities");
         }
 
-        // 23. Canonicalization keeps the architecture.modality summary: a
-        //     text-only summary suppresses the ID fallback with and without
-        //     enrichment.
-        {
-            nlohmann::json listing = {
-                {"id", "gpt-4o-summary"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text->text"}}}};
-            r.check(!has_label(discover(listing, nlohmann::json()).labels, "vision"),
-                    "merge: the text-only summary suppresses vision on the listing-only path");
-            nlohmann::json mi = {{"context_window", 4096}};
-            r.check(!has_label(discover(listing, mi).labels, "vision"),
-                    "merge: the summary survives canonicalization and still suppresses vision");
-        }
-
         // 24. The effective reasoning decision governs the label as well as
         //     the tiers: a listing reasoning:false beats parameter metadata
         //     plus a model-info reasoning object.
@@ -1221,18 +1172,18 @@ int main() {
         }
 
         // 25. An explicitly empty model-info input list is a decision, not an
-        //     absence: it beats the architecture.modality summary, replaces
-        //     the listing's arrays, and fabricates nothing.
+        //     absence: it beats the listing's architecture input list, replaces
+        //     it, and fabricates nothing.
         {
             nlohmann::json listing = {
-                {"id", "summary-empty-mi"}, {"supports_chat", true},
-                {"architecture", {{"modality", "text+image->text"}}}};
+                {"id", "arch-empty-mi"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})}}}};
             r.check(has_label(discover(listing, nlohmann::json()).labels, "vision"),
-                    "merge: without model-info the image-bearing summary implies vision");
+                    "merge: without model-info the architecture input list implies vision");
             nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
             const auto info = discover(listing, mi);
             r.check(!has_label(info.labels, "vision"),
-                    "merge: an explicitly empty model-info input list beats the summary");
+                    "merge: an explicitly empty model-info input list beats the listing's");
             r.check(info.input_modalities.empty(),
                     "merge: an explicitly empty input list fabricates no input modalities");
         }

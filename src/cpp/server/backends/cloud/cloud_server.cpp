@@ -155,6 +155,41 @@ std::optional<bool> explicit_flag(const json& m,
     return value;
 }
 
+std::string to_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+// Canonical effort-tier vocabulary, matching the effort list the reasoning
+// support filters to.
+const std::vector<std::string> kEffortTiers = {
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"};
+
+// Whether the entry reports an input (or output) modality list in any shape
+// parse_cloud_modalities reads: architecture.input_modalities/output_modalities,
+// modalities.input/output, the legacy flat modalities array (input only), or
+// top-level input_modalities/output_modalities.
+bool reports_modality_list(const json& m, bool input) {
+    if (!m.is_object()) return false;
+    const char* top_key = input ? "input_modalities" : "output_modalities";
+    if (m.contains(top_key) && m[top_key].is_array()) return true;
+    if (input && m.contains("modalities") && m["modalities"].is_array()) return true;
+    if (m.contains("modalities") && m["modalities"].is_object()) {
+        const char* sub_key = input ? "input" : "output";
+        if (m["modalities"].contains(sub_key) && m["modalities"][sub_key].is_array()) {
+            return true;
+        }
+    }
+    if (m.contains("architecture") && m["architecture"].is_object()) {
+        const char* arch_key = input ? "input_modalities" : "output_modalities";
+        if (m["architecture"].contains(arch_key) && m["architecture"][arch_key].is_array()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Detect capability labels (vision / tool-calling / reasoning) from a
 // /v1/models entry (or a listing/model-info merge of one), normalising the
 // divergent fields providers use into lemonade's shared label vocabulary so
@@ -170,10 +205,7 @@ std::vector<std::string> capability_labels(const json& m) {
         if (!arr.is_array()) return false;
         for (const auto& e : arr) {
             if (!e.is_string()) continue;
-            std::string s = e.get<std::string>();
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (s == needle) return true;
+            if (to_lower(e.get<std::string>()) == needle) return true;
         }
         return false;
     };
@@ -182,55 +214,19 @@ std::vector<std::string> capability_labels(const json& m) {
     // modalities use (parse_cloud_modalities: architecture lists, then
     // modalities.input, then the legacy flat array, then top-level) so the
     // vision label and the stored input vector can never disagree about which
-    // array decided. Tri-state: nullopt when no input list is reported,
-    // letting the coarse architecture.modality summary decide.
+    // array decided. Tri-state: nullopt when no input list is reported.
     std::optional<bool> input_decision;
-    {
-        const bool has_input_list =
-            (m.contains("architecture") && m["architecture"].is_object() &&
-             m["architecture"].contains("input_modalities") &&
-             m["architecture"]["input_modalities"].is_array()) ||
-            (m.contains("modalities") && m["modalities"].is_object() &&
-             m["modalities"].contains("input") && m["modalities"]["input"].is_array()) ||
-            (m.contains("modalities") && m["modalities"].is_array()) ||
-            (m.contains("input_modalities") && m["input_modalities"].is_array());
-        if (has_input_list) {
-            const auto resolved = CloudServer::parse_cloud_modalities(m).first;
-            input_decision = std::find(resolved.begin(), resolved.end(), "image") !=
-                             resolved.end();
-        }
+    if (reports_modality_list(m, /*input=*/true)) {
+        const auto resolved = CloudServer::parse_cloud_modalities(m).first;
+        input_decision = std::find(resolved.begin(), resolved.end(), "image") !=
+                         resolved.end();
     }
 
-    // OpenRouter-style architecture.modality "input->output": the input side is
-
-    // OpenRouter-style architecture.modality "input->output": the input side is
-    // explicit metadata about image input, so a text-only input side decides
-    // ahead of the ID fallback (an id like gpt-4o must not re-add vision that
-    // a text->text architecture reports away). Only a parsed pair counts;
-    // an unparseable value says nothing.
-    std::optional<bool> modality_string_says_image;
-    if (m.contains("architecture") && m["architecture"].is_object()) {
-        auto mod_it = m["architecture"].find("modality");
-        if (mod_it != m["architecture"].end() && mod_it->is_string()) {
-            std::string s = mod_it->get<std::string>();
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            const auto arrow = s.find("->");
-            if (arrow != std::string::npos) {
-                modality_string_says_image =
-                    s.substr(0, arrow).find("image") != std::string::npos;
-            }
-        }
-    }
-
-    // Vision: an explicit boolean flag decides; the resolved input list is the
-    // next evidence (more specific than the modality summary string), the
-    // summary string after them — never an override of an explicit false.
+    // Vision: an explicit boolean flag decides; the resolved input list is
+    // the next evidence — never an override of an explicit false.
     std::optional<bool> vision_flag =
         explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
-    bool vision = vision_flag.has_value() ? *vision_flag
-                  : input_decision.has_value() ? *input_decision
-                  : modality_string_says_image.value_or(false);
+    bool vision = vision_flag.value_or(input_decision.value_or(false));
 
     const json params = m.value("supported_parameters", json::array());
     const json caps = m.value("capabilities", json::array());
@@ -249,8 +245,8 @@ std::vector<std::string> capability_labels(const json& m) {
     // LiteLLM-style supports_<tier>_reasoning_effort flags: positive evidence
     // only, consulted when the explicit flags did not decide.
     if (!reasoning_flag.has_value()) {
-        for (const auto& tier : {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}) {
-            const std::string key = "supports_" + std::string(tier) + "_reasoning_effort";
+        for (const auto& tier : kEffortTiers) {
+            const std::string key = "supports_" + tier + "_reasoning_effort";
             if (explicit_flag(m, {key.c_str()}).value_or(false)) reasoning = true;
         }
     }
@@ -264,19 +260,11 @@ std::vector<std::string> capability_labels(const json& m) {
     // Modality containers count as vision hints only when they actually speak
     // about input: an output-only object (modalities.output, a bare gpt-4o
     // plus model-info output_modalities) says nothing about image input and
-    // must not suppress the inference. A parsed architecture.modality pair
-    // counts too — it decided above.
+    // must not suppress the inference.
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
                                  m.contains("input_modalities") || m.contains("capabilities") ||
-                                 modality_string_says_image.has_value() ||
-                                 (m.contains("modalities") &&
-                                  (m["modalities"].is_array() ||
-                                   (m["modalities"].is_object() &&
-                                    m["modalities"].contains("input") &&
-                                    m["modalities"]["input"].is_array()))) ||
-                                 (m.contains("architecture") && m["architecture"].is_object() &&
-                                  m["architecture"].contains("input_modalities"));
+                                 reports_modality_list(m, /*input=*/true);
     const bool has_tools_meta = m.contains("supports_tools") ||
                                 m.contains("function_calling") ||
                                 m.contains("supports_function_calling") ||
@@ -289,9 +277,7 @@ std::vector<std::string> capability_labels(const json& m) {
                                     m.contains("reasoning_effort_levels") ||
                                     m.contains("supported_efforts");
     if (m.contains("id") && m["id"].is_string()) {
-        std::string id = m["id"].get<std::string>();
-        std::transform(id.begin(), id.end(), id.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string id = to_lower(m["id"].get<std::string>());
         if (!has_vision_meta) {
             if (id_contains(id, "gpt-4o") || id_contains(id, "gpt-4.1") ||
                 id_contains(id, "gpt-5") || id_contains(id, "-vl") ||
@@ -484,15 +470,12 @@ std::vector<std::string> CloudServer::parse_cloud_reasoning_efforts(const json& 
     }
 
     // Canonical order, matching the plugin's effort vocabulary.
-    static const std::vector<std::string> kKnownTiers = {
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"};
-    static const std::set<std::string> kKnownTierSet(kKnownTiers.begin(), kKnownTiers.end());
+    static const std::set<std::string> kKnownTierSet(kEffortTiers.begin(),
+                                                     kEffortTiers.end());
 
     std::vector<std::string> efforts;
     auto add = [&](const std::string& raw) {
-        std::string tier = raw;
-        std::transform(tier.begin(), tier.end(), tier.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::string tier = to_lower(raw);
         if (!kKnownTierSet.count(tier)) return;
         if (std::find(efforts.begin(), efforts.end(), tier) == efforts.end()) {
             efforts.push_back(tier);
@@ -524,7 +507,7 @@ std::vector<std::string> CloudServer::parse_cloud_reasoning_efforts(const json& 
         }
     }
     // LiteLLM-style: supports_<tier>_reasoning_effort flags.
-    for (const auto& tier : kKnownTiers) {
+    for (const auto& tier : kEffortTiers) {
         const std::string key = "supports_" + tier + "_reasoning_effort";
         auto it = m.find(key);
         if (it != m.end() && it->is_boolean() && it->get<bool>()) {
@@ -544,9 +527,7 @@ std::pair<std::vector<std::string>, std::vector<std::string>> CloudServer::parse
         if (!arr.is_array()) return out;
         for (const auto& e : arr) {
             if (!e.is_string()) continue;
-            std::string s = e.get<std::string>();
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::string s = to_lower(e.get<std::string>());
             if (s == "speech") s = "audio";
             if (s != "text" && s != "audio" && s != "image" && s != "video" && s != "pdf") continue;
             if (std::find(out.begin(), out.end(), s) == out.end()) {
@@ -704,50 +685,18 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         const auto mi_modalities = parse_cloud_modalities(*model_info);
         // An explicitly reported model-info list wins per direction even when
         // it is empty: an empty input list is a decision against image input
-        // and must not fall back to the listing's arrays or the coarse
-        // modality summary. Presence is tracked per shape the parser reads,
-        // separately from the normalized contents.
-        auto reports_input_list = [](const json& m) {
-            return (m.contains("architecture") && m["architecture"].is_object() &&
-                    m["architecture"].contains("input_modalities") &&
-                    m["architecture"]["input_modalities"].is_array()) ||
-                   (m.contains("modalities") &&
-                    ((m["modalities"].is_object() && m["modalities"].contains("input") &&
-                      m["modalities"]["input"].is_array()) ||
-                     m["modalities"].is_array())) ||
-                   (m.contains("input_modalities") && m["input_modalities"].is_array());
-        };
-        auto reports_output_list = [](const json& m) {
-            return (m.contains("architecture") && m["architecture"].is_object() &&
-                    m["architecture"].contains("output_modalities") &&
-                    m["architecture"]["output_modalities"].is_array()) ||
-                   (m.contains("modalities") && m["modalities"].is_object() &&
-                    m["modalities"].contains("output") &&
-                    m["modalities"]["output"].is_array()) ||
-                   (m.contains("output_modalities") && m["output_modalities"].is_array());
-        };
-        const bool mi_reports_input = reports_input_list(*model_info);
-        const bool mi_reports_output = reports_output_list(*model_info);
+        // and must not fall back to the listing's arrays. Presence is tracked
+        // per shape the parser reads, separately from the normalized contents.
+        const bool mi_reports_input = reports_modality_list(*model_info, /*input=*/true);
+        const bool mi_reports_output = reports_modality_list(*model_info, /*input=*/false);
         const std::vector<std::string> resolved_input =
             mi_reports_input ? mi_modalities.first : listing_modalities.first;
         const std::vector<std::string> resolved_output =
             mi_reports_output ? mi_modalities.second : listing_modalities.second;
+        merged.erase("architecture");
         merged.erase("modalities");
         merged.erase("input_modalities");
         merged.erase("output_modalities");
-        if (merged.contains("architecture") && merged["architecture"].is_object()) {
-            // Only the arrays were canonicalized; the coarse modality summary
-            // stays available to the vision chain (a text-only summary must
-            // keep suppressing the ID fallback after enrichment too).
-            json& arch = merged["architecture"];
-            arch.erase("input_modalities");
-            arch.erase("output_modalities");
-            if (arch.empty()) {
-                merged.erase("architecture");
-            }
-        } else {
-            merged.erase("architecture");
-        }
         // A non-empty resolved array is always set back. An empty one is set
         // only when its source explicitly reported it, keeping the absent key
         // as "not reported" for the capability ID fallback.
