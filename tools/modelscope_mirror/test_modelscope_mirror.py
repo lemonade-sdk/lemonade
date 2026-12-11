@@ -52,6 +52,18 @@ class PinsTest(unittest.TestCase):
         )
         self.assertEqual(pins, {})
 
+    def test_amd_vllm_bundle_of_each_rocm_channel_is_not_mirrored(self):
+        versions = {
+            "vllm": {
+                "comment": "c",
+                "rocm-stable": "vllm-portable-rocm-device-all-v1.rocm102-py314-x64",
+                "rocm-nightly": "vllm-portable-rocm-device-all-v1.rocm103-py314-x64",
+            }
+        }
+        with mock.patch.object(m, "warn_once") as warn:
+            self.assertEqual(m.pinned_releases(versions, None, True), {})
+        warn.assert_not_called()
+
     def test_unknown_backend_is_skipped_not_fatal(self):
         versions = {"newbackend": {"cpu": "v1"}, "onnxruntime": {"cpu": "0.4.0"}}
         self.assertEqual(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include <memory>
 #include <functional>
 #include <chrono>
@@ -522,6 +523,12 @@ public:
                                            long timeout_seconds = 0,
                                            TelemetryCallback telemetry_callback = nullptr);
 
+    // Loaded context limit (per sequence/slot where applicable). Zero means unknown.
+    std::int64_t chat_context_capacity() const { return chat_context_capacity_; }
+
+    // parallel::Report::to_json() from the last load; empty when unknown.
+    nlohmann::json parallel_report() const { return parallel_report_; }
+
     // Get the server address
     std::string get_address() const {
         return get_base_url() + "/v1";
@@ -627,6 +634,9 @@ protected:
 
     json forward_get_request(const std::string& endpoint, long timeout_seconds = 0);
 
+    // Optional metadata: never initiate watchdog recovery or fail a model load.
+    json read_context_metadata(const std::string& endpoint) const;
+
     // Forward multipart form data to the wrapped server
     json forward_multipart_request(const std::string& endpoint,
                                    const std::vector<utils::MultipartField>& fields,
@@ -656,6 +666,8 @@ protected:
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
     bool ctx_size_auto_ = false;
+    std::int64_t chat_context_capacity_ = 0;
+    nlohmann::json parallel_report_ = nlohmann::json::object();
 
     // Busy state tracking (for safe eviction)
     mutable std::mutex state_mutex_;

@@ -13,6 +13,8 @@
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/server_capabilities.h"
 #include "lemon/streaming_proxy.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/error_types.h"
 #include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
@@ -464,12 +466,27 @@ bool Router::ensure_loaded_model_residency_canonical(
         residency_class_for_load_purpose(load_purpose);
 
     std::unique_lock<std::mutex> lock(load_mutex_);
+    WrappedServer* reusable = nullptr;
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_ &&
-               (!exclusive_active_ ||
-                exclusive_owner_ == std::this_thread::get_id());
+        if (exclusive_active_ && exclusive_owner_ != std::this_thread::get_id()) {
+            return false;
+        }
+        if (!is_loading_) return true;
+
+        auto* existing = find_server_by_model_name(canonical_model_name);
+        if (existing && existing->is_backend_alive() &&
+            existing->get_residency_class() == requested_residency_class) {
+            reusable = existing;
+            return true;
+        }
+        return false;
     }, cancel);
     if (!ready) throw std::runtime_error("load cancelled");
+
+    if (reusable) {
+        reusable->update_access_time();
+        return true;
+    }
 
     prune_unavailable_servers_locked();
 
@@ -1258,7 +1275,7 @@ void Router::load_model(const std::string& model_name,
 
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
-        int64_t auto_ctx = resolve_auto_ctx_size(effective_options, model_info);
+        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info);
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
@@ -1426,7 +1443,7 @@ void Router::load_model(const std::string& model_name,
             // The eviction freed memory the first auto-tune could not count.
             if (ctx_size_auto) {
                 effective_options.set_option("ctx_size", -1);
-                const int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                const int64_t retry_ctx = per_request_auto_ctx_size(effective_options, model_info);
                 if (retry_ctx > 0) {
                     LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << retry_ctx
                                         << " for the retry" << std::endl;
@@ -1643,6 +1660,9 @@ json Router::get_all_loaded_models() const {
         model_info["recipe_options"] = recipe_options.to_json();
         model_info["is_busy"] = server->is_busy();
         model_info["is_streaming"] = server->is_streaming();
+        if (const json parallel = server->parallel_report(); !parallel.empty()) {
+            model_info["parallel"] = parallel;
+        }
 
         // Static metadata from the registry entry. Cloud models carry the
         // provider-reported context window + per-million-token cost (recorded
@@ -2077,7 +2097,12 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 if (request.contains("max_tokens")) span->set_attribute("llm.config.max_tokens", request["max_tokens"]);
                 if (request.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request["max_completion_tokens"]);
             }
-            return server->chat_completion(request);
+            json body = request;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), false);
+            auto result = server->chat_completion(body);
+            context.observe(result);
+            context.attach(result);
+            return result;
         });
 
         if (span) {
@@ -2640,7 +2665,8 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
     });
 }
 
-json Router::video_generations(const json& request, std::atomic<bool>* cancel) {
+json Router::video_generations(const json& request, std::atomic<bool>* cancel,
+                               const IVideoServer::ProgressFn& progress) {
     return execute_inference(request, [&](WrappedServer* server) {
         if (server->get_model_type() != ModelType::VIDEO) {
             return ErrorResponse::from_exception(InvalidRequestException(
@@ -2652,7 +2678,7 @@ json Router::video_generations(const json& request, std::atomic<bool>* cancel) {
                 UnsupportedOperationException("Video generation", device_type_to_string(server->get_device_type()))
             );
         }
-        return video_server->video_generations(request, cancel);
+        return video_server->video_generations(request, cancel, progress);
     });
 }
 
@@ -3033,7 +3059,30 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                 if (request_json.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request_json["max_completion_tokens"]);
             }
 
-            server->forward_streaming_request("/v1/chat/completions", request_body, telemetry_sink, true, 0,
+            // The context belongs to this backend attempt, never to the model's
+            // global latest-request telemetry or to a subsequently reused slot.
+            json body = request_json;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), true);
+            chat_context::Stream stream(context, [&](const char* data, std::size_t length) {
+                return telemetry_sink.write(data, length);
+            });
+            httplib::DataSink context_sink;
+            context_sink.write = [&](const char* data, std::size_t length) {
+                return stream.write(data, length);
+            };
+            context_sink.is_writable = telemetry_sink.is_writable;
+            context_sink.done = [&]() {
+                stream.finish();
+                telemetry_sink.done();
+            };
+            context_sink.done_with_trailer = [&](const httplib::Headers& trailer) {
+                stream.finish();
+                telemetry_sink.done_with_trailer(trailer);
+            };
+            const std::string forwarded = context.hides_usage() || context.hides_verbose()
+                ? body.dump() : request_body;
+            server->forward_streaming_request("/v1/chat/completions", forwarded,
+                context.enabled() ? context_sink : telemetry_sink, true, 0,
                 [this, identity, span, accumulated_text, accumulated_reasoning, accumulated_tool_calls, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {

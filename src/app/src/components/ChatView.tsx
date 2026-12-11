@@ -116,6 +116,7 @@ interface Message {
   toolCalls?: ToolCallEntry[];
   model?: ModelSnapshot | null;
   isError?: boolean;
+  completionWarning?: string;
   fromBrowserPrompt?: boolean;
 }
 
@@ -342,7 +343,8 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
       toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls as ToolCallEntry[] : undefined,
       model: normalizeSnapshot(m.model),
       videoJob: parseVideoJobRef(m.videoJob),
-      isError: m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content)),
+      isError: !m.completionWarning && (m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content))),
+      completionWarning: typeof m.completionWarning === 'string' ? m.completionWarning : undefined,
       fromBrowserPrompt: m.fromBrowserPrompt === true || undefined,
     }));
   return {
@@ -574,7 +576,7 @@ function createConversationBranch(source: Conversation, messageIndex: number, t:
 }
 
 function isPersistableAssistantMessage(m: Message): boolean {
-  return !(m.isError || /^Error:/i.test(m.content));
+  return !m.isError && (Boolean(m.completionWarning) || !/^Error:/i.test(m.content));
 }
 
 
@@ -2296,7 +2298,7 @@ const ChatView: React.FC<ChatViewProps> = ({
   }, [knownModelInfos, loadModelForChat, loadedModels, stopAutoSpeech, ttsPlaybackSettings.modelName, ttsPlaybackSettings.playbackMode, ttsPlaybackSettings.speakUserText]);
 
   // Streaming hook — owns token buffer, flush interval, abort controllers
-  const handleStreamDone = useCallback((convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[]) => {
+  const handleStreamDone = useCallback((convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[], warning?: string) => {
     const model = streamModelsRef.current[convoId] || null;
     delete streamModelsRef.current[convoId];
     const artifacts = collectToolArtifacts(toolCalls);
@@ -2315,13 +2317,14 @@ const ChatView: React.FC<ChatViewProps> = ({
         : generatedAudio
           ? t('Generated speech audio from your text.')
           : '';
-    const assistantContent = stats.content || mediaFallback || summarizeToolOnlyResponse(toolCalls);
+    const assistantContent = (stats.content.trim() ? stats.content : mediaFallback) || summarizeToolOnlyResponse(toolCalls);
     updateConversation(convoId, c => ({
       ...c,
       messages: [...c.messages, {
         role: 'assistant',
         content: assistantContent,
         thinking: stats.reasoning || undefined,
+        completionWarning: warning,
         toolCalls,
         stats,
         model,
@@ -2334,7 +2337,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       }],
       updatedAt: Date.now(),
     }));
-    if (!generatedAudio && !generated3d && !generatedImages.length) void speakWithPinnedTts(assistantContent, 'assistant');
+    if (!warning && !generatedAudio && !generated3d && !generatedImages.length) void speakWithPinnedTts(assistantContent, 'assistant');
   }, [speakWithPinnedTts, trackGeneratedMediaUrl, updateConversation]);
 
   const handleStreamError = useCallback((convoId: string, message: string) => {
@@ -4527,9 +4530,9 @@ ${index}`;
                     {streamingContent && <span className="streaming-cursor" aria-hidden="true" />}
                     {currentLiveStats && (
                       <div className="message__live-stats">
-                        <span>{currentLiveStats.tps.toFixed(1)} tok/s</span>
+                        {currentLiveStats.tps > 0 && <span>{currentLiveStats.tpsEstimated ? '≈' : ''}{currentLiveStats.tps.toFixed(1)} tok/s</span>}
                         {currentLiveStats.ttft != null && <span>{(currentLiveStats.ttft / 1000).toFixed(2)}s TTFT</span>}
-                        <span>{currentLiveStats.tokens + currentLiveStats.reasoningTokens} tokens</span>
+                        <span>{currentLiveStats.context?.completionEstimated ? '≈' : ''}{currentLiveStats.tokens + currentLiveStats.reasoningTokens} tokens</span>
                         <span>{(currentLiveStats.elapsed / 1000).toFixed(1)}s</span>
                       </div>
                     )}
@@ -6104,6 +6107,7 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
         )}
         {message.toolCalls && <ToolCallsDisplay calls={message.toolCalls} onOptionSelect={onOptionSelect} />}
         {message.content && <MarkdownMessage content={message.content} onOptionSelect={onOptionSelect} />}
+        {message.completionWarning && <p role="alert">{message.completionWarning}</p>}
         {message.generatedImages && message.generatedImages.length > 0 && (
           <div className="message__images message__images--generated">
             {message.generatedImages.map((src, i) => (
@@ -6160,9 +6164,9 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
         )}
         {message.stats && (
           <div className="message__metrics">
-            <span>{message.stats.tps} tok/s</span>
+            {Number(message.stats.tps) > 0 && <span>{message.stats.tpsEstimated ? '≈' : ''}{message.stats.tps} tok/s</span>}
             {message.stats.ttft && <span>{(Number(message.stats.ttft) / 1000).toFixed(2)}s TTFT</span>}
-            <span>{message.stats.tokens} tokens</span>
+            <span>{message.stats.context?.completionEstimated ? '≈' : ''}{message.stats.context?.completionTokens ?? message.stats.tokens} tokens</span>
             {message.stats.route && String((message.stats.route as any).route_to || '').trim() && (
               <span title={`Router route: ${String((message.stats.route as any).matched_rule || 'default')}`}>
                 Routed → {String((message.stats.route as any).route_to)}

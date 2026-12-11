@@ -17,6 +17,25 @@ namespace {
 using json = nlohmann::json;
 using ordered_json = nlohmann::ordered_json;
 
+ordered_json chat_context_schema(bool streaming) {
+    auto schema = ordered_json::parse(R"({
+        "type": "object",
+        "properties": {
+            "slot_id": {"type": "integer", "minimum": 0, "description": "Actual backend slot ID, when reported."},
+            "last_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Total prepared prompt tokens, including cached tokens."},
+            "evaluated_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Newly processed prompt tokens, when directly reported by the backend."},
+            "cached_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Prompt tokens reused from cache, when reported."},
+            "uncached_prompt_tokens": {"type": "integer", "minimum": 0, "description": "Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work."},
+            "capacity_tokens": {"type": "integer", "minimum": 1, "description": "Loaded model context limit (per slot when applicable), not free shared KV capacity."},
+            "retained_context_tokens": {"type": "integer", "minimum": 0, "description": "Logical tokens retained in the slot at completion, not physical KV-cache occupancy."}
+        }
+    })");
+    schema["description"] = streaming
+        ? "Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned."
+        : "Request-scoped context for single-choice chat completions. Only available fields are returned.";
+    return schema;
+}
+
 ordered_json chat_completion_schema() {
     auto schema = ordered_json::parse(R"({
         "type": "object",
@@ -67,6 +86,7 @@ ordered_json chat_completion_schema() {
          "The routing decision, when `model` names a `collection.router` model. See "
          "[Routing](./router.md#routing-collectionrouter) for the decision object."},
     };
+    schema["properties"]["x_lemonade_context"] = chat_context_schema(false);
     return schema;
 }
 
@@ -110,6 +130,7 @@ ordered_json chat_completion_chunk_schema() {
          "The routing decision, when `model` names a `collection.router` model. See "
          "[Routing](./router.md#routing-collectionrouter) for the decision object."},
     };
+    schema["properties"]["x_lemonade_context"] = chat_context_schema(true);
     return schema;
 }
 

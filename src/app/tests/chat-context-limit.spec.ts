@@ -44,6 +44,21 @@ async function sendImage(page: Page) {
   await page.locator('.composer__send').click();
 }
 
+async function reloadConnected(page: Page) {
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/api/v1/health') && response.ok()),
+    page.reload(),
+  ]);
+}
+async function followUp(page: Page) {
+  const input = page.locator('.composer__input');
+  await expect(input).toHaveAttribute('placeholder', /Message Qwen3/);
+  await input.fill('Follow up');
+  const response = page.waitForResponse(/\/api\/v1\/chat\/completions$/);
+  await page.locator('.composer__send').click();
+  return (await response).request().postDataJSON().messages as Array<{ role: string; content: unknown }>;
+}
+
 test('vision length termination is reported as an error, not a blank reply', async ({ page }) => {
   await mockVisionModel(page);
   let requests = 0;
@@ -69,6 +84,40 @@ test('reasoning-only completions cannot silently succeed without a finish reason
 
   await sendImage(page);
   await expect(page.locator('.message--assistant').last()).toContainText('no visible answer');
+});
+
+test('a reasoning-only stop preserves the reasoning and warning after reload', async ({ page }) => {
+  await mockVisionModel(page, true);
+  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: event({ reasoning_content: 'First reasoning chunk. ' })
+      + complete({ reasoning_content: 'Second reasoning chunk.' }),
+  }));
+
+  await sendImage(page);
+  const reply = page.locator('.message--assistant').last();
+  await expect(reply.getByRole('alert')).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toContainText('First reasoning chunk. Second reasoning chunk.');
+  await reloadConnected(page);
+  await expect(reply.getByRole('alert')).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toContainText('First reasoning chunk. Second reasoning chunk.');
+  await expect(reply.getByRole('button', { name: 'Branch conversation' })).toBeEnabled();
+  const history = await followUp(page);
+  expect(JSON.stringify(history)).not.toContain('First reasoning chunk.');
+  expect(history).toContainEqual({ role: 'assistant', content: '' });
+});
+
+test('an empty stop still produces an error without a reasoning panel', async ({ page }) => {
+  await mockVisionModel(page);
+  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: complete({}),
+  }));
+
+  await sendImage(page);
+  const reply = page.locator('.message--assistant.message--error').last();
+  await expect(reply).toContainText('no visible answer');
+  await expect(reply.locator('.message__thinking')).toHaveCount(0);
 });
 
 test('normal vision completions still work without a retry', async ({ page }) => {
@@ -105,15 +154,30 @@ test('a stream without DONE is reported as an incomplete response', async ({ pag
   await expect(page.locator('.message--assistant').last()).toContainText('ended before [DONE]');
 });
 
-test('a length-terminated partial answer is not reported as a complete answer', async ({ page }) => {
-  await mockVisionModel(page);
-  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
-    status: 200, contentType: 'text/event-stream',
-    body: complete({ content: 'Partial text' }, 'length'),
-  }));
+test('a length-terminated partial answer and warning survive reload', async ({ page }) => {
+  await mockVisionModel(page, true);
+  let requests = 0;
+  await page.route(/\/api\/v1\/chat\/completions$/, route => {
+    requests++;
+    return route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      body: complete({ content: 'Partial text', reasoning_content: 'Partial reasoning' }, 'length'),
+    });
+  });
 
   await sendImage(page);
-  await expect(page.locator('.message--assistant').last()).toContainText('finish_reason=length');
+  const reply = page.locator('.message--assistant').last();
+  for (const reload of [false, true]) {
+    if (reload) await reloadConnected(page);
+    await expect(reply.getByRole('alert')).toContainText('finish_reason=length');
+    await expect(reply).toContainText('Partial text');
+    await expect(reply.locator('.message__thinking')).toContainText('Partial reasoning');
+  }
+  expect(requests).toBe(1);
+  await expect(reply.getByRole('button', { name: 'Branch conversation' })).toBeEnabled();
+  const history = await followUp(page);
+  expect(history).toContainEqual({ role: 'assistant', content: 'Partial text' });
+  expect(JSON.stringify(history)).not.toContain('Partial reasoning');
 });
 
 test('tool-heavy vision chat retries once without tools and keeps the image', async ({ page }) => {
@@ -125,7 +189,7 @@ test('tool-heavy vision chat retries once without tools and keeps the image', as
     await route.fulfill({
       status: 200, contentType: 'text/event-stream',
       body: body.tools
-        ? complete({ reasoning_content: 'Analyzing...' }, 'length')
+        ? complete({}, 'length')
         : complete({ content: 'A display in front of a building.' }),
     });
   });
@@ -141,14 +205,14 @@ test('tool-heavy vision chat retries once without tools and keeps the image', as
   await expect(page.locator('.message--assistant')).toHaveCount(1);
 });
 
-test('a second exhausted response is an error rather than a silent success or loop', async ({ page }) => {
+test('a second empty exhausted response is a hard error without another retry', async ({ page }) => {
   await mockVisionModel(page, true);
   const requests: Record<string, unknown>[] = [];
   await page.route(/\/api\/v1\/chat\/completions$/, async route => {
     requests.push(route.request().postDataJSON());
     await route.fulfill({
       status: 200, contentType: 'text/event-stream',
-      body: complete({ reasoning_content: 'Still thinking...' }, 'length'),
+      body: complete({}, 'length'),
     });
   });
 
@@ -193,4 +257,54 @@ test('a tools-enabled text completion reports exhaustion without a hidden retry'
   await page.locator('.composer__send').click();
   await expect(page.locator('.message--assistant').last()).toContainText('finish_reason=length');
   expect(requests).toBe(1);
+});
+
+test('a completed tool result survives an empty length-limited follow-up', async ({ page }) => {
+  await mockVisionModel(page, true);
+  let requests = 0;
+  const call = { index: 0, id: 'health-check', type: 'function', function: { name: 'get_server_health', arguments: '{}' } };
+  await page.route(/\/api\/v1\/chat\/completions$/, async route => {
+    requests++;
+    const messages = route.request().postDataJSON().messages;
+    if (requests === 2) {
+      expect(messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: call.id }));
+    }
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: requests === 1 ? complete({ tool_calls: [call] }, 'tool_calls')
+        : requests === 2 ? complete({}, 'length') : complete({ content: 'Follow-up answer' }),
+    });
+  });
+  await sendImage(page);
+  const reply = page.locator('.message--assistant').last();
+  for (const reload of [false, true]) {
+    if (reload) await reloadConnected(page);
+    await expect(reply.getByRole('alert')).toContainText('finish_reason=length');
+    await expect(reply).toContainText('Server: ok (test)');
+    await expect(reply.getByRole('button', { name: 'Branch conversation' })).toBeEnabled();
+  }
+  expect(requests).toBe(2);
+  const history = await followUp(page);
+  expect(history).toContainEqual({ role: 'assistant', content: expect.stringContaining('Server: ok (test)') });
+  expect(history.map(message => message.role)).not.toContain('tool');
+  expect(requests).toBe(3);
+});
+
+test('an unfinished tool call alone is a hard error', async ({ page }) => {
+  await mockVisionModel(page, true);
+  await page.route(/\/api\/v1\/chat\/completions$/, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: complete({ tool_calls: [{ index: 0, id: 'unfinished', type: 'function',
+      function: { name: 'get_server_health', arguments: '{' } }] }, 'length'),
+  }));
+  await page.goto('/');
+  await expect(page.locator('.composer__input')).toHaveAttribute('placeholder', /Message Qwen3/);
+  await page.locator('.composer__input').fill('Check health');
+  await page.locator('.composer__send').click();
+  const reply = page.locator('.message--assistant.message--error').last();
+  await expect(reply).toContainText('finish_reason=length');
+  await expect(reply.getByRole('button', { name: 'Branch conversation' })).toHaveCount(0);
+  const history = await followUp(page);
+  expect(history.map(message => message.role)).not.toContain('assistant');
+  expect(history.map(message => message.role)).not.toContain('tool');
 });

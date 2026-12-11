@@ -381,6 +381,7 @@ The following options are available depending on the recipe being used:
 | `--llamacpp BACKEND` | LlamaCpp backend to use | Auto-detected |
 | `--llamacpp-device DEVICES` | Comma-separated list of accelerator devices to use (e.g. Vulkan0) | `""` |
 | `--llamacpp-args ARGS` | Custom arguments to pass to llama-server | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### HRX GPU (`llamacpp-hrx` recipe)
 
@@ -394,6 +395,16 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required | `0` |
+
+#### Strata (`strata` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--strata BACKEND` | Strata backend to use | Auto-detected |
+| `--strata-parallel SIZE` | Concurrent Strata slots (1-8); each slot allocates its own context | `1` |
+| `--strata-args ARGS` | Additional Strata engine arguments; model, context and serving mode are managed by Lemonade | `""` |
 
 #### Whisper.cpp (`whispercpp` recipe)
 
@@ -470,6 +481,7 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### ThinkSound (`thinksound` recipe)
 
@@ -1104,12 +1116,17 @@ chat-long-output    48.7     46.5     51.2     1330.5  142.6    138.4    147.8  
 code-short          46.1     44.3     47.8     1296.8  168.9    162.3    175.4    1.2
 ```
 
-**Note:** `PP t/s` is prefill throughput — the prompt tokens divided by TTFT. Backends that report a prompt-eval time (`timings.prompt_ms`, as llama.cpp does) yield the backend's own prefill rate; backends that only report a wall-clock TTFT (`usage.prefill_duration_ttft`, as cloud models do) include request routing and transfer overhead, so their `PP t/s` reads lower than raw compute speed. Workloads without a prefill timing, such as embedding and image generation, show `-`.
+For text generation, bench requests a stream with token usage and prefers the backend's phase rates. Without a backend prefill rate, `PP t/s` uses the number of uncached prompt tokens when known and the available prefill time or time to first output. Wall-clock time includes routing and network time. Without a backend decode rate or duration, bench estimates how many reported completion tokens arrived after the first read from the share of output bytes in later reads. It divides that estimate by the time from first to last output, excluding trailing metadata. Bench marks estimated rates with `~` and unavailable rates with `-`.
+
+Embedding TPS divides the reported total token count by the end-to-end request time (`request_duration`). Neither embedding nor image generation reports prefill or decode rates.
+
+For text streams, `--timeout` caps the request even if heartbeat messages keep arriving.
 
 #### JSON Output
 
 With `--json`, results are emitted as structured JSON. Use `--output FILE` to save them for later comparison with `--compare`.
 The top-level JSON always includes a `models` array, even for single-model runs, so downstream tooling can handle a single schema for all benchmark results.
+Each model result includes a `metrics_version`. Rate summaries omit unavailable samples and record the `method` and number of `samples` used. `--compare` reports a timing or throughput change only when both results use the same metric version and the same method for that metric.
 Each scenario includes `duration_ms` stats (`mean`, `min`, `max`, `p50`, `p95`) representing end-to-end request time per run, and `pp_tps` stats with the same keys when the workload reported a prefill timing.
 
 With `--response-log FILE`, the actual model output will be saved to the named destination as JSONL (one JSON object per line),

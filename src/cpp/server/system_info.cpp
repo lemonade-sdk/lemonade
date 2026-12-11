@@ -51,6 +51,7 @@
 #endif
 
 #ifdef __linux__
+#include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <libdrm/amdgpu.h>
@@ -478,7 +479,7 @@ static const std::vector<RecipeBackendDef>& recipe_defs() {
         for (const auto* desc : lemon::backends::all_descriptors()) {
             for (const auto& row : desc->support) {
                 v.push_back({desc->recipe, row.backend, row.tier, row.format, row.supported_os,
-                             row.devices, row.device_summary, row.arch_gates});
+                             row.devices, row.device_summary, row.arch_gates, row.excluded_families});
             }
         }
         return v;
@@ -521,6 +522,7 @@ static const std::map<std::string, std::string> DEVICE_FAMILY_NAMES = {
 
     // NPU architectures
     {"XDNA2", "AMD XDNA 2"},
+    {"arc", "Intel Arc A/B series"},
 };
 
 // Maps device types to human-readable names (for error messages)
@@ -529,6 +531,7 @@ static const std::map<std::string, std::string> DEVICE_TYPE_NAMES = {
     {"amd_gpu", "AMD GPU"},
     {"amd_npu", "AMD NPU"},
     {"nvidia_gpu", "NVIDIA GPU"},
+    {"intel_gpu", "Intel GPU"},
     {"metal", "MacOS Metal GPU"}
 };
 
@@ -605,6 +608,8 @@ std::string get_current_os() {
 std::string identify_rocm_arch_from_name(const std::string& device_name);
 std::string identify_cuda_arch_from_name(const std::string& device_name);
 std::string identify_npu_arch();
+static system_info_detail::NpuDetection detect_npu();
+static const char* const NPU_ACCESS_DENIED_ERROR = "NPU present but not accessible (permission denied)";
 static std::string compute_cap_to_sm(const std::string& compute_cap);
 static std::string read_version_file(const fs::path& version_file);
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend);
@@ -679,6 +684,11 @@ bool SystemInfo::backend_supports_arch(const std::string& recipe,
             return false;
         }
         if (!device_matches_constraint(arch, it->second)) {
+            return false;
+        }
+        auto excluded = def.excluded_families.find("amd_gpu");
+        if (excluded != def.excluded_families.end() &&
+            device_matches_constraint(arch, excluded->second)) {
             return false;
         }
         return arch_gate_allows(def.arch_gates, arch, current_os, channel);
@@ -1092,6 +1102,37 @@ json SystemInfo::get_device_dict() {
         devices["nvidia_gpu_error"] = std::string("Detection exception: ") + e.what();
     }
 
+#ifdef __linux__
+    devices["intel_gpu"] = json::array();
+    const fs::path drm("/sys/class/drm");
+    std::error_code drm_error;
+    for (const auto& entry : fs::directory_iterator(drm, drm_error)) {
+        const auto name = entry.path().filename().string();
+        if (!std::regex_match(name, std::regex("card[0-9]+"))) continue;
+        std::ifstream vendor_file(entry.path() / "device" / "vendor");
+        std::ifstream device_file(entry.path() / "device" / "device");
+        unsigned vendor = 0, device = 0;
+        if (!(vendor_file >> std::hex >> vendor) || !(device_file >> std::hex >> device) || vendor != 0x8086) continue;
+        // Intel integrated GPUs share the vendor id but are not supported by Strata's SYCL engine.
+        if ((device >= 0x5690 && device <= 0x56c1) || (device >= 0xe200 && device <= 0xe2ff)) {
+            bool render_accessible = false;
+            std::error_code render_error;
+            for (fs::directory_iterator node(entry.path() / "device" / "drm", render_error), end;
+                 node != end && !render_error; node.increment(render_error)) {
+                const auto render_name = node->path().filename().string();
+                if (render_name.rfind("renderD", 0) != 0) continue;
+                const int fd = open((fs::path("/dev/dri") / render_name).c_str(), O_RDWR | O_CLOEXEC);
+                if (fd < 0) continue;
+                close(fd);
+                render_accessible = true;
+            }
+            devices["intel_gpu"].push_back({{"name", "Intel Arc"}, {"family", "arc"}, {"available", true},
+                                            {"render_node_accessible", render_accessible}});
+        }
+    }
+    if (drm_error) devices["intel_gpu_error"] = drm_error.message();
+#endif
+
     // Get NPU info - with fault tolerance
     // Use CPU processor name as the NPU device name (e.g., "AMD Ryzen AI 9 HX 375")
     try {
@@ -1101,7 +1142,11 @@ json SystemInfo::get_device_dict() {
             {"name", cpu_name.empty() ? npu.name : cpu_name},
             {"available", npu.available}
         };
-        devices["amd_npu"]["family"] = identify_npu_arch();
+        const auto npu_detection = detect_npu();
+        devices["amd_npu"]["family"] = npu_detection.family;
+        if (npu_detection.access_denied) {
+            npu.error = NPU_ACCESS_DENIED_ERROR;
+        }
         if (npu.tops_max > 0) {
             devices["amd_npu"]["tops_max_int"] = npu.tops_max;
         }
@@ -1245,6 +1290,15 @@ json SystemInfo::build_recipes_info(const json& devices) {
                         true
                     });
                 }
+            }
+        }
+    }
+
+    if (devices.contains("intel_gpu") && devices["intel_gpu"].is_array()) {
+        for (const auto& gpu : devices["intel_gpu"]) {
+            if (gpu.value("available", false)) {
+                detected_devices.push_back({"intel_gpu", gpu.value("name", ""),
+                                            gpu.value("family", ""), true});
             }
         }
     }
@@ -1454,15 +1508,36 @@ json SystemInfo::build_recipes_info(const json& devices) {
             }
         }
 
+        // A host with an excluded device is unsupported for the whole row, so the
+        // backend can't be chosen through another device and then see the excluded one.
+        std::string excluded_family;
+        for (const auto& detected : detected_devices) {
+            auto excluded = def.excluded_families.find(detected.type);
+            if (excluded == def.excluded_families.end()) {
+                continue;
+            }
+            const auto family = backends::ops_for(def.recipe)->device_family(
+                detected.family, detected.name);
+            if (device_matches_constraint(family, excluded->second)) {
+                excluded_family = family;
+                break;
+            }
+        }
+
         for (const auto& [required_device_type, required_families] : def.devices) {
+            if (!excluded_family.empty()) {
+                break;
+            }
             bool device_type_found = false;
             bool family_matched = false;
 
             for (const auto& detected : detected_devices) {
                 if (detected.type == required_device_type) {
                     device_type_found = true;
-                    if (device_matches_constraint(detected.family, required_families) &&
-                        arch_gate_allows(def.arch_gates, detected.family, current_os, row_channel)) {
+                    const auto family = backends::ops_for(def.recipe)->device_family(
+                        detected.family, detected.name);
+                    if (device_matches_constraint(family, required_families) &&
+                        arch_gate_allows(def.arch_gates, family, current_os, row_channel)) {
                         matching_devices.push_back(detected.type);
                         family_matched = true;
                     }
@@ -1513,6 +1588,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
 
             if (def.backend == "system" && !available) {
                 message = install_error;
+            } else if (!excluded_family.empty()) {
+                message = "Unsupported GPU: " + excluded_family;
             } else if (!missing_devices.empty() || !wrong_family.empty()) {
                 // Get the first unsupported device (prefer wrong family over missing,
                 // since wrong family means we detected the device but it's not supported)
@@ -1555,6 +1632,10 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     } else {
                         message = "Unsupported GPU";
                     }
+                } else if (device_type == "amd_npu" && devices.contains("amd_npu") &&
+                           devices["amd_npu"].value("error", "") == NPU_ACCESS_DENIED_ERROR) {
+                    // Kept short to fit the `lemonade backends` Message column; the server log has the full hint.
+                    message = "NPU present but permission denied";
                 } else if (!required_families.empty()) {
                     // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
                     message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
@@ -1733,6 +1814,35 @@ json SystemInfo::build_recipes_info(const json& devices) {
             backend["action"] = block->action;
         }
 
+#ifdef __linux__
+        if (supported && def.backend == "sycl") {
+            const auto& gpus = devices.value("intel_gpu", json::array());
+            const bool render_accessible = std::any_of(gpus.begin(), gpus.end(), [](const json& gpu) {
+                return gpu.value("available", false) && gpu.value("render_node_accessible", false);
+            });
+            void* loader = dlopen("libze_loader.so.1", RTLD_NOW | RTLD_LOCAL);
+            const auto ze_init = loader
+                ? reinterpret_cast<uint32_t (*)(uint32_t)>(dlsym(loader, "zeInit")) : nullptr;
+            const auto ze_driver_get = loader
+                ? reinterpret_cast<uint32_t (*)(uint32_t*, void**)>(dlsym(loader, "zeDriverGet")) : nullptr;
+            uint32_t drivers = 0;
+            // ZE_INIT_FLAG_GPU_ONLY excludes CPU-only runtimes from this probe.
+            const bool runtime_available = render_accessible && ze_init && ze_driver_get &&
+                ze_init(1) == 0 && ze_driver_get(&drivers, nullptr) == 0 && drivers > 0;
+            if (loader) dlclose(loader);
+            if (!render_accessible || !runtime_available) {
+                supported = false;
+                backend["state"] = "action_required";
+                backend["message"] = !render_accessible
+                    ? "Grant the Lemonade server account read/write access to the Intel Arc render node "
+                      "in /dev/dri (render/video groups), then restart Lemonade."
+                    : "Install the Intel Level Zero loader and GPU compute runtime "
+                      "(libze1 and libze-intel-gpu1 on Ubuntu), then restart Lemonade.";
+                backend["action"] = "https://github.com/Niko1221/Strata/blob/main/docs/INTEL_ARC.md#what-you-need";
+            }
+        }
+#endif
+
         set_backend_status(def, backend, kCurrentOsUnsupportedPriority);
 
         auto configured_default = configured_default_backends.find(def.recipe);
@@ -1776,6 +1886,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
         entry["uses_ctx_size"] = desc->uses_ctx_size;
         entry["modality"] = lemon::backends::modality_display_for(*desc);
         entry["supported_modes"] = desc->supported_modes;
+        entry["required_checkpoints"] = desc->required_checkpoints;
+        entry["optional_checkpoints"] = desc->optional_checkpoints;
         const std::string selected_backend = entry.value("default_backend", "");
         const std::string selected_tier =
             entry["backends"].value(selected_backend, json::object()).value("tier", "");
@@ -2117,97 +2229,50 @@ std::string identify_rocm_arch_from_name(const std::string& device_name) {
 // Linux: identify NPU architecture from sysfs accel subsystem
 // Checks /sys/class/accel/*/device/driver for amdxdna, then reads number of columns
 // If amdxdna not loaded, fall back to PCI device IDs
-static std::string identify_npu_arch_linux() {
+static system_info_detail::NpuDetection identify_npu_arch_linux() {
+    system_info_detail::NpuDetection detection;
 #ifdef __linux__
-    fs::path accel_path = "/sys/class/accel";
-    if (!fs::exists(accel_path) || !fs::is_directory(accel_path)) {
-        return "";
+    detection = system_info_detail::detect_npu_arch_linux(
+        "/sys/class/accel", "/dev/accel", "/sys/bus/pci/devices", [](const fs::path& device) {
+            system_info_detail::NpuOpenResult result;
+            int fd = open(device.c_str(), O_RDWR);
+            if (fd < 0) {
+                result.open_errno = errno;
+                return result;
+            }
+            amdxdna_drm_query_aie_metadata query_aie_metadata = {};
+            amdxdna_drm_get_info get_info = {
+                .param = DRM_AMDXDNA_QUERY_AIE_METADATA,
+                .buffer_size = sizeof(amdxdna_drm_query_aie_metadata),
+                .buffer = (unsigned long)&query_aie_metadata,
+            };
+            ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info);
+            close(fd);
+            result.cols = query_aie_metadata.cols;
+            return result;
+        });
+    if (!detection.family.empty()) {
+        return detection;
     }
-
-    for (const auto& entry : fs::directory_iterator(accel_path)) {
-        if (!entry.is_directory() && !entry.is_symlink()) {
-            continue;
-        }
-
-        fs::path driver_link = entry.path() / "device" / "driver";
-        if (fs::exists(driver_link)) {
-            fs::path driver_path = fs::read_symlink(driver_link);
-            std::string driver_name = driver_path.filename().string();
-
-            if (driver_name != "amdxdna") {
-                continue;
-            }
-        } else {
-            continue;
-        }
-
-        std::string accel_basename = entry.path().filename().string();
-        std::string accel_dev = "/dev/accel/" + accel_basename;
-        if (!fs::exists(accel_dev))
-            continue;
-
-        if (accel_dev.empty() || !fs::exists(accel_dev)) {
-            continue;
-        }
-
-        int fd = open(accel_dev.c_str(), O_RDWR);
-        if (fd < 0)
-            continue;
-        amdxdna_drm_query_aie_metadata query_aie_metadata = {};
-        amdxdna_drm_get_info get_info = {
-            .param = DRM_AMDXDNA_QUERY_AIE_METADATA,
-            .buffer_size = sizeof(amdxdna_drm_query_aie_metadata),
-            .buffer = (unsigned long)&query_aie_metadata,
-        };
-        ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info);
-        close(fd);
-        if (query_aie_metadata.cols == 8) {
-            return "XDNA2";
-        }
-
-        //Fallback path for missing amdxdna driver (just check PCI IDs)
-        fs::path pci_path = "/sys/bus/pci/devices";
-        if (fs::exists(pci_path) && fs::is_directory(pci_path)) {
-            for (const auto& pci_entry : fs::directory_iterator(pci_path)) {
-                if (!pci_entry.is_directory()) continue;
-
-                fs::path class_path = pci_entry.path() / "class";
-                fs::path vendor_path = pci_entry.path() / "vendor";
-                fs::path device_path = pci_entry.path() / "device";
-                fs::path revision_path = pci_entry.path() / "revision";
-
-                if (!fs::exists(class_path) || !fs::exists(vendor_path) || !fs::exists(device_path)) {
-                    continue;
-                }
-                if (!fs::exists(revision_path)) {
-                    continue;
-                }
-
-                auto read_sysfs = [](const fs::path& p) {
-                    std::ifstream is(p);
-                    std::string s;
-                    is >> s;
-                    return s;
-                };
-                std::string class_str = read_sysfs(class_path);
-                std::string vendor_str = read_sysfs(vendor_path);
-                std::string device_str = read_sysfs(device_path);
-                std::string revision_str = read_sysfs(revision_path);
-
-                if (class_str != "0x118000" || vendor_str != "0x1022") {
-                    continue;
-                }
-                if (device_str == "0x17f0") {
-                    if (revision_str == "0x10" ||
-                        revision_str == "0x11" ||
-                        revision_str == "0x20")
-                        return "XDNA2";
-                }
-            }
-        }
+    if (detection.access_denied) {
+        const std::string& accel_dev = detection.denied_device;
+        const bool eperm = detection.access_errno == EPERM;
+        LOG(WARNING, "SystemInfo") << "AMD NPU found at " << accel_dev
+            << " but it cannot be opened (" << (eperm ? "operation not permitted" : "permission denied") << "). "
+            << (eperm
+                ? "This usually means a container device policy blocked it; pass it with "
+                  "--device=" + accel_dev + " instead of a volume mount."
+                : "Add this user to the group owning the device (in Docker: --group-add "
+                  "<GID from stat -c %g " + accel_dev + ">).")
+            << " See https://lemonade-server.ai/docs/guide/install/docker/" << std::endl;
+    }
+    for (const auto& accel_dev : detection.missing_devices) {
+        LOG(WARNING, "SystemInfo") << "AMD NPU listed in sysfs but " << accel_dev
+            << " is missing; in a container, pass it with --device=" << accel_dev << "."
+            << " See https://lemonade-server.ai/docs/guide/install/docker/" << std::endl;
     }
 #endif
-    return "";
+    return detection;
 }
 
 // Check if kernel has CWSR fix for Strix Halo by looking for cwsr_size/ctl_stack_size in sysfs
@@ -2271,11 +2336,12 @@ std::string kfd_gpu_properties(const std::string& arch) {
 // Windows: PCI device ID via WMI; Linux: amdxdna driver in sysfs accel subsystem
 // Returns the NPU family (e.g., "XDNA2") or empty string if no NPU found
 // This is the single source of truth for NPU family detection
-std::string identify_npu_arch() {
+static system_info_detail::NpuDetection detect_npu() {
+    system_info_detail::NpuDetection detection;
 #ifdef _WIN32
     wmi::WMIConnection wmi_conn;
     if (!wmi_conn.is_valid()) {
-        return "";
+        return detection;
     }
 
     // XDNA2 NPU: AMD vendor 1022, device 17F0
@@ -2287,18 +2353,19 @@ std::string identify_npu_arch() {
         });
 
     if (found_xdna2) {
-        return "XDNA2";
+        detection.family = "XDNA2";
     }
 #else
-    std::string linux_arch = identify_npu_arch_linux();
-    if (!linux_arch.empty()) {
-        return linux_arch;
-    }
+    detection = identify_npu_arch_linux();
 #endif
 
     // Future: Add XDNA3, XDNA4, etc. with their PCI device IDs
 
-    return "";
+    return detection;
+}
+
+std::string identify_npu_arch() {
+    return detect_npu().family;
 }
 
 namespace {

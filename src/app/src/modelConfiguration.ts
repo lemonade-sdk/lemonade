@@ -9,6 +9,10 @@ export type TuningValueSource = 'custom' | 'built_in' | 'generic' | 'optimized';
 
 export interface RecipeOptions {
   ctx_size?: number;
+  parallel_requests?: number;
+  strata_backend?: string;
+  strata_parallel?: number;
+  strata_args?: string;
   llamacpp_backend?: string;
   llamacpp_device?: string;
   llamacpp_args?: string;
@@ -192,7 +196,7 @@ function optionalStringValue(value: unknown): string | undefined {
 }
 
 const RECIPE_OPTION_NUMBER_KEYS = new Set<keyof RecipeOptions>([
-  'ctx_size', 'steps', 'cfg_scale', 'width', 'height', 'flow_shift', 'speed', 'octree_resolution', 'triangles',
+  'ctx_size', 'parallel_requests', 'strata_parallel', 'steps', 'cfg_scale', 'width', 'height', 'flow_shift', 'speed', 'octree_resolution', 'triangles',
 ]);
 
 export function sanitizeRecipeOptions(options: Partial<RecipeOptions> | null | undefined): RecipeOptions {
@@ -530,10 +534,26 @@ export function modelDefaultRecipeOptions(model: ModelInfo | null | undefined, f
       ['recipe_options', 'llamacpp_args'], ['options', 'llamacpp_args'], ['llamacpp_args'], ['args'],
     ]);
   }
+  if (recipe === 'llamacpp' || recipe === '' || recipe === 'gufo' || recipe === 'loom') {
+    out.parallel_requests = readNumberFromModelOrRecipe(model, [
+      ['recipe_options', 'parallel_requests'], ['options', 'parallel_requests'], ['parallel_requests'],
+    ]);
+  }
   if (recipe === 'flm') {
     out.ctx_size = ctx;
     out.flm_args = readStringFromModelOrRecipe(model, [
       ['recipe_options', 'flm_args'], ['options', 'flm_args'], ['flm_args'], ['args'],
+    ]);
+  }
+  if (recipe === 'strata') {
+    out.strata_backend = readStringFromModelOrRecipe(model, [
+      ['recipe_options', 'strata_backend'], ['options', 'strata_backend'], ['strata_backend'],
+    ]) ?? backend;
+    out.strata_parallel = readNumberFromModelOrRecipe(model, [
+      ['recipe_options', 'strata_parallel'], ['options', 'strata_parallel'], ['strata_parallel'],
+    ]);
+    out.strata_args = readStringFromModelOrRecipe(model, [
+      ['recipe_options', 'strata_args'], ['options', 'strata_args'], ['strata_args'], ['args'],
     ]);
   }
   if (recipe === 'vllm') {
@@ -723,7 +743,7 @@ export function recipeOptionsForCapability(
     case 'chat':
     case 'vision':
     case 'code':
-      return pickRecipeOptions(options, ['ctx_size', 'llamacpp_backend', 'llamacpp_device', 'llamacpp_args', 'mmproj_enabled', 'flm_args', 'vllm_backend', 'vllm_args', 'merge_args']);
+      return pickRecipeOptions(options, ['ctx_size', 'parallel_requests', 'llamacpp_backend', 'llamacpp_device', 'llamacpp_args', 'mmproj_enabled', 'flm_args', 'vllm_backend', 'vllm_args', 'strata_backend', 'strata_parallel', 'strata_args', 'merge_args']);
     case 'all':
     default:
       return { ...options };

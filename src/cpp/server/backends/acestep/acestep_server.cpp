@@ -316,6 +316,11 @@ namespace {
 // ace-server scans via --models.
 class AceStepOps : public BackendOps {
 public:
+    std::string validate_load(const ModelInfo& info) const override {
+        return validate_companion_directory(info, info.resolved_path(),
+                                            acestep::descriptor.optional_checkpoints);
+    }
+
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
         if (ctx.type != "main") return BackendOps::resolve_checkpoint_path(info, ctx);

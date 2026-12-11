@@ -912,6 +912,85 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
   });
 
+  test('13c2 — engine variants preserve declared companion checkpoints', async ({ page }) => {
+    const main = 'org/Qwen4-GGUF:UD-Q4_K_XL';
+    const mmproj = 'org/Qwen4-GGUF:mmproj-BF16.gguf';
+    const draft = 'org/Qwen4-Draft-GGUF:Q4_K_M';
+    const model = {
+      id: 'user.Qwen4-Vision', name: 'user.Qwen4-Vision', recipe: 'llamacpp',
+      checkpoint: main, mmproj, checkpoints: { main, mmproj, draft }, labels: ['chat', 'vision'],
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: true,
+    };
+    const registrations: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    const roles = (optional_checkpoints: string[]) => ({ required_checkpoints: ['main'], optional_checkpoints });
+    const chatRecipe = (optional: string[]) => ({
+      default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
+      supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
+      options: [], ...roles(optional),
+    });
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: {
+        llamacpp: { ...llamacppRecipe(), ...roles(['mmproj', 'draft', 'lora']) },
+        gufo: chatRecipe(['mmproj', 'draft']),
+        rocmfpx: chatRecipe(['mmproj', 'draft']),
+        vllm: chatRecipe([]),
+      } },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: [model] } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/models/register', route => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      registrations.push(body);
+      return route.fulfill({ json: { model_name: body.model_name } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator(`.model-list-panel__list [data-model-id="${model.id}"]`).click();
+    await page.getByRole('tab', { name: 'Configuration', exact: true }).click();
+    await page.getByRole('button', { name: 'Add engine variant', exact: true }).click();
+    const form = page.locator('#custom-model-editor-form');
+    const projector = form.locator('[data-checkpoint-role="mmproj"] input');
+    const drafter = form.locator('[data-checkpoint-role="draft"] input');
+    const recipe = form.getByLabel('Recipe/backend');
+    const save = page.locator('button[form="custom-model-editor-form"]');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    const lora = form.locator('[data-checkpoint-role="lora"] input');
+    await lora.fill('org/Qwen4-Adapter:adapter.gguf');
+    await recipe.selectOption('gufo');
+    await expect(lora).toHaveValue('org/Qwen4-Adapter:adapter.gguf');
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('lora');
+    expect(registrations).toHaveLength(0);
+    await lora.clear();
+    await expect(lora).toHaveCount(0);
+    await recipe.selectOption('vllm');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('Selected recipe does not support checkpoint roles:');
+    expect(registrations).toHaveLength(0);
+    for (const target of ['rocmfpx', 'gufo']) {
+      await recipe.selectOption(target);
+      await expect(projector).toHaveValue(mmproj);
+      await expect(drafter).toHaveValue(draft);
+      await expect(projector).toHaveAttribute('aria-invalid', 'false');
+    }
+    await save.click();
+    await expect.poll(() => registrations[0]).toMatchObject({
+      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj, draft },
+      labels: expect.arrayContaining(['vision']), vision: true,
+    });
+  });
+
   test('13c — Configuration tab shows runtime controls for a downloaded model', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {

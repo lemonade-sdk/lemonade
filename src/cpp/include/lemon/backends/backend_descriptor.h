@@ -107,6 +107,9 @@ struct BackendDescriptor {
     std::vector<std::string>      supported_modes{"chat"};
 
     std::vector<std::string>      required_checkpoints{"main"};  // unconditional files; conditional ones checked in load()
+    // Additional accepted roles, including conditionally required files. This is
+    // an authoring schema, not a promise of model or quantization compatibility.
+    std::vector<std::string>      optional_checkpoints;
 
     // Non-mode labels stamped onto every model of this recipe. Capabilities
     // describe what a model additionally supports; they never change the mode it
@@ -165,6 +168,10 @@ struct BackendDescriptor {
     // CUDA/ROCm/Vulkan visibility environment for this native GGML recipe.
     // Engines with native selection (llama.cpp, sd.cpp) keep their own path.
     bool common_gpu_visibility = false;
+
+    // True if the backend's ROCm artifacts ship their own ROCm runtime, so its
+    // rocm-stable channel must not install TheRock alongside it.
+    bool rocm_bundles_runtime = false;
 
     // Re-exported backend metrics are named lemonade_<prefix>_<name>. Every backend scraped
     // before this field existed was published as lemonade_llamacpp_*, and dashboards query
