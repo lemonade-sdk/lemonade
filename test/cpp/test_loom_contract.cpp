@@ -2,13 +2,16 @@
 // install, catalog and cache layout contracts without a GPU, a network or a
 // running loom-serve.
 
+#include "lemon/backend_manager.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/config_file.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/runtime_config.h"
+#include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 
@@ -18,10 +21,12 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -476,6 +481,10 @@ void check_installer_contract() {
     check("Only the wheel's scripts directory is installed",
           params.archive_subdir == "hrx_loom-0.2.0.data/scripts");
 #endif
+    const auto system_params = LoomServer::get_install_params("system", "");
+    check("System backend returns empty install params",
+          system_params.repo.empty() && system_params.filename.empty() &&
+              system_params.archive_subdir.empty());
     check("Another backend is rejected",
           throws_exception([] { (void)LoomServer::get_install_params("vulkan", "v0.2.0"); }));
 
@@ -543,16 +552,278 @@ void check_latest_sdk() {
 
 void check_descriptor_contract() {
     const auto& support = loom::descriptor.support;
-    check("Loom has one experimental native variant",
-          support.size() == 1 && support[0].backend == "hrx" &&
-              support[0].tier == lemon::BackendTier::Experimental);
-    if (support.size() == 1) {
-        const auto gpus = support[0].devices.find("amd_gpu");
-        check("Loom supports Strix Halo and the R9700's family",
-              gpus != support[0].devices.end() && gpus->second.size() == 2 &&
+    check("Loom exposes selectable backends", loom::descriptor.selectable_backend);
+    const json defaults = loom::descriptor.config_defaults();
+    check("Loom config defaults enable backend auto-selection and prefer_system",
+          defaults.value("backend", "") == "auto" && defaults.value("prefer_system", false));
+    check("Loom has experimental native system and hrx variants",
+          support.size() == 2 && support[0].backend == "system" &&
+              support[0].tier == lemon::BackendTier::Experimental &&
+              support[1].backend == "hrx" &&
+              support[1].tier == lemon::BackendTier::Experimental);
+    for (const auto& row : support) {
+        const auto gpus = row.devices.find("amd_gpu");
+        check("Loom " + row.backend + " supports Strix Halo and the R9700's family",
+              gpus != row.devices.end() && gpus->second.size() == 2 &&
                   gpus->second.count("gfx1151") == 1 && gpus->second.count("gfx120X") == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
+}
+
+void check_system_backend() {
+    check("Parses release loom-serve --version output",
+          loom::parse_system_version("loom-serve 0.2.0 (commit abc123)\n") == "v0.2.0");
+    check("Parses v-prefixed prerelease loom-serve --version output",
+          loom::parse_system_version("loom-serve v0.3.0-rc1 (commit def456)\n") == "v0.3.0-rc1");
+    check("Parses development loom-serve --version output",
+          loom::parse_system_version("loom-serve development (commit unknown)\n") == "development");
+    check("Falls back to detected for unrecognized non-empty version output",
+          loom::parse_system_version("loom-serve custom-build\n") == "detected");
+    check("Empty version output reports unknown",
+          loom::parse_system_version("   \n") == "unknown");
+
+    const loom::SdkRelease v020{"0.2.0", "v0.2.0"};
+    const loom::SdkRelease v030rc1{"0.3.0rc1", "v0.3.0-rc1"};
+    check("Matching system SDK version satisfies bundle pin",
+          loom::system_version_matches_release("v0.2.0", v020) &&
+              loom::system_version_matches_release("0.2.0", v020));
+    check("Older, newer, or patch-mismatched system SDK does not satisfy bundle pin",
+          !loom::system_version_matches_release("v0.1.0", v020) &&
+              !loom::system_version_matches_release("v0.3.0", v020) &&
+              !loom::system_version_matches_release("v0.2.1", v020));
+    check("Prerelease system SDK matches either tag or wheel version",
+          loom::system_version_matches_release("v0.3.0-rc1", v030rc1) &&
+              loom::system_version_matches_release("v0.3.0rc1", v030rc1) &&
+              !loom::system_version_matches_release("v0.3.0", v030rc1));
+    check("Unversioned system builds never satisfy a pinned SDK release",
+          !loom::system_version_matches_release("development", v020) &&
+              !loom::system_version_matches_release("development", {"0.2.0", "development"}) &&
+              !loom::system_version_matches_release("detected", v020) &&
+              !loom::system_version_matches_release("unknown", v020) &&
+              !loom::system_version_matches_release("", v020));
+
+    check("Auto-selected system backend runs when SDK version matches",
+          loom::resolve_runtime_choice("system", false, false, "v0.2.0", v020) ==
+              loom::RuntimeChoice::System);
+    check("Auto-selected system backend falls back to managed HRX on SDK mismatch",
+          loom::resolve_runtime_choice("system", false, false, "v0.1.0", v020) ==
+                  loom::RuntimeChoice::ManagedHrx &&
+              loom::resolve_runtime_choice("system", false, false, "development", v020) ==
+                  loom::RuntimeChoice::ManagedHrx &&
+              loom::resolve_runtime_choice("system", false, false, "unknown", v020) ==
+                  loom::RuntimeChoice::ManagedHrx);
+    check("Auto-selected system backend defers to explicit hrx_bin override",
+          loom::resolve_runtime_choice("system", false, true, "v0.2.0", v020) ==
+              loom::RuntimeChoice::ManagedHrx);
+    check("Explicit system backend stays on system despite SDK mismatch or hrx_bin override",
+          loom::resolve_runtime_choice("system", true, false, "v0.1.0", v020) ==
+                  loom::RuntimeChoice::System &&
+              loom::resolve_runtime_choice("system", true, true, "development", v020) ==
+                  loom::RuntimeChoice::System);
+    check("HRX backend always selects managed HRX runtime",
+          loom::resolve_runtime_choice("hrx", false, false, "v0.2.0", v020) ==
+              loom::RuntimeChoice::ManagedHrx);
+
+    lemon::BackendManager backend_manager;
+    check("loom:system omits release_url from BackendManager",
+          backend_manager.get_release_url("loom", "system").empty() &&
+              backend_manager.get_backend_enrichment("loom", "system").release_url.empty());
+    check("llamacpp:system omits release_url from BackendManager",
+          backend_manager.get_release_url("llamacpp", "system").empty() &&
+              backend_manager.get_backend_enrichment("llamacpp", "system").release_url.empty());
+#ifdef __APPLE__
+    const std::string managed_llamacpp = "metal";
+#else
+    const std::string managed_llamacpp = "cpu";
+#endif
+    check("Managed backend preserves release_url from BackendManager",
+          backend_manager.get_release_url("llamacpp", managed_llamacpp)
+                  .find("https://github.com/ggml-org/llama.cpp/releases/tag/") == 0 &&
+              backend_manager.get_backend_enrichment("llamacpp", managed_llamacpp)
+                      .release_url.find("https://github.com/ggml-org/llama.cpp/releases/tag/") == 0);
+
+#ifdef __linux__
+    class ScopedEnvVar {
+    public:
+        explicit ScopedEnvVar(std::string name) : name_(std::move(name)) {
+            if (const char* value = std::getenv(name_.c_str())) {
+                had_value_ = true;
+                old_value_ = value;
+            }
+        }
+        ~ScopedEnvVar() {
+            if (had_value_) {
+                setenv(name_.c_str(), old_value_.c_str(), 1);
+            } else {
+                unsetenv(name_.c_str());
+            }
+        }
+        void set(const std::string& value) const { setenv(name_.c_str(), value.c_str(), 1); }
+        void unset() const { unsetenv(name_.c_str()); }
+
+    private:
+        std::string name_;
+        std::string old_value_;
+        bool had_value_ = false;
+    };
+
+    class ScopedRuntimeConfig {
+    public:
+        explicit ScopedRuntimeConfig(lemon::RuntimeConfig* config)
+            : previous_(lemon::RuntimeConfig::global()) {
+            lemon::RuntimeConfig::set_global(config);
+        }
+        ~ScopedRuntimeConfig() { lemon::RuntimeConfig::set_global(previous_); }
+
+    private:
+        lemon::RuntimeConfig* previous_;
+    };
+
+    class TestSystemInfo final : public lemon::SystemInfo {
+    public:
+        lemon::CPUInfo get_cpu_device() override { return {}; }
+        lemon::GPUInfo get_amd_igpu_device() override { return {}; }
+        std::vector<lemon::GPUInfo> get_amd_dgpu_devices() override { return {}; }
+        std::vector<lemon::GPUInfo> get_nvidia_gpu_devices() override { return {}; }
+        lemon::NPUInfo get_npu_device() override { return {}; }
+    };
+
+    const fs::path root = lemon::test::make_scratch_dir("loom_system_backend");
+    const fs::path system_bin = root / "system-bin";
+    const fs::path empty_bin = root / "empty-bin";
+    fs::create_directories(system_bin);
+    fs::create_directories(empty_bin);
+    const fs::path loom_serve = system_bin / "loom-serve";
+    {
+        std::ofstream out(loom_serve, std::ios::binary);
+        out << "#!/bin/sh\nprintf 'loom-serve 0.2.0 (commit mock)\\n'\n";
+    }
+    std::error_code perm_ec;
+    fs::permissions(loom_serve,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    check("Mock loom-serve is executable", !perm_ec);
+
+    const json strix_devices = {
+        {"cpu", {{"name", "Test CPU"}, {"available", true}, {"family", "x86_64"}}},
+        {"amd_gpu",
+         json::array({{{"name", "AMD Strix Halo"}, {"available", true}, {"family", "gfx1151"}}})},
+    };
+    const json cpu_only_devices = {
+        {"cpu", {{"name", "Test CPU"}, {"available", true}, {"family", "x86_64"}}},
+    };
+
+    const fs::path custom_hrx_dir = root / "custom-hrx-bin";
+    fs::create_directories(custom_hrx_dir);
+    const fs::path custom_hrx_bin = custom_hrx_dir / "loom-serve";
+    {
+        std::ofstream out(custom_hrx_bin, std::ios::binary);
+        out << "#!/bin/sh\nprintf 'loom-serve 0.2.0 (commit custom)\\n'\n";
+    }
+    fs::permissions(custom_hrx_bin,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    check("Mock custom hrx_bin loom-serve is executable", !perm_ec);
+
+    auto build_recipes = [&](const fs::path& path_dir, const json& devices,
+                             const std::string& configured_backend,
+                             std::optional<bool> prefer_system_override,
+                             bool no_fetch_executables = false,
+                             std::optional<bool> llamacpp_prefer_system = std::nullopt,
+                             const std::string& hrx_bin_config = "",
+                             const std::string& hrx_bin_env = "") {
+        json config_json = lemon::ConfigFile::base_defaults();
+        config_json["loom"]["backend"] = configured_backend;
+        if (prefer_system_override.has_value()) {
+            config_json["loom"]["prefer_system"] = *prefer_system_override;
+        }
+        if (llamacpp_prefer_system.has_value()) {
+            config_json["llamacpp"]["prefer_system"] = *llamacpp_prefer_system;
+        }
+        if (!hrx_bin_config.empty()) {
+            config_json["loom"]["hrx_bin"] = hrx_bin_config;
+        }
+        config_json["no_fetch_executables"] = no_fetch_executables;
+        lemon::RuntimeConfig config(config_json);
+        ScopedRuntimeConfig config_scope(&config);
+        ScopedEnvVar path_scope("PATH");
+        path_scope.set(path_dir.string());
+        ScopedEnvVar hrx_bin_scope("LEMONADE_LOOM_HRX_BIN");
+        if (hrx_bin_env.empty()) {
+            hrx_bin_scope.unset();
+        } else {
+            hrx_bin_scope.set(hrx_bin_env);
+        }
+        TestSystemInfo system_info;
+        return system_info.build_recipes_info(devices);
+    };
+
+    const json default_pref = build_recipes(system_bin, strix_devices, "auto", std::nullopt);
+    check("Default config marks PATH loom-serve as installed with detected version",
+          default_pref["loom"]["backends"]["system"].value("state", "") == "installed" &&
+              default_pref["loom"]["backends"]["system"].value("version", "") == "v0.2.0");
+    check("Default config prefers available loom:system over loom:hrx",
+          default_pref["loom"].value("default_backend", "") == "system");
+
+    const json not_preferred = build_recipes(system_bin, strix_devices, "auto", false);
+    check("loom.prefer_system=false keeps loom:system out of default selection",
+          not_preferred["loom"]["backends"]["system"].value("state", "") == "installed" &&
+              not_preferred["loom"].value("default_backend", "") == "hrx");
+
+    const json explicit_system = build_recipes(system_bin, strix_devices, "system", false);
+    check("Explicit loom.backend=system overrides loom.prefer_system=false",
+          explicit_system["loom"].value("default_backend", "") == "system");
+
+    const json explicit_hrx = build_recipes(system_bin, strix_devices, "hrx", true);
+    check("Explicit loom.backend=hrx overrides loom.prefer_system=true",
+          explicit_hrx["loom"].value("default_backend", "") == "hrx");
+
+    const json independent_pref =
+        build_recipes(system_bin, strix_devices, "auto", true, false, false);
+    check("loom.prefer_system is independent of llamacpp.prefer_system",
+          independent_pref["loom"].value("default_backend", "") == "system");
+
+    const json no_fetch = build_recipes(system_bin, strix_devices, "auto", true, true);
+    check("no_fetch_executables keeps PATH loom:system usable while disabling hrx install",
+          no_fetch["loom"]["backends"]["system"].value("state", "") == "installed" &&
+              no_fetch["loom"]["backends"]["hrx"].value("state", "") == "unsupported" &&
+              no_fetch["loom"].value("default_backend", "") == "system");
+
+    const json missing_bin = build_recipes(empty_bin, strix_devices, "auto", true);
+    check("Missing PATH loom-serve reports unsupported and falls back to hrx",
+          missing_bin["loom"]["backends"]["system"].value("state", "") == "unsupported" &&
+              missing_bin["loom"]["backends"]["system"]
+                      .value("message", "")
+                      .find("loom-serve not found in PATH") != std::string::npos &&
+              missing_bin["loom"].value("default_backend", "") == "hrx");
+
+    const json unsupported_gpu = build_recipes(system_bin, cpu_only_devices, "auto", true);
+    check("loom:system stays unsupported when no supported AMD GPU is present",
+          unsupported_gpu["loom"]["backends"]["system"].value("state", "") == "unsupported");
+
+    const json hrx_bin_override = build_recipes(
+        system_bin, strix_devices, "auto", true, false, std::nullopt, custom_hrx_bin.string());
+    check("Explicit loom.hrx_bin config path overrides auto-selected loom:system",
+          hrx_bin_override["loom"]["backends"]["hrx"].value("state", "") == "installed" &&
+              hrx_bin_override["loom"].value("default_backend", "") == "hrx");
+
+    const json hrx_bin_env_override = build_recipes(
+        system_bin, strix_devices, "auto", true, false, std::nullopt, "", custom_hrx_bin.string());
+    check("Explicit LEMONADE_LOOM_HRX_BIN env var overrides auto-selected loom:system",
+          hrx_bin_env_override["loom"]["backends"]["hrx"].value("state", "") == "installed" &&
+              hrx_bin_env_override["loom"].value("default_backend", "") == "hrx");
+
+    const json hrx_bin_with_explicit_system = build_recipes(
+        system_bin, strix_devices, "system", true, false, std::nullopt, custom_hrx_bin.string());
+    check("Explicit loom.backend=system takes precedence over loom.hrx_bin",
+          hrx_bin_with_explicit_system["loom"].value("default_backend", "") == "system");
+
+    const json hrx_bin_no_fetch = build_recipes(
+        system_bin, strix_devices, "auto", true, true, std::nullopt, custom_hrx_bin.string());
+    check("Explicit loom.hrx_bin stays selected when no_fetch_executables is enabled",
+          hrx_bin_no_fetch["loom"]["backends"]["hrx"].value("state", "") == "installed" &&
+              hrx_bin_no_fetch["loom"].value("default_backend", "") == "hrx");
+#endif
 }
 
 void check_catalog_contract() {
@@ -940,6 +1211,7 @@ int main() {
         check_sdk_release();
         check_card_format();
         check_descriptor_contract();
+        check_system_backend();
         check_catalog_contract();
         check_cache_layout();
     } catch (const std::exception& error) {

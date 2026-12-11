@@ -1391,6 +1391,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
 
     std::map<std::pair<std::string, std::string>, int> backend_status_priority;
     std::set<std::string> default_backend_installed;
+    std::set<std::string> default_backend_external_override;
 
     auto set_backend_status = [&recipes, &backend_status_priority](
                                 const RecipeBackendDef& def,
@@ -1429,13 +1430,6 @@ json SystemInfo::build_recipes_info(const json& devices) {
         recipes[recipe]["backends"][backend_name] = backend_status;
         backend_status_priority[key] = priority;
     };
-
-    // Default to preferring system llamacpp on Linux AMD systems.
-    // Can be set via config.json: {"llamacpp": {"prefer_system": true}}
-    bool prefer_llamacpp_system = false;
-    if (auto* cfg = RuntimeConfig::global()) {
-        prefer_llamacpp_system = cfg->backend_bool("llamacpp", "prefer_system");
-    }
 
     // Build recipes from the definition table
     std::optional<std::optional<utils::SetupReport>> container_setup;
@@ -1553,7 +1547,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
             }
         }
 
-        bool supported = !unique_matching.empty();
+        const bool device_supported = !unique_matching.empty();
+        bool supported = device_supported;
         std::string install_error;
         bool available = is_recipe_installed(def.recipe, def.backend, install_error);
 
@@ -1564,12 +1559,14 @@ json SystemInfo::build_recipes_info(const json& devices) {
         // Special case for 'system' backend: it's either installed or unsupported.
         // It's never 'installable' because Lemonade cannot install system packages.
         if (def.backend == "system") {
+            const bool cpu_capable = def.devices.count("cpu") > 0;
             if (available) {
-                supported = true; // Ensure it's not marked unsupported due to device logic
+                if (cpu_capable) {
+                    supported = true;
+                }
             } else {
                 supported = false;
-                // Only set generic error if a specific error wasn't already set
-                if (install_error.empty()) {
+                if ((device_supported || cpu_capable) && install_error.empty()) {
                     auto* spec = backends::try_get_spec_for_recipe(def.recipe);
                     install_error = (spec ? spec->binary : "binary") + " not found in PATH";
                 }
@@ -1579,7 +1576,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
         if (!supported) {
             std::string message;
 
-            if (def.backend == "system" && !available) {
+            if (def.backend == "system" && !available && !install_error.empty()) {
                 message = install_error;
             } else if (!excluded_family.empty()) {
                 message = "Unsupported GPU: " + excluded_family;
@@ -1842,17 +1839,40 @@ json SystemInfo::build_recipes_info(const json& devices) {
             continue;
         }
 
-        bool skip_as_default = (def.backend == "system" && !prefer_llamacpp_system);
+        bool prefer_system = false;
+        if (def.backend == "system") {
+            if (auto* cfg = RuntimeConfig::global()) {
+                prefer_system = cfg->backend_bool(
+                    RuntimeConfig::recipe_to_config_section(def.recipe), "prefer_system");
+            }
+        }
+        bool skip_as_default = (def.backend == "system" && !prefer_system);
         if (supported && !skip_as_default) {
             const std::string effective_state =
                 recipes[def.recipe]["backends"][def.backend].value("state", "unsupported");
             const bool locally_installed = is_installed_state(effective_state);
+            bool external_override = false;
+            if (locally_installed && def.backend != "system") {
+                try {
+                    external_override =
+                        !BackendUtils::find_external_backend_binary(def.recipe, def.backend).empty();
+                } catch (...) {
+                    external_override = false;
+                }
+            }
+            const bool overrides_non_external_default =
+                external_override && default_backend_external_override.count(def.recipe) == 0;
             const bool overrides_uninstalled_default =
-                locally_installed && default_backend_installed.count(def.recipe) == 0;
-            if (!recipes[def.recipe].contains("default_backend") || overrides_uninstalled_default) {
+                locally_installed && default_backend_installed.count(def.recipe) == 0 &&
+                default_backend_external_override.count(def.recipe) == 0;
+            if (!recipes[def.recipe].contains("default_backend") ||
+                overrides_non_external_default || overrides_uninstalled_default) {
                 recipes[def.recipe]["default_backend"] = def.backend;
                 if (locally_installed) {
                     default_backend_installed.insert(def.recipe);
+                }
+                if (external_override) {
+                    default_backend_external_override.insert(def.recipe);
                 }
             }
         }

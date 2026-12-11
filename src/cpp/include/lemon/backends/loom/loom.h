@@ -31,10 +31,12 @@ inline const BackendDescriptor descriptor = {
     /*config_section*/  "",  // defaults to recipe
     /*default_device*/  DEVICE_GPU,
     /*slot_policy*/     SlotPolicy::Standard,
-    /*selectable_backend*/ false,
+    /*selectable_backend*/ true,
     /*uses_ctx_size*/   false,  // the bundle's preset fixes the context capacity
     /*dynamic_models*/  false,
     /*options*/ {
+        {"loom_backend", "--loom", "", "BACKEND",
+         "Loom backend to use", "Loom Options"},
         {"loom_args", "--loom-args", "", "ARGS",
          "Custom arguments to pass to loom-serve", "Loom Options"},
         {"parallel_requests", "--parallel-requests", 0, "SIZE",
@@ -44,6 +46,9 @@ inline const BackendDescriptor descriptor = {
     /*support*/ {
         // gfx120X because Windows names the R9700 and RX 9070 by family only; load() turns
         // away the gfx1200 parts the family also covers.
+        {"system", BackendTier::Experimental, BackendFormat::Native, {"linux"},
+         {{"amd_gpu", {"gfx1151", "gfx120X"}}},
+         "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)"},
         {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux"},
          {{"amd_gpu", {"gfx1151", "gfx120X"}}},
          "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)",
@@ -51,8 +56,10 @@ inline const BackendDescriptor descriptor = {
           {"gfx120X", {/*os*/ {"windows", "linux"}, /*channels*/ {}}}}},
     },
     /*about*/ {
+        {"system", {"The loom-serve already installed on this Linux system, from a distribution package or your own build.",
+                    "AMD Loom", "Your system", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
         {"hrx", {"AMD's experimental HRX Loom runtime, serving compiled Loom model bundles.",
-                "AMD Loom", "AMD Loom", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
+                 "AMD Loom", "AMD Loom", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
@@ -67,7 +74,7 @@ inline const BackendDescriptor descriptor = {
     /*takes_args*/      true,
     /*arg_variants*/    {},
     /*bin_variants*/    {"hrx"},
-    /*config_extra*/    nlohmann::json::object(),
+    /*config_extra*/    {{"prefer_system", true}},
 };
 
 }  // namespace loom
