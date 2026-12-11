@@ -2350,11 +2350,23 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
+// The path is in the server's format, which may differ from the client's OS: a
+// backslash is a separator only in Windows paths, and is a legal filename
+// character on POSIX.
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+}
+
 function parentDir(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, '');
-  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const windows = isWindowsPath(path);
+  const trimmed = path.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+  const cut = windows
+    ? Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+    : trimmed.lastIndexOf('/');
   if (cut < 0) return trimmed;
-  return cut === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, cut);
+  if (cut === 0) return trimmed.slice(0, 1);
+  const dir = trimmed.slice(0, cut);
+  return windows && /^[A-Za-z]:$/.test(dir) ? trimmed.slice(0, cut + 1) : dir;
 }
 
 function fileLocations(files: ModelFileInfo[]): string[] {
