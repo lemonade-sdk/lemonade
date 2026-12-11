@@ -38,6 +38,7 @@ export interface LemonadeRequestError extends Error {
   url?: string;
   endpoint?: string;
   userMessage?: string;
+  serverMessage?: string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -1312,6 +1313,7 @@ class LemonadeAPI {
       const statusText = resp.statusText || `HTTP ${resp.status}`;
       const err = new Error(`${method} ${url} failed with ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`) as LemonadeRequestError;
       err.status = resp.status;
+      err.serverMessage = serverMessage || undefined;
       err.url = url;
       err.endpoint = endpoint;
       err.userMessage = resp.status === 401

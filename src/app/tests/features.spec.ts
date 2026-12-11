@@ -1167,6 +1167,41 @@ test.describe('Lemonade UI — Feature Parity', () => {
     expect(deleteRequested).toBe(false);
   });
 
+  test('13c3 — A delete the server refuses shows its reason on the model', async ({ page }) => {
+    const refusal = 'Cannot delete the Loom bundle for loom-fun/example-loom: it is stored in '
+      + 'extra_models_dir, whose files are user-managed. Delete /mnt/models/models--loom-fun--example-loom '
+      + 'manually.';
+    let deleteRequested = false;
+    page.on('dialog', dialog => dialog.accept());
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({
+      json: {
+        data: [{
+          id: 'Example-Loom',
+          name: 'Example-Loom',
+          display_name: 'Example Loom',
+          recipe: 'loom',
+          downloaded: true,
+          checkpoint: 'loom-fun/example-loom',
+        }],
+      },
+    }));
+    await page.route('**/api/v1/delete', route => {
+      deleteRequested = true;
+      return route.fulfill({ status: 500, json: { error: refusal } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: 'Example Loom' }).click();
+    await page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' }).click();
+
+    await expect(page.locator('.model-detail-panel__error')).toHaveText(`Could not delete Example Loom: ${refusal}`);
+    expect(deleteRequested).toBe(true);
+  });
+
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {

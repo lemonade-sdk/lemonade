@@ -1043,6 +1043,7 @@ const ZH_CN: Record<string, string> = {
   'Could not register router.': '无法注册路由器。',
   'Router deletion is unavailable in this context.': '当前场景下无法删除路由器。',
   'Could not delete router.': '无法删除路由器。',
+  'Could not delete {name}: {reason}': '无法删除 {name}：{reason}',
   'Delete router?': '要删除路由器吗？',
   'Delete {model}? This removes the saved router definition from Lemonade.': '要删除 {model} 吗？这会从 Lemonade 中移除已保存的路由器定义。',
   'Unsaved edits in this editor will also be discarded.': '编辑器中未保存的修改也将被丢弃。',

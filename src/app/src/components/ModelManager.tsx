@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
+import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage, type LemonadeRequestError } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { capabilityFromModelInfo, modelCapabilityTags, modelSupportsChatImageInput } from '../modelCapabilities';
 import { Icon } from './Icon';
@@ -1818,6 +1818,15 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     }, 8000);
   };
 
+  const showDeleteError = (model: ModelInfo, err: unknown) => {
+    const name = modelName(model);
+    const reason = (err as LemonadeRequestError | null)?.serverMessage || friendlyErrorMessage(err);
+    showModelError(name, t('Could not delete {name}: {reason}', {
+      name: String(model.display_name || name),
+      reason,
+    }), null);
+  };
+
   const handleDelete = async (model: ModelInfo) => {
     const name = modelName(model);
     if (busyModels.has(name)) return;
@@ -1839,6 +1848,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
 ${t('Shared model files are kept while another registration references them.')}`;
       if (!confirm(confirmation)) return;
+      clearModelError(name);
       try {
         if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
         await api.deleteModel(name);
@@ -1846,6 +1856,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         setSelectedDetailModelId(current => current === name ? null : current);
       } catch (err) {
         console.error('Custom model delete failed:', err);
+        showDeleteError(model, err);
       }
       return;
     }
@@ -1853,12 +1864,14 @@ ${t('Shared model files are kept while another registration references them.')}`
     if (!confirm(`${confirmation}
 
 ${t('Shared model files are kept while another registration references them.')}`)) return;
+    clearModelError(name);
     markBusy(name);
     try {
       await api.deleteModel(name);
       await refresh();
     } catch (err: any) {
       console.error('Delete failed:', err);
+      showDeleteError(model, err);
     }
     clearBusy(name);
   };
