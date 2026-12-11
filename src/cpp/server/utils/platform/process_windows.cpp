@@ -361,9 +361,6 @@ public:
 
         // Start filter threads if needed
         if (inherit_output && use_filtered_output) {
-            // A pipe nobody reads would block the child once it fills, so a
-            // reader that cannot start ends the child. Killing it closes the
-            // write ends, which lets an already started reader reach EOF.
             auto fail_spawn = [&](HANDLE unread_pipe_1, HANDLE unread_pipe_2) {
                 const DWORD error = GetLastError();
                 TerminateProcess(pi.hProcess, 1);

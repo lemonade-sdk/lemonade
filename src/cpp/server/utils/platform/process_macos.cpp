@@ -271,9 +271,6 @@ ProcessHandle MacOSProcessPlatform::spawn(
             unread_fds[0] = -1;
             std::thread(forward_output, stderr_pipe[0], classify_line).detach();
         } catch (const std::exception& e) {
-            // A pipe nobody reads would block the child once it fills, so a
-            // reader that cannot start ends the child. Killing it closes the
-            // write ends, which lets an already started reader reach EOF.
             ::kill(pid, SIGKILL);
             while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
             for (int fd : unread_fds) {
