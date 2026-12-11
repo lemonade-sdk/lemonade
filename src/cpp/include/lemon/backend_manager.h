@@ -37,6 +37,11 @@ public:
     void uninstall_backend(const std::string& recipe, const std::string& backend);
     static std::string canonical_backend_name(const std::string& recipe, const std::string& backend);
 
+    // Recipes that gained ROCm channels after shipping a single "rocm" install keep
+    // that install: it moves to the directory of the channel it came from. Call once
+    // at startup.
+    static void adopt_unchanneled_rocm_installs();
+
     // Query operations
     std::string get_latest_version(const std::string& recipe, const std::string& backend);
 

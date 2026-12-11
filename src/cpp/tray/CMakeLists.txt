@@ -198,6 +198,13 @@ if(WIN32)
         RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/Release"
     )
 
+    if(MSVC)
+        # The server core runs in this process, so it needs the declaration too.
+        set_target_properties(LemonadeServer PROPERTIES
+            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_BINARY_DIR}/server/LemonadeServer.manifest\""
+        )
+    endif()
+
     # Copy resources to LemonadeServer.exe output directory
     add_custom_command(TARGET LemonadeServer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory

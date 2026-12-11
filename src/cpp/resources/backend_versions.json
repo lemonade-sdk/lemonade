@@ -99,7 +99,12 @@
       }
     },
     "vllm": {
-      "rocm": {
+      "rocm-stable": {
+        "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261204.rocm102-py314-x64": {
+          "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261204.rocm102-py314-x64.tar.gz": "sha256:e4103d765585a55f3dd10cbbbf41a8e958268809696f1a846726be045ee62c3f"
+        }
+      },
+      "rocm-nightly": {
         "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64": {
           "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64.tar.gz": "sha256:f51ab7675513fca21fd0c876a0fe1935bd2865a5209098f6d23ad850d29925d4"
         }
@@ -644,8 +649,9 @@
     "metal": "b21"
   },
   "vllm": {
-    "comment": "'rocm' is AMD's vLLM device-all bundle (every supported GPU in one file), from https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/. The pin is a dated file name without .tar.gz; never pin the -latest alias, which changes every night. validate_vllm.yml bumps it weekly together with checksums.vllm.rocm.",
-    "rocm": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64"
+    "comment": "AMD's vLLM device-all bundle (every supported GPU in one file), one pin per ROCm channel. 'rocm-stable' is built on a released ROCm, from https://rocm.frameworks.amd.com/whl-multi-arch/vllm/tarball/. 'rocm-nightly' is built on nightly ROCm, from https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/. Each pin is a dated file name without .tar.gz; never pin a -latest alias, which is overwritten by every publish. validate_vllm.yml bumps both weekly together with checksums.vllm.rocm-stable and checksums.vllm.rocm-nightly.",
+    "rocm-stable": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261204.rocm102-py314-x64",
+    "rocm-nightly": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261124.rocm103-py314-x64"
   },
   "thenoise": {
     "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz on Linux and <tag>-gfxNNNN-win-x64.zip on Windows; CUDA uses <tag>-cuda-x64.tar.gz on Linux and <tag>-cuda-win-x64.zip on Windows.",

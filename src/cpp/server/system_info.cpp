@@ -51,6 +51,7 @@
 #endif
 
 #ifdef __linux__
+#include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <libdrm/amdgpu.h>
@@ -607,6 +608,8 @@ std::string get_current_os() {
 std::string identify_rocm_arch_from_name(const std::string& device_name);
 std::string identify_cuda_arch_from_name(const std::string& device_name);
 std::string identify_npu_arch();
+static system_info_detail::NpuDetection detect_npu();
+static const char* const NPU_ACCESS_DENIED_ERROR = "NPU present but not accessible (permission denied)";
 static std::string compute_cap_to_sm(const std::string& compute_cap);
 static std::string read_version_file(const fs::path& version_file);
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend);
@@ -1139,7 +1142,11 @@ json SystemInfo::get_device_dict() {
             {"name", cpu_name.empty() ? npu.name : cpu_name},
             {"available", npu.available}
         };
-        devices["amd_npu"]["family"] = identify_npu_arch();
+        const auto npu_detection = detect_npu();
+        devices["amd_npu"]["family"] = npu_detection.family;
+        if (npu_detection.access_denied) {
+            npu.error = NPU_ACCESS_DENIED_ERROR;
+        }
         if (npu.tops_max > 0) {
             devices["amd_npu"]["tops_max_int"] = npu.tops_max;
         }
@@ -1625,6 +1632,10 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     } else {
                         message = "Unsupported GPU";
                     }
+                } else if (device_type == "amd_npu" && devices.contains("amd_npu") &&
+                           devices["amd_npu"].value("error", "") == NPU_ACCESS_DENIED_ERROR) {
+                    // Kept short to fit the `lemonade backends` Message column; the server log has the full hint.
+                    message = "NPU present but permission denied";
                 } else if (!required_families.empty()) {
                     // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
                     message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
@@ -2218,97 +2229,50 @@ std::string identify_rocm_arch_from_name(const std::string& device_name) {
 // Linux: identify NPU architecture from sysfs accel subsystem
 // Checks /sys/class/accel/*/device/driver for amdxdna, then reads number of columns
 // If amdxdna not loaded, fall back to PCI device IDs
-static std::string identify_npu_arch_linux() {
+static system_info_detail::NpuDetection identify_npu_arch_linux() {
+    system_info_detail::NpuDetection detection;
 #ifdef __linux__
-    fs::path accel_path = "/sys/class/accel";
-    if (!fs::exists(accel_path) || !fs::is_directory(accel_path)) {
-        return "";
+    detection = system_info_detail::detect_npu_arch_linux(
+        "/sys/class/accel", "/dev/accel", "/sys/bus/pci/devices", [](const fs::path& device) {
+            system_info_detail::NpuOpenResult result;
+            int fd = open(device.c_str(), O_RDWR);
+            if (fd < 0) {
+                result.open_errno = errno;
+                return result;
+            }
+            amdxdna_drm_query_aie_metadata query_aie_metadata = {};
+            amdxdna_drm_get_info get_info = {
+                .param = DRM_AMDXDNA_QUERY_AIE_METADATA,
+                .buffer_size = sizeof(amdxdna_drm_query_aie_metadata),
+                .buffer = (unsigned long)&query_aie_metadata,
+            };
+            ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info);
+            close(fd);
+            result.cols = query_aie_metadata.cols;
+            return result;
+        });
+    if (!detection.family.empty()) {
+        return detection;
     }
-
-    for (const auto& entry : fs::directory_iterator(accel_path)) {
-        if (!entry.is_directory() && !entry.is_symlink()) {
-            continue;
-        }
-
-        fs::path driver_link = entry.path() / "device" / "driver";
-        if (fs::exists(driver_link)) {
-            fs::path driver_path = fs::read_symlink(driver_link);
-            std::string driver_name = driver_path.filename().string();
-
-            if (driver_name != "amdxdna") {
-                continue;
-            }
-        } else {
-            continue;
-        }
-
-        std::string accel_basename = entry.path().filename().string();
-        std::string accel_dev = "/dev/accel/" + accel_basename;
-        if (!fs::exists(accel_dev))
-            continue;
-
-        if (accel_dev.empty() || !fs::exists(accel_dev)) {
-            continue;
-        }
-
-        int fd = open(accel_dev.c_str(), O_RDWR);
-        if (fd < 0)
-            continue;
-        amdxdna_drm_query_aie_metadata query_aie_metadata = {};
-        amdxdna_drm_get_info get_info = {
-            .param = DRM_AMDXDNA_QUERY_AIE_METADATA,
-            .buffer_size = sizeof(amdxdna_drm_query_aie_metadata),
-            .buffer = (unsigned long)&query_aie_metadata,
-        };
-        ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info);
-        close(fd);
-        if (query_aie_metadata.cols == 8) {
-            return "XDNA2";
-        }
-
-        //Fallback path for missing amdxdna driver (just check PCI IDs)
-        fs::path pci_path = "/sys/bus/pci/devices";
-        if (fs::exists(pci_path) && fs::is_directory(pci_path)) {
-            for (const auto& pci_entry : fs::directory_iterator(pci_path)) {
-                if (!pci_entry.is_directory()) continue;
-
-                fs::path class_path = pci_entry.path() / "class";
-                fs::path vendor_path = pci_entry.path() / "vendor";
-                fs::path device_path = pci_entry.path() / "device";
-                fs::path revision_path = pci_entry.path() / "revision";
-
-                if (!fs::exists(class_path) || !fs::exists(vendor_path) || !fs::exists(device_path)) {
-                    continue;
-                }
-                if (!fs::exists(revision_path)) {
-                    continue;
-                }
-
-                auto read_sysfs = [](const fs::path& p) {
-                    std::ifstream is(p);
-                    std::string s;
-                    is >> s;
-                    return s;
-                };
-                std::string class_str = read_sysfs(class_path);
-                std::string vendor_str = read_sysfs(vendor_path);
-                std::string device_str = read_sysfs(device_path);
-                std::string revision_str = read_sysfs(revision_path);
-
-                if (class_str != "0x118000" || vendor_str != "0x1022") {
-                    continue;
-                }
-                if (device_str == "0x17f0") {
-                    if (revision_str == "0x10" ||
-                        revision_str == "0x11" ||
-                        revision_str == "0x20")
-                        return "XDNA2";
-                }
-            }
-        }
+    if (detection.access_denied) {
+        const std::string& accel_dev = detection.denied_device;
+        const bool eperm = detection.access_errno == EPERM;
+        LOG(WARNING, "SystemInfo") << "AMD NPU found at " << accel_dev
+            << " but it cannot be opened (" << (eperm ? "operation not permitted" : "permission denied") << "). "
+            << (eperm
+                ? "This usually means a container device policy blocked it; pass it with "
+                  "--device=" + accel_dev + " instead of a volume mount."
+                : "Add this user to the group owning the device (in Docker: --group-add "
+                  "<GID from stat -c %g " + accel_dev + ">).")
+            << " See https://lemonade-server.ai/docs/guide/install/docker/" << std::endl;
+    }
+    for (const auto& accel_dev : detection.missing_devices) {
+        LOG(WARNING, "SystemInfo") << "AMD NPU listed in sysfs but " << accel_dev
+            << " is missing; in a container, pass it with --device=" << accel_dev << "."
+            << " See https://lemonade-server.ai/docs/guide/install/docker/" << std::endl;
     }
 #endif
-    return "";
+    return detection;
 }
 
 // Check if kernel has CWSR fix for Strix Halo by looking for cwsr_size/ctl_stack_size in sysfs
@@ -2372,11 +2336,12 @@ std::string kfd_gpu_properties(const std::string& arch) {
 // Windows: PCI device ID via WMI; Linux: amdxdna driver in sysfs accel subsystem
 // Returns the NPU family (e.g., "XDNA2") or empty string if no NPU found
 // This is the single source of truth for NPU family detection
-std::string identify_npu_arch() {
+static system_info_detail::NpuDetection detect_npu() {
+    system_info_detail::NpuDetection detection;
 #ifdef _WIN32
     wmi::WMIConnection wmi_conn;
     if (!wmi_conn.is_valid()) {
-        return "";
+        return detection;
     }
 
     // XDNA2 NPU: AMD vendor 1022, device 17F0
@@ -2388,18 +2353,19 @@ std::string identify_npu_arch() {
         });
 
     if (found_xdna2) {
-        return "XDNA2";
+        detection.family = "XDNA2";
     }
 #else
-    std::string linux_arch = identify_npu_arch_linux();
-    if (!linux_arch.empty()) {
-        return linux_arch;
-    }
+    detection = identify_npu_arch_linux();
 #endif
 
     // Future: Add XDNA3, XDNA4, etc. with their PCI device IDs
 
-    return "";
+    return detection;
+}
+
+std::string identify_npu_arch() {
+    return detect_npu().family;
 }
 
 namespace {

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 #include "lemon/backends/backend_descriptor.h"
+#include "lemon/utils/long_path.h"
 
 namespace fs = std::filesystem;
 
@@ -29,7 +30,9 @@ namespace lemon::backends {
 
         bool is_complete(const std::string& root) const {
             for (const auto& file : required_files) {
-                if (!fs::is_regular_file(fs::path(root) / directory / file)) return false;
+                if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
+                    return false;
+                }
             }
             if (!version_override.empty()) {
                 std::ifstream marker(fs::path(root) / directory / ".lemonade-release");
@@ -353,6 +356,23 @@ namespace lemon::backends {
 
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
+
+        /** The channel directory the install in <recipe_dir>/rocm belongs in:
+         *  rocm-nightly when its version.txt starts with `nightly_version_prefix`,
+         *  otherwise `active_backend`. */
+        static std::string unchanneled_rocm_install_backend(
+            const std::string& recipe_dir, const std::string& active_backend,
+            const std::string& nightly_version_prefix);
+
+        /** A recipe that gains ROCm channels installed into <recipe_dir>/rocm before.
+         *  Move that install to <recipe_dir>/<channel_backend> so it keeps working and
+         *  is upgraded in place. If that directory already exists, nothing can reach
+         *  the old install any more, so it is removed. An install that
+         *  `configured_bin` (the recipe's rocm_bin setting) points into is left
+         *  alone, since moving it would break that path. Never throws. */
+        static void adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                   const std::string& channel_backend,
+                                                   const std::string& configured_bin = "");
 
         /** Find the executable in the installation directory. Generally only used internally by BackendUtils */
         static std::string find_executable_in_install_dir(const std::string& install_dir, const std::string& binary_name);

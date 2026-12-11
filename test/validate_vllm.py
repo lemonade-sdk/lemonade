@@ -3,14 +3,15 @@
 Validate a vLLM backend release against all "hot" vLLM models.
 
 Usage:
-    python test/validate_vllm.py --backend rocm
+    python test/validate_vllm.py --backend rocm --channel stable
 
 This script expects `lemond` to already be running on the target port.
 
 This script:
 1. Queries `/api/v1/models?show_all=true` and selects models with recipe
    `vllm` and label `hot`
-2. Installs the requested vLLM backend via `POST /api/v1/install`
+2. Selects the ROCm channel when `--channel` is given, then installs the
+   requested vLLM backend via `POST /api/v1/install`
 3. For each hot model, loads it with the requested backend, sends a
    `chat/completions` request, queries `/api/v1/stats`, and unloads it
 4. Checks lemond's captured logs for proof that vLLM ran on the GPU
@@ -40,6 +41,8 @@ TIMEOUT_INSTALL_IDLE = 900
 CHAT_PROMPT = [
     {"role": "user", "content": "What is 2+2? Reply in one sentence."},
 ]
+# vLLM serves user models under their user.* name while /models lists them without it.
+USER_MODEL_NAME = "user.vLLM-Validate-User-Model"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_RE = re.compile(
@@ -189,6 +192,117 @@ def get_hot_vllm_models(base_url):
     return hot_models
 
 
+def register_user_model(base_url, checkpoint):
+    """Register `checkpoint` as a user vllm model and return the id /models lists for it."""
+    response, body = request_json(
+        "POST",
+        f"{base_url}/models/register",
+        timeout=TIMEOUT_DEFAULT,
+        json={
+            "model_name": USER_MODEL_NAME,
+            "recipe": "vllm",
+            "checkpoint": checkpoint,
+        },
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to register {USER_MODEL_NAME}: HTTP {response.status_code} - {body}"
+        )
+
+    response, body = request_json(
+        "GET",
+        f"{base_url}/models?show_all=true",
+        timeout=TIMEOUT_DEFAULT,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to query model catalog: HTTP {response.status_code} - {body}"
+        )
+    public_name = USER_MODEL_NAME.removeprefix("user.")
+    for model in body.get("data", []):
+        if model.get("id") in (USER_MODEL_NAME, public_name):
+            return model["id"]
+    raise RuntimeError(
+        f"{USER_MODEL_NAME} is not listed by /models after registering it"
+    )
+
+
+def is_downloaded(base_url, model_id):
+    """Return whether /models reports `model_id` as downloaded."""
+    response, body = request_json(
+        "GET",
+        f"{base_url}/models?show_all=true",
+        timeout=TIMEOUT_DEFAULT,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to query model catalog: HTTP {response.status_code} - {body}"
+        )
+    return any(
+        model.get("id") == model_id and model.get("downloaded")
+        for model in body.get("data", [])
+    )
+
+
+def delete_user_model(base_url, model_id, shared_model_id):
+    """Unregister the user model; the model sharing its checkpoint must keep its files."""
+    shared_was_downloaded = is_downloaded(base_url, shared_model_id)
+    response, body = request_json(
+        "POST",
+        f"{base_url}/delete",
+        timeout=TIMEOUT_DEFAULT,
+        json={"model_name": model_id},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to delete {model_id}: HTTP {response.status_code} - {body}"
+        )
+    if shared_was_downloaded and not is_downloaded(base_url, shared_model_id):
+        raise RuntimeError(
+            f"Deleting {model_id} removed the checkpoint {shared_model_id} uses"
+        )
+
+
+def set_rocm_channel(base_url, channel):
+    """Select which ROCm channel's bundle `vllm:rocm` resolves to."""
+    print(f"Setting rocm_channel={channel} via /internal/set", flush=True)
+    response, body = request_json(
+        "POST",
+        f"{base_url.rsplit('/api/v1', 1)[0]}/internal/set",
+        timeout=TIMEOUT_DEFAULT,
+        json={"rocm_channel": channel},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to set rocm_channel: HTTP {response.status_code} - {body}"
+        )
+
+
+def require_installed_pin(base_url, backend, expected_pin):
+    """Fail unless lemond reports `expected_pin` as the installed vLLM bundle.
+
+    The two ROCm channels can carry the same vLLM version, so the engine's
+    version line alone cannot tell which channel's bundle ran.
+    """
+    response, body = request_json(
+        "GET", f"{base_url}/system-info", timeout=TIMEOUT_INFERENCE
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"/system-info returned HTTP {response.status_code}: {body}")
+    info = body
+    for key in ("recipes", "vllm", "backends", backend):
+        info = info.get(key) if isinstance(info, dict) else None
+    if not isinstance(info, dict):
+        raise RuntimeError(f"/system-info has no vllm:{backend} entry")
+    state, version = info.get("state"), info.get("version")
+    if state != "installed" or version != expected_pin:
+        raise RuntimeError(
+            f"Expected vllm:{backend} installed at '{expected_pin}', "
+            f"but /system-info reports state={state!r} version={version!r}"
+        )
+    print(f"Installed bundle matches the pin: {version}", flush=True)
+
+
 def install_backend(base_url, backend):
     """Install or update the requested vLLM backend through the streaming API.
 
@@ -219,6 +333,7 @@ def install_backend(base_url, backend):
 
         event = ""
         last_decile = -1
+        completed = False
         for raw_line in response.iter_lines(decode_unicode=True):
             line = (raw_line or "").strip()
             if line.startswith("event:"):
@@ -231,7 +346,10 @@ def install_backend(base_url, backend):
                 raise RuntimeError(f"Backend install failed: {data[:1000]}")
             if event == "complete":
                 print(f"Install complete: {data[:300]}", flush=True)
-                return
+                # Keep reading: lemond refreshes /system-info only after the
+                # install returns, which is when it closes the stream.
+                completed = True
+                continue
             try:
                 percent = int(json.loads(data).get("percent", 0))
             except (ValueError, TypeError, AttributeError):
@@ -239,7 +357,8 @@ def install_backend(base_url, backend):
             if percent // 10 > last_decile:
                 last_decile = percent // 10
                 print(f"  install progress: {percent}%", flush=True)
-    raise RuntimeError("Backend install stream ended without a 'complete' event")
+    if not completed:
+        raise RuntimeError("Backend install stream ended without a 'complete' event")
 
 
 def unload_model(base_url, model_name=None):
@@ -260,7 +379,50 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def test_model(base_url, model_name, backend, max_tokens=50):
+def stream_chat(base_url, model_name, max_tokens):
+    """Send a streaming chat/completions request; return an error string, or None."""
+    with requests.post(
+        f"{base_url}/chat/completions",
+        json={
+            "model": model_name,
+            "messages": CHAT_PROMPT,
+            "max_completion_tokens": max_tokens,
+            "stream": True,
+        },
+        headers=_auth_headers(),
+        stream=True,
+        timeout=TIMEOUT_INFERENCE,
+    ) as response:
+        if response.status_code != 200:
+            return f"Streaming HTTP {response.status_code}: {response.text[:1000]}"
+        text = ""
+        done = False
+        for raw_line in response.iter_lines(decode_unicode=True):
+            line = (raw_line or "").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:") :].strip()
+            if data == "[DONE]":
+                done = True
+                break
+            chunk = json.loads(data)
+            if chunk.get("error"):
+                return f"Streaming error event: {chunk['error']}"
+            for choice in chunk.get("choices", []):
+                delta = choice.get("delta") or {}
+                # vLLM streams thinking as `reasoning`, not `reasoning_content`.
+                text += "".join(
+                    delta.get(key) or ""
+                    for key in ("content", "reasoning", "reasoning_content")
+                )
+    if not done:
+        return "Streaming response ended without [DONE]"
+    if not text:
+        return "Streaming response had no content or reasoning_content"
+    return None
+
+
+def test_model(base_url, model_name, backend, max_tokens=50, stream=False):
     """Send a chat/completions request and return (success, response_text, stats)."""
     print(f"  Loading model: {model_name} (backend={backend})", flush=True)
     try:
@@ -338,6 +500,12 @@ def test_model(base_url, model_name, backend, max_tokens=50):
         if type(output_tokens) is not int or output_tokens <= 0:
             return False, f"/stats reported no output tokens: {stats}", stats
 
+        if stream:
+            print("  Sending streaming chat/completions request...", flush=True)
+            stream_error = stream_chat(base_url, model_name, max_tokens)
+            if stream_error:
+                return False, stream_error, stats
+
         response_text = content if content else f"[reasoning] {reasoning}"
         return True, response_text, stats
     except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -388,11 +556,20 @@ def main():
         help="Lite mode: only test the smallest hot model",
     )
     parser.add_argument(
+        "--channel",
+        default=None,
+        choices=["stable", "nightly"],
+        help="ROCm channel to validate; sets rocm_channel on the server first "
+        "(default: the server's current channel)",
+    )
+    parser.add_argument(
         "--expected-pin",
         default=None,
-        help="vllm.rocm pin from backend_versions.json; the engine must report its version",
+        help="The channel's vllm pin from backend_versions.json; it must be the "
+        "installed bundle, and the engine must report its version",
     )
     args = parser.parse_args()
+    label = f"{args.backend}-{args.channel}" if args.channel else args.backend
 
     expected_version = expected_vllm_version(args.expected_pin)
     if args.expected_pin and not expected_version:
@@ -422,7 +599,7 @@ def main():
     log_offsets = {}
 
     base_url = f"http://localhost:{args.port}/api/v1"
-    output_path = args.output or f"vllm_validation_{args.backend}.json"
+    output_path = args.output or f"vllm_validation_{label}.json"
 
     require_running_server(base_url, args.port)
 
@@ -450,20 +627,34 @@ def main():
         )
         hot_models = [smallest]
 
+    if args.channel:
+        set_rocm_channel(base_url, args.channel)
     if not args.skip_install:
         install_backend(base_url, args.backend)
+    if args.expected_pin:
+        require_installed_pin(base_url, args.backend, args.expected_pin)
+
+    user_model_id = register_user_model(base_url, hot_models[0]["checkpoint"])
+    print(
+        f"Registered {USER_MODEL_NAME} ({hot_models[0]['checkpoint']}), "
+        f"listed as {user_model_id}",
+        flush=True,
+    )
+    model_names = [model["id"] for model in hot_models] + [user_model_id]
 
     results = []
     all_passed = True
     try:
-        for model in hot_models:
-            model_name = model["id"]
+        for model_name in model_names:
             print(f"\nTesting: {model_name}", flush=True)
             # Only lines written during this model's test count as its GPU evidence.
             for path in gpu_log_paths:
                 log_offsets[path] = os.path.getsize(path) if os.path.isfile(path) else 0
             success, response_text, stats = test_model(
-                base_url, model_name, args.backend
+                base_url,
+                model_name,
+                args.backend,
+                stream=model_name == user_model_id,
             )
             # test_model unloads before returning, so this model's vLLM lines are flushed.
             log_chunk = ""
@@ -474,6 +665,8 @@ def main():
             result = {
                 "model": model_name,
                 "backend": args.backend,
+                "label": label,
+                "pin": args.expected_pin,
                 "pass": success,
                 "gpu": gpu_status,
                 "gpu_evidence": gpu_details,
@@ -489,7 +682,7 @@ def main():
             print(f"  GPU evidence: {json.dumps(gpu_details)}", flush=True)
             if gpu_status == "FAIL":
                 print(
-                    f"  [WARN] {model_name} on {args.backend}: vLLM did not log GPU "
+                    f"  [WARN] {model_name} on {label}: vLLM did not log GPU "
                     f"placement (missing: {', '.join(gpu_details['missing'])})"
                     + (
                         f"; hints: {', '.join(gpu_details['hints'])}"
@@ -507,6 +700,12 @@ def main():
             unload_all_models(port=args.port)
         except requests.RequestException as exc:
             print(f"Warning: failed to unload models during cleanup: {exc}", flush=True)
+        try:
+            delete_user_model(base_url, user_model_id, hot_models[0]["id"])
+            print(f"Deleted {user_model_id}", flush=True)
+        except (RuntimeError, requests.RequestException) as exc:
+            all_passed = False
+            print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         if args.logs_dir:
             collect_server_logs(args.logs_dir)
 
