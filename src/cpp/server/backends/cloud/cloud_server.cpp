@@ -1389,6 +1389,16 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
                 info_url, headers, /*timeout_seconds=*/5, policy);
             if (info_response.status_code == 200) {
                 model_info_by_name = parse_model_info_index(json::parse(info_response.body));
+            } else if (info_response.status_code == 404 || info_response.status_code == 405 ||
+                       info_response.status_code == 501) {
+                // "No such endpoint" — the normal answer for providers without
+                // /v1/model/info (OpenAI, OpenRouter, Together, Fireworks, the
+                // Anthropic wire format, ...). Expected on every cache build,
+                // so it must not warn.
+                LOG(DEBUG, "Cloud") << "GET " << info_url << " returned HTTP "
+                                    << info_response.status_code
+                                    << " — provider has no /v1/model/info endpoint"
+                                    << std::endl;
             } else {
                 LOG(WARNING, "Cloud") << "GET " << info_url << " returned HTTP "
                                       << info_response.status_code
