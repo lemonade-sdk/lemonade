@@ -1129,6 +1129,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     setLoadErrors(prev => new Map(prev).set(name, entry));
     if (autoClearMs !== null) window.setTimeout(() => clearModelError(name, entry), autoClearMs);
   };
+  useEffect(() => api.onServerChange(() => setLoadErrors(new Map())), []);
   // Loads can overlap and finish out of order; only the most recently requested
   // one may move the user to Chat.
   const latestLoadRequestRef = useRef<string | null>(null);
@@ -1820,7 +1821,11 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
   const showDeleteError = (model: ModelInfo, err: unknown) => {
     const name = modelName(model);
-    const reason = (err as LemonadeRequestError | null)?.serverMessage || friendlyErrorMessage(err);
+    const failure = err as LemonadeRequestError | null;
+    const reason = typeof failure?.status !== 'number' || failure.status === 401 || failure.status === 403
+      ? friendlyErrorMessage(err)
+      : failure.serverMessage
+        || t('The server returned HTTP {status} without a reason. Check the server log.', { status: failure.status });
     showModelError(name, t('Could not delete {name}: {reason}', {
       name: String(model.display_name || name),
       reason,

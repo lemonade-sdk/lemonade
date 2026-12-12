@@ -1167,11 +1167,12 @@ test.describe('Lemonade UI — Feature Parity', () => {
     expect(deleteRequested).toBe(false);
   });
 
-  test('13c3 — A delete the server refuses shows its reason on the model', async ({ page }) => {
-    const refusal = 'Cannot delete the Loom bundle for loom-fun/example-loom: it is stored in '
-      + 'extra_models_dir, whose files are user-managed. Delete /mnt/models/models--loom-fun--example-loom '
-      + 'manually.';
-    let deleteRequested = false;
+  const deleteRefusal = 'Cannot delete the Loom bundle for loom-fun/example-loom: it is stored in '
+    + 'extra_models_dir, whose files are user-managed. Delete /mnt/models/models--loom-fun--example-loom '
+    + 'manually.';
+
+  const routeExampleLoom = async (page: Page, deleteResponses: Parameters<Route['fulfill']>[0][]) => {
+    let deletes = 0;
     page.on('dialog', dialog => dialog.accept());
     await page.route('**/api/v1/health**', route => route.fulfill({
       json: { status: 'ok', version: 'test', all_models_loaded: [] },
@@ -1189,17 +1190,56 @@ test.describe('Lemonade UI — Feature Parity', () => {
       },
     }));
     await page.route('**/api/v1/delete', route => {
-      deleteRequested = true;
-      return route.fulfill({ status: 500, json: { error: refusal } });
+      const response = deleteResponses[Math.min(deletes, deleteResponses.length - 1)];
+      deletes += 1;
+      return route.fulfill(response);
     });
+    return () => deletes;
+  };
+
+  test('13c3 — A failed delete shows the server reason on the model, or a readable fallback', async ({ page }) => {
+    const deletes = await routeExampleLoom(page, [
+      { status: 500, json: { error: deleteRefusal } },
+      { status: 500, body: '' },
+      { status: 502, contentType: 'text/html', body: '<html><body><h1>502 Bad Gateway</h1></body></html>' },
+    ]);
 
     await page.goto('/');
     await page.locator('.titlebar__nav').getByText('Models').click();
     await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: 'Example Loom' }).click();
-    await page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' }).click();
+    const deleteButton = page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' });
+    const error = page.locator('.model-detail-panel__error');
 
-    await expect(page.locator('.model-detail-panel__error')).toHaveText(`Could not delete Example Loom: ${refusal}`);
-    expect(deleteRequested).toBe(true);
+    await deleteButton.click();
+    await expect(error).toHaveText(`Could not delete Example Loom: ${deleteRefusal}`);
+    await deleteButton.click();
+    await expect(error).toHaveText(
+      'Could not delete Example Loom: The server returned HTTP 500 without a reason. Check the server log.');
+    await deleteButton.click();
+    await expect(error).toHaveText(
+      'Could not delete Example Loom: The server returned HTTP 502 without a reason. Check the server log.');
+    expect(deletes()).toBe(3);
+  });
+
+  test('13c4 — Switching servers clears a model error from the previous server', async ({ page }) => {
+    await routeExampleLoom(page, [{ status: 500, json: { error: deleteRefusal } }]);
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const row = page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: 'Example Loom' });
+    await row.click();
+    await page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' }).click();
+    await expect(page.locator('.model-detail-panel__error')).toContainText('Could not delete Example Loom');
+
+    await page.locator('.titlebar__nav').getByText('Settings').click();
+    await page.getByLabel('Server URL').fill('http://127.0.0.1:13399');
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(page.getByText('Connected to http://127.0.0.1:13399.')).toBeVisible();
+
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await row.click();
+    await expect(page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' })).toBeVisible();
+    await expect(page.locator('.model-detail-panel__error')).toHaveCount(0);
   });
 
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {
