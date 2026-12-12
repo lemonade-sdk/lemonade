@@ -10,11 +10,13 @@
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/config_file.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/router.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
+#include "lemon/wrapped_server.h"
 
 #include "support/test_state_isolation.h"
 
@@ -27,9 +29,36 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
+
+#ifdef __linux__
+#include <csignal>
+#endif
+
+namespace lemon {
+
+struct LoomRouterTestHook {
+    static void add_server(Router& router, std::unique_ptr<WrappedServer> server) {
+        std::lock_guard<std::mutex> lock(router.load_mutex_);
+        router.loaded_servers_.push_back(std::move(server));
+    }
+
+    static bool is_loaded(Router& router, const std::string& model_name) {
+        std::lock_guard<std::mutex> lock(router.load_mutex_);
+        for (const auto& server : router.loaded_servers_) {
+            if (server->get_model_name() == model_name) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+}  // namespace lemon
 
 namespace {
 
@@ -647,6 +676,18 @@ void check_system_backend() {
               backend_manager.get_backend_enrichment("llamacpp", managed_llamacpp)
                       .release_url.find("https://github.com/ggml-org/llama.cpp/releases/tag/") == 0);
 
+    class ScopedRuntimeConfig {
+    public:
+        explicit ScopedRuntimeConfig(lemon::RuntimeConfig* config)
+            : previous_(lemon::RuntimeConfig::global()) {
+            lemon::RuntimeConfig::set_global(config);
+        }
+        ~ScopedRuntimeConfig() { lemon::RuntimeConfig::set_global(previous_); }
+
+    private:
+        lemon::RuntimeConfig* previous_;
+    };
+
 #ifdef __linux__
     class ScopedEnvVar {
     public:
@@ -670,18 +711,6 @@ void check_system_backend() {
         std::string name_;
         std::string old_value_;
         bool had_value_ = false;
-    };
-
-    class ScopedRuntimeConfig {
-    public:
-        explicit ScopedRuntimeConfig(lemon::RuntimeConfig* config)
-            : previous_(lemon::RuntimeConfig::global()) {
-            lemon::RuntimeConfig::set_global(config);
-        }
-        ~ScopedRuntimeConfig() { lemon::RuntimeConfig::set_global(previous_); }
-
-    private:
-        lemon::RuntimeConfig* previous_;
     };
 
     class TestSystemInfo final : public lemon::SystemInfo {
@@ -864,6 +893,60 @@ void check_system_backend() {
     check("Process runner enforces timeout even after child closes stdout",
           hang_rc == -1 && timeout_elapsed < 5);
 
+    auto kill_recorded_pid = [](const fs::path& pid_file) {
+        std::ifstream in(pid_file);
+        pid_t child_pid = 0;
+        if (in >> child_pid && child_pid > 1) {
+            ::kill(child_pid, SIGKILL);
+        }
+    };
+
+    const fs::path orphan_pipe_holder = root / "orphan-pipe-holder.sh";
+    const fs::path orphan_pid_file = root / "orphan.pid";
+    {
+        std::ofstream out(orphan_pipe_holder, std::ios::binary);
+        out << "#!/bin/sh\nsleep 15 &\nprintf '%s\\n' \"$!\" > \"$1\"\n"
+            << "printf 'loom-serve 0.2.0 (commit orphan)\\n'\nexit 0\n";
+    }
+    fs::permissions(orphan_pipe_holder,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    std::string orphan_first_line;
+    const auto orphan_start = std::chrono::steady_clock::now();
+    const int orphan_rc = lemon::utils::ProcessManager::run_process_with_output(
+        orphan_pipe_holder.string(), {orphan_pid_file.string()},
+        [&orphan_first_line](const std::string& line) {
+            if (orphan_first_line.empty()) orphan_first_line = line;
+            return true;
+        },
+        "", /*timeout_seconds=*/1, /*capture_stderr=*/false);
+    const auto orphan_elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - orphan_start).count();
+    kill_recorded_pid(orphan_pid_file);
+    check("Process runner does not block past child exit when a descendant holds stdout open",
+          orphan_rc == 0 && orphan_elapsed < 5 &&
+              loom::parse_system_version(orphan_first_line) == "v0.2.0");
+
+    const fs::path noisy_orphan = root / "noisy-orphan.sh";
+    const fs::path noisy_pid_file = root / "noisy.pid";
+    {
+        std::ofstream out(noisy_orphan, std::ios::binary);
+        out << "#!/bin/sh\nyes tick &\nprintf '%s\\n' \"$!\" > \"$1\"\nsleep 0.1\nexit 0\n";
+    }
+    fs::permissions(noisy_orphan,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    const auto noisy_start = std::chrono::steady_clock::now();
+    const int noisy_rc = lemon::utils::ProcessManager::run_process_with_output(
+        noisy_orphan.string(), {noisy_pid_file.string()},
+        [](const std::string&) { return true; }, "", /*timeout_seconds=*/1,
+        /*capture_stderr=*/false);
+    const auto noisy_elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - noisy_start).count();
+    kill_recorded_pid(noisy_pid_file);
+    check("Process runner enforces deadline when a descendant keeps writing after child exit",
+          noisy_rc == -1 && noisy_elapsed < 5);
+
     const json hrx_bin_env_override = build_recipes(
         system_bin, strix_devices, "auto", true, false, std::nullopt, "", custom_hrx_bin.string());
     check("Explicit LEMONADE_LOOM_HRX_BIN env var overrides auto-selected loom:system",
@@ -881,6 +964,103 @@ void check_system_backend() {
           hrx_bin_no_fetch["loom"]["backends"]["hrx"].value("state", "") == "installed" &&
               hrx_bin_no_fetch["loom"].value("default_backend", "") == "hrx");
 #endif
+
+    class StubLoomServer final : public lemon::WrappedServer {
+    public:
+        StubLoomServer(const std::string& model_name, const lemon::RecipeOptions& options,
+                       const std::string& active_backend)
+            : WrappedServer("stub-loom", "error", nullptr, nullptr) {
+            set_model_metadata(model_name, "", lemon::ModelType::LLM, lemon::DEVICE_GPU, options);
+            set_active_backend(active_backend);
+            set_state(lemon::ModelState::READY);
+        }
+
+        void load(const std::string&, const lemon::ModelInfo&, const lemon::RecipeOptions&,
+                  bool) override {}
+        void unload() override {}
+        bool is_backend_alive() const override { return true; }
+    };
+
+    {
+        const lemon::RecipeOptions explicit_system_opts("loom", {{"loom_backend", "system"}});
+        const lemon::RecipeOptions explicit_hrx_opts("loom", {{"loom_backend", "hrx"}});
+        const lemon::RecipeOptions auto_opts("loom", json::object());
+        const json resolved_system = {{"loom_backend", "system"}, {"loom_args", ""}};
+        const json resolved_hrx = {{"loom_backend", "hrx"}, {"loom_args", ""}};
+
+        StubLoomServer explicit_system_server("M", explicit_system_opts, "system");
+        check("Switching from explicit loom:system back to auto reloads to re-check SDK compatibility",
+              lemon::Router::should_reload_for_option_change(
+                  explicit_system_server, resolved_system, auto_opts, resolved_system, "loom"));
+        check("Re-requesting explicit loom:system reuses the running process",
+              !lemon::Router::should_reload_for_option_change(
+                  explicit_system_server, resolved_system, explicit_system_opts, resolved_system,
+                  "loom"));
+
+        StubLoomServer auto_fallback_server("M", auto_opts, "hrx");
+        check("Auto load that fell back to loom:hrx is reused by subsequent auto loads",
+              !lemon::Router::should_reload_for_option_change(
+                  auto_fallback_server, resolved_system, auto_opts, resolved_system, "loom"));
+        check("Explicit loom:system reloads a model that auto-selected loom:hrx fallback",
+              lemon::Router::should_reload_for_option_change(
+                  auto_fallback_server, resolved_system, explicit_system_opts, resolved_system,
+                  "loom"));
+
+        StubLoomServer auto_system_server("M", auto_opts, "system");
+        check("Auto loom:system is reused by explicit loom:system",
+              !lemon::Router::should_reload_for_option_change(
+                  auto_system_server, resolved_system, explicit_system_opts, resolved_system,
+                  "loom"));
+        check("Auto loom:system reloads when auto default switches to loom:hrx",
+              lemon::Router::should_reload_for_option_change(
+                  auto_system_server, resolved_system, auto_opts, resolved_hrx, "loom"));
+
+        StubLoomServer explicit_hrx_server("M", explicit_hrx_opts, "hrx");
+        check("Explicit loom:hrx is reused when auto also resolves to loom:hrx",
+              !lemon::Router::should_reload_for_option_change(
+                  explicit_hrx_server, resolved_hrx, auto_opts, resolved_hrx, "loom"));
+        check("Explicit loom:hrx reloads when auto resolves to loom:system",
+              lemon::Router::should_reload_for_option_change(
+                  explicit_hrx_server, resolved_hrx, auto_opts, resolved_system, "loom"));
+    }
+
+    {
+        lemon::RuntimeConfig config(lemon::ConfigFile::base_defaults());
+        ScopedRuntimeConfig config_scope(&config);
+        lemon::Router router(&config, nullptr, nullptr);
+
+        auto auto_system = std::make_unique<StubLoomServer>(
+            "AutoSystem-Loom", lemon::RecipeOptions("loom", json::object()), "system");
+        auto auto_hrx_fallback = std::make_unique<StubLoomServer>(
+            "AutoHrxFallback-Loom", lemon::RecipeOptions("loom", json::object()), "hrx");
+        auto explicit_system = std::make_unique<StubLoomServer>(
+            "ExplicitSystem-Loom",
+            lemon::RecipeOptions("loom", {{"loom_backend", "system"}}), "system");
+        auto explicit_hrx = std::make_unique<StubLoomServer>(
+            "ExplicitHrx-Loom",
+            lemon::RecipeOptions("loom", {{"loom_backend", "hrx"}}), "hrx");
+        auto other_recipe = std::make_unique<StubLoomServer>(
+            "Other-Llama", lemon::RecipeOptions("llamacpp", json::object()), "");
+
+        lemon::LoomRouterTestHook::add_server(router, std::move(auto_system));
+        lemon::LoomRouterTestHook::add_server(router, std::move(auto_hrx_fallback));
+        lemon::LoomRouterTestHook::add_server(router, std::move(explicit_system));
+        lemon::LoomRouterTestHook::add_server(router, std::move(explicit_hrx));
+        lemon::LoomRouterTestHook::add_server(router, std::move(other_recipe));
+
+        router.unload_models_for_backend("loom", "hrx");
+
+        check("Uninstalling loom:hrx keeps auto-loaded loom:system models running",
+              lemon::LoomRouterTestHook::is_loaded(router, "AutoSystem-Loom"));
+        check("Uninstalling loom:hrx keeps explicit loom:system models running",
+              lemon::LoomRouterTestHook::is_loaded(router, "ExplicitSystem-Loom"));
+        check("Uninstalling loom:hrx unloads auto-loaded models that fell back to loom:hrx",
+              !lemon::LoomRouterTestHook::is_loaded(router, "AutoHrxFallback-Loom"));
+        check("Uninstalling loom:hrx unloads explicit loom:hrx models",
+              !lemon::LoomRouterTestHook::is_loaded(router, "ExplicitHrx-Loom"));
+        check("Uninstalling loom:hrx leaves other recipes running",
+              lemon::LoomRouterTestHook::is_loaded(router, "Other-Llama"));
+    }
 }
 
 void check_catalog_contract() {
