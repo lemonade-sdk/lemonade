@@ -1090,8 +1090,14 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           # Do not rely on whatever OpenSSL the runner image happens to ship.
-          winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $retryDelays = @(30, 60)
+          for ($attempt = 0; ; $attempt++) {
+              winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -ge $retryDelays.Count) { exit $LASTEXITCODE }
+              Write-Host "winget exited with $LASTEXITCODE; retrying in $($retryDelays[$attempt]) s"
+              Start-Sleep -Seconds $retryDelays[$attempt]
+          }
 
           $root = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64") |
               Where-Object { Test-Path (Join-Path $_ "lib\VC\x64\MT\libcrypto_static.lib") } |
@@ -1327,6 +1333,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
@@ -1546,6 +1553,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Run tests
         env:
@@ -1702,6 +1710,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install the container backend
         run: |
@@ -1790,6 +1799,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
@@ -1868,6 +1878,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Prepare the container tool
         run: |
@@ -1945,7 +1956,7 @@ jobs:
           fi
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Prepare HF cache
         shell: bash
@@ -2357,6 +2368,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       # All inference tests run in one job against the already-started server so
       # they share a single setup and model cache (issue #2103). Each step runs
@@ -2428,7 +2440,7 @@ jobs:
           # Create venv and install test dependencies
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Prepare HF cache
         id: setup
@@ -2627,6 +2639,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Run tests
         env:
@@ -2716,6 +2729,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Measure Hugging Face download speed
         continue-on-error: true
@@ -2907,6 +2921,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Measure Hugging Face download speed
         continue-on-error: true
@@ -3023,7 +3038,7 @@ jobs:
           fi
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -3139,6 +3154,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Verify API key enforcement
         shell: bash
