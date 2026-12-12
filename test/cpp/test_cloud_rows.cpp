@@ -9,10 +9,13 @@
 
 #include <algorithm>
 
+#include <condition_variable>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using lemon::ModelInfo;
@@ -133,12 +136,97 @@ static void test_evict_and_the_empty_ask() {
           CloudRows(store, nullptr).refresh("p1") == 0);
 }
 
+static void test_refresh_discarded_after_a_racing_evict() {
+    // The listing call parks until the evict has gone through, so the refresh
+    // fetches with the pre-eviction generation while holding no store lock.
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+    size_t raced_result = 0;
+
+    int calls = 0;
+    CloudRows rows(store, [&](const std::string&) {
+        if (++calls == 1) {
+            // Only the raced refresh parks; a newer refresh must be able to
+            // publish while it waits.
+            std::unique_lock<std::mutex> lock(m);
+            entered = true;
+            cv.notify_all();
+            cv.wait(lock, [&] { return release; });
+        }
+        return std::vector<ModelInfo>{listed("alpha", "p1")};
+    });
+
+    std::thread in_flight([&] { raced_result = rows.refresh("p1"); });
+    {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return entered; });
+    }
+    check("an evict under an in-flight refresh has nothing to take yet",
+          rows.evict("p1") == 0);
+    // A newer refresh publishes before the raced one resumes.
+    check("a newer refresh publishes while the raced one waits",
+          rows.refresh("p1") == 1);
+    {
+        std::lock_guard<std::mutex> lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    in_flight.join();
+
+    // The raced refresh discards its stale listing; the row the newer
+    // refresh published stays, and the count reports it.
+    check("the raced refresh leaves the newer refresh's row",
+          store.read()->find("alpha") != nullptr);
+    check("and reports the retained row count", raced_result == 1);
+
+    // Without a newer refresh the discard reports zero: the evict left
+    // nothing to count.
+    std::mutex m2;
+    std::condition_variable cv2;
+    bool entered2 = false;
+    bool release2 = false;
+    size_t raced2_result = 1;
+
+    int calls2 = 0;
+    CloudRows rows2(store, [&](const std::string&) {
+        if (++calls2 == 1) {
+            std::unique_lock<std::mutex> lock(m2);
+            entered2 = true;
+            cv2.notify_all();
+            cv2.wait(lock, [&] { return release2; });
+        }
+        return std::vector<ModelInfo>{listed("alpha", "p1")};
+    });
+
+    std::thread in_flight2([&] { raced2_result = rows2.refresh("p1"); });
+    {
+        std::unique_lock<std::mutex> lock(m2);
+        cv2.wait(lock, [&] { return entered2; });
+    }
+    check("a second evict clears the republished rows", rows2.evict("p1") == 1);
+    {
+        std::lock_guard<std::mutex> lock(m2);
+        release2 = true;
+    }
+    cv2.notify_all();
+    in_flight2.join();
+
+    check("a raced refresh without a newer one reports zero", raced2_result == 0);
+    check("and the store stays empty", store.read()->find("alpha") == nullptr);
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
     test_refresh_does_not_take_a_held_name();
     test_rows_a_listing_left_undressed();
     test_evict_and_the_empty_ask();
+    test_refresh_discarded_after_a_racing_evict();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
