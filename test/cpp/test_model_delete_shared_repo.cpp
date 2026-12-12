@@ -121,6 +121,7 @@ int main() {
     // is listed but was never downloaded, so nothing else lives here.
     fs::path cancel_repo = hf_root / "models--org--cancel";
     write_file(cancel_repo / "snapshots" / "snap" / "a.gguf.partial", "partial");
+    write_file(cancel_repo / "snapshots" / "snap" / "a.gguf.partial.parts", "journal");
     write_file(cancel_repo / "snapshots" / "snap" / ".download_manifest.json",
                R"({"files":[{"name":"a.gguf"}]})");
 
@@ -284,6 +285,8 @@ int main() {
     fs::path orph_repo = hf_root / "models--org--orph";
     write_file(orph_repo / "snapshots" / "snap" / "a.gguf.partial", "partial");
     write_file(orph_repo / "snapshots" / "snap" / "b.gguf.partial", "partial");
+    write_file(orph_repo / "snapshots" / "snap" / "a.gguf.partial.parts", "journal");
+    write_file(orph_repo / "snapshots" / "snap" / "b.gguf.partial.parts", "journal");
     write_file(orph_repo / "snapshots" / "snap" / ".download_manifest.json",
                R"({"model_name":"user.orph-b","files":[{"name":"b.gguf"}]})");
 
@@ -600,6 +603,10 @@ int main() {
               fs::exists(orph_repo / "snapshots" / "snap" / "a.gguf.partial"));
         check("the named model's own partial is still removed",
               !fs::exists(orph_repo / "snapshots" / "snap" / "b.gguf.partial"));
+        check("a parallel download's journal goes with its partial",
+              !fs::exists(orph_repo / "snapshots" / "snap" / "b.gguf.partial.parts"));
+        check("a journal stays with a partial that stays",
+              fs::exists(orph_repo / "snapshots" / "snap" / "a.gguf.partial.parts"));
 
         // Nothing resolves in this repo, so nothing reports it as occupied. The
         // files are all still here, and a complete file is somebody's.

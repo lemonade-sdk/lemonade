@@ -12,13 +12,21 @@
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #include <openssl/evp.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -26,6 +34,15 @@ namespace lemon {
 namespace utils {
 
 std::atomic<bool> g_download_cancelled{false};
+
+// libcurl's implicit global init is not thread-safe; do it once at static init
+// before any worker thread can create an easy handle.
+namespace {
+struct CurlGlobalInit {
+    CurlGlobalInit() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+};
+CurlGlobalInit g_curl_global_init;
+}  // namespace
 
 std::atomic<long> HttpClient::default_timeout_seconds_{300};
 
@@ -1070,6 +1087,93 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     return response;
 }
 
+// Redirect hops are walked one request at a time. libcurl would re-send the
+// request's custom headers to any host a Location names; the repository's
+// credentials are only owed to the origin that produced them, so each hop
+// is chosen here and the header list is cut at a cross-origin boundary.
+struct HopResult {
+    CURLcode code = CURLE_OK;
+    std::string url;
+    bool credentials_live = false;
+    std::string redirect_error;
+};
+
+static HopResult perform_following_hops(CURL* curl,
+                                        const std::string& url,
+                                        const std::map<std::string, std::string>& headers,
+                                        const struct curl_slist* every_hop_headers,
+                                        HttpSecurityPolicy policy) {
+    const bool follow_hops = policy != HttpSecurityPolicy::TrustedLoopback;
+    if (follow_hops) {
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    }
+
+    const auto request_list = [&](bool with_credentials) {
+        struct curl_slist* list = nullptr;
+        if (with_credentials) {
+            for (const auto& header : headers) {
+                std::string header_str = header.first + ": " + header.second;
+                list = curl_slist_append(list, header_str.c_str());
+            }
+        }
+        for (const struct curl_slist* node = every_hop_headers; node != nullptr;
+             node = node->next) {
+            list = curl_slist_append(list, node->data);
+        }
+        return list;
+    };
+
+    HopResult result;
+    result.url = url;
+    result.credentials_live = !headers.empty();
+    const std::string auth_origin = url_origin(url);
+    struct curl_slist* header_list = request_list(result.credentials_live);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
+    const int kMaxRedirectHops = 5;
+    int hops = 0;
+    for (;;) {
+        curl_easy_setopt(curl, CURLOPT_URL, result.url.c_str());
+        result.code = curl_easy_perform(curl);
+        if (result.code != CURLE_OK) {
+            break;
+        }
+
+        long status = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        if (!follow_hops || !is_redirect_status(status)) {
+            break;
+        }
+
+        char* location = nullptr;
+        curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &location);
+        const std::string target = (location != nullptr) ? location : "";
+        if (target.empty()) {
+            result.redirect_error = "Redirect response without a usable Location";
+            break;
+        }
+        if (!redirect_target_allowed(policy, target)) {
+            result.redirect_error =
+                "Redirect to a disallowed scheme: " + target.substr(0, target.find("://"));
+            break;
+        }
+        if (++hops > kMaxRedirectHops) {
+            result.redirect_error = "Too many redirects";
+            break;
+        }
+        if (result.credentials_live && url_origin(target) != auth_origin) {
+            result.credentials_live = false;
+        }
+        result.url = target;
+        curl_slist_free_all(header_list);
+        header_list = request_list(result.credentials_live);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
+    }
+
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, nullptr);
+    curl_slist_free_all(header_list);
+    return result;
+}
+
 DownloadResult HttpClient::download_attempt(const std::string& url,
                                             const std::string& output_path,
                                             size_t resume_from,
@@ -1107,14 +1211,6 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         fclose(fp);
         curl_easy_cleanup(curl);
         return result;
-    }
-    // Redirect hops are walked one request at a time. libcurl would re-send the
-    // request's custom headers to any host a Location names; the repository's
-    // credentials are only owed to the origin that produced them, so each hop
-    // is chosen here and the header list is cut at a cross-origin boundary.
-    const bool follow_hops = policy != HttpSecurityPolicy::TrustedLoopback;
-    if (follow_hops) {
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     }
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
@@ -1154,65 +1250,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         const std::string range = "Range: bytes=" + std::to_string(resume_from) + "-";
         range_list = curl_slist_append(range_list, range.c_str());
     }
-    const auto request_list = [&](bool with_credentials) {
-        struct curl_slist* list = nullptr;
-        if (with_credentials) {
-            for (const auto& header : headers) {
-                std::string header_str = header.first + ": " + header.second;
-                list = curl_slist_append(list, header_str.c_str());
-            }
-        }
-        for (struct curl_slist* node = range_list; node != nullptr; node = node->next) {
-            list = curl_slist_append(list, node->data);
-        }
-        return list;
-    };
-
-    const std::string auth_origin = url_origin(url);
-    bool credentials_live = !headers.empty();
-    struct curl_slist* header_list = request_list(credentials_live);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
-    const int kMaxRedirectHops = 5;
-    int hops = 0;
-    std::string current_url = url;
-    std::string redirect_error;
-    CURLcode res = CURLE_OK;
-    for (;;) {
-        curl_easy_setopt(curl, CURLOPT_URL, current_url.c_str());
-        res = curl_easy_perform(curl);
-        if (res != CURLE_OK) {
-            break;
-        }
-
-        long status = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (!follow_hops || !is_redirect_status(status)) {
-            break;
-        }
-
-        char* location = nullptr;
-        curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &location);
-        const std::string target = (location != nullptr) ? location : "";
-        if (target.empty()) {
-            redirect_error = "Redirect response without a usable Location";
-            break;
-        }
-        if (!redirect_target_allowed(policy, target)) {
-            redirect_error = "Redirect to a disallowed scheme: " + target.substr(0, target.find("://"));
-            break;
-        }
-        if (++hops > kMaxRedirectHops) {
-            redirect_error = "Too many redirects";
-            break;
-        }
-        if (credentials_live && url_origin(target) != auth_origin) {
-            credentials_live = false;
-        }
-        current_url = std::move(target);
-        curl_slist_free_all(header_list);
-        header_list = request_list(credentials_live);
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
-    }
+    const HopResult hop = perform_following_hops(curl, url, headers, range_list, policy);
+    const CURLcode res = hop.code;
+    const bool credentials_live = hop.credentials_live;
+    const std::string& current_url = hop.url;
+    const std::string& redirect_error = hop.redirect_error;
 
     bool was_cancelled = prog_data->cancelled;
     bool was_stalled = prog_data->stalled;
@@ -1226,7 +1268,6 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.total_bytes = (total > 0) ? static_cast<size_t>(total) : 0;
 
     fclose(fp);
-    curl_slist_free_all(header_list);
     curl_slist_free_all(range_list);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_code);
 
@@ -1458,6 +1499,730 @@ bool HttpClient::verify_file_digest(const std::string& path,
     return true;
 }
 
+namespace {
+
+constexpr char kPartJournalMagic[8] = {'L', 'E', 'M', 'P', 'A', 'R', 'T', '4'};
+constexpr uint64_t kChunkSize = 256ull * 1024 * 1024;
+constexpr int kMaxConcurrency = 32;
+constexpr int kInitialConcurrency = 4;
+constexpr uint64_t kPartFlushInterval = 4ull * 1024 * 1024;
+
+FILE* open_binary(const fs::path& path, const char* mode) {
+#ifdef _WIN32
+    return _wfopen(path.c_str(), std::wstring(mode, mode + std::strlen(mode)).c_str());
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
+
+struct FileCloser {
+    void operator()(FILE* fp) const { fclose(fp); }
+};
+
+struct CurlCloser {
+    void operator()(CURL* curl) const { curl_easy_cleanup(curl); }
+};
+
+void put_u64_le(std::string& out, uint64_t v) {
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
+}
+
+uint64_t get_u64_le(const unsigned char* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(p[i]) << (8 * i);
+    return v;
+}
+
+// The chunk in flight. Every byte before its first span is already on disk and
+// every byte after its last one is not.
+struct PartJournal {
+    uint64_t total = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    std::vector<uint64_t> offsets;
+
+    uint64_t begin() const { return spans.front().first; }
+    uint64_t end() const { return spans.back().second + 1; }
+    uint64_t bytes_on_disk() const {
+        uint64_t bytes = begin();
+        for (uint64_t offset : offsets) bytes += offset;
+        return bytes;
+    }
+};
+
+PartJournal plan_chunk(uint64_t total, uint64_t begin, uint64_t max_bytes, int connections) {
+    const uint64_t length = (std::min)(max_bytes, total - begin);
+    const uint64_t parts = (std::min)(static_cast<uint64_t>(connections), length);
+    const uint64_t span = length / parts;
+
+    PartJournal chunk;
+    chunk.total = total;
+    for (uint64_t i = 0; i < parts; ++i) {
+        const uint64_t start = begin + span * i;
+        const uint64_t last = (i + 1 == parts) ? begin + length - 1 : start + span - 1;
+        chunk.spans.emplace_back(start, last);
+        chunk.offsets.push_back(0);
+    }
+    return chunk;
+}
+
+bool write_part_journal(const std::string& partial_path, const PartJournal& chunk) {
+    std::string buf(kPartJournalMagic, sizeof(kPartJournalMagic));
+    put_u64_le(buf, chunk.total);
+    put_u64_le(buf, static_cast<uint64_t>(chunk.spans.size()));
+    for (size_t i = 0; i < chunk.spans.size(); ++i) {
+        put_u64_le(buf, chunk.spans[i].first);
+        put_u64_le(buf, chunk.spans[i].second);
+        put_u64_le(buf, chunk.offsets[i]);
+    }
+
+    const fs::path journal = path_from_utf8(part_journal_path(partial_path));
+    const fs::path tmp = path_from_utf8(part_journal_path(partial_path) + ".tmp");
+    FILE* fp = open_binary(tmp, "wb");
+    if (!fp) return false;
+    const bool wrote = fwrite(buf.data(), 1, buf.size(), fp) == buf.size();
+    const bool closed = fclose(fp) == 0;
+    std::error_code ec;
+    if (!wrote || !closed || !atomic_replace_file(tmp, journal, ec)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool read_part_journal(const std::string& partial_path, PartJournal& out) {
+    constexpr size_t kHeaderBytes = sizeof(kPartJournalMagic) + 16;
+    constexpr size_t kMaxJournalBytes = kHeaderBytes + kMaxConcurrency * 24;
+
+    std::ifstream in(path_from_utf8(part_journal_path(partial_path)), std::ios::binary);
+    if (!in) return false;
+    std::string buf(kMaxJournalBytes + 1, '\0');
+    in.read(&buf[0], static_cast<std::streamsize>(buf.size()));
+    buf.resize(static_cast<size_t>(in.gcount()));
+    if (buf.size() < kHeaderBytes || buf.size() > kMaxJournalBytes) return false;
+    if (std::memcmp(buf.data(), kPartJournalMagic, sizeof(kPartJournalMagic)) != 0) return false;
+
+    const auto* p = reinterpret_cast<const unsigned char*>(buf.data()) + sizeof(kPartJournalMagic);
+    PartJournal chunk;
+    chunk.total = get_u64_le(p);
+    const uint64_t parts = get_u64_le(p + 8);
+    if (parts == 0 || parts > kMaxConcurrency) return false;
+    if (buf.size() != kHeaderBytes + parts * 24) return false;
+
+    for (size_t i = 0; i < parts; ++i) {
+        const uint64_t start = get_u64_le(p + 16 + i * 24);
+        const uint64_t last = get_u64_le(p + 24 + i * 24);
+        const uint64_t done = get_u64_le(p + 32 + i * 24);
+        if (last >= chunk.total || start > last || done > last - start + 1) return false;
+        if (i > 0 && start != chunk.spans.back().second + 1) return false;
+        chunk.spans.emplace_back(start, last);
+        chunk.offsets.push_back(done);
+    }
+    if (chunk.end() - chunk.begin() > kChunkSize) return false;
+    out = std::move(chunk);
+    return true;
+}
+
+// Decides how many connections the next chunk opens. Extra ones only pay when a
+// single one leaves bandwidth unused, and neither the host nor the link says so up
+// front, so a transfer opens with one connection, tries several, and keeps them only
+// if together they were measurably faster.
+class ConnectionTuner {
+public:
+    ConnectionTuner(int cap, uint64_t probe_bytes)
+        : cap_(cap),
+          start_((std::min)(kInitialConcurrency, cap)),
+          parallel_(start_),
+          probe_bytes_(probe_bytes),
+          phase_(probe_bytes > 0 ? Phase::Single : Phase::Parallel) {}
+
+    void resume_with(int connections) {
+        phase_ = connections > 1 ? Phase::Parallel : Phase::Single;
+        parallel_ = (std::max)(connections, start_);
+    }
+
+    int connections() const {
+        if (phase_ == Phase::Single) return 1;
+        return phase_ == Phase::Trial ? start_ : parallel_;
+    }
+
+    uint64_t chunk_bytes() const {
+        if (phase_ == Phase::Parallel || settled_ || probe_bytes_ == 0) return kChunkSize;
+        const uint64_t count = static_cast<uint64_t>(connections());
+        return probe_bytes_ > kChunkSize / count ? kChunkSize : probe_bytes_ * count;
+    }
+
+    void chunk_finished(double bytes_per_second) {
+        switch (phase_) {
+            case Phase::Single:
+                single_bps_ = bytes_per_second;
+                if (singles_before_trial_ > 0) {
+                    --singles_before_trial_;
+                } else {
+                    phase_ = Phase::Trial;
+                }
+                break;
+            case Phase::Trial:
+                settled_ = true;
+                if (bytes_per_second >= kWorthwhileGain * single_bps_) {
+                    phase_ = Phase::Parallel;
+                    parallel_ = start_;
+                    peak_bps_ = bytes_per_second;
+                } else {
+                    phase_ = Phase::Single;
+                    singles_before_trial_ = kSinglesBetweenTrials;
+                }
+                break;
+            case Phase::Parallel:
+                peak_bps_ = (std::max)(peak_bps_, bytes_per_second);
+                if (bytes_per_second < 0.5 * peak_bps_) {
+                    parallel_ = (std::max)(start_, parallel_ - parallel_ / 4);
+                } else if (parallel_ < cap_) {
+                    ++parallel_;
+                }
+                break;
+        }
+    }
+
+private:
+    enum class Phase { Single, Trial, Parallel };
+    static constexpr double kWorthwhileGain = 1.25;
+    static constexpr int kSinglesBetweenTrials = 3;
+
+    int cap_;
+    int start_;
+    int parallel_;
+    uint64_t probe_bytes_;
+    Phase phase_;
+    bool settled_ = false;
+    int singles_before_trial_ = 0;
+    double single_bps_ = 0.0;
+    double peak_bps_ = 0.0;
+};
+
+struct PartContext {
+    FILE* fp = nullptr;
+    uint64_t expected_start = 0;
+    uint64_t expected_last = 0;
+    uint64_t expected_total = 0;
+    uint64_t remaining = 0;
+    uint64_t since_flush = 0;
+    long status = 0;
+    bool range_matches = false;
+    bool range_unusable = false;
+    bool write_failed = false;
+    std::atomic<uint64_t>* received = nullptr;
+    std::atomic<uint64_t>* durable = nullptr;
+    const std::atomic<bool>* stop = nullptr;
+    long no_progress_timeout = 0;
+    curl_off_t last_dlnow = 0;
+    std::chrono::steady_clock::time_point last_progress{};
+};
+
+// The last byte `bytes 400-999/1000` covers.
+bool content_range_last(const std::string& value, uint64_t& last) {
+    const auto dash = value.find('-');
+    const auto slash = value.find('/', dash == std::string::npos ? 0 : dash);
+    if (dash == std::string::npos || slash == std::string::npos) return false;
+    const std::string digits = value.substr(dash + 1, slash - dash - 1);
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    try {
+        last = std::stoull(digits);
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
+bool content_range_total_matches(const std::string& value, uint64_t expected) {
+    const auto slash = value.find('/');
+    if (slash == std::string::npos) return false;
+    const auto first = value.find_first_not_of(" \t", slash + 1);
+    if (first == std::string::npos || value[first] == '*') return false;
+    try {
+        return std::stoull(value.substr(first)) == expected;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+size_t part_header_callback(char* buffer, size_t size, size_t nitems, void* userdata) {
+    const size_t total = size * nitems;
+    auto* ctx = static_cast<PartContext*>(userdata);
+    const std::string line(buffer, total);
+
+    if (line.rfind("HTTP/", 0) == 0) {
+        std::istringstream iss(line);
+        std::string version;
+        ctx->status = 0;
+        iss >> version >> ctx->status;
+        ctx->range_matches = false;
+        ctx->last_progress = std::chrono::steady_clock::now();
+        return total;
+    }
+
+    const size_t colon = line.find(':');
+    if (colon != std::string::npos &&
+        same_ignore_case(std::string_view(line.data(), colon), "content-range")) {
+        const std::string value = line.substr(colon + 1);
+        curl_off_t offset = 0;
+        uint64_t last = 0;
+        ctx->range_matches = content_range_offset(value, offset) &&
+                             static_cast<uint64_t>(offset) == ctx->expected_start &&
+                             content_range_last(value, last) && last == ctx->expected_last &&
+                             content_range_total_matches(value, ctx->expected_total);
+    }
+    return total;
+}
+
+size_t part_write_callback(void* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* ctx = static_cast<PartContext*>(userdata);
+    const size_t bytes = size * nmemb;
+
+    // A redirect or error body is not the file; its status decides what happens next.
+    if (ctx->status < 200 || ctx->status >= 300) return bytes;
+    if (ctx->status != 206 || !ctx->range_matches) {
+        ctx->range_unusable = true;
+        return 0;
+    }
+    if (bytes > ctx->remaining) return 0;
+
+    if (fwrite(ptr, 1, bytes, ctx->fp) != bytes) {
+        ctx->write_failed = true;
+        return 0;
+    }
+    ctx->remaining -= bytes;
+    ctx->since_flush += bytes;
+    ctx->received->fetch_add(bytes);
+
+    if (ctx->since_flush >= kPartFlushInterval || ctx->remaining == 0) {
+        if (fflush(ctx->fp) != 0) {
+            ctx->write_failed = true;
+            return 0;
+        }
+        ctx->durable->store(ctx->received->load());
+        ctx->since_flush = 0;
+    }
+    return bytes;
+}
+
+int part_progress_callback(void* clientp, curl_off_t, curl_off_t dlnow, curl_off_t, curl_off_t) {
+    auto* ctx = static_cast<PartContext*>(clientp);
+    if (g_download_cancelled.load() || ctx->stop->load()) return 1;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (dlnow > ctx->last_dlnow) {
+        ctx->last_dlnow = dlnow;
+        ctx->last_progress = now;
+        return 0;
+    }
+    const auto idle =
+        std::chrono::duration_cast<std::chrono::seconds>(now - ctx->last_progress).count();
+    return ctx->no_progress_timeout > 0 && idle >= ctx->no_progress_timeout ? 1 : 0;
+}
+
+struct PartOutcome {
+    bool success = false;
+    bool disk_full = false;
+    bool range_unusable = false;
+    bool permanent = false;
+    long http_code = 0;
+    CURLcode curl_code = CURLE_OK;
+    std::string error;
+
+    // Nothing the other parts still fetch can rescue the chunk.
+    bool decisive() const { return disk_full || range_unusable || permanent; }
+};
+
+// Downloads one byte range with retry, continuing from what already reached the disk.
+PartOutcome run_part(const std::string& url,
+                     const std::string& partial_path,
+                     uint64_t total_size,
+                     uint64_t start,
+                     uint64_t last,
+                     std::atomic<uint64_t>& received,
+                     std::atomic<uint64_t>& durable,
+                     const std::atomic<bool>& stop,
+                     const std::map<std::string, std::string>& headers,
+                     const DownloadOptions& options,
+                     HttpSecurityPolicy policy) {
+    const auto stopped = [&stop] { return stop.load() || g_download_cancelled.load(); };
+
+    PartOutcome outcome;
+    int retry_delay_ms = options.initial_retry_delay_ms;
+
+    for (int attempt = 0; attempt <= options.max_retries; ++attempt) {
+        if (attempt > 0) {
+            for (int slept = 0; slept < retry_delay_ms && !stopped(); slept += 100) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            retry_delay_ms = (std::min)(retry_delay_ms * 2, options.max_retry_delay_ms);
+        }
+
+        const uint64_t done = received.load();
+        if (start + done > last) {
+            outcome.success = true;
+            return outcome;
+        }
+        if (stopped()) return outcome;
+
+        std::unique_ptr<FILE, FileCloser> fp(open_binary(path_from_utf8(partial_path), "r+b"));
+        if (!fp) {
+            outcome.error = "Failed to open " + partial_path;
+            return outcome;
+        }
+        setvbuf(fp.get(), nullptr, _IOFBF, 1 << 20);
+#ifdef _WIN32
+        const bool seeked = _fseeki64(fp.get(), static_cast<__int64>(start + done), SEEK_SET) == 0;
+#else
+        const bool seeked = fseeko(fp.get(), static_cast<off_t>(start + done), SEEK_SET) == 0;
+#endif
+        if (!seeked) {
+            outcome.error = "Failed to seek in " + partial_path;
+            return outcome;
+        }
+
+        std::unique_ptr<CURL, CurlCloser> curl(curl_easy_init());
+        if (!curl) {
+            outcome.error = "Failed to initialize CURL";
+            return outcome;
+        }
+        if (!apply_http_security_policy(curl.get(), policy, true)) {
+            outcome.error = "Failed to apply HTTP security policy";
+            return outcome;
+        }
+
+        PartContext ctx;
+        ctx.fp = fp.get();
+        ctx.received = &received;
+        ctx.durable = &durable;
+        ctx.stop = &stop;
+        ctx.expected_start = start + done;
+        ctx.expected_last = last;
+        ctx.expected_total = total_size;
+        ctx.remaining = last - (start + done) + 1;
+        ctx.no_progress_timeout = effective_timeout(options.no_progress_timeout);
+        ctx.last_progress = std::chrono::steady_clock::now();
+
+        const std::string range = std::to_string(start + done) + "-" + std::to_string(last);
+        curl_easy_setopt(curl.get(), CURLOPT_RANGE, range.c_str());
+        curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, part_write_callback);
+        curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &ctx);
+        curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, part_header_callback);
+        curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &ctx);
+        curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, part_progress_callback);
+        curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, &ctx);
+        curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 0L);
+        curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "lemon.cpp/1.0");
+        curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT,
+                         static_cast<long>(options.connect_timeout));
+        curl_easy_setopt(curl.get(), CURLOPT_LOW_SPEED_LIMIT,
+                         static_cast<long>(options.low_speed_limit));
+        curl_easy_setopt(curl.get(), CURLOPT_LOW_SPEED_TIME,
+                         static_cast<long>(options.low_speed_time));
+
+        const HopResult hop = perform_following_hops(curl.get(), url, headers, nullptr, policy);
+        curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &outcome.http_code);
+        outcome.curl_code = hop.code;
+
+        if (fflush(fp.get()) != 0 || ctx.write_failed) {
+            std::error_code space_ec;
+            const auto space =
+                fs::space(get_disk_space_probe_path(path_from_utf8(partial_path)), space_ec);
+            outcome.disk_full = !space_ec && space.available < 1024 * 1024;
+            outcome.error = outcome.disk_full
+                                ? "Disk full: not enough space to complete download"
+                                : "Failed to write to " + partial_path;
+            return outcome;
+        }
+        durable.store(received.load());
+
+        const bool accepted = outcome.http_code >= 200 && outcome.http_code < 300;
+        if (ctx.range_unusable || outcome.http_code == 416 ||
+            (hop.code == CURLE_OK && accepted && outcome.http_code != 206)) {
+            outcome.range_unusable = true;
+            outcome.error = "Origin did not honor the requested range";
+            return outcome;
+        }
+        if (hop.code == CURLE_OK && outcome.http_code == 206 &&
+            received.load() == last - start + 1) {
+            outcome.success = true;
+            return outcome;
+        }
+
+        const bool transient_4xx = outcome.http_code == 408 || outcome.http_code == 429 ||
+                                   (options.retry_forbidden && outcome.http_code == 403);
+        if (!hop.redirect_error.empty()) {
+            outcome.error = hop.redirect_error;
+            outcome.permanent = true;
+        } else if (outcome.http_code >= 400) {
+            outcome.error = "HTTP error " + std::to_string(outcome.http_code);
+            outcome.permanent = outcome.http_code < 500 && !transient_4xx;
+        } else if (hop.code != CURLE_OK) {
+            outcome.error = curl_easy_strerror(hop.code);
+            outcome.permanent =
+                hop.code == CURLE_UNSUPPORTED_PROTOCOL || hop.code == CURLE_URL_MALFORMAT;
+        } else {
+            outcome.error = "Connection closed before the range was complete";
+        }
+        if (outcome.permanent) return outcome;
+    }
+
+    return outcome;
+}
+
+// A finished download that cannot be moved into place stays staged, so a later run
+// publishes it instead of fetching it again.
+bool publish_staged_file(const fs::path& staged, const fs::path& target, std::error_code& ec) {
+    fs::rename(staged, target, ec);
+    if (!ec) return true;
+    fs::copy_file(staged, target, fs::copy_options::overwrite_existing, ec);
+    if (ec) return false;
+    std::error_code remove_ec;
+    fs::remove(staged, remove_ec);
+    return true;
+}
+
+// Returns 0 when the origin reports no usable Content-Length.
+size_t probe_total_size(const std::string& url,
+                        const std::map<std::string, std::string>& headers,
+                        HttpSecurityPolicy policy) {
+    std::unique_ptr<CURL, CurlCloser> curl(curl_easy_init());
+    if (!curl || !apply_http_security_policy(curl.get(), policy, true)) return 0;
+
+    curl_easy_setopt(curl.get(), CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "lemon.cpp/1.0");
+
+    const HopResult hop = perform_following_hops(curl.get(), url, headers, nullptr, policy);
+    long http_code = 0;
+    curl_off_t length = -1;
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_code);
+    curl_easy_getinfo(curl.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length);
+    if (hop.code != CURLE_OK || http_code < 200 || http_code >= 300) return 0;
+    return curl_off_to_size(length);
+}
+
+// Extends the file to its final size so parts can write at absolute offsets, keeping
+// the `keep` bytes it already holds.
+bool presize_partial(const fs::path& path, uint64_t keep, uint64_t total, std::string& error) {
+    FILE* fp = open_binary(path, keep > 0 ? "r+b" : "wb");
+    if (!fp) {
+        error = "Failed to create output file: " + path_to_utf8(path);
+        return false;
+    }
+    fclose(fp);
+
+#ifdef _WIN32
+    // Without this the extend zero-fills the whole file.
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        DWORD returned = 0;
+        DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
+        CloseHandle(handle);
+    }
+#endif
+    std::error_code ec;
+    fs::resize_file(path, total, ec);
+    if (ec) {
+        error = "Failed to preallocate " + path_to_utf8(path) + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+DownloadResult HttpClient::download_parallel(const std::string& url,
+                                             const std::string& partial_path,
+                                             size_t total_size,
+                                             int parts,
+                                             ProgressCallback callback,
+                                             const std::map<std::string, std::string>& headers,
+                                             const DownloadOptions& options,
+                                             HttpSecurityPolicy policy,
+                                             const CancelToken& cancel) {
+    DownloadResult result;
+    result.total_bytes = total_size;
+    result.can_resume = options.resume_partial;
+    const auto report_cancelled = [&result] {
+        result.cancelled = true;
+        result.error_message = "Download cancelled by user";
+        return result;
+    };
+    if (g_download_cancelled.load() || cancel.cancelled()) return report_cancelled();
+
+    const fs::path partial_fs = path_from_utf8(partial_path);
+    const fs::path journal_fs = path_from_utf8(part_journal_path(partial_path));
+
+    std::error_code ec;
+    const bool had_journal = fs::exists(journal_fs, ec);
+    const auto found_size = fs::file_size(partial_fs, ec);
+    const uint64_t on_disk = (ec || !options.resume_partial) ? 0 : found_size;
+
+    ConnectionTuner tuner((std::min)(parts, kMaxConcurrency), options.parallel_probe_bytes);
+    PartJournal chunk;
+    uint64_t cursor = 0;
+    bool resuming = on_disk == total_size && read_part_journal(partial_path, chunk) &&
+                    chunk.total == total_size && chunk.spans.size() <= static_cast<size_t>(parts);
+    if (resuming) {
+        cursor = chunk.begin();
+        tuner.resume_with(static_cast<int>(chunk.spans.size()));
+    } else {
+        // Without a journal the partial is a single-stream prefix, which is as good as
+        // any other run of finished bytes.
+        cursor = (!had_journal && on_disk < total_size) ? on_disk : 0;
+        // The journal has to exist before the file reaches its final size: it is all
+        // that tells a pre-sized partial from a finished one.
+        if (!write_part_journal(partial_path, plan_chunk(total_size, cursor, kChunkSize, 1))) {
+            result.error_message = "Failed to write " + path_to_utf8(journal_fs);
+            return result;
+        }
+        if (!presize_partial(partial_fs, cursor, total_size, result.error_message)) return result;
+    }
+
+    while (cursor < total_size) {
+        if (!resuming) {
+            chunk = plan_chunk(total_size, cursor, tuner.chunk_bytes(), tuner.connections());
+        }
+        resuming = false;
+
+        const size_t count = chunk.spans.size();
+        int opening = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (chunk.offsets[i] < chunk.spans[i].second - chunk.spans[i].first + 1) ++opening;
+        }
+        result.max_parts_used = (std::max)(result.max_parts_used, opening);
+
+        std::vector<std::atomic<uint64_t>> received(count);
+        std::vector<std::atomic<uint64_t>> durable(count);
+        for (size_t i = 0; i < count; ++i) {
+            received[i].store(chunk.offsets[i]);
+            durable[i].store(chunk.offsets[i]);
+        }
+        const auto received_in_chunk = [&received] {
+            uint64_t sum = 0;
+            for (const auto& r : received) sum += r.load();
+            return sum;
+        };
+        const auto save_journal = [&] {
+            for (size_t i = 0; i < count; ++i) chunk.offsets[i] = durable[i].load();
+            write_part_journal(partial_path, chunk);
+        };
+        save_journal();
+
+        std::vector<PartOutcome> outcomes(count);
+        std::atomic<bool> stop{false};
+        std::mutex finished_mutex;
+        std::condition_variable finished_cv;
+        size_t finished = 0;
+        const auto finish_part = [&](size_t i, PartOutcome outcome) {
+            if (outcome.decisive()) stop.store(true);
+            std::lock_guard<std::mutex> lock(finished_mutex);
+            outcomes[i] = std::move(outcome);
+            ++finished;
+            finished_cv.notify_one();
+        };
+
+        const uint64_t already_received = received_in_chunk();
+        const auto chunk_started = std::chrono::steady_clock::now();
+        std::vector<std::thread> workers;
+        // A callback or cancel predicate that throws must not leave a joinable
+        // thread behind: destroying one calls std::terminate.
+        struct JoinOnExit {
+            std::atomic<bool>& stop;
+            std::vector<std::thread>& workers;
+            ~JoinOnExit() {
+                stop.store(true);
+                for (auto& worker : workers) {
+                    if (worker.joinable()) worker.join();
+                }
+            }
+        } join_on_exit{stop, workers};
+        workers.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto [start, last] = chunk.spans[i];
+            try {
+                workers.emplace_back([&, i, start = start, last = last] {
+                    finish_part(i, run_part(url, partial_path, total_size, start, last,
+                                            received[i], durable[i], stop, headers, options,
+                                            policy));
+                });
+            } catch (const std::system_error& e) {
+                PartOutcome outcome;
+                outcome.error = std::string("Failed to start a download thread: ") + e.what();
+                finish_part(i, std::move(outcome));
+            }
+        }
+
+        bool cancelled = false;
+        auto last_journal = chunk_started;
+        for (bool all_finished = false; !all_finished;) {
+            {
+                std::unique_lock<std::mutex> lock(finished_mutex);
+                all_finished = finished_cv.wait_for(lock, std::chrono::milliseconds(100),
+                                                    [&] { return finished == count; });
+            }
+            // Only this thread consults the caller, whose callbacks need not be
+            // thread-safe.
+            if (!cancelled &&
+                (g_download_cancelled.load() || cancel.cancelled() ||
+                 (callback &&
+                  !callback(static_cast<size_t>(cursor + received_in_chunk()), total_size)))) {
+                cancelled = true;
+                stop.store(true);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_journal >= std::chrono::seconds(2)) {
+                save_journal();
+                last_journal = now;
+            }
+        }
+        const double seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - chunk_started).count();
+        for (auto& worker : workers) worker.join();
+        workers.clear();
+        save_journal();
+
+        const uint64_t fresh = received_in_chunk() - already_received;
+        result.bytes_downloaded += static_cast<size_t>(fresh);
+
+        if (cancelled) return report_cancelled();
+
+        // A part stopped on another's account has no error of its own to report.
+        const PartOutcome* failure = nullptr;
+        for (const auto& outcome : outcomes) {
+            if (outcome.success) continue;
+            if (!failure || failure->error.empty() || outcome.decisive()) failure = &outcome;
+            if (failure->decisive()) break;
+        }
+        if (failure) {
+            result.http_code = failure->http_code;
+            result.curl_code = static_cast<int>(failure->curl_code);
+            if (failure->curl_code != CURLE_OK) {
+                result.curl_error = curl_easy_strerror(failure->curl_code);
+            }
+            result.ranges_unsupported = failure->range_unusable;
+            result.disk_full = failure->disk_full;
+            result.permanent = failure->permanent;
+            result.error_message = "Download failed: " + failure->error;
+            return result;
+        }
+
+        cursor = chunk.end();
+        tuner.chunk_finished(seconds > 0.0 ? static_cast<double>(fresh) / seconds : 0.0);
+    }
+
+    fs::remove(journal_fs, ec);
+    result.success = true;
+    result.http_code = 206;
+    return result;
+}
+
 DownloadResult HttpClient::download_file(const std::string& url,
                                          const std::string& output_path,
                                          ProgressCallback callback,
@@ -1479,19 +2244,20 @@ DownloadResult HttpClient::download_file(const std::string& url,
     std::string partial_path = output_path + ".partial";
     fs::path output_path_fs = path_from_utf8(output_path);
     fs::path partial_path_fs = path_from_utf8(partial_path);
+    const fs::path journal_path_fs = path_from_utf8(part_journal_path(partial_path));
 
     // A partial is only worth keeping when a later call may resume it; otherwise a
     // failed or cancelled multi-GB download would stay on disk.
     struct DiscardPartialOnExit {
-        const fs::path& path;
+        const std::string& path;
         bool active;
         ~DiscardPartialOnExit() {
             if (active) {
                 std::error_code ec;
-                fs::remove(path, ec);
+                remove_staged_download(path, ec);
             }
         }
-    } discard_partial_on_exit{partial_path_fs, !options.resume_partial};
+    } discard_partial_on_exit{partial_path, !options.resume_partial};
 
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
@@ -1499,7 +2265,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
         auto hash_result = verify_file_hash(output_path_fs, expected_hash);
         if (hash_result.ok) {
             std::error_code remove_partial_ec;
-            fs::remove(partial_path_fs, remove_partial_ec);
+            remove_staged_download(partial_path, remove_partial_ec);
             final_result.success = true;
             final_result.bytes_downloaded = 0;
             LOG(INFO, "Download") << "File already exists and hash verified; removed stale partial: "
@@ -1547,6 +2313,71 @@ DownloadResult HttpClient::download_file(const std::string& url,
             final_result.success = true;
             final_result.bytes_downloaded = 0;
             LOG(INFO, "Download") << "File already exists: " << output_path << std::endl;
+            return final_result;
+        }
+    }
+
+    if (cancel.cancelled() || g_download_cancelled.load()) {
+        final_result.cancelled = true;
+        final_result.can_resume = true;
+        final_result.error_message = "Download cancelled by user";
+        return final_result;
+    }
+
+    if (options.parallel_parts > 1 && download_rate_limit_bytes_per_second_.load() == 0) {
+        const size_t total = options.expected_total_bytes > 0
+            ? options.expected_total_bytes
+            : probe_total_size(url, headers, policy);
+        const size_t parts = (std::min)({static_cast<size_t>(options.parallel_parts),
+                                         static_cast<size_t>(kMaxConcurrency),
+                                         total / (std::max)(options.parallel_min_bytes_per_part,
+                                                            size_t{1})});
+        std::error_code ec;
+        const bool only_needs_publishing = !fs::exists(journal_path_fs, ec) &&
+                                           fs::file_size(partial_path_fs, ec) == total && !ec;
+
+        if (parts >= 2 && !only_needs_publishing) {
+            DownloadResult parallel = download_parallel(url, partial_path, total,
+                                                        static_cast<int>(parts), callback, headers,
+                                                        options, policy, cancel);
+            if (parallel.cancelled) {
+                LOG(INFO, "Download") << " Cancelled by user" << std::endl;
+                return parallel;
+            }
+            if (!parallel.success && !parallel.ranges_unsupported) {
+                LOG(ERROR, "HttpClient") << "[Download] " << parallel.error_message << std::endl;
+                if (parallel.permanent && partial_bytes_on_disk(output_path) == 0) {
+                    remove_staged_download(partial_path, ec);
+                }
+                return parallel;
+            }
+            if (parallel.success && (!expected_hash.present() ||
+                                     verify_file_hash(partial_path_fs, expected_hash).ok)) {
+                if (!publish_staged_file(partial_path_fs, output_path_fs, ec)) {
+                    parallel.success = false;
+                    parallel.error_message =
+                        "Download succeeded but failed to publish file: " + ec.message();
+                }
+                return parallel;
+            }
+
+            LOG(INFO, "Download") << " Parallel download unusable ("
+                                  << (parallel.success ? "failed verification"
+                                                       : parallel.error_message)
+                                  << "); using single-stream download" << std::endl;
+            remove_staged_download(partial_path, ec);
+        }
+    }
+
+    // A journal marks a pre-sized partial, whose length says nothing about how much of
+    // it arrived, so the single stream cannot append to it.
+    if (fs::exists(journal_path_fs)) {
+        std::error_code ec;
+        if (!remove_staged_download(partial_path, ec)) {
+            final_result.error_message =
+                "Could not discard an unfinished parallel download: " + partial_path + " (" +
+                ec.message() + ")";
+            LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
             return final_result;
         }
     }
@@ -1724,6 +2555,32 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     final_result.error_message = oss.str();
     return final_result;
+}
+
+std::string part_journal_path(const std::string& partial_path) {
+    return partial_path + ".parts";
+}
+
+bool remove_staged_download(const std::string& partial_path, std::error_code& ec) {
+    ec.clear();
+    fs::remove(path_from_utf8(partial_path), ec);
+    if (ec) return false;
+    fs::remove(path_from_utf8(part_journal_path(partial_path)), ec);
+    return !ec;
+}
+
+size_t partial_bytes_on_disk(const std::string& output_path) {
+    const std::string partial_path = output_path + ".partial";
+    std::error_code ec;
+    const auto size = fs::file_size(path_from_utf8(partial_path), ec);
+    if (ec) return 0;
+    if (!fs::exists(path_from_utf8(part_journal_path(partial_path)), ec)) {
+        return static_cast<size_t>(size);
+    }
+
+    PartJournal journal;
+    if (!read_part_journal(partial_path, journal) || journal.total != size) return 0;
+    return static_cast<size_t>(journal.bytes_on_disk());
 }
 
 bool HttpClient::is_reachable(const std::string& url,

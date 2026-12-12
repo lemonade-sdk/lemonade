@@ -1094,7 +1094,7 @@ There is no `FileTransfer` registry. The pair below is fixed, `with_default_tran
 
 `ArtifactTransfer::execute()` performs these steps, and they are the contract:
 
-1. Check free disk space across the whole plan before transferring anything, crediting bytes already on disk including `.partial` files, and folding target directories that share a filesystem into one check.
+1. Check free disk space across the whole plan before transferring anything, crediting bytes already on disk including what has arrived of `.partial` files (`utils::partial_bytes_on_disk()`, because a parallel transfer pre-sizes its file and its length says nothing), and folding target directories that share a filesystem into one check.
 2. Report progress in bytes with the total across all files, and check the cancel token before each file. A cancellation throws `TransferError` with `cancelled` set.
 3. Reject a cached `.gguf` file that lacks the GGUF magic bytes before treating it as complete, so a saved HTML error page never reaches a backend that would fail on it later.
 4. Dispatch each file to the one registered `FileTransfer` whose `handles()` accepts its URL. A file no implementation handles is a plan error naming the scheme, raised before any byte moves.
@@ -1104,7 +1104,7 @@ The two shipped implementations, and what each owns:
 
 | Implementation | Schemes | Mechanics |
 | --- | --- | --- |
-| `HttpFileTransfer` | `http`, `https` | `max_retries = 10`, `initial_retry_delay_ms = 2000`, `max_retry_delay_ms = 120000`, `resume_partial = true`, `low_speed_limit = 1000` bytes per second, `low_speed_time` from `utils::HttpClient::get_default_timeout()`, `connect_timeout = 60`. Takes an `utils::HttpSecurityPolicy` (default `ExternalHttpsOnly`) that a test replaces with a loopback-trusting one; production never does |
+| `HttpFileTransfer` | `http`, `https` | `max_retries = 10`, `initial_retry_delay_ms = 2000`, `max_retry_delay_ms = 120000`, `resume_partial = true`, `low_speed_limit = 1000` bytes per second, `low_speed_time` from `utils::HttpClient::get_default_timeout()`, `connect_timeout = 60`. Takes an `utils::HttpSecurityPolicy` (default `ExternalHttpsOnly`) that a test replaces with a loopback-trusting one; production never does. A file of 64 MiB or more may be fetched over up to `utils::kDefaultParallelParts` ranged connections, which are opened only while they outpace one and never under `download_rate_limit`; `<name>.partial.parts` beside the `.partial` records which bytes have arrived |
 | `LocalCopyFileTransfer` | `file` | a staged copy into `.partial` then a rename; the source is opened read-only and never moved, truncated or deleted; no retries, because a short read is a disk error and a retry would hide it |
 
 Rules:
@@ -1575,7 +1575,7 @@ This section states the persistent and wire formats this design owns.
 | `recipe_options.json` | Per-model options keyed by canonical ID |
 | `.lemonade_registry.json` | Per-repository provenance, version 2 with per-checkpoint keys, per [Provenance File](#provenance-file) |
 | Cache directories | `<repo-cache>/{refs/main, snapshots/<snapshot-id>/, .lemonade_registry.json}` under a provider-qualified directory, per `docs/dev/model-registries.md` |
-| `.partial`, `.download_manifest.json` | In-flight transfer state, cleared on commit |
+| `.partial`, `.partial.parts`, `.download_manifest.json` | In-flight transfer state, cleared on commit |
 
 `ModelSource` tokens, registry ids and local origin tokens are stable across releases: a value written by any release resolves in every later one. An id a build does not recognize skips its model with a warning and never aborts startup.
 
