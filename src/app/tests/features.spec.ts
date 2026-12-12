@@ -1242,6 +1242,39 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect(page.locator('.model-detail-panel__error')).toHaveCount(0);
   });
 
+  test('13c5 — A delete that fails after a server switch leaves no error on the new server', async ({ page }) => {
+    await routeExampleLoom(page, [{ status: 500, json: { error: deleteRefusal } }]);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/v1/delete', async route => {
+      await released;
+      await route.fulfill({ status: 500, json: { error: deleteRefusal } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const row = page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: 'Example Loom' });
+    await row.click();
+    const deleteSent = page.waitForRequest('**/api/v1/delete');
+    await page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' }).click();
+    await deleteSent;
+
+    await page.locator('.titlebar__nav').getByText('Settings').click();
+    await page.getByLabel('Server URL').fill('http://127.0.0.1:13399');
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(page.getByText('Connected to http://127.0.0.1:13399.')).toBeVisible();
+
+    const failureHandled = page.waitForEvent('console',
+      message => message.type() === 'error' && message.text().startsWith('Delete failed:'));
+    release();
+    await failureHandled;
+
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await row.click();
+    await expect(page.getByRole('button', { name: 'Delete downloaded files for Example-Loom' })).toBeEnabled();
+    await expect(page.locator('.model-detail-panel__error')).toHaveCount(0);
+  });
+
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {
