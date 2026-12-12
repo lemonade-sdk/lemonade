@@ -401,6 +401,31 @@ int64_t safe_to_int64(const json& v) {
     return 0;
 }
 
+// The explicit context-window tier only: the keys that may override the
+// other source. Excludes the max_model_len fallback and the
+// max_input_tokens budget, which are last resorts within one source and
+// must not beat an explicit window reported elsewhere.
+int64_t explicit_context_window(const json& m) {
+    if (!m.is_object()) return 0;
+    std::vector<const json*> scopes{&m};
+    auto top_it = m.find("top_provider");
+    if (top_it != m.end() && top_it->is_object()) {
+        scopes.push_back(&*top_it);
+    }
+    for (const json* scope : scopes) {
+        for (const char* key : {"context_length", "max_context_length",
+                                "context_window", "max_context_window"}) {
+            auto it = scope->find(key);
+            if (it != scope->end()) {
+                const int64_t val = safe_to_int64(*it);
+                if (val > 0) return val;
+            }
+        }
+    }
+    return 0;
+}
+
+
 } // namespace
 
 std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m,
@@ -591,15 +616,16 @@ std::map<std::string, json> CloudServer::parse_model_info_index(const json& body
         return index;
     }
     // LiteLLM supports multiple deployments under the same model_name. When
-    // entries conflict, drop the name entirely so discovery falls back to
-    // the listing metadata rather than depending on response ordering.
+    // the same name appears more than once, drop it entirely so discovery
+    // falls back to the listing metadata rather than depending on response
+    // ordering. Every string model_name counts toward the duplicate check —
+    // a row whose model_info is missing or malformed still makes the name
+    // repeated; the object check below only gates which row could serve.
     std::map<std::string, int> counts;
     for (const auto& entry : *arr) {
         if (!entry.is_object()) continue;
         auto name_it = entry.find("model_name");
         if (name_it == entry.end() || !name_it->is_string()) continue;
-        auto info_it = entry.find("model_info");
-        if (info_it == entry.end() || !info_it->is_object()) continue;
         counts[name_it->get<std::string>()]++;
     }
     for (const auto& entry : *arr) {
@@ -623,6 +649,13 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // the merged view, so listing and model/info follow the same rules and
     // model/info — the richer source — wins wherever both report a key.
     const std::string upstream_id = listing["id"].get<std::string>();
+    // Whether either source reports an input modality list: an explicit list
+    // (even empty) is a decision, so the vision-derived {"text","image"}
+    // default must not fire over it. The listing side is known up front; the
+    // model-info side is OR'd in during the overlay.
+    const bool listing_reports_input = reports_modality_list(listing, /*input=*/true);
+    const bool listing_reports_output = reports_modality_list(listing, /*input=*/false);
+    bool input_array_reported = listing_reports_input;
     // The listing's own reasoning decision: when model-info sends only
     // reasoning metadata (e.g. an effort-tier object) and no boolean, the
     // merged entry carries no boolean and the listing's decision must still
@@ -664,14 +697,28 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                                        FlagGroup{"supports_reasoning",
                                                     {"reasoning", "supports_reasoning"}}}) {
             const std::optional<bool> mi_decision = explicit_flag(*model_info, group.aliases);
-            if (!mi_decision.has_value()) continue;
-            for (const char* alias : group.aliases) {
-                auto alias_it = merged.find(alias);
-                if (alias_it != merged.end() && alias_it->is_boolean()) {
-                    merged.erase(alias_it);
+            if (mi_decision.has_value()) {
+                for (const char* alias : group.aliases) {
+                    auto alias_it = merged.find(alias);
+                    if (alias_it != merged.end() && alias_it->is_boolean()) {
+                        merged.erase(alias_it);
+                    }
+                }
+                merged[group.canonical] = *mi_decision;
+            } else if (!explicit_flag(merged, group.aliases).has_value()) {
+                // Model-info reports no boolean for this capability, but the
+                // overlay may still have replaced the listing's boolean with
+                // non-boolean metadata (a reasoning object carrying effort
+                // tiers, a string flag). Keep the listing's explicit decision
+                // under the canonical key; the metadata stays available to
+                // the parsers — a boolean flag and an effort-tier object can
+                // coexist, and only booleans decide.
+                const std::optional<bool> listing_decision =
+                    explicit_flag(listing, group.aliases);
+                if (listing_decision.has_value()) {
+                    merged[group.canonical] = *listing_decision;
                 }
             }
-            merged[group.canonical] = *mi_decision;
         }
 
         // Canonicalize modalities across the two original sources so the
@@ -689,6 +736,7 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         // per shape the parser reads, separately from the normalized contents.
         const bool mi_reports_input = reports_modality_list(*model_info, /*input=*/true);
         const bool mi_reports_output = reports_modality_list(*model_info, /*input=*/false);
+        input_array_reported = input_array_reported || mi_reports_input;
         const std::vector<std::string> resolved_input =
             mi_reports_input ? mi_modalities.first : listing_modalities.first;
         const std::vector<std::string> resolved_output =
@@ -697,13 +745,13 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         merged.erase("modalities");
         merged.erase("input_modalities");
         merged.erase("output_modalities");
-        // A non-empty resolved array is always set back. An empty one is set
-        // only when its source explicitly reported it, keeping the absent key
-        // as "not reported" for the capability ID fallback.
-        if (!resolved_input.empty() || mi_reports_input) {
+        // The resolved array is set back whenever either source reported one,
+        // even when it is empty: an explicit list is a decision, and only an
+        // absent key means "not reported" for the capability ID fallback.
+        if (mi_reports_input || listing_reports_input) {
             merged["input_modalities"] = resolved_input;
         }
-        if (!resolved_output.empty() || mi_reports_output) {
+        if (mi_reports_output || listing_reports_output) {
             merged["output_modalities"] = resolved_output;
         }
     }
@@ -727,18 +775,19 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // Display-only metadata; never affects routing. Limits are parsed from the
     // original sources, not the overlay: a zero or budget-tier value in
     // model-info must not erase a listing value it does not actually replace,
-    // and a model-info max_input_tokens stays the last resort across both
-    // sources — it must never beat an explicit listing context window.
+    // and the fallback tiers (max_model_len, max_input_tokens) stay last
+    // resorts — only an explicit context key may override the other source,
+    // with model-info winning when both report one.
     auto limits = parse_cloud_limits(listing);
     if (model_info != nullptr && model_info->is_object()) {
-        const auto mi_explicit_ctx = parse_cloud_limits(*model_info, /*include_input_budget=*/false).first;
         const auto mi_limits = parse_cloud_limits(*model_info);
+        const int64_t mi_explicit_ctx = explicit_context_window(*model_info);
         if (mi_explicit_ctx > 0) {
             limits.first = mi_explicit_ctx;
-        } else if (parse_cloud_limits(listing, /*include_input_budget=*/false).first <= 0 &&
-                   mi_limits.first > 0) {
-            // No explicit window in either source: the model-info budget wins,
-            // else the listing's own parse (possibly its budget) stands.
+        } else if (explicit_context_window(listing) <= 0 && mi_limits.first > 0) {
+            // No explicit window in either source: the model-info parse
+            // (max_model_len or budget) wins, else the listing's own parse
+            // (possibly its budget) stands.
             limits.first = mi_limits.first;
         }
         if (mi_limits.second > 0) {
@@ -798,8 +847,10 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
             std::remove(info.input_modalities.begin(), info.input_modalities.end(), "image"),
             info.input_modalities.end());
     }
-    // Derive input modalities from vision when no modality arrays exist.
-    if (info.input_modalities.empty() && has_label(info.labels, "vision")) {
+    // Derive input modalities from vision only when no input array was reported:
+    // an explicitly reported (possibly empty) list is the provider's decision.
+    if (!input_array_reported && info.input_modalities.empty() &&
+        has_label(info.labels, "vision")) {
         info.input_modalities = {"text", "image"};
     }
 

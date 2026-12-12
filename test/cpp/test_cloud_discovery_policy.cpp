@@ -519,6 +519,24 @@ int main() {
                 "model/info: unique entry carries its own fields");
     }
 
+    {
+        // Every string model_name counts toward the duplicate check, even
+        // when a row's model_info is missing or malformed: one deployment
+        // with metadata and one without must not apply the first row's
+        // metadata to the shared name.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "m1"}, {"model_info", {{"context_window", 4096}}}},
+                {{"model_name", "m1"}, {"model_info", nullptr}},
+                {{"model_name", "m1"}, {{"other", 1}}},
+                {{"model_name", "clean"}, {"model_info", {{"context_window", 8192}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("clean") == 1,
+                "model/info: a name repeated with missing model_info is still dropped");
+    }
+
     // Integration test: successful enrichment and listing-only fallback.
     // A local httplib server stands in for the provider.
     {
@@ -1197,6 +1215,84 @@ int main() {
                     "merge: an explicitly empty model-info input list replaces the listing's");
             r.check(info.input_modalities.empty(),
                     "merge: an explicitly empty model-info input list strips the stored input");
+        }
+
+        // 26. Non-boolean model-info metadata must not erase the listing's
+        //     boolean decision: a reasoning object keeps its tiers parseable
+        //     while the listing's reasoning:false governs, and a string tools
+        //     flag cannot resurrect what the listing declared off.
+        {
+            nlohmann::json listing = {
+                {"id", "bool-vs-object"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: the listing reasoning:false governs over a model-info reasoning object");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: the listing reasoning:false clears the object's tiers");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "bool-vs-string"}, {"supports_chat", true},
+                {"supports_tools", false},
+                {"supported_parameters", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"supports_tools", "unknown"}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "merge: a string model-info flag cannot resurrect a listing tools:false");
+        }
+        {
+            nlohmann::json listing = {{"id", "bool-kept"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"vision", "maybe"}};
+            r.check(has_label(discover(listing, mi).labels, "vision"),
+                    "merge: the listing's boolean decision survives a string model-info flag");
+        }
+
+        // 27. An explicitly reported (possibly empty) input array is the
+        //     provider's decision: it is preserved through enrichment and the
+        //     vision-derived default never fires over it.
+        {
+            nlohmann::json listing = {
+                {"id", "empty-listing-array"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array()}};
+            nlohmann::json mi = {{"context_window", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: enrichment keeps an explicitly empty listing input array decisive");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty listing input array is restored, not erased");
+        }
+        {
+            nlohmann::json listing = {{"id", "vision-empty-array"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: an explicit vision flag keeps the label over an empty model-info list");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicit vision flag synthesizes nothing over a reported list");
+        }
+
+        // 28. Cross-source limit precedence mirrors the within-source rule:
+        //     only an explicit context key overrides the other source; the
+        //     max_model_len fallback stays a fallback.
+        {
+            nlohmann::json listing = {{"id", "ctx-vs-mml"}, {"supports_chat", true},
+                                      {"context_length", 32768}};
+            nlohmann::json mi = {{"max_model_len", 4096}};
+            r.check(discover(listing, mi).max_context_window == 32768,
+                    "merge: a model-info max_model_len never beats a listing context_length");
+        }
+        {
+            nlohmann::json listing = {{"id", "mml-vs-mml"}, {"supports_chat", true},
+                                      {"max_model_len", 1048576}};
+            nlohmann::json mi = {{"max_model_len", 524288}};
+            r.check(discover(listing, mi).max_context_window == 524288,
+                    "merge: with no explicit window anywhere, the model-info fallback wins");
         }
     }
 
