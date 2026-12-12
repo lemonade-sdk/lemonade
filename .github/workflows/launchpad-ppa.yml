@@ -108,6 +108,7 @@ jobs:
 
       - name: Check lemond does not link the system cpp-httplib
         if: steps.build_binary.outcome == 'success'
+        shell: bash
         run: |
           set -euo pipefail
           dpkg-deb -x ${{ steps.build_binary.outputs.output-dir }}/lemonade-server_*.deb "$RUNNER_TEMP/lemonade-server"
