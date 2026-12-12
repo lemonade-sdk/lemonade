@@ -30,6 +30,7 @@ jobs:
   classify-small-docs-pr:
     name: Classify small docs PR (Download Registry)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -54,6 +55,7 @@ jobs:
       (needs.classify-small-docs-pr.result != 'success' ||
        needs.classify-small-docs-pr.outputs.docs_only != 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: {}
     steps:
       - name: Allow full CI

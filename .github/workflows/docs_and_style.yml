@@ -15,6 +15,7 @@ jobs:
   classify-small-docs-pr:
     name: Classify small docs PR (Docs and Style)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -39,6 +40,7 @@ jobs:
       (needs.classify-small-docs-pr.result != 'success' ||
        needs.classify-small-docs-pr.outputs.docs_only != 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: {}
     steps:
       - name: Allow full CI
@@ -49,6 +51,7 @@ jobs:
     if: >-
       !cancelled() && needs.full-ci-gate.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-app-regression-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -76,6 +79,7 @@ jobs:
     # Server reference docs are generated from live self-describing endpoints.
     # Build lemond, regenerate, and fail if committed docs are stale.
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     concurrency:
       group: ${{ github.workflow }}-backend-docs-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -110,6 +114,7 @@ jobs:
 
   pre-commit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-pre-commit-${{ github.ref }}
       cancel-in-progress: true
@@ -166,6 +171,7 @@ jobs:
     # blob. This is a drift guard, not a true SRI replacement (the sidecar checksum
     # can change alongside the file in the same commit).
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-vendored-asset-integrity-${{ github.ref }}
       cancel-in-progress: true
@@ -180,6 +186,7 @@ jobs:
 
   markdown-link-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
