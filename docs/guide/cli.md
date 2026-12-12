@@ -977,6 +977,7 @@ lemonade bench [options] MODEL_NAME [MODEL_NAME ...]
 | `--scenarios NAME\|CATEGORY` | Scenario name(s) or category (e.g. `chat`, `coding`, `long-context`). Use `all` to include every scenario. Repeat for multiple. | All scenarios except `long-context` |
 | `--scenario-file FILE` | Load scenarios from a single JSON file | Default bundled scenarios |
 | `--scenario-dir DIR` | Load all `.json` scenario files from a directory | — |
+| `--thinking on\|off` | Ask models that reason to think (`on`) or answer directly (`off`), like `/think` in `lemonade chat`. Recorded as `config.thinking` in JSON output. | The model's own setting |
 | `--json` | Output results as JSON instead of a table | Table output |
 | `--output FILE` | Write results to file (in addition to stdout) | — |
 | `--submit` | Submit results to the Lemonade benchmark service (implies `--json`). Cannot be combined with `--compare` | False |

@@ -201,6 +201,7 @@ json to_json(const std::vector<BenchBackendResult>& results,
     config_json["warmup_runs"] = config.warmup_runs;
     config_json["measurement_runs"] = config.measurement_runs;
     config_json["memory_tracking"] = config.memory_tracking;
+    if (!config.thinking.empty()) config_json["thinking"] = config.thinking;
     output["config"] = config_json;
 
     json results_json = json::array();
