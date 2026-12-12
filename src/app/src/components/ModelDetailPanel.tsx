@@ -1659,7 +1659,7 @@ const ModelConfigurationTab: React.FC<{
     () => modelBaseTuningForModel(model, serverDefaultCtxSize),
     [model, serverDefaultCtxSize],
   );
-  const supportsContextSize = modelSupportsContextSize(model);
+  const supportsContextSize = modelSupportsContextSize(model, systemInfo);
   const activeRecipe = activeRecipeForModel(model);
   const recipeKeys = useMemo(() => tuningKeysForModel(model, systemInfo), [model, systemInfo]);
   // A selector labels its own resolved value, and voice keeps a custom entry
@@ -1749,7 +1749,7 @@ const ModelConfigurationTab: React.FC<{
     () => draftFromResolvedOptions(recipeKeys, serverSavedRecipeOptions, serverEffectiveRecipeOptions, offersResolvedValue),
     [offersResolvedValue, recipeKeys, serverEffectiveRecipeOptions, serverSavedRecipeOptions],
   );
-  const hasLoadSettingChanges = ctxSizeDraft !== savedLoadSettings.ctxSize
+  const hasLoadSettingChanges = (supportsContextSize && ctxSizeDraft !== savedLoadSettings.ctxSize)
     || !draftFieldsEqual(recipeKeys, recipeDraft, savedLoadSettings.recipe);
 
   useEffect(() => {
@@ -1813,7 +1813,7 @@ const ModelConfigurationTab: React.FC<{
   // Only the options this panel manages count: a reset here cannot claim to
   // clear a saved key it never shows.
   const hasSavedOptions = Object.keys(serverSavedRecipeOptions)
-    .some(key => key === 'ctx_size' || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
+    .some(key => (supportsContextSize && key === 'ctx_size') || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
 
   // Both sides of the comparison drop "auto" and the empty string, and an args
   // string is compared by what it sets rather than by how it was typed.
