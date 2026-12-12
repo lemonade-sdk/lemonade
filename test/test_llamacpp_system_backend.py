@@ -28,6 +28,7 @@ from utils.server_base import (
     get_cli_binary,
     parse_args,
     PORT,
+    post_pull_with_registry_retry,
     pull_model_with_retry,
     set_server_config,
 )
@@ -579,9 +580,9 @@ class LlamaCppSystemBackendTests(unittest.TestCase):
         checkpoint = model["checkpoint"]
         lora_model = "user.Tiny-Test-Model-LoRA"
 
-        pull_response = requests.post(
+        pull_response = post_pull_with_registry_retry(
             f"http://localhost:{PORT}/api/v1/pull",
-            json={
+            {
                 "model_name": lora_model,
                 "recipe": "llamacpp",
                 "checkpoints": {"main": checkpoint, "lora": checkpoint},

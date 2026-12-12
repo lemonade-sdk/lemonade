@@ -12,6 +12,7 @@ runtime configuration via POST /internal/set.
 import unittest
 import contextlib
 import json
+import re
 import socket
 import time
 import sys
@@ -337,7 +338,84 @@ def _retry_after_seconds(body):
         return 0
 
 
-def pull_model_with_retry(model_name, attempts=3, port=PORT, rate_limit_budget=60):
+# Hugging Face meters its API in fixed 300s windows, so waiting out one window
+# plus a margin outlasts a throttle. Every retry path in the process draws on
+# the same allowance, so a registry that stays down still fails in bounded time.
+REGISTRY_THROTTLE_BUDGET_SECONDS = 330
+
+# lemond's own retry_after for a throttled registry, for the surfaces that
+# report the throttle without one.
+REGISTRY_THROTTLE_RETRY_SECONDS = 30
+
+_registry_throttle_waited = 0
+
+_REGISTRY_THROTTLE_MESSAGE = re.compile(
+    r"Hugging Face API returned status (?:429|5\d\d) for "
+)
+
+
+def registry_throttle_budget_left():
+    """Seconds of the shared registry-throttle allowance not yet reserved."""
+    return max(0, REGISTRY_THROTTLE_BUDGET_SECONDS - _registry_throttle_waited)
+
+
+def take_registry_throttle_delay(seconds):
+    """Reserve up to `seconds` of the shared allowance; 0 once it is spent."""
+    global _registry_throttle_waited
+    delay = max(0, min(seconds, registry_throttle_budget_left()))
+    _registry_throttle_waited += delay
+    return delay
+
+
+def is_registry_throttle_message(text):
+    """True for lemond's error text when the registry throttles or is down.
+
+    The Ollama-compatible /api/pull stream and the CLI carry only this text,
+    not the registry_unavailable code.
+    """
+    return bool(text) and bool(_REGISTRY_THROTTLE_MESSAGE.search(text))
+
+
+def _registry_unavailable_retry_after(response):
+    """Suggested delay when a /pull response is a throttled-registry 503, else None."""
+    if response.status_code != 503:
+        return None
+    try:
+        if response.json().get("code") != "registry_unavailable":
+            return None
+    except (ValueError, AttributeError):
+        return None
+    try:
+        return max(1, int(response.headers.get("Retry-After", "")))
+    except ValueError:
+        return REGISTRY_THROTTLE_RETRY_SECONDS
+
+
+def post_pull_with_registry_retry(
+    url, payload, headers=None, timeout=TIMEOUT_MODEL_OPERATION
+):
+    """Non-streaming POST /pull that waits out a throttled registry.
+
+    Only a 503 whose body carries code "registry_unavailable" is retried. Any
+    other response, a generic 500 included, is returned from the first attempt
+    so the caller's assertions see it unchanged.
+    """
+    while True:
+        response = requests.post(url, json=payload, headers=headers, timeout=timeout)
+        retry_after = _registry_unavailable_retry_after(response)
+        if retry_after is None:
+            return response
+        delay = take_registry_throttle_delay(retry_after)
+        if delay <= 0:
+            return response
+        print(
+            f"Registry unavailable for POST {url}. Retrying in {delay}s; "
+            f"{registry_throttle_budget_left()}s of retry budget left."
+        )
+        time.sleep(delay)
+
+
+def pull_model_with_retry(model_name, attempts=3, port=PORT, rate_limit_budget=None):
     """Pull a model with bounded retry for transient setup failures.
 
     Test setup should tolerate one-off transient pull failures, but persistent
@@ -345,7 +423,8 @@ def pull_model_with_retry(model_name, attempts=3, port=PORT, rate_limit_budget=6
 
     A throttled registry (503) gets its own, longer budget: the exponential
     backoff below tops out around 6s, which is far shorter than a rate-limit
-    window.
+    window. That budget is the process-wide one unless rate_limit_budget gives
+    this call its own.
     """
     last_status = None
     last_body = ""
@@ -383,15 +462,21 @@ def pull_model_with_retry(model_name, attempts=3, port=PORT, rate_limit_budget=6
         if status == 503:
             # This is the whole 503 allowance: falling through to the generic
             # backoff below would stack extra waits on top of it.
-            if rate_limit_budget <= 0:
+            retry_after = _retry_after_seconds(body) or 10
+            if rate_limit_budget is None:
+                delay = take_registry_throttle_delay(retry_after)
+                budget_left = registry_throttle_budget_left()
+            else:
+                delay = max(0, min(retry_after, rate_limit_budget))
+                rate_limit_budget -= delay
+                budget_left = rate_limit_budget
+            if delay <= 0:
                 break
-            delay = min(_retry_after_seconds(body) or 10, rate_limit_budget)
-            rate_limit_budget -= delay
             next_delay = delay
             attempts += 1
             print(
                 f"Registry unavailable for {model_name} (attempt {attempt}). "
-                f"{rate_limit_budget}s of retry budget left."
+                f"{budget_left}s of retry budget left."
             )
             continue
 
@@ -732,6 +817,11 @@ __all__ = [
     "load_model",
     "unload_model",
     "pull_model_with_retry",
+    "post_pull_with_registry_retry",
+    "take_registry_throttle_delay",
+    "registry_throttle_budget_left",
+    "is_registry_throttle_message",
+    "REGISTRY_THROTTLE_RETRY_SECONDS",
     "run_server_tests",
     "OpenAI",
     "AsyncOpenAI",

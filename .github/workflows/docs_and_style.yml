@@ -127,6 +127,11 @@ jobs:
       - name: Run the version and source archive unit tests
         run: python -m unittest test.test_version test.test_source_archive -v
 
+      - name: Run the registry-throttle retry unit tests
+        run: |
+          pip install requests openai
+          python -m unittest test.test_registry_throttle_retry -v
+
       - name: Run pre-commit on the changed files
         # Scoped to what the change touches; running repo-wide would fail on drift that
         # predates it and is not the contributor's to fix.
