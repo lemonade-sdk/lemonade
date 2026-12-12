@@ -50,29 +50,155 @@ std::map<std::string, nlohmann::json>& running_progress() {
 }
 
 const std::string kImageSuffix = ".image.b64";
+const std::string kReferenceSuffix = ".ref.b64";
 
-bool is_image_file_name(const std::string& name) {
-    return name.size() == kPrefix.size() + kHexLength + kImageSuffix.size() &&
-           name.compare(name.size() - kImageSuffix.size(), kImageSuffix.size(), kImageSuffix) == 0 &&
-           is_valid_file_name(name.substr(0, name.size() - kImageSuffix.size()));
+bool has_input_suffix(const std::string& name, const std::string& suffix) {
+    return name.size() == kPrefix.size() + kHexLength + suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+           is_valid_file_name(name.substr(0, name.size() - suffix.size()));
 }
 
-std::string validate_image(const std::string& image) {
-    if (image.compare(0, 5, "data:") == 0)
-        return "'image' must be raw base64; data URLs are not accepted";
-    if (image.size() > kMaxImageBase64Bytes)
-        return "'image' exceeds the 8 MiB encoded limit";
-    if (image.empty() || image.size() % 4 != 0)
-        return "'image' must be non-empty raw base64 (not a URL or path)";
-    const auto pad = image.find('=');
-    const auto data_size = pad == std::string::npos ? image.size() : pad;
-    if (data_size < 2 || image.size() - data_size > 2 ||
-        !std::all_of(image.begin(), image.begin() + data_size, [](unsigned char c) {
+bool is_image_file_name(const std::string& name) {
+    return has_input_suffix(name, kImageSuffix);
+}
+
+bool is_input_file_name(const std::string& name) {
+    return has_input_suffix(name, kImageSuffix) || has_input_suffix(name, kReferenceSuffix);
+}
+
+std::string mib(std::size_t bytes) {
+    return std::to_string(bytes / (1024 * 1024)) + " MiB";
+}
+
+std::string validate_base64(const std::string& value, const std::string& field, std::size_t limit) {
+    const std::string quoted = "'" + field + "'";
+    if (value.compare(0, 5, "data:") == 0)
+        return quoted + " must be raw base64; data URLs are not accepted";
+    if (value.size() > limit)
+        return quoted + " exceeds the " + mib(limit) + " encoded limit";
+    if (value.empty() || value.size() % 4 != 0)
+        return quoted + " must be non-empty raw base64 (not a URL or path)";
+    const auto pad = value.find('=');
+    const auto data_size = pad == std::string::npos ? value.size() : pad;
+    if (data_size < 2 || value.size() - data_size > 2 ||
+        !std::all_of(value.begin(), value.begin() + data_size, [](unsigned char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                    (c >= '0' && c <= '9') || c == '+' || c == '/';
         }) ||
-        !std::all_of(image.begin() + data_size, image.end(), [](char c) { return c == '='; }))
-        return "'image' must be raw base64 (not a URL or path)";
+        !std::all_of(value.begin() + data_size, value.end(), [](char c) { return c == '='; }))
+        return quoted + " must be raw base64 (not a URL or path)";
+    return {};
+}
+
+std::string validate_image(const std::string& image) {
+    return validate_base64(image, "image", kMaxImageBase64Bytes);
+}
+
+const char* const kRoles[] = {"reference", "first_frame", "last_frame", "control"};
+
+// Expects an item normalize_request() checked.
+std::string role_of(const nlohmann::json& item) {
+    const auto role = item.find("role");
+    return role == item.end() || role->is_null() ? "reference" : role->get<std::string>();
+}
+
+std::size_t media_limit(const std::string& role) {
+    return role == "control" ? kMaxVideoBase64Bytes : kMaxImageBase64Bytes;
+}
+
+bool is_expression(const nlohmann::json& value) {
+    return value.is_string() && value.get_ref<const std::string&>().find("${") != std::string::npos;
+}
+
+bool has_role(const nlohmann::json& request, const std::string& role) {
+    const auto refs = request.find("references");
+    if (refs == request.end() || !refs->is_array()) return false;
+    return std::any_of(refs->begin(), refs->end(),
+                       [&](const nlohmann::json& item) { return item.is_object() && role_of(item) == role; });
+}
+
+// Returns an error suffix such as "is missing", or an empty string.
+std::string read_input_file(const std::string& name, std::size_t limit, std::string& out) {
+    std::ifstream input(dir() / name, std::ios::binary | std::ios::ate);
+    if (!input) return "is missing";
+    const auto size = input.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(limit))
+        return "is empty or exceeds the " + mib(limit) + " encoded limit";
+    out.assign(static_cast<std::size_t>(size), '\0');
+    input.seekg(0);
+    if (!input.read(out.data(), static_cast<std::streamsize>(out.size()))) return "could not be read";
+    return {};
+}
+
+std::string normalize_references(nlohmann::json& request) {
+    for (const char* internal : {"end_image", "control_video", "reference_media"}) {
+        if (request.contains(internal))
+            return std::string("'") + internal + "' is reserved for the server; use 'references'";
+    }
+    const auto refs = request.find("references");
+    const bool has_strength = request.contains("conditioning_strength") && !request["conditioning_strength"].is_null();
+    if (refs == request.end() || refs->is_null()) {
+        if (has_strength) return "'conditioning_strength' needs a reference with the control role";
+        return {};
+    }
+    if (!refs->is_array()) return "'references' must be an array";
+    if (refs->empty()) return "'references' must not be empty";
+    if (refs->size() > kMaxReferences)
+        return "'references' takes at most " + std::to_string(kMaxReferences) + " items";
+    std::set<std::string> single_roles;
+    for (std::size_t i = 0; i < refs->size(); ++i) {
+        auto& item = (*refs)[i];
+        const std::string field = "references[" + std::to_string(i) + "]";
+        if (!item.is_object()) return "'" + field + "' must be an object";
+        for (const auto& entry : item.items()) {
+            const auto& key = entry.key();
+            if (key != "media" && key != "media_file" && key != "role" && key != "frame")
+                return "'" + field + "." + key + "' is not a reference field";
+        }
+        if (item.contains("role") && !item["role"].is_null()) {
+            if (!item["role"].is_string() ||
+                std::none_of(std::begin(kRoles), std::end(kRoles),
+                             [&](const char* role) { return item["role"] == role; }))
+                return "'" + field + ".role' must be reference, first_frame, last_frame or control";
+        }
+        const std::string role = role_of(item);
+        if (role != "reference" && !single_roles.insert(role).second)
+            return "'references' takes one " + role + " item";
+        if (item.contains("frame") && !item["frame"].is_null()) {
+            if (role != "reference") return "'" + field + ".frame' is only for the reference role";
+            const auto& frame = item["frame"];
+            if (!frame.is_number_integer() || frame.get<int64_t>() < -kMaxVideoFrames ||
+                frame.get<int64_t>() >= kMaxVideoFrames)
+                return "'" + field + ".frame' must be an integer from -" + std::to_string(kMaxVideoFrames) +
+                       " to " + std::to_string(kMaxVideoFrames - 1);
+        }
+        const bool has_media = item.contains("media") && !item["media"].is_null();
+        const bool has_file = item.contains("media_file") && !item["media_file"].is_null();
+        if (!has_media && !has_file) return "'" + field + ".media' is required";
+        if (has_media && has_file) return "'" + field + ".media_file' is reserved for the server";
+        if (has_file) {
+            if (!item["media_file"].is_string() ||
+                !has_input_suffix(item["media_file"].get<std::string>(), kReferenceSuffix))
+                return "invalid stored video reference";
+        } else {
+            if (!item["media"].is_string()) return "'" + field + ".media' must be a base64 string";
+            if (!is_expression(item["media"])) {
+                const auto error = validate_base64(item["media"].get_ref<const std::string&>(),
+                                                   field + ".media", media_limit(role));
+                if (!error.empty()) return error;
+            }
+        }
+    }
+    if (single_roles.count("first_frame") &&
+        ((request.contains("image") && !request["image"].is_null()) || request.contains("image_file")))
+        return "'image' and a first_frame reference are the same input; send one";
+    if (has_strength) {
+        if (!single_roles.count("control"))
+            return "'conditioning_strength' needs a reference with the control role";
+        const auto& strength = request["conditioning_strength"];
+        if (!strength.is_number() || !std::isfinite(strength.get<double>()) || strength.get<double>() < 0)
+            return "'conditioning_strength' must be a number of at least 0";
+    }
     return {};
 }
 } // namespace
@@ -148,14 +274,15 @@ StagedImages::~StagedImages() {
     for (const auto& name : names_) release(name);
 }
 
-std::string StagedImages::stage(const std::string& base64) {
-    if (const auto error = validate_image(base64); !error.empty())
+std::string StagedImages::stage_file(const std::string& base64, const std::string& field,
+                                     std::size_t limit, const std::string& suffix) {
+    if (const auto error = validate_base64(base64, field, limit); !error.empty())
         throw std::invalid_argument(error);
     std::string name;
     {
         std::lock_guard<std::mutex> lock(reservation_mutex());
         do {
-            name = new_file_name() + kImageSuffix;
+            name = new_file_name() + suffix;
         } while (reserved().count(name) || fs::exists(dir() / name));
         names_.push_back(name);
         reserved()[name] = "";
@@ -164,6 +291,26 @@ std::string StagedImages::stage(const std::string& base64) {
     // decode/re-encode them. The job record contains only the short file name.
     write_bytes(name, base64);
     return name;
+}
+
+std::string StagedImages::stage(const std::string& base64) {
+    return stage_file(base64, "image", kMaxImageBase64Bytes, kImageSuffix);
+}
+
+void StagedImages::stage_references(nlohmann::json& references) {
+    if (!references.is_array()) return;
+    for (std::size_t i = 0; i < references.size(); ++i) {
+        auto& item = references[i];
+        if (!item.is_object() || !item.contains("media") || !item["media"].is_string() ||
+            is_expression(item["media"]))
+            continue;
+        const std::string role = item.contains("role") && item["role"].is_string()
+            ? item["role"].get<std::string>() : std::string("reference");
+        item["media_file"] = stage_file(item["media"].get_ref<const std::string&>(),
+                                        "references[" + std::to_string(i) + "].media",
+                                        media_limit(role), kReferenceSuffix);
+        item.erase("media");
+    }
 }
 
 std::string restore_image(nlohmann::json& request) {
@@ -188,6 +335,90 @@ std::string restore_image(nlohmann::json& request) {
     return {};
 }
 
+std::string restore_references(nlohmann::json& request) {
+    const auto refs = request.find("references");
+    if (refs == request.end()) return {};
+    nlohmann::json items = std::move(*refs);
+    request.erase("references");
+    if (items.is_null()) return {};
+    nlohmann::json reference_media = nlohmann::json::array();
+    for (auto& item : items) {
+        const std::string role = role_of(item);
+        std::string media;
+        if (item.contains("media_file") && !item["media_file"].is_null()) {
+            const auto error = read_input_file(item["media_file"].get<std::string>(), media_limit(role), media);
+            if (!error.empty()) return "stored video reference " + error;
+        } else {
+            media = item["media"].get<std::string>();
+        }
+        if (role == "first_frame") {
+            request["image"] = std::move(media);
+        } else if (role == "last_frame") {
+            request["end_image"] = std::move(media);
+        } else if (role == "control") {
+            request["control_video"] = std::move(media);
+        } else {
+            nlohmann::json entry = {{"media", std::move(media)}};
+            if (item.contains("frame") && !item["frame"].is_null()) entry["frame"] = item["frame"];
+            reference_media.push_back(std::move(entry));
+        }
+    }
+    if (!reference_media.empty()) request["reference_media"] = std::move(reference_media);
+    return {};
+}
+
+std::string reject_server_fields(const nlohmann::json& request) {
+    if (!request.is_object()) return {};
+    if (request.contains("image_file")) return "'image_file' is reserved for the server";
+    const auto refs = request.find("references");
+    if (refs == request.end() || !refs->is_array()) return {};
+    for (const auto& item : *refs) {
+        if (item.is_object() && item.contains("media_file"))
+            return "'references[].media_file' is reserved for the server";
+    }
+    return {};
+}
+
+std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
+                               const std::vector<std::string>& labels, const std::string& recipe) {
+    const auto has = [&](const char* label) {
+        return std::find(labels.begin(), labels.end(), label) != labels.end();
+    };
+    const bool image = (request.contains("image") && !request["image"].is_null()) ||
+                       request.contains("image_file") || has_role(request, "first_frame");
+    if ((image || has_role(request, "last_frame")) && !has("image-to-video"))
+        return "model '" + model + "' must be an available video model with the image-to-video label";
+    if (has_role(request, "control") && !has("video-edit"))
+        return "model '" + model + "' takes no control video; it needs the video-edit label";
+    if (has_role(request, "reference") && recipe != "thenoise") {
+        // stable-diffusion.cpp's VACE takes one reference image, through init_image.
+        std::size_t count = 0;
+        bool pinned = false;
+        for (const auto& item : request["references"]) {
+            if (role_of(item) != "reference") continue;
+            ++count;
+            pinned = pinned || (item.contains("frame") && !item["frame"].is_null());
+        }
+        if (recipe != "sd-cpp" || !has("video-edit"))
+            return "model '" + model + "' takes no reference role; use first_frame, last_frame or control";
+        if (count > 1 || pinned)
+            return "model '" + model + "' takes one reference, without a frame";
+    }
+    return {};
+}
+
+void collect_input_files(const nlohmann::json& params, std::set<std::string>& names) {
+    if (!params.is_object()) return;
+    if (params.contains("image_file") && params["image_file"].is_string())
+        names.insert(params["image_file"].get<std::string>());
+    const auto refs = params.find("references");
+    if (refs == params.end() || !refs->is_array()) return;
+    for (const auto& item : *refs) {
+        if (item.is_object() && item.contains("media_file") && item["media_file"].is_string())
+            names.insert(item["media_file"].get<std::string>());
+    }
+}
+
 void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
     std::lock_guard<std::mutex> lock(reservation_mutex());
     const CleanupSnapshot now = snapshot();
@@ -199,7 +430,7 @@ void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
     std::error_code ec;
     for (fs::directory_iterator it(dir(), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = utils::path_to_utf8(it->path().filename());
-        if ((!is_valid_file_name(name) && !is_image_file_name(name)) ||
+        if ((!is_valid_file_name(name) && !is_input_file_name(name)) ||
             now.referenced.count(name) || reserved().count(name)) continue;
         std::error_code rm;
         fs::remove(it->path(), rm);
@@ -208,10 +439,14 @@ void clean_up(const std::function<CleanupSnapshot()>& snapshot) {
 }
 
 std::string normalize_request(nlohmann::json& request) {
+    if (const auto error = normalize_references(request); !error.empty()) return error;
+    if (request.contains("image") && !request["image"].is_null() && !request["image"].is_string())
+        return "'image' must be a base64 string";
     if (request.contains("image") && !request["image"].is_null()) {
-        if (!request["image"].is_string()) return "'image' must be a base64 string";
         if (const auto error = validate_image(request["image"].get_ref<const std::string&>()); !error.empty())
             return error;
+    }
+    if ((request.contains("image") && !request["image"].is_null()) || has_role(request, "first_frame")) {
         // TheNoise requires a non-blank prompt even for image-conditioned video.
         const auto prompt = request.find("prompt");
         if (prompt != request.end() && !prompt->is_null() && !prompt->is_string())
