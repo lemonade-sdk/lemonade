@@ -41,21 +41,44 @@ You will receive an item's kind, title, body, and existing labels. Decide which 
 Available labels:
 
 Engine — apply AT MOST ONE total. This is a hard rule: even if multiple seem relevant, pick the single backend the item is PRIMARILY about, or apply none. Skip entirely if not backend-specific:
-- engine::llamacpp   — llama.cpp (LlamaCppServer); GPU/CPU LLM inference (Vulkan, ROCm, Metal)
-- engine::flm        — FastFlowLM (NPU); multi-modal LLM/ASR/embeddings/reranking
-- engine::ryzenai    — RyzenAI NPU backend
-- engine::vllm       — vLLM (experimental, ROCm Linux, Strix Halo)
-- engine::whispercpp — whisper.cpp; audio transcription
-- engine::sd         — stable-diffusion.cpp; image generation/edit/variations
-- engine::kokoro     — Kokoro TTS
-- engine::moonshine  — Moonshine; fast on-device audio transcription (ASR)
+- engine::llamacpp     — llama.cpp (LlamaCppServer); GPU/CPU LLM inference (Vulkan, ROCm, Metal)
+- engine::llamacpp-hrx — llama.cpp on AMD's experimental HRX GPU backend (the `llamacpp-hrx` recipe). Use this instead of engine::llamacpp when the item is HRX-specific
+- engine::loom         — Loom (loom-serve); compiled Loom model bundles on AMD's HRX runtime
+- engine::flm          — FastFlowLM (NPU); multi-modal LLM/ASR/embeddings/reranking
+- engine::ryzenai      — RyzenAI NPU backend
+- engine::vllm         — vLLM (experimental, ROCm Linux, Strix Halo)
+- engine::strata       — Strata; Qwen inference engine with a bundled Python server (CUDA, ROCm, SYCL, Metal)
+- engine::whispercpp   — whisper.cpp; audio transcription
+- engine::moonshine    — Moonshine; fast on-device audio transcription (ASR)
+- engine::kokoro       — Kokoro TTS
+- engine::openmoss     — OpenMOSS; text-to-speech and sound effects
+- engine::sd           — stable-diffusion.cpp; image generation/edit/variations
+- engine::thenoise     — TheNoise; Lemonade's PyTorch engine for image, video and 3D generation
+- engine::acestep      — ACE-Step; music generation
+- engine::thinksound   — ThinkSound; sound-effect generation
+- engine::trellis      — TRELLIS.2; image-to-3D generation
+- engine::onnxruntime  — ONNX Runtime (ort-server); the small classifiers used for routing
+- engine::ds4          — DwarfStar4; guest container engine for Strix Halo
+- engine::gufo         — Gufo; guest engine for Strix Halo
+- engine::halogen      — Halogen; guest container engine for Strix Halo
+- engine::rocmfpx      — ROCm FPX; guest container llama.cpp fork
 
 Area — apply AT MOST ONE total. Same hard rule as engines. Skip if not clearly in one area:
-- area::cli       — `lemonade` CLI client (src/cpp/cli)
-- area::installer — Windows MSI, macOS DMG, Debian / RPM packaging
-- area::api       — HTTP REST API surface, route handlers, Ollama/Anthropic/OpenAI compat
-- area::tray      — system tray app (LemonadeServer.exe, lemonade-tray)
-- area::ci        — CI / GitHub Actions workflows, self-hosted runner infrastructure, test infrastructure (e.g. fixtures, harness, CI cleanup)
+- area::cli           — `lemonade` CLI client (src/cpp/cli)
+- area::installer     — Windows MSI, macOS DMG, Debian / RPM packaging
+- area::api           — HTTP REST API surface, route handlers, Ollama/Anthropic/OpenAI compat
+- area::mcp           — MCP gateway (POST /mcp) and the tools it exposes
+- area::realtime      — WebSocket Realtime transcription API
+- area::tray          — system tray app (LemonadeServer.exe, lemonade-tray)
+- area::ci            — CI / GitHub Actions workflows, self-hosted runner infrastructure, test infrastructure (e.g. fixtures, harness, CI cleanup)
+- area::models        — where models come from: the model registry and catalogs, pull/download, Hugging Face and ModelScope sources, variant discovery
+- area::loading       — keeping models resident: load/unload, multi-model limits and LRU, eviction, VRAM pressure, context sizing
+- area::containers    — container (OCI) backend plumbing: Podman/Docker runtime, image pins. For a bug inside one guest engine, use its engine:: label instead
+- area::jobs          — job system (/v1/jobs)
+- area::omni          — Lemonade Omni and other model collections
+- area::observability — metrics, telemetry, usage log, log streaming
+- area::config        — config.json, runtime settings, environment variables
+- area::embeddable    — embeddable Lemonade builds for bundling into other apps
 
 Runtime — apply AT MOST ONE total. Same hard rule. Skip if the item is not specific to a particular GPU/compute runtime. Runtime labels complement engine labels — e.g., a Vulkan-only llama.cpp bug gets both `engine::llamacpp` and `runtime::vulkan`:
 - runtime::vulkan — Vulkan path (typically llama.cpp on AMD/Intel/Nvidia GPUs)
@@ -78,6 +101,7 @@ Existing component labels — apply only if clearly relevant. Don't double up wi
 - app     — Tauri desktop app (src/app/)
 - web ui  — Web app (src/web-app/)
 - audio   — audio pipeline (transcription, TTS) across backends
+- router  — choosing between local and cloud models: routing policies, routing classifiers, cloud providers
 
 Type — apply only if clearly identifiable:
 - bug, enhancement, documentation, question
@@ -135,6 +159,58 @@ def gh_remove_labels(num, labels, repo):
     if repo:
         cmd += ["--repo", repo]
     run(cmd)
+
+
+@functools.lru_cache(maxsize=None)
+def repo_label_names(repo):
+    out = run(
+        [
+            "gh",
+            "label",
+            "list",
+            "--repo",
+            repo,
+            "--limit",
+            "1000",
+            "--json",
+            "name",
+            "--jq",
+            ".[].name",
+        ]
+    )
+    return frozenset(line for line in out.splitlines() if line)
+
+
+_CREATED_LABELS = set()
+
+
+def labels_to_create(labels, repo):
+    known = repo_label_names(repo) | _CREATED_LABELS
+    return [lbl for lbl in labels if lbl in LABEL_DEFINITIONS and lbl not in known]
+
+
+def create_missing_labels(labels, repo):
+    missing = labels_to_create(labels, repo)
+    for lbl in missing:
+        color, description = LABEL_DEFINITIONS[lbl]
+        # --force: a concurrent run may have created it since the list was read.
+        run(
+            [
+                "gh",
+                "label",
+                "create",
+                lbl,
+                "--repo",
+                repo,
+                "--color",
+                color,
+                "--description",
+                description,
+                "--force",
+            ]
+        )
+        _CREATED_LABELS.add(lbl)
+    return missing
 
 
 def classify(item, item_num):
@@ -218,18 +294,41 @@ def _schema(is_pr):
 
 KNOWN_LABELS = {
     "engine::llamacpp",
+    "engine::llamacpp-hrx",
+    "engine::loom",
     "engine::flm",
     "engine::ryzenai",
     "engine::vllm",
+    "engine::strata",
     "engine::whispercpp",
-    "engine::sd",
-    "engine::kokoro",
     "engine::moonshine",
+    "engine::kokoro",
+    "engine::openmoss",
+    "engine::sd",
+    "engine::thenoise",
+    "engine::acestep",
+    "engine::thinksound",
+    "engine::trellis",
+    "engine::onnxruntime",
+    "engine::ds4",
+    "engine::gufo",
+    "engine::halogen",
+    "engine::rocmfpx",
     "area::cli",
     "area::installer",
     "area::api",
+    "area::mcp",
+    "area::realtime",
     "area::tray",
     "area::ci",
+    "area::models",
+    "area::loading",
+    "area::containers",
+    "area::jobs",
+    "area::omni",
+    "area::observability",
+    "area::config",
+    "area::embeddable",
     "runtime::vulkan",
     "runtime::rocm",
     "runtime::cuda",
@@ -246,10 +345,59 @@ KNOWN_LABELS = {
     "app",
     "web ui",
     "audio",
+    "router",
     "bug",
     "enhancement",
     "documentation",
     "question",
+}
+
+ENGINE_COLOR = "d7f086"
+AREA_COLOR = "c5def5"
+
+# `gh issue edit --add-label` fails on a label the repository does not have, so
+# the labels below are created on first use. name -> (color, description);
+# GitHub caps a description at 100 characters.
+LABEL_DEFINITIONS = {
+    "engine::strata": (ENGINE_COLOR, "Strata backend; Qwen inference engine"),
+    "engine::loom": (
+        ENGINE_COLOR,
+        "Loom backend (loom-serve); compiled Loom model bundles",
+    ),
+    "engine::openmoss": (
+        ENGINE_COLOR,
+        "OpenMOSS backend; text-to-speech and sound effects",
+    ),
+    "engine::acestep": (ENGINE_COLOR, "ACE-Step backend; music generation"),
+    "engine::thinksound": (ENGINE_COLOR, "ThinkSound backend; sound-effect generation"),
+    "engine::trellis": (ENGINE_COLOR, "TRELLIS.2 backend; image-to-3D generation"),
+    "engine::onnxruntime": (ENGINE_COLOR, "ONNX Runtime backend; routing classifiers"),
+    "engine::ds4": (ENGINE_COLOR, "DwarfStar4 guest container engine (Strix Halo)"),
+    "engine::gufo": (ENGINE_COLOR, "Gufo guest engine (Strix Halo)"),
+    "engine::halogen": (ENGINE_COLOR, "Halogen guest container engine (Strix Halo)"),
+    "engine::rocmfpx": (ENGINE_COLOR, "ROCm FPX guest container engine"),
+    "area::mcp": (AREA_COLOR, "MCP gateway (POST /mcp) and its tools"),
+    "area::realtime": (AREA_COLOR, "WebSocket Realtime transcription API"),
+    "area::models": (
+        AREA_COLOR,
+        "Model registry, catalogs, downloads, Hugging Face / ModelScope",
+    ),
+    "area::loading": (
+        AREA_COLOR,
+        "Model load/unload, residency, eviction, VRAM, context sizing",
+    ),
+    "area::containers": (
+        AREA_COLOR,
+        "Container (OCI) backend runtime: Podman/Docker, image pins",
+    ),
+    "area::jobs": (AREA_COLOR, "Job system (/v1/jobs)"),
+    "area::omni": (AREA_COLOR, "Lemonade Omni and model collections"),
+    "area::observability": (AREA_COLOR, "Metrics, telemetry, usage log, log streaming"),
+    "area::config": (
+        AREA_COLOR,
+        "config.json, runtime settings, environment variables",
+    ),
+    "area::embeddable": (AREA_COLOR, "Embeddable Lemonade builds"),
 }
 
 # Label families where at most one label may be applied per item.
@@ -476,9 +624,16 @@ def main():
         print(f"  would add:  {', '.join(to_add) if to_add else '(none)'}")
         if priority_remove:
             print(f"  would rm:   {', '.join(priority_remove)}")
+        if args.dry_run and to_add:
+            new_labels = labels_to_create(to_add, repo)
+            if new_labels:
+                print(f"  would create labels: {', '.join(new_labels)}")
 
         if not args.dry_run:
             if to_add:
+                created = create_missing_labels(to_add, repo)
+                if created:
+                    print(f"  created labels: {', '.join(created)}")
                 gh_add_labels(num, to_add, args.repo)
                 print(f"  applied:    {', '.join(to_add)}")
             if priority_remove:
