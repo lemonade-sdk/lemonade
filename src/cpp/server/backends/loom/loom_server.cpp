@@ -37,6 +37,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace lemon {
@@ -478,19 +482,35 @@ json get_loopback_json(int port, const std::string& path) {
     return json::parse(response.body, nullptr, false);
 }
 
+bool is_runnable_external_binary(const std::string& path) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    const fs::path resolved = utils::path_from_utf8(path);
+    if (!fs::is_regular_file(resolved, ec) || ec) return false;
+#ifndef _WIN32
+    if (::access(resolved.c_str(), X_OK) != 0) return false;
+#endif
+    return true;
+}
+
 std::string system_loom_version(const std::string& program = loom::spec()->binary) {
     std::string first_line;
+    int exit_code = -1;
     try {
         constexpr int kVersionProbeSeconds = 5;
-        utils::ProcessManager::run_process_with_output(
+        exit_code = utils::ProcessManager::run_process_with_output(
             program, {"--version"},
             [&first_line](const std::string& line) {
-                if (line.find_first_not_of(" \t\r\n") == std::string::npos) return true;
-                first_line = line;
-                return false;
+                if (first_line.empty() && line.find_first_not_of(" \t\r\n") != std::string::npos) {
+                    first_line = line;
+                }
+                return true;
             },
             "", kVersionProbeSeconds, /*capture_stderr=*/false);
     } catch (const std::exception&) {
+        return "unknown";
+    }
+    if (exit_code != 0) {
         return "unknown";
     }
     return loom::parse_system_version(first_line);
@@ -526,6 +546,7 @@ InstallParams LoomServer::get_install_params(const std::string& backend, const s
 void LoomServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     chat_context_capacity_ = 0;
+    set_active_backend("");
     (void)do_not_upgrade;
     const bool explicit_backend = options.has_option("loom_backend");
     const std::string loom_backend = options.get_option("loom_backend").get<std::string>();
@@ -538,8 +559,8 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     bool has_external_hrx_override = false;
     if (!explicit_backend && loom_backend == "system") {
         try {
-            has_external_hrx_override =
-                !BackendUtils::find_external_backend_binary("loom", kBackend).empty();
+            has_external_hrx_override = is_runnable_external_binary(
+                BackendUtils::find_external_backend_binary("loom", kBackend));
         } catch (const std::exception&) {
             has_external_hrx_override = false;
         }
@@ -624,6 +645,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         } catch (const std::exception&) {
         }
         command.program = system_program;
+        set_active_backend("system");
     } else {
         const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
         const std::string system_version =
@@ -634,6 +656,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             loom_backend, explicit_backend, has_external_hrx_override, system_version, release);
         if (runtime == loom::RuntimeChoice::System && !system_program.empty()) {
             command.program = system_program;
+            set_active_backend("system");
         } else {
             if (loom_backend == "system" && has_external_hrx_override) {
                 LOG(INFO, "Loom") << "Using explicit loom.hrx_bin override instead of auto-selected "
@@ -646,6 +669,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
                                   << std::endl;
             }
             command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
+            set_active_backend(kBackend);
         }
     }
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,

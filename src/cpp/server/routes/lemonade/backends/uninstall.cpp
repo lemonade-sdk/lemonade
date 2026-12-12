@@ -140,6 +140,13 @@ public:
             if (!require_local_recipe(recipe, res)) {
                 return;
             }
+            if (backend == "system") {
+                write_plain_error(
+                    res, kArgInvalid,
+                    "Cannot uninstall system backend '" + recipe + ":" + backend +
+                        "'; it is managed outside Lemonade");
+                return;
+            }
 
             LOG(INFO, "Server") << "Uninstalling backend: " << recipe << ":" << backend << std::endl;
 

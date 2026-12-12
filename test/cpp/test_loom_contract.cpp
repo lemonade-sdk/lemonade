@@ -14,6 +14,7 @@
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/path_utils.h"
+#include "lemon/utils/process_manager.h"
 
 #include "support/test_state_isolation.h"
 
@@ -563,9 +564,10 @@ void check_descriptor_contract() {
               support[1].tier == lemon::BackendTier::Experimental);
     for (const auto& row : support) {
         const auto gpus = row.devices.find("amd_gpu");
+        const std::string expected_navi4 = row.backend == "system" ? "gfx1201" : "gfx120X";
         check("Loom " + row.backend + " supports Strix Halo and the R9700's family",
               gpus != row.devices.end() && gpus->second.size() == 2 &&
-                  gpus->second.count("gfx1151") == 1 && gpus->second.count("gfx120X") == 1);
+                  gpus->second.count("gfx1151") == 1 && gpus->second.count(expected_navi4) == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
 }
@@ -628,6 +630,9 @@ void check_system_backend() {
     check("loom:system omits release_url from BackendManager",
           backend_manager.get_release_url("loom", "system").empty() &&
               backend_manager.get_backend_enrichment("loom", "system").release_url.empty());
+    check("BackendManager rejects uninstalling system backends",
+          throws_exception([&] { backend_manager.uninstall_backend("loom", "system"); }) &&
+              throws_exception([&] { backend_manager.uninstall_backend("llamacpp", "system"); }));
     check("llamacpp:system omits release_url from BackendManager",
           backend_manager.get_release_url("llamacpp", "system").empty() &&
               backend_manager.get_backend_enrichment("llamacpp", "system").release_url.empty());
@@ -759,9 +764,11 @@ void check_system_backend() {
     };
 
     const json default_pref = build_recipes(system_bin, strix_devices, "auto", std::nullopt);
-    check("Default config marks PATH loom-serve as installed with detected version",
+    check("Default config marks PATH loom-serve as installed with detected version and non-uninstallable",
           default_pref["loom"]["backends"]["system"].value("state", "") == "installed" &&
-              default_pref["loom"]["backends"]["system"].value("version", "") == "v0.2.0");
+              default_pref["loom"]["backends"]["system"].value("version", "") == "v0.2.0" &&
+              default_pref["loom"]["backends"]["system"].contains("can_uninstall") &&
+              !default_pref["loom"]["backends"]["system"]["can_uninstall"].get<bool>());
     check("Default config prefers available loom:system over loom:hrx",
           default_pref["loom"].value("default_backend", "") == "system");
 
@@ -801,11 +808,61 @@ void check_system_backend() {
     check("loom:system stays unsupported when no supported AMD GPU is present",
           unsupported_gpu["loom"]["backends"]["system"].value("state", "") == "unsupported");
 
+    const json gfx1200_devices = {
+        {"cpu", {{"name", "Test CPU"}, {"available", true}, {"family", "x86_64"}}},
+        {"amd_gpu",
+         json::array({{{"name", "AMD Radeon RX 9060"}, {"available", true}, {"family", "gfx1200"}}})},
+    };
+    const json gfx1200_only = build_recipes(system_bin, gfx1200_devices, "auto", true);
+    check("loom:system stays unsupported on a gfx1200-only GPU",
+          gfx1200_only["loom"]["backends"]["system"].value("state", "") == "unsupported");
+
+    const json no_fetch_not_preferred = build_recipes(system_bin, strix_devices, "auto", false, true);
+    check("Automatic default_backend excludes unsupported backends when downloads are disabled",
+          no_fetch_not_preferred["loom"]["backends"]["hrx"].value("state", "") == "unsupported" &&
+              no_fetch_not_preferred["loom"].value("default_backend", "").empty());
+
     const json hrx_bin_override = build_recipes(
         system_bin, strix_devices, "auto", true, false, std::nullopt, custom_hrx_bin.string());
     check("Explicit loom.hrx_bin config path overrides auto-selected loom:system",
           hrx_bin_override["loom"]["backends"]["hrx"].value("state", "") == "installed" &&
               hrx_bin_override["loom"].value("default_backend", "") == "hrx");
+
+    const json hrx_bin_empty_dir = build_recipes(
+        system_bin, strix_devices, "auto", true, false, std::nullopt, empty_bin.string());
+    check("Empty directory loom.hrx_bin does not override working loom:system",
+          hrx_bin_empty_dir["loom"].value("default_backend", "") == "system");
+
+    const fs::path failing_bin = root / "failing-bin";
+    fs::create_directories(failing_bin);
+    const fs::path failing_loom_serve = failing_bin / "loom-serve";
+    {
+        std::ofstream out(failing_loom_serve, std::ios::binary);
+        out << "#!/bin/sh\nprintf 'loom-serve 0.2.0 (commit broken)\\n'\nexit 1\n";
+    }
+    fs::permissions(failing_loom_serve,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    const json failing_version = build_recipes(failing_bin, strix_devices, "auto", true);
+    check("Non-zero loom-serve --version exit does not report a release version",
+          !failing_version["loom"]["backends"]["system"].contains("version"));
+
+    const fs::path hanging_after_eof = root / "hang-after-eof.sh";
+    {
+        std::ofstream out(hanging_after_eof, std::ios::binary);
+        out << "#!/bin/sh\nprintf 'loom-serve 0.2.0\\n'\nexec 1>&-\nexec sleep 30\n";
+    }
+    fs::permissions(hanging_after_eof,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add, perm_ec);
+    const auto timeout_start = std::chrono::steady_clock::now();
+    const int hang_rc = lemon::utils::ProcessManager::run_process_with_output(
+        hanging_after_eof.string(), {}, [](const std::string&) { return true; }, "",
+        /*timeout_seconds=*/1, /*capture_stderr=*/false);
+    const auto timeout_elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - timeout_start).count();
+    check("Process runner enforces timeout even after child closes stdout",
+          hang_rc == -1 && timeout_elapsed < 5);
 
     const json hrx_bin_env_override = build_recipes(
         system_bin, strix_devices, "auto", true, false, std::nullopt, "", custom_hrx_bin.string());
