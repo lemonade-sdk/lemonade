@@ -1,0 +1,207 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b11393"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.44.1",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM-V-4.6-gguf:MiniCPM-V-4_6-Q4_K_M.gguf",
+        "mmproj": "OpenBMB/MiniCPM-V-4.6-gguf:mmproj-model-f16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "model": "MiniCPM-V-4.6-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 467.912006,
+                "mean": 465.35491333333334,
+                "min": 463.925103,
+                "p50": 464.227631,
+                "p95": 467.54356850000005
+              },
+              "failed_runs": 0,
+              "input_tokens": 3210,
+              "memory_peak_gb": 5.4,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": 8692.393301554044,
+              "tps": {
+                "max": 215.89682404408842,
+                "mean": 212.14341490851166,
+                "min": 208.15986677768527,
+                "p50": 212.37355390376123,
+                "p95": 215.5444970300557
+              },
+              "ttft_ms": {
+                "max": 373.464,
+                "mean": 369.31300000000005,
+                "min": 366.363,
+                "p50": 368.112,
+                "p95": 372.9288
+              },
+              "vram_peak_gb": 2.1435775756835938
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 4107.872904,
+                "mean": 4093.0927766666664,
+                "min": 4076.206612,
+                "p50": 4095.198814,
+                "p95": 4106.605495
+              },
+              "failed_runs": 0,
+              "input_tokens": 24790,
+              "memory_peak_gb": 5.6,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": 6270.879912095942,
+              "tps": {
+                "max": 164.52068198152176,
+                "mean": 161.29882771611076,
+                "min": 156.51772769210493,
+                "p50": 162.85807347470558,
+                "p95": 164.35442113084014
+              },
+              "ttft_ms": {
+                "max": 3961.364,
+                "mean": 3953.2226666666666,
+                "min": 3937.993,
+                "p50": 3960.311,
+                "p95": 3961.2587000000003
+              },
+              "vram_peak_gb": 2.567546844482422
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-12T05:23:07Z",
+      "accuracy": {
+        "passed": 32,
+        "total": 45,
+        "score": 0.7111,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": "idget? Wait, no: 5 widgets take 5 minutes, so 1 widget takes 1 minute.\n\nBut if 5 machines make 5 widgets in 5 minutes, then 1 machine makes 1 widget in 5 minutes, so 100 machines would make 100 widgets in 100 * 5 = 500 minutes.\n\nYes, that's correct. So the answer is 500 minutes.\n\nAnswer: 500 minutes",
+            "cut_off": false
+          },
+          {
+            "id": "reason-batball",
+            "response": " cents).\n\nThe total cost is $1.10, which is 110 cents. So, we have the equation:\n\n\\[ b + (b + 10) = 110 \\]\n\nSimplify the equation:\n\n\\[ 2b + 10 = 110 \\]\n\nSubtract 10 from both sides:\n\n\\[ 2b = 100 \\]\n\nDivide both sides by 2:\n\n\\[ b = 50 \\]\n\nSo, the ball costs 50 cents.\n\nAnswer: The ball costs 50 cents.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "er2, brother3. So, the sisters are Alice and the other siblings? No, the sisters are the females, so Alice is the sister, and the other siblings are the brothers. So, the sisters are Alice and the other siblings? Wait, the other siblings are the brothers, so there are no other sisters besides Alice.",
+            "cut_off": true
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "s to the day after 10 days. We can calculate the day by finding the remainder when 10 is divided by 7, since weeks have 7 days. 10 mod 7 = 3, which means it's the third day of the week after Monday. Counting forward: Monday (1), Tuesday (2), Wednesday (3), so the day is Wednesday.\n\nAnswer: Wednesday",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "To convert Fahrenheit to Celsius, we use the formula:  \n\u00b0C = (\u00b0F - 32) \u00d7 5/9  \n\nPlug in 100\u00b0F:  \n\u00b0C = (100 - 32) \u00d7 5/9  \n\u00b0C = 68 \u00d7 5/9  \n\u00b0C = 350/9 \u2248 38.888...  \n\nRounded to the nearest whole number, that's 39.  \n\nAnswer: 39",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "[\"2\", \"3\", \"5\", \"7\", \"11\"]",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "th the shopping list: apples, bread, milk, eggs. We need to remove bread and add cheese at the end. After removing bread, the list becomes: apples, milk, eggs, cheese. Now, counting the items, the third item is milk.\n\nAnswer: The third item on the list after removing bread and adding cheese is milk.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "Let's analyze the question. THE CAPITAL OF FRANCE IS PARIS. NOW, I'll provide the final answer.\n\nAnswer: THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "Based on the information provided, your flight leaves at 3pm. However, considering the earlier correction, it actually leaves two hours later than initially stated.\n\nAnswer: Your flight leaves at 3pm, but it's actually two hours later than initially mentioned.",
+            "cut_off": false
+          },
+          {
+            "id": "py-palindrome",
+            "response": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(char for char in s if char.isalnum())\n    return cleaned == cleaned[::-1]\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    # Remove spaces and convert to lower case\n    cleaned_a = a.replace(\" \", \"\").lower()\n    cleaned_b = b.replace(\" \", \"\").lower()\n    # Check if the cleaned strings are equal\n    return cleaned_a == cleaned_b\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-intervals",
+            "response": "rged = []\n    for interval in sorted_intervals:\n        # Check if this interval can be merged with the previous one\n        if merged and merged[-1][0] >= interval[0]:\n            merged[-1][1] = max(merged[-1][1], interval[1])\n        else:\n            merged.append(interval)\n    return merged\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-roman",
+            "response": " += roman_map[s[i]]\n        \n        # If it's the last character, don't add the next one\n        if i + 1 < len(s):\n            # Subtract the value of the next Roman numeral if it's smaller\n            if s[i+1] in roman_map:\n                integer -= roman_map[s[i+1]]\n    \n    return integer\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 1
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-12T05:23:07Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13171",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "48917457453",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/48917457453",
+  "commit": "7231d95faa5543f7cf1d7ca3f8a3d74ba9585182",
+  "lemonade_version": "v2026.44.1",
+  "runner": "ephemeral-devlab-x2-la03-s01-d03-150447981474"
+}
