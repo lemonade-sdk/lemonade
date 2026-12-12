@@ -2111,8 +2111,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     needs: build-lemonade-embeddable-linux
+    # needs.<matrix job>.result is failure if any leg failed, so the default
+    # success() would skip the x86 smoke test on an ARM64-only build failure.
+    # A leg whose archive was never built fails at the download step instead.
+    if: ${{ !cancelled() }}
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: false
       matrix:
         include:
           - label: Linux
