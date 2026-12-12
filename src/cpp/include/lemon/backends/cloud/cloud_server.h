@@ -129,9 +129,8 @@ public:
 
     /// Parse context window and completion token limits from a provider's model
     /// JSON entry. Returns {max_context_window, max_output_tokens}.
-    /// `include_input_budget`=false skips the max_input_tokens last resort —
-    /// for callers that combine limits from two sources and apply the budget
-    /// themselves across both.
+    /// `include_input_budget`=false skips the max_input_tokens budget tier;
+    /// see build_discovered_model() for how the two sources combine.
     static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m,
                                                           bool include_input_budget = true);
 
@@ -159,9 +158,6 @@ public:
 
     /// Build one discovered model from a /v1/models listing entry, optionally
     /// enriched from the provider's /v1/model/info entry for the same model.
-    /// The listing entry is the primary source; model-info keys (minus `id`,
-    /// where LiteLLM puts the deployment id) are laid over it and the shared
-    /// parsers run once on the merged view.
     static ModelInfo build_discovered_model(const std::string& provider,
                                             const nlohmann::json& listing,
                                             const nlohmann::json* model_info);

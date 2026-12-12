@@ -191,7 +191,7 @@ bool reports_modality_list(const json& m, bool input) {
 }
 
 // Detect capability labels (vision / tool-calling / reasoning) from a
-// /v1/models entry (or a listing/model-info merge of one), normalising the
+// provider's model entry, normalising the
 // divergent fields providers use into lemonade's shared label vocabulary so
 // cloud models gate inputs like local ones. When a signal is absent the
 // capability defaults OFF — under-offering an input is safer than letting the
@@ -211,8 +211,7 @@ std::vector<std::string> capability_labels(const json& m) {
     };
 
     // The input-modality evidence, resolved in the same precedence the stored
-    // modalities use (parse_cloud_modalities: architecture lists, then
-    // modalities.input, then the legacy flat array, then top-level) so the
+    // modalities use (parse_cloud_modalities), so the
     // vision label and the stored input vector can never disagree about which
     // array decided. Tri-state: nullopt when no input list is reported.
     std::optional<bool> input_decision;
@@ -255,14 +254,10 @@ std::vector<std::string> capability_labels(const json& m) {
 
     // Id-pattern fallback, consulted only when the entry carries no structured
     // capability hints for the relevant capability, so an authoritative "false"
-    // from a provider stands. The bare presence of parameter metadata
-    // (supported_parameters, supported_openai_params) also suppresses the
-    // fallback — it marks the provider as publishing structured metadata —
-    // while its values contribute positive evidence only, never a negative.
-    // Modality containers count as vision hints only when they actually speak
-    // about input: an output-only object (modalities.output, a bare gpt-4o
-    // plus model-info output_modalities) says nothing about image input and
-    // must not suppress the inference.
+    // from a provider stands. Parameter metadata contributes positive evidence
+    // only and its bare presence suppresses the fallback; modality containers
+    // count as hints only when they speak about input (see the input decision
+    // above for why an output-only object stays silent).
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
                                  m.contains("input_modalities") || m.contains("capabilities") ||
@@ -404,10 +399,8 @@ int64_t safe_to_int64(const json& v) {
     return 0;
 }
 
-// The explicit context-window tier only: the keys that may override the
-// other source. Excludes the max_model_len fallback and the
-// max_input_tokens budget, which are last resorts within one source and
-// must not beat an explicit window reported elsewhere.
+// The explicit context-window tier only — the keys allowed to override the
+// other source; see parse_cloud_limits for the within-source fallback tiers.
 int64_t explicit_context_window(const json& m) {
     if (!m.is_object()) return 0;
     std::vector<const json*> scopes{&m};
@@ -467,9 +460,7 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m,
         ctx = find_first_positive(cap_scopes, {"max_model_len"});
     }
     // max_input_tokens is the last fallback: LiteLLM reports the window minus
-    // the output budget, so it must never beat an explicit context key. Callers
-    // that combine limits from two sources turn it off here and apply the
-    // budget themselves as the last resort across both sources.
+    // the output budget, so it must never beat an explicit context key.
     if (ctx <= 0 && include_input_budget) {
         ctx = find_first_positive(cap_scopes, {"max_input_tokens"});
     }
@@ -697,10 +688,8 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     const bool listing_reports_input = reports_modality_list(listing, /*input=*/true);
     const bool listing_reports_output = reports_modality_list(listing, /*input=*/false);
     bool input_array_reported = listing_reports_input;
-    // The listing's own reasoning decision: when model-info sends only
-    // reasoning metadata (e.g. an effort-tier object) and no boolean, the
-    // merged entry carries no boolean and the listing's decision must still
-    // govern the effort tiers.
+    // The listing's reasoning decision governs when the overlay leaves no
+    // boolean; see the alias resolution below for the per-source rule.
     const std::optional<bool> listing_reasoning =
         explicit_flag(listing, {"reasoning", "supports_reasoning"});
     json merged = listing;
@@ -747,13 +736,10 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                 }
                 merged[group.canonical] = *mi_decision;
             } else if (!explicit_flag(merged, group.aliases).has_value()) {
-                // Model-info reports no boolean for this capability, but the
-                // overlay may still have replaced the listing's boolean with
-                // non-boolean metadata (a reasoning object carrying effort
-                // tiers, a string flag). Keep the listing's explicit decision
-                // under the canonical key; the metadata stays available to
-                // the parsers — a boolean flag and an effort-tier object can
-                // coexist, and only booleans decide.
+                // No model-info boolean: restore the listing's decision under
+                // the canonical key — the overlay may have replaced it with
+                // non-boolean metadata, and only booleans decide. The
+                // metadata itself stays for the parsers.
                 const std::optional<bool> listing_decision =
                     explicit_flag(listing, group.aliases);
                 if (listing_decision.has_value()) {
@@ -771,10 +757,8 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         // so every parser sees the same evidence.
         const auto listing_modalities = parse_cloud_modalities(listing);
         const auto mi_modalities = parse_cloud_modalities(*model_info);
-        // An explicitly reported model-info list wins per direction even when
-        // it is empty: an empty input list is a decision against image input
-        // and must not fall back to the listing's arrays. Presence is tracked
-        // per shape the parser reads, separately from the normalized contents.
+        // Model-info wins per direction when it reports a list, even an empty
+        // one; see parse_cloud_modalities for the presence-not-emptiness rule.
         const bool mi_reports_input = reports_modality_list(*model_info, /*input=*/true);
         const bool mi_reports_output = reports_modality_list(*model_info, /*input=*/false);
         input_array_reported = input_array_reported || mi_reports_input;
@@ -848,10 +832,8 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.cost_input_per_million = cost.first;
     info.cost_output_per_million = cost.second;
     info.reasoning_effort_levels = parse_cloud_reasoning_efforts(merged);
-    // An explicit reasoning:false clears the effort tiers the listing or
-    // model-info reports, keeping the label and its tiers consistent. The
-    // listing's decision applies when the overlay left no boolean (a
-    // model-info reasoning object is metadata, not a flag).
+    // An explicit reasoning:false clears the effort tiers and the label;
+    // see the alias resolution for which source's decision applies.
     const std::optional<bool> reasoning_flag =
         explicit_flag(merged, {"reasoning", "supports_reasoning"});
     const std::optional<bool> effective_reasoning =
@@ -895,8 +877,8 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
             std::remove(info.input_modalities.begin(), info.input_modalities.end(), "image"),
             info.input_modalities.end());
     }
-    // Derive input modalities from vision only when no input array was reported:
-    // an explicitly reported (possibly empty) list is the provider's decision.
+    // Derive input modalities from vision only when no input array was reported;
+    // see input_array_reported above for the reported-list rule.
     if (!input_array_reported && info.input_modalities.empty() &&
         has_label(info.labels, "vision")) {
         info.input_modalities = {"text", "image"};
