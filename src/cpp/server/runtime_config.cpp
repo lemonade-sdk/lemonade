@@ -938,7 +938,7 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
         }
         if (!backend_source::is_valid(value.get<std::string>())) {
             throw std::invalid_argument(
-                "'backend_source' must be either 'github', or 'modelscope'");
+                "'backend_source' must be 'github', 'modelscope', or 'auto'");
         }
     } else if (key == "download_rate_limit") {
         if (!value.is_string()) {

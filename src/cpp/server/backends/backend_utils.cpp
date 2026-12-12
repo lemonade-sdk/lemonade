@@ -195,10 +195,19 @@ namespace lemon::backends {
         if (!backend_source::request_override.empty()) {
             return backend_source::request_override;
         }
+        std::string configured = backend_source::kGitHub;
         if (auto* cfg = RuntimeConfig::global()) {
-            return cfg->backend_source();
+            configured = cfg->backend_source();
         }
-        return backend_source::kGitHub;
+        if (configured != backend_source::kAuto) {
+            return configured;
+        }
+        // Probe GitHub; fall back to ModelScope if unreachable.
+        const bool github_up = utils::HttpClient::is_reachable(
+            "https://github.com/", 2,
+            utils::HttpSecurityPolicy::ExternalHttpsOnly, /*accept_redirect=*/true);
+        return github_up ? std::string(backend_source::kGitHub)
+                         : std::string(backend_source::kModelScope);
     }
 
     static std::string modelscope_endpoint() {
