@@ -44,11 +44,11 @@ inline const BackendDescriptor descriptor = {
          "Loom Options"},
     },
     /*support*/ {
+        {"system", BackendTier::Experimental, BackendFormat::Native, {"linux"},
+         {{"amd_gpu", {"gfx1151", "gfx1201"}}},
+         "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)"},
         // gfx120X because Windows names the R9700 and RX 9070 by family only; load() turns
         // away the gfx1200 parts the family also covers.
-        {"system", BackendTier::Experimental, BackendFormat::Native, {"linux"},
-         {{"amd_gpu", {"gfx1151", "gfx120X"}}},
-         "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)"},
         {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux"},
          {{"amd_gpu", {"gfx1151", "gfx120X"}}},
          "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)",

@@ -1559,6 +1559,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
         // Special case for 'system' backend: it's either installed or unsupported.
         // It's never 'installable' because Lemonade cannot install system packages.
         if (def.backend == "system") {
+            backend["can_uninstall"] = false;
             const bool cpu_capable = def.devices.count("cpu") > 0;
             if (available) {
                 if (cpu_capable) {
@@ -1850,12 +1851,25 @@ json SystemInfo::build_recipes_info(const json& devices) {
         if (supported && !skip_as_default) {
             const std::string effective_state =
                 recipes[def.recipe]["backends"][def.backend].value("state", "unsupported");
+            if (effective_state == "unsupported") {
+                continue;
+            }
             const bool locally_installed = is_installed_state(effective_state);
             bool external_override = false;
             if (locally_installed && def.backend != "system") {
                 try {
-                    external_override =
-                        !BackendUtils::find_external_backend_binary(def.recipe, def.backend).empty();
+                    const std::string external_path =
+                        BackendUtils::find_external_backend_binary(def.recipe, def.backend);
+                    if (!external_path.empty()) {
+                        std::error_code ec;
+                        const fs::path resolved = utils::path_from_utf8(external_path);
+                        external_override = fs::is_regular_file(resolved, ec) && !ec;
+#ifndef _WIN32
+                        if (external_override) {
+                            external_override = (::access(resolved.c_str(), X_OK) == 0);
+                        }
+#endif
+                    }
                 } catch (...) {
                     external_override = false;
                 }

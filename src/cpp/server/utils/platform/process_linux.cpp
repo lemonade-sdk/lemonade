@@ -557,21 +557,20 @@ int LinuxProcessPlatform::run_with_output(
     char buffer[4096];
     ssize_t bytes_read;
     bool killed_by_callback = false;
+    bool child_reaped = false;
+    int status = 0;
 
     auto start_time = std::chrono::steady_clock::now();
+    const auto deadline = start_time + std::chrono::seconds(timeout_seconds);
 
     int flags = fcntl(stdout_pipe[0], F_GETFL, 0);
     fcntl(stdout_pipe[0], F_SETFL, flags | O_NONBLOCK);
 
     while (true) {
-        if (timeout_seconds > 0) {
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - start_time).count();
-            if (elapsed > timeout_seconds) {
-                ::kill(pid, SIGKILL);
-                killed_by_callback = true;
-                break;
-            }
+        if (timeout_seconds > 0 && std::chrono::steady_clock::now() >= deadline) {
+            ::kill(pid, SIGKILL);
+            killed_by_callback = true;
+            break;
         }
 
         bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1);
@@ -622,9 +621,9 @@ int LinuxProcessPlatform::run_with_output(
             break;
         } else {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                int status = 0;
                 pid_t result = waitpid(pid, &status, WNOHANG);
                 if (result > 0) {
+                    child_reaped = true;
                     fcntl(stdout_pipe[0], F_SETFL, flags);
                     while ((bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1)) > 0) {
                         buffer[bytes_read] = '\0';
@@ -646,8 +645,31 @@ int LinuxProcessPlatform::run_with_output(
 
     close(stdout_pipe[0]);
 
-    int status = 0;
-    waitpid(pid, &status, 0);
+    if (!child_reaped) {
+        if (timeout_seconds > 0 && !killed_by_callback) {
+            while (true) {
+                pid_t result = waitpid(pid, &status, WNOHANG);
+                if (result > 0) {
+                    child_reaped = true;
+                    break;
+                }
+                if (result < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    ::kill(pid, SIGKILL);
+                    killed_by_callback = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        if (!child_reaped) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+    }
 
     if (killed_by_callback) {
         return -1;

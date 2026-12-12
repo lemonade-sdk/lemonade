@@ -1185,6 +1185,11 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Uninstalling " << recipe << ":" << resolved_backend << std::endl;
 
+    if (resolved_backend == "system") {
+        throw std::invalid_argument("Cannot uninstall system backend '" + recipe + ":" +
+                                    resolved_backend + "'; it is managed outside Lemonade");
+    }
+
     if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
         uninstall_container_backend(recipe, resolved_backend);
         return;
