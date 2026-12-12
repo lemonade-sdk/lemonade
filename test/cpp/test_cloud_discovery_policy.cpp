@@ -1294,6 +1294,60 @@ int main() {
             r.check(discover(listing, mi).max_context_window == 524288,
                     "merge: with no explicit window anywhere, the model-info fallback wins");
         }
+
+        // 29. The fallback tiers keep their order across sources: a listing
+        //     max_model_len outranks a model-info input budget, and a
+        //     model-info max_model_len outranks a listing budget.
+        {
+            nlohmann::json listing = {{"id", "mml-vs-budget"}, {"supports_chat", true},
+                                      {"max_model_len", 131072}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: a model-info input budget never beats a listing max_model_len");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-mml"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"max_model_len", 131072}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: a model-info max_model_len outranks a listing input budget");
+        }
+
+        // 30. An explicitly reported higher-priority empty array stops the
+        //     modality fallback: within one entry, an empty architecture
+        //     list wins over that entry's own top-level list.
+        {
+            nlohmann::json listing = {{"id", "empty-arch"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"architecture", {{"input_modalities", nlohmann::json::array()}}},
+                                 {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicit empty architecture list stops the top-level fallback");
+            r.check(info.input_modalities.empty(),
+                    "merge: the explicit empty architecture list is stored");
+        }
+
+        // 31. Reasoning evidence is read from supported_openai_params too,
+        //     and its bare presence suppresses the ID fallback exactly like
+        //     supported_parameters does.
+        {
+            nlohmann::json listing = {{"id", "openai-reasoning"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"reasoning"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: supported_openai_params reasoning implies the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "openai-include"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"include_reasoning"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: supported_openai_params include_reasoning implies the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "o1-openai-params"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"temperature"})}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: openai parameter metadata suppresses the o1 reasoning inference");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

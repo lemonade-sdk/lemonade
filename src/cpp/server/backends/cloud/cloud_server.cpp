@@ -241,7 +241,9 @@ std::vector<std::string> capability_labels(const json& m) {
 
     std::optional<bool> reasoning_flag = explicit_flag(m, {"reasoning", "supports_reasoning"});
     bool reasoning = reasoning_flag.value_or(
-        array_has(params, "reasoning") || array_has(params, "include_reasoning"));
+        array_has(params, "reasoning") || array_has(params, "include_reasoning") ||
+        array_has(openai_params, "reasoning") ||
+        array_has(openai_params, "include_reasoning"));
     // LiteLLM-style supports_<tier>_reasoning_effort flags: positive evidence
     // only, consulted when the explicit flags did not decide.
     if (!reasoning_flag.has_value()) {
@@ -274,6 +276,7 @@ std::vector<std::string> capability_labels(const json& m) {
     const bool has_reasoning_meta = m.contains("reasoning") ||
                                     m.contains("supports_reasoning") ||
                                     m.contains("supported_parameters") ||
+                                    m.contains("supported_openai_params") ||
                                     m.contains("reasoning_effort_levels") ||
                                     m.contains("supported_efforts");
     if (m.contains("id") && m["id"].is_string()) {
@@ -563,25 +566,63 @@ std::pair<std::vector<std::string>, std::vector<std::string>> CloudServer::parse
     };
 
     std::vector<std::string> input, output;
+    // Presence, not emptiness, gates each fallback: an explicitly reported
+    // higher-priority array is a decision even when it is empty, so a
+    // lower-priority shape must not refill it.
+    bool input_reported = false;
+    bool output_reported = false;
     // OpenRouter-style: architecture.input_modalities/output_modalities.
     auto arch_it = m.find("architecture");
     if (arch_it != m.end() && arch_it->is_object()) {
-        input = norm(arch_it->value("input_modalities", json::array()));
-        output = norm(arch_it->value("output_modalities", json::array()));
+        auto arch_in = arch_it->find("input_modalities");
+        if (arch_in != arch_it->end() && arch_in->is_array()) {
+            input = norm(*arch_in);
+            input_reported = true;
+        }
+        auto arch_out = arch_it->find("output_modalities");
+        if (arch_out != arch_it->end() && arch_out->is_array()) {
+            output = norm(*arch_out);
+            output_reported = true;
+        }
     }
     // LiteLLM-style: modalities.input/output.
     auto mod_it = m.find("modalities");
     if (mod_it != m.end() && mod_it->is_object()) {
-        if (input.empty()) input = norm(mod_it->value("input", json::array()));
-        if (output.empty()) output = norm(mod_it->value("output", json::array()));
-    } else if (mod_it != m.end() && mod_it->is_array() && input.empty()) {
+        if (!input_reported) {
+            auto mod_in = mod_it->find("input");
+            if (mod_in != mod_it->end() && mod_in->is_array()) {
+                input = norm(*mod_in);
+                input_reported = true;
+            }
+        }
+        if (!output_reported) {
+            auto mod_out = mod_it->find("output");
+            if (mod_out != mod_it->end() && mod_out->is_array()) {
+                output = norm(*mod_out);
+                output_reported = true;
+            }
+        }
+    } else if (mod_it != m.end() && mod_it->is_array() && !input_reported) {
         // Legacy flat array (OpenAI-style "modalities": ["text", "image"]):
         // input metadata, the same reading capability_labels gives it.
         input = norm(*mod_it);
+        input_reported = true;
     }
     // Top-level input_modalities/output_modalities.
-    if (input.empty()) input = norm(m.value("input_modalities", json::array()));
-    if (output.empty()) output = norm(m.value("output_modalities", json::array()));
+    if (!input_reported) {
+        auto in_it = m.find("input_modalities");
+        if (in_it != m.end() && in_it->is_array()) {
+            input = norm(*in_it);
+            input_reported = true;
+        }
+    }
+    if (!output_reported) {
+        auto out_it = m.find("output_modalities");
+        if (out_it != m.end() && out_it->is_array()) {
+            output = norm(*out_it);
+            output_reported = true;
+        }
+    }
 
     return {input, output};
 }
@@ -775,20 +816,27 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // Display-only metadata; never affects routing. Limits are parsed from the
     // original sources, not the overlay: a zero or budget-tier value in
     // model-info must not erase a listing value it does not actually replace,
-    // and the fallback tiers (max_model_len, max_input_tokens) stay last
-    // resorts — only an explicit context key may override the other source,
-    // with model-info winning when both report one.
+    // and the fallback tiers keep their within-source order across sources —
+    // only an explicit context key may override the other source, a
+    // max_model_len outranks both input budgets, and same-tier values prefer
+    // model-info.
     auto limits = parse_cloud_limits(listing);
     if (model_info != nullptr && model_info->is_object()) {
         const auto mi_limits = parse_cloud_limits(*model_info);
         const int64_t mi_explicit_ctx = explicit_context_window(*model_info);
         if (mi_explicit_ctx > 0) {
             limits.first = mi_explicit_ctx;
-        } else if (explicit_context_window(listing) <= 0 && mi_limits.first > 0) {
-            // No explicit window in either source: the model-info parse
-            // (max_model_len or budget) wins, else the listing's own parse
-            // (possibly its budget) stands.
-            limits.first = mi_limits.first;
+        } else if (explicit_context_window(listing) <= 0) {
+            // No explicit window in either source: a max_model_len on either
+            // side outranks both input budgets; only when neither side has
+            // one does the model-info budget decide.
+            const bool mi_has_fallback =
+                parse_cloud_limits(*model_info, /*include_input_budget=*/false).first > 0;
+            const bool listing_has_fallback =
+                parse_cloud_limits(listing, /*include_input_budget=*/false).first > 0;
+            if (mi_has_fallback || (!listing_has_fallback && mi_limits.first > 0)) {
+                limits.first = mi_limits.first;
+            }
         }
         if (mi_limits.second > 0) {
             limits.second = mi_limits.second;
