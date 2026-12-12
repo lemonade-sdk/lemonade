@@ -333,6 +333,11 @@ void check_card_metadata() {
     check("A GPU serves the preset, device query and flags its card records",
           strix.preset == "chat" && strix.device_query == "completion_spin_ns=4294967295" &&
               strix.args == Args({"--pool_backing=fixed", "--parameter_mode=preload"}));
+    const Args elastic_args = {"--pool_backing=elastic", "--memory_prewarm_bytes=8gib"};
+    json elastic_card = cards;
+    elastic_card["devices"]["strix-halo"]["quick_start"]["args"] = elastic_args;
+    check("An elastic pool preserves its recorded prewarm size",
+          loom::serve_args(loom::quick_start(elastic_card, loom::kStrixHaloTarget), false, "") == elastic_args);
     check("The R9700 serves its own recorded preset",
           loom::quick_start(cards, loom::kRadeonR9700Target).preset == "chat-r9700");
     const loom::QuickStart gfx1201 = loom::quick_start(cards, loom::kGfx120116gbTarget);

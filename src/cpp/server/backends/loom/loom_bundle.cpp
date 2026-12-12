@@ -94,7 +94,7 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
+        "--memory_bytes=", "--memory_prewarm_bytes=", "--parameter_mode=", "--pool_backing=",
         "--state_slab_bytes=", "--weight_slab_bytes=",
     };
     for (const char* prefix : kPrefixes) {
