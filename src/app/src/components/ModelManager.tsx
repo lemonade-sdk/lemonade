@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
+import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage, type LemonadeRequestError } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { capabilityFromModelInfo, modelCapabilityTags, modelSupportsChatImageInput } from '../modelCapabilities';
 import { Icon } from './Icon';
@@ -1129,6 +1129,11 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     setLoadErrors(prev => new Map(prev).set(name, entry));
     if (autoClearMs !== null) window.setTimeout(() => clearModelError(name, entry), autoClearMs);
   };
+  const serverEpochRef = useRef(0);
+  useEffect(() => api.onServerChange(() => {
+    serverEpochRef.current += 1;
+    setLoadErrors(new Map());
+  }), []);
   // Loads can overlap and finish out of order; only the most recently requested
   // one may move the user to Chat.
   const latestLoadRequestRef = useRef<string | null>(null);
@@ -1818,6 +1823,20 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     }, 8000);
   };
 
+  const showDeleteError = (model: ModelInfo, err: unknown, serverEpoch: number) => {
+    if (serverEpoch !== serverEpochRef.current) return;
+    const name = modelName(model);
+    const failure = err as LemonadeRequestError | null;
+    const reason = typeof failure?.status !== 'number' || failure.status === 401 || failure.status === 403
+      ? friendlyErrorMessage(err)
+      : failure.serverMessage
+        || t('The server returned HTTP {status} without a reason. Check the server log.', { status: failure.status });
+    showModelError(name, t('Could not delete {name}: {reason}', {
+      name: String(model.display_name || name),
+      reason,
+    }), null);
+  };
+
   const handleDelete = async (model: ModelInfo) => {
     const name = modelName(model);
     if (busyModels.has(name)) return;
@@ -1839,6 +1858,8 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
 ${t('Shared model files are kept while another registration references them.')}`;
       if (!confirm(confirmation)) return;
+      clearModelError(name);
+      const serverEpoch = serverEpochRef.current;
       try {
         if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
         await api.deleteModel(name);
@@ -1846,6 +1867,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         setSelectedDetailModelId(current => current === name ? null : current);
       } catch (err) {
         console.error('Custom model delete failed:', err);
+        showDeleteError(model, err, serverEpoch);
       }
       return;
     }
@@ -1853,12 +1875,15 @@ ${t('Shared model files are kept while another registration references them.')}`
     if (!confirm(`${confirmation}
 
 ${t('Shared model files are kept while another registration references them.')}`)) return;
+    clearModelError(name);
     markBusy(name);
+    const serverEpoch = serverEpochRef.current;
     try {
       await api.deleteModel(name);
       await refresh();
     } catch (err: any) {
       console.error('Delete failed:', err);
+      showDeleteError(model, err, serverEpoch);
     }
     clearBusy(name);
   };

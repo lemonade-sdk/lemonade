@@ -5,6 +5,7 @@
 #include "lemon/wrapped_server.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 namespace lemon {
@@ -35,6 +36,7 @@ private:
 };
 
 namespace loom {
+std::filesystem::path fetch_cache(const std::string& checkpoint);
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx);
 const BackendSpec* spec();
 const BackendOps* ops();

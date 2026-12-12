@@ -33,6 +33,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -76,19 +77,10 @@ std::vector<fs::path> cache_roots() {
     return roots;
 }
 
-fs::path repo_cache(const std::string& repo_id) {
-    return repo_cache_in(hf_cache_root(), repo_id);
-}
-
 std::string bundle_repo_id(const std::string& checkpoint) {
     const std::string repo_id = models::repo_id_from_checkpoint(checkpoint);
     loom::validate_repo_id(repo_id);
     return repo_id;
-}
-
-// Bundles download from Hugging Face only, into the cache `hf` and loom-fetch fill.
-fs::path bundle_cache(const std::string& checkpoint) {
-    return repo_cache(bundle_repo_id(checkpoint));
 }
 
 // The bundle repository's cache under each root, in the order a bundle is read
@@ -233,13 +225,52 @@ fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
     return {};
 }
 
-fs::path bundle_dir(const std::string& checkpoint) {
+struct BundleCopy {
+    fs::path dir;
+    fs::path cache;
+    bool extra = false;
+};
+
+BundleCopy find_bundle(const std::string& checkpoint) {
     const std::vector<fs::path> caches = bundle_caches(bundle_repo_id(checkpoint));
     for (std::size_t index = 0; index < caches.size(); ++index) {
         const fs::path dir = ready_snapshot(caches[index], /*may_materialize=*/index == 0);
-        if (!dir.empty()) return dir;
+        if (!dir.empty()) return {dir, caches[index], index > 0};
+    }
+    return {{}, caches.front(), false};
+}
+
+fs::path bundle_dir(const std::string& checkpoint) {
+    return find_bundle(checkpoint).dir;
+}
+
+std::error_code cache_write_error(const fs::path& cache) {
+    for (const fs::path& dir : {cache, cache / "refs"}) {
+        if (!hf_cache::exists(dir)) continue;
+        if (const std::error_code ec = utils::probe_directory_writable(dir)) return ec;
+    }
+    const fs::path ref = cache / "refs" / "main";
+    if (hf_cache::exists(ref)) {
+        std::ofstream probe(ref, std::ios::binary | std::ios::app);
+        if (!probe.is_open()) return std::make_error_code(std::errc::permission_denied);
     }
     return {};
+}
+
+fs::path writable_cache(const BundleCopy& copy, const std::string& checkpoint) {
+    if (!copy.extra) return copy.cache;
+    if (const std::error_code ec = cache_write_error(copy.cache)) {
+        throw std::runtime_error(
+            "Cannot update the Loom bundle for " + checkpoint + " in place: it is stored in " +
+            utils::path_to_utf8(copy.cache) + " (extra_models_dir), which the Lemonade server "
+            "cannot write to (" + ec.message() + "). Grant the server write access to that "
+            "directory, or delete the bundle there and pull it again to download it into the "
+            "models directory.");
+    }
+    LOG(INFO, "Loom") << "Updating " << bundle_repo_id(checkpoint)
+                      << " in place in extra_models_dir: " << utils::path_to_utf8(copy.cache)
+                      << std::endl;
+    return copy.cache;
 }
 
 bool bundle_complete(const std::string& checkpoint) {
@@ -321,9 +352,11 @@ public:
           target_(std::move(target)) {}
 
     void run() {
+        const BundleCopy current = find_bundle(repo_id_);
+        const fs::path cache = writable_cache(current, repo_id_);
         const models::RepoListing listing = supported_listing(*repository_, repo_id_);
         const models::Placement placement{
-            utils::path_to_utf8(hf_cache_root() / repository_->cache_dir_name(repo_id_)),
+            utils::path_to_utf8(cache),
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id, ""};
         const std::string snapshot = models::hf_hub_layout().directory(placement);
         if (snapshot.empty()) {
@@ -369,7 +402,8 @@ public:
 
         models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
         for (const auto& file : bundle_files) plan.files.push_back(bundle_download(file, listing.revision));
-        const fs::path previous = hf_cache::active_snapshot_path(repo_cache(repo_id_));
+        const fs::path previous =
+            current.dir.empty() ? hf_cache::active_snapshot_path(cache) : current.dir;
         for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file, previous));
         execute(plan, progress_);
         for (const auto& file : bundle.locked_files) {
@@ -380,6 +414,13 @@ public:
         }
 
         models::hf_hub_layout().activate(placement);
+        if (hf_cache::read_ref_main(cache) != placement.revision) {
+            throw std::runtime_error(
+                "Downloaded " + repo_id_ + " at " + placement.revision + " into " +
+                utils::path_to_utf8(cache) + ", but the Lemonade server could not point " +
+                utils::path_to_utf8(cache / "refs" / "main") + " at it. Grant the server write " +
+                "access to that file and update again.");
+        }
 
         if (progress_) {
             DownloadProgress done;
@@ -714,17 +755,15 @@ public:
     void remove_self_managed_model(const ModelInfo& info) const override {
         // A bundle read from extra_models_dir is the operator's, as an imported
         // model is, so the delete names it instead of removing it.
-        const std::vector<fs::path> caches =
-            bundle_caches(bundle_repo_id(info.checkpoint()));
-        const fs::path dir = bundle_dir(info.checkpoint());
-        if (caches.size() > 1 && !dir.empty() && utils::path_inside_lexically(dir, caches[1])) {
+        const BundleCopy copy = find_bundle(info.checkpoint());
+        if (copy.extra) {
             throw std::runtime_error(
                 "Cannot delete the Loom bundle for " + info.checkpoint() +
                 ": it is stored in extra_models_dir, whose files are user-managed. Delete " +
-                utils::path_to_utf8(dir) + " manually.");
+                utils::path_to_utf8(copy.dir) + " manually.");
         }
         std::error_code ec;
-        fs::remove_all(bundle_cache(info.checkpoint()), ec);
+        fs::remove_all(copy.cache, ec);
         if (ec) {
             throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
                                      ": " + ec.message());
@@ -767,6 +806,10 @@ public:
 };
 
 }  // namespace
+
+fs::path fetch_cache(const std::string& checkpoint) {
+    return writable_cache(find_bundle(checkpoint), checkpoint);
+}
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
     return make_server<LoomServer>(ctx);
