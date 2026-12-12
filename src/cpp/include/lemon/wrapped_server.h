@@ -409,6 +409,17 @@ public:
         std::lock_guard<std::mutex> lock(state_mutex_);
         return ctx_size_auto_;
     }
+
+    // Backend variant actually launched, when load() can fall back from an
+    // automatic preference (e.g. loom:system -> loom:hrx).
+    void set_active_backend(std::string backend) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        active_backend_ = std::move(backend);
+    }
+    std::string get_active_backend() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return active_backend_;
+    }
     int get_process_id() const;
     std::vector<std::string> get_launch_command() const;
     int get_backend_port() const;
@@ -666,6 +677,7 @@ protected:
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
     bool ctx_size_auto_ = false;
+    std::string active_backend_;
     std::int64_t chat_context_capacity_ = 0;
     nlohmann::json parallel_report_ = nlohmann::json::object();
 

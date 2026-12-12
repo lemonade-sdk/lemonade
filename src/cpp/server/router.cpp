@@ -1132,6 +1132,17 @@ void Router::load_model(const std::string& model_name,
                 existing_opts.erase("ctx_size");
                 requested_opts.erase("ctx_size");
             }
+            const std::string backend_option = model_info.recipe + "_backend";
+            const std::string active_backend = existing->get_active_backend();
+            if (!active_backend.empty()) {
+                if (!effective_options.has_option(backend_option) &&
+                    !existing->get_recipe_options().has_option(backend_option)) {
+                    existing_opts.erase(backend_option);
+                    requested_opts.erase(backend_option);
+                } else {
+                    existing_opts[backend_option] = active_backend;
+                }
+            }
             if (allow_reload_on_option_change && existing_opts != requested_opts) {
                 LOG(INFO, "Router") << "Options changed, reloading model: " << canonical_model_name << std::endl;
                 evict_server(existing);

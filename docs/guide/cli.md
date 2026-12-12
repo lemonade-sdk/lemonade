@@ -394,6 +394,7 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--loom BACKEND` | Loom backend to use | Auto-detected |
 | `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
 | `--parallel-requests SIZE` | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required | `0` |
 

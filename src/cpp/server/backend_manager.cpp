@@ -1186,6 +1186,11 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     std::string resolved_backend = normalize_backend_name(recipe, backend);
     LOG(DEBUG, "BackendManager") << "Uninstalling " << recipe << ":" << resolved_backend << std::endl;
 
+    if (resolved_backend == "system") {
+        throw std::invalid_argument("Cannot uninstall system backend '" + recipe + ":" +
+                                    resolved_backend + "'; it is managed outside Lemonade");
+    }
+
     if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
         uninstall_container_backend(recipe, resolved_backend);
         return;
@@ -1271,6 +1276,7 @@ std::string BackendManager::get_release_url(const std::string& recipe, const std
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         auto params = get_install_params(recipe, resolved_backend);
         if (!params.url.empty()) return params.url;
+        if (params.repo.empty()) return "";
         return "https://github.com/" + params.repo + "/releases/tag/" + params.version;
     } catch (...) {
         return "";
@@ -1301,9 +1307,11 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
         }
         // All standard recipes (including ryzenai-llm): one get_install_params() call gives us everything
         auto params = get_install_params(recipe, resolved_backend);
-        result.release_url = params.url.empty()
-            ? "https://github.com/" + params.repo + "/releases/tag/" + params.version
-            : params.url;
+        if (!params.url.empty()) {
+            result.release_url = params.url;
+        } else if (!params.repo.empty()) {
+            result.release_url = "https://github.com/" + params.repo + "/releases/tag/" + params.version;
+        }
         result.download_filename = params.filename;
         result.version = params.version;
     } catch (...) {}
