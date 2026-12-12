@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import api, { CloudProviderRow, ConnectionStatus, DirectorySettings, friendlyErrorMessage, normalizeBaseUrl, type LoadedModel, type ModelInfo } from '../api';
 import { clearClientStorage } from '../storage';
+import { clearProviders } from '../features/mcpApps/registry';
 import { Icon, IconName } from './Icon';
 import GlobalModelSettingsPanel from './GlobalModelSettingsPanel';
 import McpPanel from './McpPanel';
@@ -171,6 +172,7 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
     const ok = window.confirm(t('Clear Lemonade browser data and connection settings on this device?'));
     if (!ok) return;
 
+    clearProviders();
     clearClientStorage();
 
     for (const store of [localStorage, sessionStorage]) {

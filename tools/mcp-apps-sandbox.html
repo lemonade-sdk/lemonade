@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lemonade MCP Apps sandbox</title>
+  <style>html, body { margin: 0; width: 100%; height: 100%; } iframe { display: block; border: 0; width: 100%; height: 100%; }</style>
+</head>
+<body>
+<script>
+'use strict';
+(() => {
+  const host = new URLSearchParams(location.search).get('host');
+  if (!host || host === location.origin || host === 'null' || window.parent === window) return;
+  const iframe = document.createElement('iframe');
+  iframe.title = 'MCP App';
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  let loaded = false;
+  let loadCount = 0;
+  let resourceReceived = false;
+  iframe.addEventListener('load', () => {
+    if (++loadCount > 1) {
+      loaded = false;
+      iframe.remove();
+    }
+  });
+  const reserved = method => typeof method === 'string' && method.startsWith('ui/notifications/sandbox-');
+  const valid = value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || value.jsonrpc !== '2.0') return false;
+    try { return JSON.stringify(value).length <= 24 * 1024 * 1024; } catch { return false; }
+  };
+  window.addEventListener('message', event => {
+    if (event.source === window.parent && event.origin === host && valid(event.data)) {
+      const message = event.data;
+      if (message.method === 'ui/notifications/sandbox-resource-ready') {
+        if (resourceReceived || typeof message.params?.html !== 'string' || message.params.html.length > 8 * 1024 * 1024) return;
+        resourceReceived = true;
+        loaded = true;
+        // Never allow app metadata to alter the sandbox flags or network policy.
+        iframe.srcdoc = message.params.html;
+        document.body.appendChild(iframe);
+      } else if (loaded && !reserved(message.method)) {
+        // The inner sandbox has an opaque origin; WindowProxy identity is checked
+        // on the reverse path. No credentials or host API are given to the view.
+        iframe.contentWindow?.postMessage(message, '*');
+      }
+    } else if (loaded && event.source === iframe.contentWindow && event.origin === 'null' && valid(event.data) && !reserved(event.data.method)) {
+      window.parent.postMessage(event.data, host);
+    }
+  });
+  window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: { proof: '__PAIRING_PROOF__' } }, host);
+})();
+</script>
+</body>
+</html>
