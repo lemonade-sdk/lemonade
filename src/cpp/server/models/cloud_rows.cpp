@@ -46,10 +46,22 @@ std::size_t CloudRows::refresh(const std::string& provider) {
     // would resurrect them beside a deleted key — discard instead. A refresh
     // started after the evict captures the new generation and publishes.
     if (generation(provider) != fetched_at) {
+        // The caller reports this number as models_discovered: a newer
+        // refresh may have published this provider's rows between the evict
+        // and this fetch resuming, so report what the store holds rather
+        // than this fetch's discarded listing. Without a newer refresh the
+        // evict left nothing and the count is zero.
+        size_t retained = 0;
+        for (const auto& [name, info] : write.draft()) {
+            if (info.recipe == kCloudRecipe && info.cloud_provider == provider) {
+                ++retained;
+            }
+        }
         LOG(INFO, "CloudRows")
             << "Cloud discovery for '" << provider
-            << "' discarded: the provider's credentials changed during the fetch" << std::endl;
-        return 0;
+            << "' discarded: the provider's credentials changed during the fetch ("
+            << retained << " row(s) retained by a newer refresh)" << std::endl;
+        return retained;
     }
 
     // Reseed: drop this provider's previously-registered entries before
