@@ -10,11 +10,14 @@
 #include "lemon/utils/session_utils.h"
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <curl/curl.h>
 #include <limits>
 #include <map>
+#include <optional>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <lemon/utils/aixlog.hpp>
@@ -23,6 +26,12 @@ namespace lemon {
 namespace backends {
 
 namespace {
+
+// Cap for the optional /v1/model/info response, matching the fetched-catalog
+// limit in configured_catalog.cpp: display-only metadata must not grow the
+// server's peak memory, and exceeding the cap throws into the listing-only
+// fallback.
+constexpr std::size_t kMaxModelInfoBodyBytes = 8 * 1024 * 1024;
 
 bool id_contains(const std::string& id, const std::string& needle) {
     return id.find(needle) != std::string::npos;
@@ -126,78 +135,166 @@ std::vector<std::string> chat_labels() {
     return {"cloud", "chat"};
 }
 
+// Whether an entry makes an explicit boolean decision among `keys`:
+// nullopt when none of the keys carries a boolean. Non-boolean values
+// (null, strings) are not decisions and never count as an explicit false.
+// Multiple booleans are OR'd, so one true among them decides "on".
+std::optional<bool> explicit_flag(const json& m,
+                                  std::initializer_list<const char*> keys) {
+    if (!m.is_object()) return std::nullopt;
+    bool saw = false;
+    bool value = false;
+    for (const char* key : keys) {
+        auto it = m.find(key);
+        if (it != m.end() && it->is_boolean()) {
+            saw = true;
+            value = it->get<bool>() || value;
+        }
+    }
+    if (!saw) return std::nullopt;
+    return value;
+}
+
+std::string to_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+// Canonical effort-tier vocabulary, matching the effort list the reasoning
+// support filters to.
+const std::vector<std::string> kEffortTiers = {
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"};
+
+// Whether the entry reports an input (or output) modality list in any shape
+// parse_cloud_modalities reads: architecture.input_modalities/output_modalities,
+// modalities.input/output, the legacy flat modalities array (input only), or
+// top-level input_modalities/output_modalities.
+bool reports_modality_list(const json& m, bool input) {
+    if (!m.is_object()) return false;
+    const char* top_key = input ? "input_modalities" : "output_modalities";
+    if (m.contains(top_key) && m[top_key].is_array()) return true;
+    if (input && m.contains("modalities") && m["modalities"].is_array()) return true;
+    if (m.contains("modalities") && m["modalities"].is_object()) {
+        const char* sub_key = input ? "input" : "output";
+        if (m["modalities"].contains(sub_key) && m["modalities"][sub_key].is_array()) {
+            return true;
+        }
+    }
+    if (m.contains("architecture") && m["architecture"].is_object()) {
+        const char* arch_key = input ? "input_modalities" : "output_modalities";
+        if (m["architecture"].contains(arch_key) && m["architecture"][arch_key].is_array()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Detect capability labels (vision / tool-calling / reasoning) from a
-// /v1/models entry, normalising the divergent fields providers use into
-// lemonade's shared label vocabulary so cloud models gate inputs like local
-// ones. When a signal is absent the capability defaults OFF — under-offering
-// an input is safer than letting the client attach an image the provider
-// rejects (the per-model override covers cases auto-detection can't).
+// provider's model entry, normalising the
+// divergent fields providers use into lemonade's shared label vocabulary so
+// cloud models gate inputs like local ones. When a signal is absent the
+// capability defaults OFF — under-offering an input is safer than letting the
+// client attach an image the provider rejects (the per-model override covers
+// cases auto-detection can't).
 std::vector<std::string> capability_labels(const json& m) {
     std::vector<std::string> labels;
     if (!m.is_object()) return labels;
 
-    auto flag = [&](const char* key) -> bool {
-        return m.contains(key) && m[key].is_boolean() && m[key].get<bool>();
-    };
-    auto array_has = [](const json& arr, const char* needle) -> bool {
+    auto array_has = [](const json& arr, std::string_view needle) -> bool {
         if (!arr.is_array()) return false;
         for (const auto& e : arr) {
-            if (e.is_string() && e.get<std::string>() == needle) return true;
+            if (!e.is_string()) continue;
+            if (to_lower(e.get<std::string>()) == needle) return true;
         }
         return false;
     };
 
-    bool vision = flag("supports_image_input") || flag("supports_vision") ||
-                  flag("vision") ||
-                  array_has(m.value("modalities", json::array()), "image") ||
-                  array_has(m.value("input_modalities", json::array()), "image");
-    if (!vision && m.contains("architecture") && m["architecture"].is_object()) {
-        vision = array_has(m["architecture"].value("input_modalities", json::array()),
-                           "image");
+    // The input-modality evidence, resolved in the same precedence the stored
+    // modalities use (parse_cloud_modalities), so the
+    // vision label and the stored input vector can never disagree about which
+    // array decided. Tri-state: nullopt when no input list is reported.
+    std::optional<bool> input_decision;
+    if (reports_modality_list(m, /*input=*/true)) {
+        const auto resolved = CloudServer::parse_cloud_modalities(m).first;
+        input_decision = std::find(resolved.begin(), resolved.end(), "image") !=
+                         resolved.end();
     }
+
+    // Vision: an explicit boolean flag decides; the resolved input list is
+    // the next evidence — never an override of an explicit false.
+    std::optional<bool> vision_flag =
+        explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
+    bool vision = vision_flag.value_or(input_decision.value_or(false));
 
     const json params = m.value("supported_parameters", json::array());
     const json caps = m.value("capabilities", json::array());
-    bool tools = flag("supports_tools") || flag("function_calling") ||
-                 flag("supports_function_calling") ||
-                 array_has(params, "tools") || array_has(params, "tool_choice") ||
-                 array_has(caps, "tools") || array_has(caps, "function_calling") ||
-                 array_has(caps, "tool_calling");
+    const json openai_params = m.value("supported_openai_params", json::array());
+    std::optional<bool> tools_flag = explicit_flag(
+        m, {"supports_tools", "function_calling", "supports_function_calling"});
+    bool tools = tools_flag.value_or(
+        array_has(params, "tools") || array_has(params, "tool_choice") ||
+        array_has(caps, "tools") || array_has(caps, "function_calling") ||
+        array_has(caps, "tool_calling") ||
+        array_has(openai_params, "tools") || array_has(openai_params, "tool_choice"));
 
-    bool reasoning = flag("reasoning") || flag("supports_reasoning") ||
-                     array_has(params, "reasoning") ||
-                     array_has(params, "include_reasoning");
+    std::optional<bool> reasoning_flag = explicit_flag(m, {"reasoning", "supports_reasoning"});
+    bool reasoning = reasoning_flag.value_or(
+        array_has(params, "reasoning") || array_has(params, "include_reasoning") ||
+        array_has(openai_params, "reasoning") ||
+        array_has(openai_params, "include_reasoning"));
+    // LiteLLM-style supports_<tier>_reasoning_effort flags: positive evidence
+    // only, consulted when the explicit flags did not decide.
+    if (!reasoning_flag.has_value()) {
+        for (const auto& tier : kEffortTiers) {
+            const std::string key = "supports_" + tier + "_reasoning_effort";
+            if (explicit_flag(m, {key.c_str()}).value_or(false)) reasoning = true;
+        }
+    }
 
     // Id-pattern fallback, consulted only when the entry carries no structured
-    // capability hints, so an authoritative "false" from a provider stands.
-    const bool has_meta = m.contains("supports_image_input") ||
-                          m.contains("supports_vision") || m.contains("vision") ||
-                          m.contains("supports_tools") ||
-                          m.contains("function_calling") ||
-                          m.contains("architecture") || m.contains("capabilities") ||
-                          m.contains("supported_parameters") ||
-                          m.contains("modalities") || m.contains("input_modalities");
-    if (!has_meta && m.contains("id") && m["id"].is_string()) {
-        // Lowercase for matching: providers without metadata (Together) use
-        // mixed case in ids, e.g. "Qwen/Qwen2.5-VL-72B-Instruct" — a
-        // case-sensitive "-vl" would miss it.
-        std::string id = m["id"].get<std::string>();
-        std::transform(id.begin(), id.end(), id.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (id_contains(id, "gpt-4o") || id_contains(id, "gpt-4.1") ||
-            id_contains(id, "gpt-5") || id_contains(id, "-vl") ||
-            id_contains(id, "vision") || id_contains(id, "llava") ||
-            id_contains(id, "pixtral")) {
-            vision = true;
+    // capability hints for the relevant capability, so an authoritative "false"
+    // from a provider stands. Parameter metadata contributes positive evidence
+    // only and its bare presence suppresses the fallback; modality containers
+    // count as hints only when they speak about input (see the input decision
+    // above for why an output-only object stays silent).
+    const bool has_vision_meta = m.contains("supports_image_input") ||
+                                 m.contains("supports_vision") || m.contains("vision") ||
+                                 m.contains("input_modalities") || m.contains("capabilities") ||
+                                 reports_modality_list(m, /*input=*/true);
+    const bool has_tools_meta = m.contains("supports_tools") ||
+                                m.contains("function_calling") ||
+                                m.contains("supports_function_calling") ||
+                                m.contains("capabilities") ||
+                                m.contains("supported_parameters") ||
+                                m.contains("supported_openai_params");
+    const bool has_reasoning_meta = m.contains("reasoning") ||
+                                    m.contains("supports_reasoning") ||
+                                    m.contains("supported_parameters") ||
+                                    m.contains("supported_openai_params") ||
+                                    m.contains("reasoning_effort_levels") ||
+                                    m.contains("supported_efforts");
+    if (m.contains("id") && m["id"].is_string()) {
+        const std::string id = to_lower(m["id"].get<std::string>());
+        if (!has_vision_meta) {
+            if (id_contains(id, "gpt-4o") || id_contains(id, "gpt-4.1") ||
+                id_contains(id, "gpt-5") || id_contains(id, "-vl") ||
+                id_contains(id, "vision") || id_contains(id, "llava") ||
+                id_contains(id, "pixtral")) {
+                vision = true;
+            }
         }
-        // Modern OpenAI chat / reasoning models all support tool calling.
-        if (id_contains(id, "gpt-4") || id_contains(id, "gpt-5") ||
-            id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4")) {
-            tools = true;
+        if (!has_tools_meta) {
+            if (id_contains(id, "gpt-4") || id_contains(id, "gpt-5") ||
+                id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4")) {
+                tools = true;
+            }
         }
-        if (id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4") ||
-            id_contains(id, "reason") || id_contains(id, "-thinking")) {
-            reasoning = true;
+        if (!has_reasoning_meta) {
+            if (id_contains(id, "o1") || id_contains(id, "o3") || id_contains(id, "o4") ||
+                id_contains(id, "reason") || id_contains(id, "-thinking")) {
+                reasoning = true;
+            }
         }
     }
 
@@ -274,37 +371,64 @@ std::string build_public_name(const std::string& provider, const std::string& up
     return provider + "." + cleaned;
 }
 
+// Safe integer conversion shared by parse_cloud_limits and the model-info
+// enrichment path: accepts integers, unsigned integers, finite positive floats
+// and numeric strings, rejecting everything else.
+int64_t safe_to_int64(const json& v) {
+    if (v.is_number_integer() || v.is_number_unsigned()) {
+        return v.get<int64_t>();
+    }
+    if (v.is_number_float()) {
+        double d = v.get<double>();
+        if (std::isfinite(d) && d > 0 &&
+            d < static_cast<double>(std::numeric_limits<int64_t>::max())) {
+            return static_cast<int64_t>(d);
+        }
+        return 0;
+    }
+    if (v.is_string()) {
+        try {
+            const std::string s = v.get<std::string>();
+            size_t idx = 0;
+            long long val = std::stoll(s, &idx);
+            if (idx == s.size() && val > 0) {
+                return static_cast<int64_t>(val);
+            }
+        } catch (...) {}
+    }
+    return 0;
+}
+
+// The explicit context-window tier only — the keys allowed to override the
+// other source; see parse_cloud_limits for the within-source fallback tiers.
+int64_t explicit_context_window(const json& m) {
+    if (!m.is_object()) return 0;
+    std::vector<const json*> scopes{&m};
+    auto top_it = m.find("top_provider");
+    if (top_it != m.end() && top_it->is_object()) {
+        scopes.push_back(&*top_it);
+    }
+    for (const json* scope : scopes) {
+        for (const char* key : {"context_length", "max_context_length",
+                                "context_window", "max_context_window"}) {
+            auto it = scope->find(key);
+            if (it != scope->end()) {
+                const int64_t val = safe_to_int64(*it);
+                if (val > 0) return val;
+            }
+        }
+    }
+    return 0;
+}
+
+
 } // namespace
 
-std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
+std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m,
+                                                            bool include_input_budget) {
     if (!m.is_object()) {
         return {0, 0};
     }
-
-    auto to_int64 = [](const json& v) -> int64_t {
-        if (v.is_number_integer() || v.is_number_unsigned()) {
-            return v.get<int64_t>();
-        }
-        if (v.is_number_float()) {
-            double d = v.get<double>();
-            if (std::isfinite(d) && d > 0 &&
-                d < static_cast<double>(std::numeric_limits<int64_t>::max())) {
-                return static_cast<int64_t>(d);
-            }
-            return 0;
-        }
-        if (v.is_string()) {
-            try {
-                const std::string s = v.get<std::string>();
-                size_t idx = 0;
-                long long val = std::stoll(s, &idx);
-                if (idx == s.size() && val > 0) {
-                    return static_cast<int64_t>(val);
-                }
-            } catch (...) {}
-        }
-        return 0;
-    };
 
     std::vector<const json*> cap_scopes{&m};
     auto top_it = m.find("top_provider");
@@ -318,7 +442,7 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
             for (const char* key : keys) {
                 auto it = scope->find(key);
                 if (it != scope->end()) {
-                    int64_t val = to_int64(*it);
+                    int64_t val = safe_to_int64(*it);
                     if (val > 0) return val;
                 }
             }
@@ -326,13 +450,19 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
         return 0;
     };
 
+    // Explicit context window keys win, including the nested top_provider scope.
     int64_t ctx = find_first_positive(
         cap_scopes,
         {"context_length", "max_context_length", "context_window", "max_context_window"});
     // max_model_len (vLLM-style, used by oMLX and other vLLM-compatible providers)
-    // is a fallback: only consulted when no existing key is positive.
+    // is a fallback: only consulted when no explicit key is positive.
     if (ctx <= 0) {
         ctx = find_first_positive(cap_scopes, {"max_model_len"});
+    }
+    // max_input_tokens is the last fallback: LiteLLM reports the window minus
+    // the output budget, so it must never beat an explicit context key.
+    if (ctx <= 0 && include_input_budget) {
+        ctx = find_first_positive(cap_scopes, {"max_input_tokens"});
     }
     int64_t max_out = find_first_positive(
         cap_scopes,
@@ -351,6 +481,410 @@ std::pair<int64_t, int64_t> CloudServer::parse_cloud_limits(const json& m) {
     }
 
     return {ctx, max_out};
+}
+
+std::vector<std::string> CloudServer::parse_cloud_reasoning_efforts(const json& m) {
+    if (!m.is_object()) {
+        return {};
+    }
+
+    // Canonical order, matching the plugin's effort vocabulary.
+    static const std::set<std::string> kKnownTierSet(kEffortTiers.begin(),
+                                                     kEffortTiers.end());
+
+    std::vector<std::string> efforts;
+    auto add = [&](const std::string& raw) {
+        std::string tier = to_lower(raw);
+        if (!kKnownTierSet.count(tier)) return;
+        if (std::find(efforts.begin(), efforts.end(), tier) == efforts.end()) {
+            efforts.push_back(tier);
+        }
+    };
+
+    // OpenRouter-style: reasoning.supported_efforts.
+    auto reasoning_it = m.find("reasoning");
+    if (reasoning_it != m.end() && reasoning_it->is_object()) {
+        auto efforts_it = reasoning_it->find("supported_efforts");
+        if (efforts_it != reasoning_it->end() && efforts_it->is_array()) {
+            for (const auto& e : *efforts_it) {
+                if (e.is_string()) add(e.get<std::string>());
+            }
+        }
+    }
+    // Flat supported_efforts.
+    auto flat_it = m.find("supported_efforts");
+    if (flat_it != m.end() && flat_it->is_array()) {
+        for (const auto& e : *flat_it) {
+            if (e.is_string()) add(e.get<std::string>());
+        }
+    }
+    // LiteLLM-style: reasoning_effort_levels array.
+    auto levels_it = m.find("reasoning_effort_levels");
+    if (levels_it != m.end() && levels_it->is_array()) {
+        for (const auto& e : *levels_it) {
+            if (e.is_string()) add(e.get<std::string>());
+        }
+    }
+    // LiteLLM-style: supports_<tier>_reasoning_effort flags.
+    for (const auto& tier : kEffortTiers) {
+        const std::string key = "supports_" + tier + "_reasoning_effort";
+        auto it = m.find(key);
+        if (it != m.end() && it->is_boolean() && it->get<bool>()) {
+            add(tier);
+        }
+    }
+    return efforts;
+}
+
+std::pair<std::vector<std::string>, std::vector<std::string>> CloudServer::parse_cloud_modalities(const json& m) {
+    if (!m.is_object()) {
+        return {std::vector<std::string>(), std::vector<std::string>()};
+    }
+
+    auto norm = [](const json& arr) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (!arr.is_array()) return out;
+        for (const auto& e : arr) {
+            if (!e.is_string()) continue;
+            std::string s = to_lower(e.get<std::string>());
+            if (s == "speech") s = "audio";
+            if (s != "text" && s != "audio" && s != "image" && s != "video" && s != "pdf") continue;
+            if (std::find(out.begin(), out.end(), s) == out.end()) {
+                out.push_back(s);
+            }
+        }
+        return out;
+    };
+
+    std::vector<std::string> input, output;
+    // Presence, not emptiness, gates each fallback: an explicitly reported
+    // higher-priority array is a decision even when it is empty, so a
+    // lower-priority shape must not refill it.
+    bool input_reported = false;
+    bool output_reported = false;
+    // OpenRouter-style: architecture.input_modalities/output_modalities.
+    auto arch_it = m.find("architecture");
+    if (arch_it != m.end() && arch_it->is_object()) {
+        auto arch_in = arch_it->find("input_modalities");
+        if (arch_in != arch_it->end() && arch_in->is_array()) {
+            input = norm(*arch_in);
+            input_reported = true;
+        }
+        auto arch_out = arch_it->find("output_modalities");
+        if (arch_out != arch_it->end() && arch_out->is_array()) {
+            output = norm(*arch_out);
+            output_reported = true;
+        }
+    }
+    // LiteLLM-style: modalities.input/output.
+    auto mod_it = m.find("modalities");
+    if (mod_it != m.end() && mod_it->is_object()) {
+        if (!input_reported) {
+            auto mod_in = mod_it->find("input");
+            if (mod_in != mod_it->end() && mod_in->is_array()) {
+                input = norm(*mod_in);
+                input_reported = true;
+            }
+        }
+        if (!output_reported) {
+            auto mod_out = mod_it->find("output");
+            if (mod_out != mod_it->end() && mod_out->is_array()) {
+                output = norm(*mod_out);
+                output_reported = true;
+            }
+        }
+    } else if (mod_it != m.end() && mod_it->is_array() && !input_reported) {
+        // Legacy flat array (OpenAI-style "modalities": ["text", "image"]):
+        // input metadata, the same reading capability_labels gives it.
+        input = norm(*mod_it);
+        input_reported = true;
+    }
+    // Top-level input_modalities/output_modalities.
+    if (!input_reported) {
+        auto in_it = m.find("input_modalities");
+        if (in_it != m.end() && in_it->is_array()) {
+            input = norm(*in_it);
+            input_reported = true;
+        }
+    }
+    if (!output_reported) {
+        auto out_it = m.find("output_modalities");
+        if (out_it != m.end() && out_it->is_array()) {
+            output = norm(*out_it);
+            output_reported = true;
+        }
+    }
+
+    return {input, output};
+}
+
+bool CloudServer::parse_cloud_temperature(const json& m) {
+    if (!m.is_object()) {
+        return false;
+    }
+    auto has_temperature_param = [&](const char* key) -> bool {
+        auto it = m.find(key);
+        if (it == m.end() || !it->is_array()) return false;
+        for (const auto& e : *it) {
+            if (e.is_string() && e.get<std::string>() == "temperature") return true;
+        }
+        return false;
+    };
+    return has_temperature_param("supported_parameters") ||
+           has_temperature_param("supported_openai_params");
+}
+
+std::map<std::string, json> CloudServer::parse_model_info_index(const json& body) {
+    std::map<std::string, json> index;
+    if (!body.is_object() && !body.is_array()) {
+        return index;
+    }
+    const json* arr = nullptr;
+    if (body.is_array()) {
+        arr = &body;
+    } else if (body.contains("data") && body["data"].is_array()) {
+        arr = &body["data"];
+    } else {
+        return index;
+    }
+    // LiteLLM supports multiple deployments under the same model_name. When
+    // the same name appears more than once, drop it entirely so discovery
+    // falls back to the listing metadata rather than depending on response
+    // ordering. Every string model_name counts toward the duplicate check —
+    // a row whose model_info is missing or malformed still makes the name
+    // repeated; the object check below only gates which row could serve.
+    std::map<std::string, int> counts;
+    for (const auto& entry : *arr) {
+        if (!entry.is_object()) continue;
+        auto name_it = entry.find("model_name");
+        if (name_it == entry.end() || !name_it->is_string()) continue;
+        counts[name_it->get<std::string>()]++;
+    }
+    for (const auto& entry : *arr) {
+        if (!entry.is_object()) continue;
+        auto name_it = entry.find("model_name");
+        if (name_it == entry.end() || !name_it->is_string()) continue;
+        auto info_it = entry.find("model_info");
+        if (info_it == entry.end() || !info_it->is_object()) continue;
+        const std::string name = name_it->get<std::string>();
+        if (counts[name] != 1) continue;  // conflicting entries: fall back to listing
+        index[name] = *info_it;
+    }
+    return index;
+}
+
+ModelInfo CloudServer::build_discovered_model(const std::string& provider,
+                                              const json& listing,
+                                              const json* model_info) {
+    // Lay the non-null model-info keys over the listing entry (skipping `id`:
+    // LiteLLM puts the deployment id there) and run the shared parsers once on
+    // the merged view, so listing and model/info follow the same rules and
+    // model/info — the richer source — wins wherever both report a key.
+    const std::string upstream_id = listing["id"].get<std::string>();
+    // Whether either source reports an input modality list: an explicit list
+    // (even empty) is a decision, so the vision-derived {"text","image"}
+    // default must not fire over it. The listing side is known up front; the
+    // model-info side is OR'd in during the overlay.
+    const bool listing_reports_input = reports_modality_list(listing, /*input=*/true);
+    const bool listing_reports_output = reports_modality_list(listing, /*input=*/false);
+    bool input_array_reported = listing_reports_input;
+    // The listing's reasoning decision governs when the overlay leaves no
+    // boolean; see the alias resolution below for the per-source rule.
+    const std::optional<bool> listing_reasoning =
+        explicit_flag(listing, {"reasoning", "supports_reasoning"});
+    json merged = listing;
+    if (model_info != nullptr && model_info->is_object()) {
+        for (auto it = model_info->begin(); it != model_info->end(); ++it) {
+            if (it.key() == "id" || it.value().is_null()) continue;
+            auto listed = merged.find(it.key());
+            if (listed != merged.end() && listed->is_object() && it.value().is_object()) {
+                // One level deep: a model-info object that reports only some
+                // sub-keys (modalities.output without modalities.input, ...)
+                // must not erase the listing's other sub-keys.
+                for (auto sub = it.value().begin(); sub != it.value().end(); ++sub) {
+                    if (sub.value().is_null()) continue;
+                    (*listed)[sub.key()] = sub.value();
+                }
+            } else {
+                merged[it.key()] = it.value();
+            }
+        }
+        // Capability aliases are resolved per source: an OR across sources
+        // would let a listing "true" survive a model-info "false" merely
+        // because the provider spelled the decision under a different alias
+        // key. The model-info decision, when it has one, wins; without one
+        // the listing's flags stay. Only boolean-valued aliases are erased —
+        // a `reasoning` object carrying effort tiers is metadata, not a flag.
+        struct FlagGroup {
+            const char* canonical;
+            std::initializer_list<const char*> aliases;
+        };
+        for (const FlagGroup& group : {FlagGroup{"supports_vision",
+                                                    {"supports_image_input", "supports_vision", "vision"}},
+                                       FlagGroup{"supports_tools",
+                                                    {"supports_tools", "function_calling",
+                                                     "supports_function_calling"}},
+                                       FlagGroup{"supports_reasoning",
+                                                    {"reasoning", "supports_reasoning"}}}) {
+            const std::optional<bool> mi_decision = explicit_flag(*model_info, group.aliases);
+            if (mi_decision.has_value()) {
+                for (const char* alias : group.aliases) {
+                    auto alias_it = merged.find(alias);
+                    if (alias_it != merged.end() && alias_it->is_boolean()) {
+                        merged.erase(alias_it);
+                    }
+                }
+                merged[group.canonical] = *mi_decision;
+            } else if (!explicit_flag(merged, group.aliases).has_value()) {
+                // No model-info boolean: restore the listing's decision under
+                // the canonical key — the overlay may have replaced it with
+                // non-boolean metadata, and only booleans decide. The
+                // metadata itself stays for the parsers.
+                const std::optional<bool> listing_decision =
+                    explicit_flag(listing, group.aliases);
+                if (listing_decision.has_value()) {
+                    merged[group.canonical] = *listing_decision;
+                }
+            }
+        }
+
+        // Canonicalize modalities across the two original sources so the
+        // per-direction values do not depend on which field shape each
+        // source used (a model-info top-level list must weigh the same as
+        // one under architecture). Model-info wins per direction when it
+        // reports one; the legacy flat array counts as input metadata.
+        // The merged entry then carries only the resolved top-level arrays,
+        // so every parser sees the same evidence.
+        const auto listing_modalities = parse_cloud_modalities(listing);
+        const auto mi_modalities = parse_cloud_modalities(*model_info);
+        // Model-info wins per direction when it reports a list, even an empty
+        // one; see parse_cloud_modalities for the presence-not-emptiness rule.
+        const bool mi_reports_input = reports_modality_list(*model_info, /*input=*/true);
+        const bool mi_reports_output = reports_modality_list(*model_info, /*input=*/false);
+        input_array_reported = input_array_reported || mi_reports_input;
+        const std::vector<std::string> resolved_input =
+            mi_reports_input ? mi_modalities.first : listing_modalities.first;
+        const std::vector<std::string> resolved_output =
+            mi_reports_output ? mi_modalities.second : listing_modalities.second;
+        merged.erase("architecture");
+        merged.erase("modalities");
+        merged.erase("input_modalities");
+        merged.erase("output_modalities");
+        // The resolved array is set back whenever either source reported one,
+        // even when it is empty: an explicit list is a decision, and only an
+        // absent key means "not reported" for the capability ID fallback.
+        if (mi_reports_input || listing_reports_input) {
+            merged["input_modalities"] = resolved_input;
+        }
+        if (mi_reports_output || listing_reports_output) {
+            merged["output_modalities"] = resolved_output;
+        }
+    }
+
+    ModelInfo info;
+    info.model_name = build_public_name(provider, upstream_id);
+    info.checkpoints["main"] = upstream_id;
+    info.recipe = "cloud";
+    info.cloud_provider = provider;
+    // Mark suggested so the Model Manager's default suggested-only filter
+    // doesn't hide every cloud model the user explicitly configured.
+    info.suggested = true;
+    info.downloaded = true;  // Cloud models have no local artifacts.
+    info.size = 0.0;
+    info.type = ModelType::LLM;
+    info.device = DEVICE_NONE;
+    info.labels = chat_labels();
+    for (auto& cap : capability_labels(merged)) {
+        info.labels.push_back(std::move(cap));
+    }
+    // Display-only metadata; never affects routing. Limits are parsed from the
+    // original sources, not the overlay: a zero or budget-tier value in
+    // model-info must not erase a listing value it does not actually replace,
+    // and the fallback tiers keep their within-source order across sources —
+    // only an explicit context key may override the other source, a
+    // max_model_len outranks both input budgets, and same-tier values prefer
+    // model-info.
+    auto limits = parse_cloud_limits(listing);
+    if (model_info != nullptr && model_info->is_object()) {
+        const auto mi_limits = parse_cloud_limits(*model_info);
+        const int64_t mi_explicit_ctx = explicit_context_window(*model_info);
+        if (mi_explicit_ctx > 0) {
+            limits.first = mi_explicit_ctx;
+        } else if (explicit_context_window(listing) <= 0) {
+            // No explicit window in either source: a max_model_len on either
+            // side outranks both input budgets; only when neither side has
+            // one does the model-info budget decide.
+            const bool mi_has_fallback =
+                parse_cloud_limits(*model_info, /*include_input_budget=*/false).first > 0;
+            const bool listing_has_fallback =
+                parse_cloud_limits(listing, /*include_input_budget=*/false).first > 0;
+            if (mi_has_fallback || (!listing_has_fallback && mi_limits.first > 0)) {
+                limits.first = mi_limits.first;
+            }
+        }
+        if (mi_limits.second > 0) {
+            limits.second = mi_limits.second;
+        }
+    }
+    info.max_context_window = limits.first;
+    info.max_output_tokens = limits.second;
+    const auto cost = parse_cloud_cost(listing);
+    info.cost_input_per_million = cost.first;
+    info.cost_output_per_million = cost.second;
+    info.reasoning_effort_levels = parse_cloud_reasoning_efforts(merged);
+    // An explicit reasoning:false clears the effort tiers and the label;
+    // see the alias resolution for which source's decision applies.
+    const std::optional<bool> reasoning_flag =
+        explicit_flag(merged, {"reasoning", "supports_reasoning"});
+    const std::optional<bool> effective_reasoning =
+        reasoning_flag.has_value() ? reasoning_flag : listing_reasoning;
+    if (effective_reasoning.has_value() && !*effective_reasoning) {
+        info.reasoning_effort_levels.clear();
+        // The label follows the same explicit decision: parameter metadata in
+        // the merged view must not re-enable what a provider declared off.
+        info.labels.erase(
+            std::remove(info.labels.begin(), info.labels.end(), "reasoning"),
+            info.labels.end());
+    }
+    const auto modalities = parse_cloud_modalities(merged);
+    info.input_modalities = modalities.first;
+    info.output_modalities = modalities.second;
+    // nullopt when no usable parameter metadata exists: "not reported" and
+    // "reported without temperature" stay distinguishable. A key carrying a
+    // non-array (e.g. JSON null) is not a list and must not produce a
+    // reported-negative; an empty array is a real list and yields false.
+    auto has_parameter_list = [](const json& m) {
+        for (const char* key : {"supported_parameters", "supported_openai_params"}) {
+            auto it = m.find(key);
+            if (it != m.end() && it->is_array()) return true;
+        }
+        return false;
+    };
+    if (has_parameter_list(merged)) {
+        info.supports_temperature = parse_cloud_temperature(merged);
+    }
+
+    // Effort tiers imply the reasoning label, which the Ollama show route
+    // uses to advertise the thinking capability.
+    if (!info.reasoning_effort_levels.empty() && !has_label(info.labels, "reasoning")) {
+        info.labels.push_back("reasoning");
+    }
+    // Without a vision label, no image input: an explicit vision:false (or a
+    // modalities list without image) must not leave an image modality the
+    // label gates would never allow.
+    if (!has_label(info.labels, "vision")) {
+        info.input_modalities.erase(
+            std::remove(info.input_modalities.begin(), info.input_modalities.end(), "image"),
+            info.input_modalities.end());
+    }
+    // Derive input modalities from vision only when no input array was reported;
+    // see input_array_reported above for the reported-list rule.
+    if (!input_array_reported && info.input_modalities.empty() &&
+        has_label(info.labels, "vision")) {
+        info.input_modalities = {"text", "image"};
+    }
+
+    return info;
 }
 
 CloudServer::CloudServer(const std::string& provider,
@@ -1079,38 +1613,64 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         return models;
     }
 
+    // Chat-only by design; embeddings/audio/reranking/image belong in
+    // sibling backends with diverging wire formats. Filter first so the
+    // optional /v1/model/info fetch below is skipped entirely when the
+    // catalog has no chat model (empty listing, embeddings-only provider).
+    std::vector<const json*> chat_models;
     for (const auto& m : *model_array) {
-        // Chat-only by design; embeddings/audio/reranking/image belong in
-        // sibling backends with diverging wire formats.
-        if (!is_chat_model(m)) {
-            continue;
+        if (is_chat_model(m)) {
+            chat_models.push_back(&m);
         }
-        std::string upstream_id = m["id"].get<std::string>();
+    }
 
-        ModelInfo info;
-        info.model_name = build_public_name(provider, upstream_id);
-        info.checkpoints["main"] = upstream_id;
-        info.recipe = "cloud";
-        info.cloud_provider = provider;
-        // Mark suggested so the Model Manager's default suggested-only filter
-        // doesn't hide every cloud model the user explicitly configured.
-        info.suggested = true;
-        info.downloaded = true;  // Cloud models have no local artifacts.
-        info.size = 0.0;
-        info.type = ModelType::LLM;
-        info.device = DEVICE_NONE;
-        info.labels = chat_labels();
-        for (auto& cap : capability_labels(m)) {
-            info.labels.push_back(std::move(cap));
+    // Best-effort enrichment from /v1/model/info. Providers that expose richer
+    // per-model metadata there (e.g. LiteLLM) publish it only in that endpoint,
+    // not in the /v1/models listing. This is optional and runs synchronously,
+    // so it gets a shorter timeout than the listing fetch — providers that
+    // don't implement the endpoint fail fast and discovery proceeds unenriched.
+    std::map<std::string, json> model_info_by_name;
+    if (!chat_models.empty()) {
+        const std::string info_url = upstream_url(base_url, "/model/info");
+        try {
+            // Redirects stay unfollowed: the request carries the provider's
+            // auth headers, and a cross-origin redirect (a scheme-only policy
+            // permits one) would deliver them to another host. A provider
+            // that redirects loses enrichment but keeps its listing.
+            // The body is capped: a hostile or broken catalog must not grow
+            // the server's peak memory in exchange for display-only metadata.
+            utils::HttpResponse info_response = utils::HttpClient::get(
+                info_url, headers, /*timeout_seconds=*/5, policy,
+                /*max_body_bytes=*/kMaxModelInfoBodyBytes,
+                /*cancel=*/{}, /*follow_redirects=*/false);
+            if (info_response.status_code == 200) {
+                model_info_by_name = parse_model_info_index(json::parse(info_response.body));
+            } else if (info_response.status_code == 404 || info_response.status_code == 405 ||
+                       info_response.status_code == 501) {
+                // "No such endpoint" — the normal answer for providers without
+                // /v1/model/info (OpenAI, OpenRouter, Together, Fireworks, the
+                // Anthropic wire format, ...). Expected on every cache build,
+                // so it must not warn.
+                LOG(DEBUG, "Cloud") << "GET " << info_url << " returned HTTP "
+                                    << info_response.status_code
+                                    << " — provider has no /v1/model/info endpoint"
+                                    << std::endl;
+            } else {
+                LOG(WARNING, "Cloud") << "GET " << info_url << " returned HTTP "
+                                      << info_response.status_code
+                                      << " — skipping /v1/model/info enrichment" << std::endl;
+            }
+        } catch (const std::exception& e) {
+            LOG(WARNING, "Cloud") << "/v1/model/info fetch failed for provider '" << provider
+                                  << "': " << e.what() << std::endl;
         }
-        // Display-only metadata; never affects routing.
-        const auto limits = parse_cloud_limits(m);
-        info.max_context_window = limits.first;
-        info.max_output_tokens = limits.second;
-        const auto cost = parse_cloud_cost(m);
-        info.cost_input_per_million = cost.first;
-        info.cost_output_per_million = cost.second;
-        models.push_back(std::move(info));
+    }
+
+    for (const json* m : chat_models) {
+        const std::string upstream_id = (*m)["id"].get<std::string>();
+        auto info_it = model_info_by_name.find(upstream_id);
+        models.push_back(build_discovered_model(
+            provider, *m, info_it == model_info_by_name.end() ? nullptr : &info_it->second));
     }
 
     LOG(INFO, "Cloud") << "Discovered " << models.size()
