@@ -518,7 +518,8 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
     command.args = {"-E", "-s", utils::path_to_utf8(control / "serve" / "server.py"),
                     "--engine", "strata", "--config", utils::path_to_utf8(config_path),
                     "--host", "127.0.0.1", "--port", std::to_string(command.port),
-                    "--no-api-key", "--offline"};
+                    "--api-key", "none", "--offline"};
+    command.env = {{"STRATA_API_KEY", "none"}};
     start_server(std::make_unique<NativeProcess>(
         ProcessOutput{log_level_ == "info" || is_debug(), true}, utils::path_to_utf8(control)), command);
 }
