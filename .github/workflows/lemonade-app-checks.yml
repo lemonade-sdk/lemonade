@@ -157,7 +157,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y software-properties-common
-          bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Extract CI-built .deb and start server
         uses: ./.github/actions/install-lemonade-deb

@@ -1670,10 +1670,14 @@ jobs:
         run: docker --version
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA, and
-      # the R9700 runner image does not ship with it.
+      # the R9700 runner image does not ship with it. A Launchpad outage must
+      # not fail the job: the install step can use the bundled copies.
       - name: Add the Lemonade PPA
         if: matrix.runner == 'radeon-r9700'
-        run: sudo add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -1837,9 +1841,14 @@ jobs:
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA.
       # add-apt-repository queries the Launchpad API, which can hang or
-      # return 5xx, so each attempt is time-limited and retried.
+      # return 5xx, so each attempt is time-limited and retried. If it never
+      # succeeds, carry on: the install step can use the copies bundled with
+      # the .deb, and still fails if they are not enough.
       - name: Add the Lemonade PPA
-        run: bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
