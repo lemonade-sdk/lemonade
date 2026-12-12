@@ -133,6 +133,35 @@ int main() {
     }
 
     {
+        // A price in another currency is not reported as USD.
+        const nlohmann::json devup = {
+            {"id", "deepseek-ai/DeepSeek-V3.2"},
+            {"pricing", {{"unit", "1M Tokens"}, {"currency", "DZD"}, {"input", 91}, {"output", 133}}}};
+        const auto dzd = CloudServer::parse_cloud_cost(devup);
+        r.check(dzd.first == -1.0 && dzd.second == -1.0, "cost: a non-USD price is dropped");
+
+        const nlohmann::json usd = {
+            {"id", "m"}, {"pricing", {{"currency", "usd"}, {"input", 0.26}, {"output", 0.38}}}};
+        const auto kept = CloudServer::parse_cloud_cost(usd);
+        r.check(kept.first == 0.26 && kept.second == 0.38, "cost: a USD price is kept, any case");
+
+        const nlohmann::json odd = {
+            {"id", "m"}, {"pricing", {{"currency", 1}, {"input", 0.26}, {"output", 0.38}}}};
+        r.check(CloudServer::parse_cloud_cost(odd).first == -1.0, "cost: a malformed currency is dropped");
+
+        const nlohmann::json together = {
+            {"id", "m"}, {"pricing", {{"input", 0.26}, {"output", 0.38}}}};
+        r.check(CloudServer::parse_cloud_cost(together).first == 0.26,
+                "cost: a price with no currency is still read as USD");
+
+        const nlohmann::json openrouter = {
+            {"id", "m"}, {"pricing", {{"prompt", "0.00000026"}, {"completion", "0.00000038"}}}};
+        const auto per_token = CloudServer::parse_cloud_cost(openrouter);
+        r.check(per_token.first > 0.2599 && per_token.first < 0.2601,
+                "cost: OpenRouter per-token prices become per million");
+    }
+
+    {
         // OpenRouter format: top-level context_length and top_provider completion tokens.
         nlohmann::json openrouter_entry = {
             {"id", "deepseek/deepseek-v4-flash-0731"},

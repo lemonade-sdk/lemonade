@@ -131,6 +131,10 @@ public:
     /// JSON entry. Returns {max_context_window, max_output_tokens}.
     static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m);
 
+    /// Parse a provider's model pricing as USD per 1M tokens. Returns {input, output};
+    /// a component is -1 when the provider does not report it in USD.
+    static std::pair<double, double> parse_cloud_cost(const nlohmann::json& m);
+
 private:
     struct ResolvedCreds {
         std::string api_key;
