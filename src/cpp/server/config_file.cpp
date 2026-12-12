@@ -9,6 +9,13 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace lemon {
@@ -249,20 +256,28 @@ void ConfigFile::save(const std::string& config_dir, const json& config) {
             throw std::runtime_error("Failed to write " + temp_path.string());
         }
         file << config.dump(2) << std::endl;
+        file.close();
+        if (!file) {
+            std::error_code ignored;
+            fs::remove(temp_path, ignored);
+            throw std::runtime_error("Failed to write " + temp_path.string());
+        }
     }
 
     std::error_code ec;
+#ifdef _WIN32
+    if (!MoveFileExW(temp_path.c_str(), config_path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+#else
     fs::rename(temp_path, config_path, ec);
+#endif
     if (ec) {
-        // On some systems (cross-device), rename fails. Fall back to copy + remove.
-        std::error_code copy_ec;
-        fs::copy_file(temp_path, config_path, fs::copy_options::overwrite_existing, copy_ec);
-        if (copy_ec) {
-            fs::remove(temp_path);
-            throw std::runtime_error("Failed to save " + config_path.string()
-                                     + ": " + copy_ec.message());
-        }
-        fs::remove(temp_path);
+        std::error_code ignored;
+        fs::remove(temp_path, ignored);
+        throw std::runtime_error("Failed to save " + config_path.string()
+                                 + ": " + ec.message());
     }
 }
 

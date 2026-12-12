@@ -27,7 +27,11 @@ public:
     void install_backend(const std::string& recipe, const std::string& backend,
                          bool force = false,
                          DownloadProgressCallback progress_cb = nullptr,
-                         std::atomic<bool>* cancel = nullptr);
+                         std::atomic<bool>* cancel = nullptr,
+                         const std::string& strata_runtime = "",
+                         std::function<std::string(const std::string&, const std::string&,
+                                                   const std::string&,
+                                                   std::atomic<bool>*)> promote = nullptr);
     std::string ensure_loom_release(const backends::loom::SdkRelease& release,
                                     std::atomic<bool>* cancel = nullptr);
     void uninstall_backend(const std::string& recipe, const std::string& backend);
@@ -93,6 +97,7 @@ private:
     std::mutex& install_mutex(const std::string& recipe, const std::string& backend);
     std::mutex install_locks_mutex_;
     std::unordered_map<std::string, std::mutex> install_locks_;
+    std::atomic<bool> strata_switch_active_{false};
 
     // Cached backend_versions.json (loaded once at construction)
     json backend_versions_;
@@ -104,7 +109,8 @@ private:
     std::mutex latest_version_cache_mutex_;
 
     // Get version for a recipe/backend from the cached config
-    std::string get_version_from_config(const std::string& recipe, const std::string& backend);
+    std::string get_version_from_config(const std::string& recipe, const std::string& backend,
+                                        const std::string& strata_runtime = "");
 
     // Resolve the user's *_bin config value for a (recipe, backend) into a
     // concrete release tag. Falls back to `pinned_version` for "" / "builtin"

@@ -935,6 +935,12 @@ std::unique_ptr<WrappedServer> Router::create_backend_server(const ModelInfo& mo
 
 bool Router::begin_exclusive(std::atomic<bool>* cancel) {
     std::unique_lock<std::mutex> lock(load_mutex_);
+    if (!wait_unless_canceled(load_cv_, lock, [&] {
+            return !is_deleting_model_ &&
+                   (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+        }, cancel)) {
+        return false;
+    }
     exclusive_active_ = true;
     exclusive_owner_ = std::this_thread::get_id();
     while (true) {
@@ -964,6 +970,22 @@ bool Router::begin_exclusive(std::atomic<bool>* cancel) {
     exclusive_cv_.notify_all();
     load_cv_.notify_all();
     return true;
+}
+
+void Router::begin_model_deletion() {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    load_cv_.wait(lock, [&] {
+        return !is_deleting_model_ &&
+               (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+    });
+    is_deleting_model_ = true;
+    load_cv_.wait(lock, [&] { return !is_loading_; });
+}
+
+void Router::end_model_deletion() {
+    std::lock_guard<std::mutex> lock(load_mutex_);
+    is_deleting_model_ = false;
+    load_cv_.notify_all();
 }
 
 void Router::end_exclusive() {
@@ -1059,7 +1081,7 @@ void Router::load_model(const std::string& model_name,
     std::unique_lock<std::mutex> lock(load_mutex_);
 
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_
+        return !is_loading_ && !is_deleting_model_
                && (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
     }, cancel_flag);
     if (!ready) throw std::runtime_error("load cancelled");
@@ -1321,6 +1343,7 @@ void Router::load_model(const std::string& model_name,
         LOG(DEBUG, "Router") << "Starting backend (this may take a moment)..." << std::endl;
         bool load_success = false;
         bool unrecoverable_config = false;
+        bool install_busy = false;
         std::string error_message;
         auto load_start = std::chrono::steady_clock::now();
 
@@ -1332,6 +1355,10 @@ void Router::load_model(const std::string& model_name,
             auto load_end = std::chrono::steady_clock::now();
             new_server->set_load_duration_ms(std::chrono::duration_cast<std::chrono::milliseconds>(load_end - load_start).count());
             LOG(DEBUG, "Router") << "Backend started successfully in " << new_server->get_load_duration_ms() << "ms" << std::endl;
+        } catch (const BackendInstallBusyException& e) {
+            error_message = e.what();
+            install_busy = true;
+            LOG(ERROR, "Router") << "Backend load failed: " << error_message << std::endl;
         } catch (const ConfigurationException& e) {
             error_message = e.what();
             load_success = false;
@@ -1398,6 +1425,11 @@ void Router::load_model(const std::string& model_name,
             if (cancel_flag && cancel_flag->load()) {
                 LOG(INFO, "Router") << "Load cancelled, skipping nuclear retry" << std::endl;
                 throw std::runtime_error("load cancelled");
+            }
+
+            if (install_busy) {
+                LOG(INFO, "Router") << "Backend installation is busy, preserving resident models" << std::endl;
+                throw BackendInstallBusyException(error_message);
             }
 
             // Checked before the substring sniff below: the exception type is
@@ -1540,6 +1572,33 @@ void Router::unload_model(const std::string& model_name) {
             throw std::runtime_error("Model not loaded: " + model_name);
         }
         evict_server(server);
+    }
+}
+
+void Router::unload_models_for_recipe(const std::string& recipe) {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    load_cv_.wait(lock, [&] {
+        return !is_loading_ &&
+               (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id());
+    });
+
+    std::vector<WrappedServer*> matching;
+    for (const auto& server : loaded_servers_) {
+        if (server->get_recipe_options().get_recipe() == recipe) {
+            matching.push_back(server.get());
+        }
+    }
+
+    for (auto* server : matching) {
+        const std::string name = server->get_model_name();
+        LOG(INFO, "Router") << "Unloading " << name
+                            << " after " << recipe << " configuration changed" << std::endl;
+        evict_server(server);
+        if (std::any_of(loaded_servers_.begin(), loaded_servers_.end(),
+                        [server](const auto& loaded) { return loaded.get() == server; })) {
+            throw std::runtime_error("Failed to unload " + name +
+                                     " after " + recipe + " configuration changed");
+        }
     }
 }
 

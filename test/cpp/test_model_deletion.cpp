@@ -1,5 +1,7 @@
+#include "lemon/backends/strata/strata_cache.h"
 #include "lemon/config_file.h"
 #include "lemon/model_manager.h"
+#include "lemon/router.h"
 #include "lemon/utils/path_utils.h"
 #include "support/server_wired_manager.h"
 
@@ -7,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <string>
 #include "show_all_models.h"
@@ -85,6 +88,7 @@ struct Fixture {
     fs::path pair_aux;
     fs::path adopted_repo;
     fs::path foreign_upload;
+    fs::path strata_file;
 };
 
 static Fixture create_fixture() {
@@ -123,6 +127,8 @@ static Fixture create_fixture() {
     // A legacy upload row whose copy ended up outside the models directory.
     fx.foreign_upload = fx.root / "elsewhere" / "zz-foreign.gguf";
     write_file(fx.foreign_upload, "GGUF");
+    fx.strata_file = fx.root / "imported" / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf";
+    write_file(fx.strata_file, "GGUF");
 
     json user_models = {
         {"zz-hf-single",
@@ -141,6 +147,14 @@ static Fixture create_fixture() {
         {"zz-imported",
          json{{"checkpoints", json{{"main", path_to_utf8(fx.imported_file)}}},
               {"recipe", "llamacpp"},
+              {"source", "local_path"}}},
+        {"zz-strata",
+         json{{"checkpoints", json{{"main", path_to_utf8(fx.strata_file)}}},
+              {"recipe", "strata"},
+              {"source", "local_path"}}},
+        {"zz-strata-alias",
+         json{{"checkpoints", json{{"main", path_to_utf8(fx.strata_file)}}},
+              {"recipe", "strata"},
               {"source", "local_path"}}},
         {"zz-pair-a",
          json{{"checkpoints",
@@ -292,6 +306,47 @@ static void test_imported_model_delete(ModelManager& manager, const Fixture& fx)
     check("imported model no longer resolves", gone_from_cache(manager, "user.zz-imported"));
 }
 
+static void test_strata_cache_delete(ModelManager& manager, const Fixture& fx) {
+    namespace cache = lemon::backends::strata::cache;
+    const ModelInfo info = manager.get_model_info("user.zz-strata");
+    const fs::path pack = fx.root / "strata" / "rocm" / "v1" / "packs" /
+        cache::key(info.resolved_path());
+    cache::record(pack, info);
+    cache::record(pack, manager.get_model_info("user.zz-strata-alias"));
+    write_file(pack / "prepared", "data");
+    std::string error;
+    const bool completed = delete_model(manager, "user.zz-strata", error);
+    check("Strata model delete completes", completed);
+    if (!completed) std::printf("       reported: %s\n", error.c_str());
+    check("Strata shared pack remains for the other model", fs::exists(pack));
+    check("Strata model delete keeps external source", fs::exists(fx.strata_file));
+    const bool alias_completed = delete_model(manager, "user.zz-strata-alias", error);
+    check("last Strata model delete completes", alias_completed);
+    if (!alias_completed) std::printf("       reported: %s\n", error.c_str());
+    check("last Strata model delete removes its prepared pack", !fs::exists(pack));
+}
+
+static void test_strata_delete_guard(lemon::RuntimeConfig& config, ModelManager& manager) {
+    lemon::Router router(&config, &manager, nullptr);
+    router.begin_model_deletion();
+    std::atomic<bool> cancel{false};
+    std::promise<void> started;
+    auto exclusive = std::async(std::launch::async, [&] {
+        started.set_value();
+        return router.begin_exclusive(&cancel);
+    });
+    started.get_future().wait();
+    check("exclusive job waits for model deletion",
+          exclusive.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+    cancel = true;
+    const bool ready = exclusive.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    check("exclusive job can be cancelled while deletion is active", ready);
+    router.end_model_deletion();
+    const bool acquired = exclusive.get();
+    check("cancelled exclusive job does not acquire the router", !acquired);
+    if (acquired) router.end_exclusive();
+}
+
 // Extra-directory bytes are user-managed, so a delete request refuses rather than
 // removing them and points the caller at the file. Intended behaviour, not a gap.
 static void test_extra_model_delete(ModelManager& manager, const Fixture& fx) {
@@ -399,6 +454,8 @@ int main() {
         test_registry_only_delete(manager, fx);
         test_self_managed_delete_delegates(manager, fx);
         test_imported_model_delete(manager, fx);
+        test_strata_delete_guard(config, manager);
+        test_strata_cache_delete(manager, fx);
         test_uploaded_model_delete(manager, fx);
         test_adopted_cache_delete(manager, fx);
         test_shared_checkpoint_delete(manager, fx);

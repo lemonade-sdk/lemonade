@@ -95,26 +95,23 @@ public:
     void handle(RouteRequest& req, httplib::Response& res) override {
         try {
             ConfigEffects* effects = ctx_.config_effects;
+            const std::string& config_dir = ctx_.server->config_dir();
             auto result = ctx_.config->set(req.body, [effects](const json& applied) {
                 for (const auto& [key, value] : applied.items()) {
                     effects->apply(key, value);
                 }
-            });
-
-            const std::string& config_dir = ctx_.server->config_dir();
-            if (!config_dir.empty()) {
+            }, [&config_dir](const json& updated) {
+                if (config_dir.empty()) return;
                 try {
                     json user_cfg = ConfigFile::load_raw(config_dir);
-                    if (result.contains("updated") && result["updated"].is_object()) {
-                        user_cfg = utils::JsonUtils::merge(user_cfg, result["updated"]);
-                    }
+                    user_cfg = utils::JsonUtils::merge(user_cfg, updated);
                     json defaults = ConfigFile::get_defaults();
                     utils::JsonUtils::prune_matching(user_cfg, defaults);
                     ConfigFile::save(config_dir, user_cfg);
                 } catch (const std::exception& e) {
                     LOG(WARNING, "Server") << "Failed to persist config.json: " << e.what() << std::endl;
                 }
-            }
+            });
 
             res.set_content(result.dump(), "application/json");
         } catch (const std::invalid_argument& e) {

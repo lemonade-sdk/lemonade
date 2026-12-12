@@ -212,6 +212,7 @@ public:
                                    uint64_t generation);
 
     void unload_model(const std::string& model_name = "");  // Empty = unload all
+    void unload_models_for_recipe(const std::string& recipe);
 
     std::string get_loaded_model() const;
     std::string get_loaded_recipe() const;
@@ -299,6 +300,8 @@ public:
 
     bool begin_exclusive(std::atomic<bool>* cancel = nullptr);
     void end_exclusive();
+    void begin_model_deletion();
+    void end_model_deletion();
 
     std::map<std::string, bool> snapshot_loaded_models() const;
     std::map<std::string, json> unload_job_models(const std::map<std::string, int>& owned_live,
@@ -340,6 +343,7 @@ private:
     // Concurrency control for load operations
     mutable std::mutex load_mutex_;              // Protects loading state and loaded_servers_
     bool is_loading_ = false;                    // True when a load operation is in progress
+    bool is_deleting_model_ = false;
     std::condition_variable load_cv_;            // Signals when load completes
 
     // Canonicalized helpers required by registered policies, transient leases,

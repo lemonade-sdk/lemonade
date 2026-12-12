@@ -25,6 +25,7 @@ const configuration = load('modelConfiguration.ts');
 const sampler = load('samplerArgs.ts');
 const { isStrataGguf } = load('features/models/huggingFaceSearch.ts');
 const presentation = load('modelPresentation.ts');
+const detailSource = fs.readFileSync(path.resolve(root, 'components/ModelDetailPanel.tsx'), 'utf8');
 
 assert.equal(presentation.backendLabel('strata'), 'Strata');
 
@@ -58,5 +59,43 @@ assert.ok(isStrataGguf(`nested/${swift}`, catalog, ['rocm']));
 assert.ok(!isStrataGguf(swift, catalog, []));
 assert.ok(!isStrataGguf(swift, [], ['rocm']));
 assert.ok(!isStrataGguf('DeepSeek-V4.1-Flash-UD-Q8_K_XL.gguf', catalog, ['rocm']));
+
+const parallelMaxSource = detailSource.match(
+  /function strataParallelMax\(model: ModelInfo\): number \{[\s\S]*?\n\}/,
+)?.[0];
+assert.ok(parallelMaxSource, 'Strata parallel limit helper not found');
+const parallelMaxModule = { exports: {} };
+const parallelMaxOutput = ts.transpileModule(
+  `${parallelMaxSource}\nmodule.exports = strataParallelMax;`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+new Function('module', 'exports', 'mdName', parallelMaxOutput)(
+  parallelMaxModule,
+  parallelMaxModule.exports,
+  () => '',
+);
+const strataParallelMax = parallelMaxModule.exports;
+assert.equal(strataParallelMax({ strata: { family: 'inkling' } }), 64);
+assert.equal(strataParallelMax({ strata: { family: 'hy4' } }), 1);
+assert.equal(strataParallelMax({ strata: { family: 'ling32' } }), 1);
+assert.equal(strataParallelMax({ strata: { family: 'qwen4' } }), 8);
+const validSource = detailSource.match(
+  /function validStrataParallel\(model: ModelInfo, value: string\): boolean \{[\s\S]*?\n\}/,
+)?.[0];
+assert.ok(validSource);
+const validOutput = ts.transpileModule(`return (${validSource});`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const validParallel = new Function('strataParallelMax', validOutput)(strataParallelMax);
+for (const family of ['hy4', 'ling32']) {
+  const model = { strata: { family } };
+  assert.equal(validParallel(model, ''), true);
+  assert.equal(validParallel(model, '1'), true);
+  for (const value of ['2', '0', '1.5', 'abc']) assert.equal(validParallel(model, value), false);
+}
+assert.equal(validParallel({ strata: { family: 'inkling' } }, '64'), true);
+assert.equal(validParallel({ strata: { family: 'inkling' } }, '65'), false);
+assert.match(detailSource, /max=\{max\}/);
+assert.match(detailSource, /input\.stepUp\(\);[\s\S]*?input\.valueAsNumber > max/);
 
 console.log('Strata UI configuration and engine controls passed.');

@@ -74,8 +74,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `sd-cpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `sd-cpp` | cpu | core | native | linux, windows | cpu (x86_64) |
-| `strata` | cuda | experimental | python | linux, windows | nvidia_gpu (sm_120, sm_75, sm_86, sm_89) |
-| `strata` | rocm | experimental | python | linux, windows | amd_gpu (gfx1030, gfx1031, gfx1100, gfx1101, gfx1102, gfx1151, gfx1200, gfx1201) |
+| `strata` | cuda | experimental | python | linux, windows | nvidia_gpu (sm_120, sm_60, sm_61, sm_70, sm_75, sm_86, sm_89) |
+| `strata` | rocm | experimental | python | linux, windows | amd_gpu (gfx1030, gfx1031, gfx1032, gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1200, gfx1201) |
 | `strata` | sycl | experimental | python | linux | intel_gpu (arc) |
 | `strata` | cuda | experimental | python | linux | nvidia_gpu (sm_121) |
 | `strata` | metal | experimental | python | macos | metal |
@@ -210,7 +210,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 |--------|----------|------|---------|-------------|
 | `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
 | `strata_backend` | `--strata` | BACKEND | "" | Strata backend to use |
-| `strata_parallel` | `--strata-parallel` | SIZE | 1 | Concurrent Strata slots (1-8); each slot allocates its own context |
+| `strata_parallel` | `--strata-parallel` | SIZE | 1 | Concurrent slots: Qwen 1-8, Hy4-Flash 1, Inkling 1-64 |
+| `strata_drafting` | `--strata-drafting` | MODE | auto | Drafting mode: auto, mtp, dflash2, off; shape engines use their built-in drafter |
 | `strata_args` | `--strata-args` | ARGS | "" | Additional Strata engine arguments; model, context and serving mode are managed by Lemonade |
 
 #### `thenoise` — TheNoise
@@ -306,7 +307,43 @@ Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no
 
 ### Strata (`strata`)
 
-Experimental; maintained by Julian Xhokaxhiu. Runs supported Qwen models using shared weights and Strata's bundled Python preparation tools/server. Engine and Control follow `backend_versions.json`; models are registered in `server_models.json`. Flash MTP (~5.2 GB on first load, `--mtp off` to disable), KV streaming and slot telemetry use upstream support. Memory filtering uses model-compatible devices, with system RAM for integrated AMD GPUs and Apple Silicon and the device memory pool otherwise.
+Experimental; maintained by Julian Xhokaxhiu. Runs supported Qwen, Qwen4-lite, Ling-3.2-Air, Hy4-Flash and Inkling 2 Mini models using shared weights and Strata's bundled Python preparation tools/server. Engine and Control follow `backend_versions.json`; models are registered in `server_models.json`. Strata 0.2.29 supplies Control 0.1.77 and adds the updated Qwen4 MTP layer, opt-in DFlash2 drafting, and the ISTA-DASLab GSQ-RCO Qwen4 GGUF builds. The GSQ-RCO IQ2_S, IQ3_XXS and IQ3_S builds are registered for CUDA and ROCm, use the model's embedded MTP block, and retain the updated draft layer across repeated starts. Compact, Balanced and Ultra `.strata` tiers use the official `strata-q4-lite` component and include the NVIDIA vision checkpoint. GGUF builds use their companion `strata` program after preparing the split GGUF and expert pack. Both formats are registered for CUDA, ROCm and SYCL. The Strata GGUF recipes are text-only; the existing Qwen4 GGUF recipe on llama.cpp remains unchanged. The update feed identifies the original release of each engine package. Strata 0.2.25 introduced Ling-3.2-Air through `strata-ling32` with Intel, AMD, NVIDIA and Metal support. Since 0.2.21, Inkling gains improved multi-NVIDIA placement, tool-result handling, thinking-level support, and DFlash 2 instead of DSpark. Strata enables a faster path by default on selected GPUs, which can slightly change generated wording. The catalog follows Strata's offered Qwen and Ling builds.
+
+Lemonade also exposes experimental Qwen4 GGUF builds not offered by Strata Control: UD-IQ2_M, UD-IQ2_S, UD-IQ3_S, UD-IQ4_NL, UD-Q2_K_XL, UD-Q3_K_XL, UD-Q4_K_M, UD-Q4_K_S, UD-Q5_K_M, UD-Q5_K_S, UD-Q6_K and Q8_0. UD-IQ2_M, UD-IQ2_S, UD-IQ3_S and UD-Q2_K_XL are restricted to CUDA and ROCm because their expert formats are absent from the released SYCL kernels. The remaining builds are also registered for SYCL. These registrations are based on the pinned GGUF tensor formats and engine kernels; they have not all been validated with live inference. Control identifies the experimental builds internally as its Q4_K_XL GGUF family to retain MTP, but preparation reads the selected build's own weights and uses a separate pack cache.
+
+UD-IQ1_M, UD-IQ1_S, UD-IQ2_XS and UD-IQ2_XXS are excluded because the released engine lacks required expert kernels.
+
+Deleting a Strata model removes its identifiable prepared packs, including per-pack MTP files. Packs shared with another downloaded model and shared draft assets still needed by other packs are retained. Lemonade records ownership for newly prepared packs and shared drafts and can identify older packs while their original source fingerprint is available; unidentified older caches and external source files are preserved.
+
+The Strata backend's Runtime dropdown sets the server-side `strata.runtime` configuration to `qwen` (default), `qwen4-lite`, `ling32`, `hy4`, or `inkling`, independently of `flm.runtime`. Existing configurations using `qwen4` are accepted as an alias for `qwen4-lite`. Runtime-specific version pins, model visibility, install checks and config-change effects are backend-owned policies exposed through `BackendOps`; the config coordinator performs unloading and cache invalidation. Qwen includes Qwen3.6 models. Model listings show only the selected runtime's families, and loading another family fails explicitly. Changing runtime unloads loaded Strata models and refreshes the model list; a managed engine for a different runtime is marked **Update required** and must be replaced using **Update** or `lemonade backends install strata:<backend>`. External executable overrides remain user-managed.
+
+For Qwen, Lemonade sets `STRATA_NO_AUTO_CONVERSATION_CACHE=1` and `STRATA_PLE_AUTO_RAM=0` only in the Strata server subprocess. This disables Control's pre-load cache-budget increase and prevents automatic PLE-table locking before the expert arena and GPU cache are allocated. The engine still sizes the conversation cache after loading. Explicit `--conversation-cache-mib N` and `--ple-io ram` values in `--strata-args` remain unchanged. Hy4-Flash and Inkling are unaffected. This is not a total-memory limit or a guarantee against host memory pressure.
+
+For Qwen families using the expert-pack path on ROCm hosts with only available integrated AMD GPUs, Lemonade defaults to `--mmap-experts`: experts are read from the existing model files rather than held in a permanent host arena alongside the shared-memory GPU cache. File-backed pages remain reclaimable, but prefill or cache misses may require disk reads. Explicit expert-storage options in `--strata-args`, discrete or hybrid AMD GPU hosts, and Qwen3.6's separate native path are unchanged.
+
+Expert-pack configurations retain Strata's internal model name for model-specific policies and register Lemonade's public model name as an alias, so forwarded requests pass Strata's model-name validation.
+
+Published Qwen and Hy4 engines do not support `gfx1150`; Inkling does. Qwen also has no `gfx1103` prebuilt. Lemonade excludes those incompatible prebuilt choices unless a custom engine path is configured.
+
+The `qwen` runtime includes the registered `qwen`, `qwen36`, `ornith`, `unsloth`, `coder`, `gyro`, `swift`, and `nvfp4` preparation families. Hy4 and Inkling remain separate runtimes. Device and memory filtering still apply; NVFP4 models require CUDA.
+
+Qwen3.6-35B-A3B includes all 19 Unsloth MTP GGUF variants whose tensor formats the pinned Strata engine accepts: `Q8_0`, all seven `UD-IQ*` variants, and the `UD-Q2_K` through `UD-Q6_K` variants. `BF16`, `MXFP4_MOE`, and `UD-Q8_K_XL` are excluded because their routed experts or dense matrices use unsupported formats. Ornith-1.5-35B-A3B uses the same native `qwen35moe` path and includes `Q4_K_M`, `Q5_K_M`, `Q6_K`, and `Q8_0`. Both families require CUDA or ROCm.
+
+Flash-Next retains its existing ISTA-DASLab, Coder, Unsloth, Swift, Gyro, and ready-made NVFP4 entries. Additional compatible files include Swift `Q2_0` and `IQ3_S_G8` on CUDA, ROCm, and SYCL, and Gyro-L on CUDA and ROCm. Gyro-L is excluded on SYCL because its TQP expert formats have no GPU kernels, and on Metal because the pinned repacking tool cannot read those formats. Unsloth `UD-IQ1_S` is excluded because one layer's gate and up experts differ in type; BF16 experts and the NVFP4-QAD conversion path are not included. The catalog supplies preparation sizing for variants absent from upstream's menu without changing the installed Strata files.
+
+The supported Qwen entries are marked `suggested: true` so they appear in the model browser before download; `suggested: false` hides undownloaded models there. This does not select or load a model automatically, and hardware and memory filtering still apply. Download sizes come from pinned Hugging Face files; memory values are estimates, not measured inference limits. New native-path entries reserve approximately 12 GB beyond their file size for the OS and runtime. Tensor-header compatibility has been checked, but the additional variants have not all been exercised through inference.
+
+For a custom Strata Qwen engine, set `strata.runtime=qwen`, `strata.backend=rocm`, and `strata.rocm_bin=/opt/strata-engine/strata`. Model loading uses this executable without installing or updating Strata. Prepare the matching upstream Python Control bundle separately in `<lemonade-home>/bin/strata/rocm/control/`, with a valid `version.txt` in `<lemonade-home>/bin/strata/rocm/`. Missing Control files remain an error. Other backends retain normal downloads; explicit Strata backend installation commands are unchanged.
+
+Executable lookup prefers the install-root native engine over nested same-named files. Strata Control includes a `control/bin/strata` CLI wrapper, which must not be selected as the Qwen inference engine.
+
+The backend registry resolves the install spec at lookup time so installation and executable discovery follow the currently selected runtime, including changes made after server startup.
+
+`--strata-drafting auto|mtp|dflash2|off` selects Qwen drafting using upstream compatibility rules. DFlash2 preparation uses the pinned release's verified packs and vocabulary; Flash MTP downloads about 5.2 GB on first load when selected, using the GGUF draft layer directly on Metal and a runtime pack elsewhere. `--strata-args "--mtp off"` remains supported. Hy4-Flash and Inkling use their built-in DFly2 and DFlash 2 drafters, respectively (`auto` or `off`), and their catalog entries include the vision companion. Inkling's DFlash 2 checkpoint is passed to the engine through its supported `STRATA_INK_DFLASH2` override. Qwen supports 1-8 concurrent slots, Hy4-Flash one, and Inkling 1-64. Unsupported drafting/parallelism combinations fail explicitly. Offline loads require the selected engine and drafter to be prepared already.
+
+KV streaming and slot telemetry use upstream support. Memory filtering uses model-compatible devices, with system RAM for integrated AMD GPUs and Apple Silicon and the device memory pool otherwise. The new hybrid models' minimum resident sizes are admission floors, not guarantees that every context/parallelism/vision combination fits the GPU.
+
+For Hy4-Flash and Inkling, `--strata-drafting off` passes an explicit `--draft off` to the engine; `auto` retains upstream drafter selection. Inkling measures drafting speed with two short runs on first load, which can add about three minutes. The decision is cached with the prepared model and remeasured when upstream detects a different placement. When the engine reports speculative activity, chat responses include `timings.draft_n` (drafts offered) and `timings.draft_n_accepted` (drafts accepted). The Strata benchmark records these as `drafts_offered` and `drafts_accepted` per request in `results.json`. Positive offered counts confirm activity, while accepted/offered measures acceptance, not speedup. Missing counters mean activity was not reported; zero counts can occur when a request does not use speculation. Lemonade's `/stats` endpoint does not currently expose these counters.
 
 To upgrade Strata, bump its release pins. Exact asset names and hashes come from that release's checksum and Control install manifests, cached in memory without GitHub API lookups. A complete pinned install can be reused on metadata fetch failure unless installation is forced.
 

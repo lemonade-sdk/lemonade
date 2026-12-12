@@ -1,3 +1,4 @@
+#include "lemon/error_types.h"
 #include "lemon/server/download_manager.h"
 
 #include <atomic>
@@ -62,8 +63,77 @@ static void test_canceled_waiter_leaves_the_install_running() {
           install_finished.load() && first_done.load());
 }
 
+static void test_exclusive_install_rejects_joiners() {
+    for (bool existing_exclusive : {false, true}) {
+        DownloadManager downloads;
+        std::atomic<bool> started{false};
+        std::atomic<bool> release{false};
+        auto install = [&](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+            started.store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        downloads.start("backend:strata:rocm", "backend", "strata:rocm",
+                        install, true, existing_exclusive);
+        while (!started.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+        bool rejected = false;
+        try {
+            downloads.run_tracked("backend:strata:rocm", "backend", "strata:rocm",
+                                  install, nullptr, !existing_exclusive);
+        } catch (const lemon::BackendInstallBusyException&) {
+            rejected = true;
+        }
+        check(existing_exclusive ? "wait: ordinary install cannot join a runtime switch"
+                                 : "wait: runtime switch cannot join an ordinary install",
+              rejected);
+        release.store(true);
+        downloads.cancel_all();
+    }
+}
+
+static void test_runtime_metadata_follows_job() {
+    DownloadManager downloads;
+    const std::string id = "backend:strata:rocm";
+    try {
+        downloads.run_tracked(id, "backend", "strata:rocm",
+            [](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+                throw std::runtime_error("download failed");
+            }, nullptr, true, "inkling");
+    } catch (const std::runtime_error&) {}
+    auto jobs = downloads.list();
+    check("wait: failed runtime switch retains its requested runtime",
+          jobs.size() == 1 && jobs[0].value("strata_runtime", "") == "inkling");
+
+    std::atomic<bool> release{false};
+    auto ordinary = [&](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    };
+    const auto restarted = downloads.start(id, "backend", "strata:rocm", ordinary);
+    check("wait: replacement ordinary install clears old runtime metadata",
+          restarted.contains("strata_runtime") && restarted["strata_runtime"] == "");
+    release.store(true);
+    downloads.cancel_all();
+}
+
+static void test_contention_type_survives_worker() {
+    DownloadManager downloads;
+    bool caught = false;
+    try {
+        downloads.run_tracked("backend:strata:rocm", "backend", "strata:rocm",
+            [](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+                throw lemon::BackendInstallBusyException("install in progress");
+            });
+    } catch (const lemon::BackendInstallBusyException& e) {
+        caught = std::string(e.what()) == "install in progress";
+    }
+    check("wait: installation contention retains its type through the worker", caught);
+}
+
 int main() {
     test_canceled_waiter_leaves_the_install_running();
+    test_exclusive_install_rejects_joiners();
+    test_runtime_metadata_follows_job();
+    test_contention_type_survives_worker();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;

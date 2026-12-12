@@ -144,6 +144,22 @@ function activeRecipeForModel(model: ModelInfo | null | undefined): string {
   return String(first?.recipe || first?.name || first?.id || '').trim().toLowerCase();
 }
 
+function strataParallelMax(model: ModelInfo): number {
+  const strata = model.strata;
+  const family = strata && typeof strata === 'object'
+    ? String((strata as Record<string, unknown>).family || '').toLowerCase()
+    : '';
+  if (family === 'inkling') return 64;
+  if (family === 'hy4' || family === 'ling32') return 1;
+  return 8;
+}
+
+function validStrataParallel(model: ModelInfo, value: string): boolean {
+  const text = value.trim();
+  const number = Number(text);
+  return !text || (Number.isInteger(number) && number >= 1 && number <= strataParallelMax(model));
+}
+
 function recipesForDisplay(model: ModelInfo | null | undefined): string[] {
   if (!model) return [];
   const out: string[] = [];
@@ -1619,7 +1635,7 @@ const ModelConfigurationTab: React.FC<{
   onDirtyChange?: (dirty: boolean) => void;
   /** Filled with a getter for the load settings as shown, so the panel's Load
       action can apply them without saving them. */
-  loadOptionsRef?: React.MutableRefObject<(() => Record<string, unknown>) | null>;
+  loadOptionsRef?: React.MutableRefObject<(() => Record<string, unknown> | null) | null>;
 }> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onAddEngineVariant, onReloadModel, onDirtyChange, loadOptionsRef }) => {
   const { t } = useI18n();
   const name = mdName(model);
@@ -1851,11 +1867,21 @@ const ModelConfigurationTab: React.FC<{
     return sanitizeRecipeOptions(raw);
   };
 
+  const validateParallel = (): boolean => {
+    if (activeRecipe !== 'strata' || !recipeKeys.includes('strata_parallel')) return true;
+    const value = (recipeDraft.strata_parallel || '').trim();
+    const max = strataParallelMax(model);
+    if (validStrataParallel(model, value)) return true;
+    setNotice(t('Parallel slots must be an integer between 1 and {max}.', { max }));
+    return false;
+  };
+
   const saveConfig = async (showNotice = true): Promise<boolean> => {
     if (!serverOptionsLoaded) {
       if (showNotice) setNotice(t('Saved model options are still loading from lemond.'));
       return false;
     }
+    if (!validateParallel()) return false;
 
     const nextOptions = buildConfigOptions();
     const patch: Record<string, unknown> = {};
@@ -1945,13 +1971,16 @@ const ModelConfigurationTab: React.FC<{
   // it, which an effect would still be one draft behind. Until the fetch lands
   // there is nothing on screen to apply, and an empty draft would read as a
   // tombstone for every option, so the button falls back to the saved ones.
-  if (loadOptionsRef) loadOptionsRef.current = serverOptionsLoaded ? buildLoadOptions : null;
+  if (loadOptionsRef) loadOptionsRef.current = serverOptionsLoaded
+    ? () => validateParallel() ? buildLoadOptions() : null
+    : null;
   useEffect(() => () => {
     if (loadOptionsRef) loadOptionsRef.current = null;
   }, [loadOptionsRef]);
 
   const reloadViaPanel = async () => {
     if (!loadedModel || !onReloadModel || !serverOptionsLoaded) return;
+    if (!validateParallel()) return;
     const reloadName = name;
     const successNotice = hasLoadSettingChanges
       ? 'Model reloaded with the settings shown here. Save to keep them.'
@@ -2131,11 +2160,16 @@ const ModelConfigurationTab: React.FC<{
     }
 
     if (recipeOptionIsNumeric(systemInfo, activeRecipe, String(key))) {
+      const max = key === 'strata_parallel' ? strataParallelMax(model) : key === 'parallel_requests' ? 8 : undefined;
       const stepNumericInput = (direction: -1 | 1) => {
         const input = document.getElementById(fieldId);
         if (!(input instanceof HTMLInputElement)) return;
-        if (direction > 0) input.stepUp();
-        else input.stepDown();
+        if (direction > 0) {
+          input.stepUp();
+          if (max !== undefined && input.valueAsNumber > max) input.value = String(max);
+        } else {
+          input.stepDown();
+        }
         setRecipeDraft(prev => ({ ...prev, [String(key)]: input.value }));
       };
 
@@ -2148,7 +2182,7 @@ const ModelConfigurationTab: React.FC<{
               className="input detail-configuration__number-input"
               type="number"
               min={key === 'strata_parallel' ? 1 : key === 'parallel_requests' ? 0 : undefined}
-              max={key === 'strata_parallel' || key === 'parallel_requests' ? 8 : undefined}
+              max={max}
               value={draftValue}
               placeholder={optionalDisplayValue(baseValue) || ''}
               aria-labelledby={`${fieldId}-label`}
@@ -2834,13 +2868,20 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelHeadingRef = useRef<HTMLHeadingElement>(null);
   const [configHasUnsavedChanges, setConfigHasUnsavedChanges] = useState(false);
-  const configLoadOptionsRef = useRef<(() => Record<string, unknown>) | null>(null);
+  const configLoadOptionsRef = useRef<(() => Record<string, unknown> | null) | null>(null);
 
   const loadWithShownConfiguration = useCallback((
     start: (model: ModelInfo, recipeOptions?: Record<string, unknown>) => void,
     target: ModelInfo,
   ) => {
-    start(target, configLoadOptionsRef.current?.() ?? {});
+    const options = configLoadOptionsRef.current ? configLoadOptionsRef.current() : {};
+    if (options !== null) {
+      start(target, options);
+    } else {
+      setActiveTab('config');
+      const fieldId = `config-${mdName(target)}-strata_parallel`.replace(/[^a-zA-Z0-9_-]/g, '-');
+      window.requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
+    }
   }, []);
 
   const detailName = model ? mdName(model) : '';

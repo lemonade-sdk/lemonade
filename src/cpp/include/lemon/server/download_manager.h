@@ -30,10 +30,11 @@ public:
     ~DownloadManager();
 
     // Starts operation on a worker thread under id, or returns the job already running
-    // under that id. Returns the job's snapshot.
+    // under that id. Exclusive operations reject an existing job and cannot be joined.
     nlohmann::json start(const std::string& id, const std::string& type,
                          const std::string& display_name, Operation operation,
-                         bool show_before_progress = true);
+                         bool show_before_progress = true, bool exclusive = false,
+                         const std::string& strata_runtime = {});
 
     // Same server-owned job, but waits for an install required by a model load.
     // No-op installations without a download stay hidden from the download list.
@@ -41,7 +42,8 @@ public:
     // goes on, since other callers may be waiting for the same install.
     void run_tracked(const std::string& id, const std::string& type,
                      const std::string& display_name, Operation operation,
-                     std::atomic<bool>* cancel = nullptr);
+                     std::atomic<bool>* cancel = nullptr, bool exclusive = false,
+                     const std::string& strata_runtime = {});
 
     // Snapshots of every visible job, expiring completed jobs past their grace period.
     nlohmann::json list();
@@ -71,6 +73,8 @@ private:
         std::string status;
         std::string cancel_action;
         std::string error;
+        std::string strata_runtime;
+        bool install_busy = false;
         nlohmann::json progress;
         uint64_t completed_files_bytes = 0;
         uint64_t current_file_bytes_total = 0;
@@ -86,6 +90,7 @@ private:
         bool stop_acknowledged = false;
         bool running = false;
         bool visible = true;
+        bool exclusive = false;
         std::chrono::steady_clock::time_point terminal_since;
         // Protects worker publication/join. A job can be visible in the registry
         // while start() is still joining the previous worker; removals and
@@ -95,6 +100,10 @@ private:
         std::thread worker;
     };
 
+    std::shared_ptr<Job> start_job(const std::string& id, const std::string& type,
+                                   const std::string& display_name, Operation operation,
+                                   bool show_before_progress, bool exclusive,
+                                   const std::string& strata_runtime);
     static nlohmann::json progress_to_json(const DownloadProgress& progress);
     static nlohmann::json job_to_json(const std::shared_ptr<Job>& job);
     static bool is_visible(const std::shared_ptr<Job>& job);

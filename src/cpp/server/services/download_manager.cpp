@@ -6,6 +6,7 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/error_types.h"
 #include "lemon/models/model_errors.h"
 #include "lemon/models/registry_types.h"
 #include "lemon/server/api_route.h"
@@ -52,6 +53,9 @@ json DownloadManager::job_to_json(const std::shared_ptr<Job>& job) {
     item["model_name"] = job->display_name;
     item["status"] = job->status;
     item["running"] = job->running;
+    if (job->type == "backend" && job->display_name.rfind("strata:", 0) == 0) {
+        item["strata_runtime"] = job->strata_runtime;
+    }
     if (!job->error.empty()) {
         item["error"] = job->error;
     }
@@ -101,7 +105,17 @@ void DownloadManager::join(const std::shared_ptr<Job>& job) {
 
 json DownloadManager::start(const std::string& download_id, const std::string& download_type,
                             const std::string& display_name, Operation operation,
-                            bool show_before_progress) {
+                            bool show_before_progress, bool exclusive, const std::string& strata_runtime) {
+    auto job = start_job(download_id, download_type, display_name, std::move(operation),
+                         show_before_progress, exclusive, strata_runtime);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return job_to_json(job);
+}
+
+std::shared_ptr<DownloadManager::Job> DownloadManager::start_job(
+    const std::string& download_id, const std::string& download_type,
+    const std::string& display_name, Operation operation, bool show_before_progress,
+    bool exclusive, const std::string& strata_runtime) {
     std::shared_ptr<Job> old_job;
     auto job = std::make_shared<Job>();
     job->id = download_id;
@@ -110,6 +124,8 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
     job->status = "downloading";
     job->running = true;
     job->visible = show_before_progress;
+    job->exclusive = exclusive;
+    job->strata_runtime = strata_runtime;
     job->progress = {
         {"id", download_id},
         {"type", download_type},
@@ -135,7 +151,10 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
         auto existing = jobs_.find(download_id);
         if (existing != jobs_.end()) {
             if (existing->second->running || existing->second->status == "downloading") {
-                return job_to_json(existing->second);
+                if (exclusive || existing->second->exclusive) {
+                    throw BackendInstallBusyException("Conflicting backend installation is already in progress: " + download_id);
+                }
+                return existing->second;
             }
             old_job = existing->second;
         }
@@ -244,6 +263,7 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
                 job->terminal_since = std::chrono::steady_clock::time_point{};
                 job->error = e.what();
                 job->progress["error"] = e.what();
+                job->install_busy = dynamic_cast<const BackendInstallBusyException*>(&e) != nullptr;
             }
             job->running = false;
             if (job->status == "cancelled") {
@@ -254,22 +274,18 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
     });
     worker_lock.unlock();
 
-    // The worker can update the job as soon as it starts, so the snapshot is taken
-    // under the same mutex its progress callback holds.
-    std::lock_guard<std::mutex> lock(mutex_);
-    return job_to_json(job);
+    return job;
 }
 
 void DownloadManager::run_tracked(const std::string& id, const std::string& type,
                                   const std::string& display_name, Operation operation,
-                                  std::atomic<bool>* cancel) {
+                                  std::atomic<bool>* cancel, bool exclusive,
+                                  const std::string& strata_runtime) {
     // Reuse (or join) exactly the job that /install and /downloads already own.
     // Keep the model-load request blocked until the backend is ready.
-    start(id, type, display_name, std::move(operation), /*show_before_progress=*/false);
+    const auto job = start_job(id, type, display_name, std::move(operation),
+                               /*show_before_progress=*/false, exclusive, strata_runtime);
     std::unique_lock<std::mutex> lock(mutex_);
-    auto it = jobs_.find(id);
-    if (it == jobs_.end()) throw std::runtime_error("Download job disappeared: " + id);
-    const auto job = it->second;
     if (!cancel) {
         completed_cv_.wait(lock, [&] { return !job->running; });
     } else {
@@ -279,6 +295,7 @@ void DownloadManager::run_tracked(const std::string& id, const std::string& type
         }
     }
     if (job->status == "completed") return;
+    if (job->install_busy) throw BackendInstallBusyException(job->error);
     if (!job->error.empty()) throw std::runtime_error(job->error);
     throw std::runtime_error("Backend installation " + job->status + ": " + id);
 }
@@ -456,6 +473,7 @@ nlohmann::ordered_json DownloadManager::job_schema() {
             "id": {"type": "string", "description": "Stable download id. Model downloads use `model:<model_name>`. Backend downloads use `backend:<recipe>:<backend>`."},
             "type": {"enum": ["model", "backend"], "description": "Download type."},
             "model_name": {"type": "string", "description": "Lemonade model name associated with the job, or `recipe:backend` for a backend job."},
+            "strata_runtime": {"type": "string", "description": "Requested Strata runtime for a backend job, or an empty string for an ordinary Strata install."},
             "status": {"enum": ["downloading", "paused", "cancelled", "completed", "error"], "description": "Current state: `downloading`, `paused`, `cancelled`, `completed`, or `error`."},
             "running": {"type": "boolean", "description": "Whether the download worker is still active. A terminal-looking status may still have `running=true` while the worker is releasing resources."},
             "file": {"type": "string", "description": "The file downloading now."},

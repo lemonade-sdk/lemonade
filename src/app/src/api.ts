@@ -399,6 +399,7 @@ export interface DownloadProgressEvent {
   type?: 'model' | 'backend' | string;
   model_name?: string;
   name?: string;
+  strata_runtime?: string;
   status?: 'downloading' | 'paused' | 'completed' | 'error' | 'cancelled' | string;
   running?: boolean;
   created_at?: number | string;
@@ -2278,10 +2279,14 @@ class LemonadeAPI {
   }
 
   async setRuntimeConfig(changes: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this._json<Record<string, unknown>>('/internal/set', {
+    const result = await this._json<Record<string, unknown>>('/internal/set', {
       method: 'POST',
       body: changes,
     });
+    if ('strata_runtime' in changes || (isObject(changes.strata) && 'runtime' in changes.strata)) {
+      this._notifyModelsChanged();
+    }
+    return result;
   }
 
   async getDefaultContextSize(): Promise<LemonadeContextDefault | undefined> {
@@ -2376,7 +2381,7 @@ class LemonadeAPI {
   async installBackend(
     recipe: string,
     backend: string,
-    callbacks?: { onProgress?: (data: Record<string, unknown>) => void; onComplete?: () => void; onError?: (err: Error) => void },
+    callbacks?: { onProgress?: (data: Record<string, unknown>) => void; onComplete?: () => void; onError?: (err: Error) => void; strataRuntime?: string },
   ): Promise<void> {
     const completeBackendInstall = () => {
       callbacks?.onComplete?.();
@@ -2386,7 +2391,8 @@ class LemonadeAPI {
     try {
       const resp = await this._fetch('/api/v1/install', {
         method: 'POST',
-        body: { recipe, backend, stream: true, subscribe: false },
+        body: { recipe, backend, stream: true, subscribe: false, ...(callbacks?.strataRuntime ? { strata_runtime: callbacks.strataRuntime } : {}) },
+        auth: callbacks?.strataRuntime ? 'admin' : 'api',
         cache: 'no-store',
       });
 

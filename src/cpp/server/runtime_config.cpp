@@ -4,6 +4,7 @@
 #include "lemon/models/configured_catalog.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
+#include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/rate_limit_utils.h"
 #include <algorithm>
@@ -118,6 +119,23 @@ static void validate_extra_models_dir_access(const std::string& raw_dir) {
         throw std::invalid_argument(
             "'extra_models_dir' is not readable by the Lemonade server: " +
             raw_dir + " (" + read_ec.message() + ")");
+    }
+}
+
+static void restore_applied_diff(json& current, const json& previous, const json& diff) {
+    for (auto& [key, changed] : diff.items()) {
+        if (changed.is_object()) {
+            if (!current.contains(key) || !current[key].is_object() ||
+                !previous.contains(key) || !previous[key].is_object()) {
+                if (previous.contains(key)) current[key] = previous[key];
+                else current.erase(key);
+                continue;
+            }
+            restore_applied_diff(current[key], previous[key], changed);
+            continue;
+        }
+        if (previous.contains(key)) current[key] = previous[key];
+        else current.erase(key);
     }
 }
 
@@ -1248,6 +1266,13 @@ void RuntimeConfig::validate_backend(const std::string& backend, const std::stri
             throw std::invalid_argument("'flm.runtime' must be 'xrt' or 'hrx'");
         }
     }
+    else if (backend == "strata" && key == "runtime") {
+        if (!value.is_string() || (value != "qwen" && value != "qwen4-lite" && value != "qwen4" &&
+                                   value != "ling32" && value != "hy4" && value != "inkling")) {
+            throw std::invalid_argument(
+                "'strata.runtime' must be 'qwen', 'qwen4-lite', 'ling32', 'hy4' or 'inkling'");
+        }
+    }
     else if (key == "prefer_system") {
         if (!value.is_boolean()) {
             throw std::invalid_argument("'" + backend + "." + key + "' must be a boolean");
@@ -1383,7 +1408,8 @@ void RuntimeConfig::apply_changes(const json& changes, json& applied_diff) {
     }
 }
 
-json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effect_cb) {
+json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effect_cb,
+                        ConfigSideEffectCallback persist_cb) {
     if (!changes.is_object() || changes.empty()) {
         throw std::invalid_argument("Request body must be a non-empty JSON object");
     }
@@ -1395,11 +1421,17 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         validate(key, value);
     }
 
+    std::unique_lock<std::mutex> set_lock(set_mutex_);
+    effect_cv_.wait(set_lock, [this] { return !effect_in_progress_; });
     json applied_diff = json::object();
     json updated = json::object();
+    json previous_config_before_applied_diff;
+    json previous_pending_effects;
 
     {
         std::unique_lock lock(mutex_);
+        previous_config_before_applied_diff = config_;
+        previous_pending_effects = pending_effects_;
         apply_changes(normalized_changes, applied_diff);
 
         // Build updated response
@@ -1408,16 +1440,118 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
         }
     } // Lock released
 
-    // Execute side effects outside the lock
-    if (side_effect_cb && !applied_diff.empty()) {
-        side_effect_cb(applied_diff);
+    if (side_effect_cb || !pending_effects_.empty()) {
+        pending_effects_ = utils::JsonUtils::merge(pending_effects_, applied_diff);
+        if (applied_diff.contains("telemetry")) {
+            for (const char* section : {"otlp", "usage_log"}) {
+                if (!applied_diff["telemetry"].contains(section) ||
+                    !applied_diff["telemetry"][section].is_object()) continue;
+                for (const auto& [key, value] : applied_diff["telemetry"][section].items()) {
+                    pending_effects_["telemetry"][section][key] = value;
+                }
+            }
+        }
+    }
+    if (side_effect_cb && !pending_effects_.empty()) {
+        updated = utils::JsonUtils::merge(pending_effects_, updated);
+        json pending = pending_effects_;
+        try {
+            effect_in_progress_ = true;
+            set_lock.unlock();
+            side_effect_cb(pending);
+            set_lock.lock();
+            {
+                std::unique_lock lock(mutex_);
+                pending_effects_ = json::object();
+            }
+            effect_in_progress_ = false;
+            effect_cv_.notify_all();
+        } catch (...) {
+            set_lock.lock();
+            {
+                std::unique_lock lock(mutex_);
+                restore_applied_diff(config_, previous_config_before_applied_diff, applied_diff);
+                pending_effects_ = previous_pending_effects;
+                if (applied_diff.contains("broadcast")) broadcast_override_ = std::nullopt;
+                if (applied_diff.contains("allowed_origins")) {
+                    allowed_origins_override_ = previous_config_before_applied_diff.contains("allowed_origins")
+                        ? previous_config_before_applied_diff["allowed_origins"].get<std::string>()
+                        : std::string{};
+                }
+            }
+            effect_in_progress_ = false;
+            effect_cv_.notify_all();
+            throw;
+        }
     }
 
+    if (persist_cb) {
+        try {
+            persist_cb(updated);
+        } catch (...) {
+            {
+                std::unique_lock lock(mutex_);
+                restore_applied_diff(config_, previous_config_before_applied_diff, applied_diff);
+                pending_effects_ = previous_pending_effects;
+                if (applied_diff.contains("broadcast")) broadcast_override_ = std::nullopt;
+                if (applied_diff.contains("allowed_origins")) {
+                    allowed_origins_override_ = previous_config_before_applied_diff.contains("allowed_origins")
+                        ? previous_config_before_applied_diff["allowed_origins"].get<std::string>()
+                        : std::string{};
+                }
+            }
+            throw;
+        }
+    }
     json response = {{"status", "success"}, {"updated", updated}};
     if (!message.empty()) {
         response["message"] = message;
     }
     return response;
+}
+
+void RuntimeConfig::set_strata_runtime_transactionally(
+    const std::string& expected, const std::string& runtime,
+    const std::function<void(const std::function<void()>&)>& transaction,
+    ConfigSideEffectCallback side_effect_cb) {
+    set_strata_runtime_transactionally_impl(expected, runtime, transaction, side_effect_cb, {});
+}
+
+void RuntimeConfig::set_strata_runtime_transactionally_impl(
+    const std::string& expected, const std::string& runtime,
+    const std::function<void(const std::function<void()>&)>& transaction,
+    ConfigSideEffectCallback side_effect_cb, const std::function<void()>& on_wait) {
+    validate_backend("strata", "runtime", runtime);
+    std::unique_lock<std::mutex> set_lock(set_mutex_, std::defer_lock);
+    if (!set_lock.try_lock()) {
+        if (on_wait) on_wait();
+        set_lock.lock();
+    }
+    if (!pending_effects_.empty()) {
+        throw std::runtime_error("Pending configuration effects must be retried before switching Strata");
+    }
+    const auto normalize = [](const std::string& value) {
+        return value.empty() ? std::string("qwen") :
+            value == "qwen4" ? std::string("qwen4-lite") : value;
+    };
+    if (normalize(backend_string("strata", "runtime")) != normalize(expected)) {
+        throw std::runtime_error("Strata runtime changed during install; retry the update");
+    }
+    const json previous = snapshot();
+    transaction([&] {
+        json applied = json::object();
+        {
+            std::unique_lock lock(mutex_);
+            apply_changes({{"strata", {{"runtime", runtime}}}}, applied);
+        }
+        try {
+            if (side_effect_cb && !applied.empty()) side_effect_cb(applied);
+        } catch (...) {
+            std::unique_lock lock(mutex_);
+            config_ = previous;
+            throw;
+        }
+    });
 }
 
 json RuntimeConfig::snapshot() const {

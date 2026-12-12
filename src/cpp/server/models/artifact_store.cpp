@@ -840,9 +840,28 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     ModelInfo current = info;
     resolve_all(current);
 
+    const auto remove_derived = [&] {
+        const auto* ops = backends::ops_for(info.recipe);
+        if (!ops->has_derived_artifacts()) return;
+        std::vector<ModelInfo> others;
+        for (const auto& [name, model] : all_models) {
+            if (name == info.model_name || model.recipe != info.recipe || !model.downloaded) continue;
+            ModelInfo other = model;
+            resolve_all(other);
+            others.push_back(std::move(other));
+        }
+        try {
+            ops->remove_derived_artifacts(current, others);
+        } catch (const std::exception& e) {
+            LOG(WARNING, "ModelStore") << "Failed to clean derived artifacts for "
+                                       << info.model_name << ": " << e.what() << std::endl;
+        }
+    };
+
     // A download that never resolved can still leave resumable .partial files and
     // a manifest behind.
     if (current.resolved_path().empty()) {
+        remove_derived();
         report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
         return report;
     }
@@ -850,6 +869,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     // Nothing lemond wrote: imported bytes stay where their owner put them, and an
     // incomplete copy in a registry cache has nothing to remove.
     if (ownership.cache_dir.empty()) {
+        remove_derived();
         return report;
     }
 
@@ -868,6 +888,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
         report.outside_managed_cache = true;
         return report;
     }
+
+    remove_derived();
 
     for (const std::string& type : ownership.cache_dir) {
         const std::string checkpoint = info.checkpoint(type);

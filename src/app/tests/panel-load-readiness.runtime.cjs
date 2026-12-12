@@ -19,7 +19,13 @@ const code = ts.transpileModule(`return ${initializer.getText(source)};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const ref = { current: null };
-const load = Function('useCallback', 'configLoadOptionsRef', code)(callback => callback, ref);
+let selectedTab;
+let focused;
+const load = Function('useCallback', 'configLoadOptionsRef', 'setActiveTab', 'mdName', 'window', 'document', code)(
+  callback => callback, ref, tab => { selectedTab = tab; }, model => model.id,
+  { requestAnimationFrame: callback => callback() },
+  { getElementById: id => ({ focus: () => { focused = id; } }) },
+);
 const model = { id: 'user.Test' };
 const requests = [];
 const start = (...args) => requests.push(args);
@@ -34,6 +40,12 @@ ref.current = () => ({ llamacpp_args: null, merge_args: false });
 load(start, model);
 assert.deepEqual(requests.at(-1), [model, { llamacpp_args: null, merge_args: false }],
   'an intentional clear after options arrive must retain its protected fields');
+ref.current = () => null;
+const count = requests.length;
+load(start, model);
+assert.equal(requests.length, count, 'invalid configuration must not start a load');
+assert.equal(selectedTab, 'config');
+assert.equal(focused, 'config-user-Test-strata_parallel');
 ref.current = null;
 load(start, model);
 assert.deepEqual(requests.at(-1), [model, {}],

@@ -6,6 +6,7 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include "lemon/backend_manager.h"
+#include "lemon/backends/backend_registry.h"
 #include "lemon/logging_config.h"
 #include "lemon/model_manager.h"
 #include "lemon/router.h"
@@ -85,25 +86,14 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
             if (value.contains("usage_log")) usage::start();
         }
     } else if (value.is_object()) {
-        // Nested backend section change (llamacpp / whispercpp / sdcpp / ryzenai / kokoro).
-        // Recipe defaults (e.g. default_backend) are derived from these settings, so
-        // drop the memoized recipes so the next /system-info recomputes them.
+        // Recipe defaults depend on backend configuration and must be recomputed.
         SystemInfoCache::invalidate_recipes();
-        if (key == "flm" && value.contains("runtime")) {
-            for (const auto& model : ctx_.router->get_all_loaded_models()) {
-                if (model.value("recipe", "") != "flm") continue;
-                const std::string name = model.value("model_name", "");
-                if (name.empty()) continue;
-                LOG(INFO, "Server") << "Unloading " << name
-                                    << " after flm.runtime changed" << std::endl;
-                try {
-                    ctx_.router->unload_model(name);
-                } catch (const std::exception& e) {
-                    LOG(WARNING, "Server") << "Failed to unload " << name
-                                           << ": " << e.what() << std::endl;
-                }
-            }
+        const std::string recipe = RuntimeConfig::config_section_to_recipe(key);
+        const auto effects = backends::ops_for(recipe)->config_change_effects(value);
+        if (effects.unload_models) {
+            ctx_.router->unload_models_for_recipe(recipe);
         }
+        if (effects.invalidate_models_cache) ctx_.model_manager->invalidate_models_cache();
         for (auto& [sub_key, sub_value] : value.items()) {
             if (sub_key.size() >= 4
                 && sub_key.compare(sub_key.size() - 4, 4, "_bin") == 0) {
@@ -180,6 +170,7 @@ void ConfigEffects::apply_bin_change(const std::string& section,
     } catch (const std::exception& e) {
         LOG(WARNING, "Server") << "install_backend(" << recipe << ":" << backend
                                << ") failed after *_bin change: " << e.what() << std::endl;
+        if (recipe == "strata") throw;
     }
 
     // Best-effort reload of previously-loaded models on the new binary.

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
@@ -24,12 +26,18 @@ namespace lemon::backends {
         std::string filename;
         std::string directory;
         std::vector<std::string> required_files;
+        std::string version_override;
 
         bool is_complete(const std::string& root) const {
             for (const auto& file : required_files) {
                 if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
                     return false;
                 }
+            }
+            if (!version_override.empty()) {
+                std::ifstream marker(fs::path(root) / directory / ".lemonade-release");
+                std::string installed_version;
+                if (!std::getline(marker, installed_version) || installed_version != version_override) return false;
             }
             return !required_files.empty();
         }
@@ -60,19 +68,27 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using RuntimeInstallParamsFn = InstallParams(*)(const std::string& backend,
+                                                        const std::string& version,
+                                                        const std::string& runtime);
+        RuntimeInstallParamsFn install_params_for_runtime_fn = nullptr;
         using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
                                                                const std::string& version);
         AdditionalAssetsFn additional_assets_fn = nullptr;
         using AssetHashFn = std::string(*)(const std::string& version, const std::string& filename);
         AssetHashFn asset_hash_fn = nullptr;
+        using AssetReleaseFn = std::string(*)(const std::string& version, const std::string& filename);
+        AssetReleaseFn asset_release_fn = nullptr;
 
         using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
         BuildMatchesFn build_matches;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false, BuildMatchesFn matches = nullptr)
+                    bool split = false, BuildMatchesFn matches = nullptr,
+                    RuntimeInstallParamsFn runtime_fn = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
+              supports_split_archive(split), install_params_fn(fn),
+              install_params_for_runtime_fn(runtime_fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -152,7 +168,12 @@ namespace lemon::backends {
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
                                         const std::string& url = "",
-                                        const std::string& release_dir = "");
+                                        const std::string& release_dir = "",
+                                        std::function<void()> pre_promotion_check = nullptr,
+                                        std::function<std::string(const std::string&, const std::string&,
+                                                                  const std::string&,
+                                                                  std::atomic<bool>*)> promote = nullptr,
+                                        std::atomic<bool>* cancel = nullptr);
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the

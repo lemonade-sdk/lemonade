@@ -1,5 +1,6 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/install_staging.h"
+#include "lemon/backends/backend_ops.h"
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
@@ -862,8 +863,7 @@ namespace lemon::backends {
             throw std::runtime_error("backend_versions.json is missing version for backend: " + backend_id);
         }
 
-        std::string version = recipe_config[resolved_backend].get<std::string>();
-        return version;
+        return ops_for(recipe)->expected_version(recipe_config, resolved_backend);
     }
 
     void BackendUtils::install_from_github(const BackendSpec& spec,
@@ -874,7 +874,12 @@ namespace lemon::backends {
                                            DownloadProgressCallback progress_cb,
                                            const std::string& archive_subdir,
                                            const std::string& url,
-                                           const std::string& release_dir) {
+                                           const std::string& release_dir,
+                                           std::function<void()> pre_promotion_check,
+                                           std::function<std::string(const std::string&, const std::string&,
+                                                                     const std::string&,
+                                                                     std::atomic<bool>*)> promote,
+                                           std::atomic<bool>* cancel) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
@@ -938,6 +943,7 @@ namespace lemon::backends {
             }
         }
 
+        if (promote) needs_install = true;
         if (needs_install) {
             const auto additional_assets = spec.additional_assets_fn
                 ? spec.additional_assets_fn(backend, expected_version) : std::vector<BackendAsset>{};
@@ -1022,22 +1028,27 @@ namespace lemon::backends {
 
             const std::string source = BackendUtils::effective_backend_source();
             const std::string endpoint = modelscope_endpoint();
+            const std::string asset_release = spec.asset_release_fn && url.empty()
+                ? spec.asset_release_fn(expected_version, filename) : expected_version;
+            if (spec.asset_release_fn && url.empty() && !utils::is_safe_path_component(asset_release)) {
+                throw std::runtime_error("Invalid backend asset release: " + asset_release);
+            }
             auto asset_url = [&](const std::string& name) {
                 return url.empty()
-                    ? backend_source::release_asset_url(source, endpoint, repo, expected_version, name)
+                    ? backend_source::release_asset_url(source, endpoint, repo, asset_release, name)
                     : url;
             };
             auto expected_hash_for = [&](const std::string& name) {
                 std::string hash =
-                    lookup_expected_asset_hash(source, spec.recipe, backend, expected_version, repo, name);
+                    lookup_expected_asset_hash(source, spec.recipe, backend, asset_release, repo, name);
                 if (hash.empty() && spec.asset_hash_fn) {
                     hash = spec.asset_hash_fn(expected_version, name);
                 }
                 if (!release_dir.empty() && hash.empty()) {
-                    return published_sha256(source, endpoint, repo, expected_version, name);
+                    return published_sha256(source, endpoint, repo, asset_release, name);
                 }
                 return url.empty()
-                    ? backend_source::require_pinned_hash(source, hash, repo + "@" + expected_version + "/" + name)
+                    ? backend_source::require_pinned_hash(source, hash, repo + "@" + asset_release + "/" + name)
                     : backend_source::require_url_hash(hash, url);
             };
             if (!url.empty()) {
@@ -1047,7 +1058,7 @@ namespace lemon::backends {
                                                    : "")
                                            << std::endl;
             } else if (backend_source::is_modelscope(source)) {
-                LOG(INFO, spec.log_name()) << "Downloading " << repo << "@" << expected_version
+                LOG(INFO, spec.log_name()) << "Downloading " << repo << "@" << asset_release
                                            << " from the ModelScope mirror" << std::endl;
             }
 
@@ -1237,11 +1248,16 @@ namespace lemon::backends {
 
             for (size_t i = 0; i < additional_assets.size(); ++i) {
                 const auto& asset = additional_assets[i];
+                const std::string asset_version =
+                    asset.version_override.empty() ? expected_version : asset.version_override;
+                if (!utils::is_safe_path_component(asset_version)) {
+                    throw std::runtime_error("Invalid backend asset version: " + asset_version);
+                }
                 if (!utils::is_safe_path_component(asset.directory)) {
                     throw std::runtime_error("Invalid backend asset directory: " + asset.directory);
                 }
                 const std::string name = resolve_asset_wildcard(
-                    repo, expected_version, asset.filename, spec);
+                    repo, asset_version, asset.filename, spec);
                 const std::string path = (fs::path(staging_dir).parent_path() /
                     (spec.recipe + "_" + backend + "_" + name)).string();
                 ZipGuard extra_guard{path};
@@ -1260,20 +1276,32 @@ namespace lemon::backends {
                 }
                 utils::DownloadOptions opts;
                 opts.expected_hash = lookup_expected_asset_hash(
-                    source, spec.recipe, backend, expected_version, repo, name);
-                opts.expected_hash = backend_source::require_pinned_hash(
-                    source, opts.expected_hash, repo + "@" + expected_version + "/" + name);
+                    source, spec.recipe, backend, asset_version, repo, name);
                 if (opts.expected_hash.empty() && spec.asset_hash_fn) {
-                    opts.expected_hash = spec.asset_hash_fn(expected_version, name);
+                    opts.expected_hash = spec.asset_hash_fn(asset_version, name);
                 }
+                opts.expected_hash = backend_source::require_pinned_hash(
+                    source, opts.expected_hash, repo + "@" + asset_version + "/" + name);
                 const auto result = utils::HttpClient::download_file(
-                    asset_url(name), path, report, {}, opts);
+                    backend_source::release_asset_url(source, endpoint, repo, asset_version, name),
+                    path, report, {}, opts);
                 if (!result.success) {
                     throw std::runtime_error("Failed to download " + name + ": " + result.error_message);
                 }
                 const std::string destination = (fs::path(staging_dir) / asset.directory).string();
-                if (!extract_archive(path, destination, spec.log_name()) ||
-                    !asset.is_complete(staging_dir)) {
+                if (!extract_archive(path, destination, spec.log_name())) {
+                    throw std::runtime_error("Incomplete backend asset: " + name);
+                }
+                if (!asset.version_override.empty()) {
+                    const auto marker_path = fs::path(destination) / ".lemonade-release";
+                    std::ofstream marker(marker_path);
+                    marker << asset_version;
+                    marker.flush();
+                    if (!marker.good()) {
+                        throw std::runtime_error("Failed to write asset version file: " + marker_path.string());
+                    }
+                }
+                if (!asset.is_complete(staging_dir)) {
                     throw std::runtime_error("Incomplete backend asset: " + name);
                 }
             }
@@ -1330,7 +1358,9 @@ namespace lemon::backends {
             // install_dir untouched on verification failure (returns ""), and on
             // a swap (rename) failure it rolls the backup back and throws — so a
             // botched download/extraction/swap never destroys the working binary.
-            exe_path = commit_staged_install(staging_dir, install_dir, spec.binary);
+            if (pre_promotion_check) pre_promotion_check();
+            exe_path = promote ? promote(staging_dir, install_dir, spec.binary, cancel) :
+                commit_staged_install(staging_dir, install_dir, spec.binary);
             if (exe_path.empty()) {
                 LOG(ERROR, spec.log_name()) << "Extraction completed but executable not found" << std::endl;
                 throw std::runtime_error("Extraction failed: executable not found");

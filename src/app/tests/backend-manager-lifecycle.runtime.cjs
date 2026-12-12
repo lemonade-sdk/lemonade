@@ -55,6 +55,27 @@ assert.ok(flmBuildSelector, 'FastFlowLM runtime selector not found');
 assert.match(flmBuildSelector, /disabled=\{isInstalling \|\| showBackendProgress \|\| !runtimeConfig\.flm\}/);
 assert.doesNotMatch(flmBuildSelector, /info\.state|Uninstall FastFlowLM before changing its build/);
 assert.match(flmBuildSelector, /Changing the runtime requires an update before FastFlowLM can run/);
+const strataRuntimeSelector = source.match(
+  /recipe === 'strata' && variantIndex === 0 && \([\s\S]*?<select[\s\S]*?<\/select>/,
+)?.[0];
+assert.ok(strataRuntimeSelector, 'Strata runtime selector not found');
+assert.match(strataRuntimeSelector, /setStrataRuntimeDraft/);
+assert.doesNotMatch(strataRuntimeSelector, /handleRuntimeChange/);
+assert.match(strataRuntimeSelector, /disabled=\{isInstalling \|\| showBackendProgress \|\| !runtimeConfig\.strata\}/);
+assert.doesNotMatch(strataRuntimeSelector, /runtimeConfig\.flm|handleRuntimeChange\('flm'/);
+assert.match(source, /info\.state === 'installable' && !hasStrataRuntimeDraft/);
+assert.match(source, /hasStrataRuntimeDraft && info\.state !== 'unsupported'/);
+assert.match(
+  installBlock,
+  /strataRuntime: runtimeSwitch/,
+);
+assert.match(
+  installBlock,
+  /if \(runtimeSwitch[\s\S]*?current === runtimeSwitch[\s\S]*?serverGenerationRef\.current === serverGeneration[\s\S]*?api\.baseUrl === serverUrl/,
+  'failed Strata updates restore the saved selection only when the server and draft still match',
+);
+assert.doesNotMatch(installBlock, /handleRuntimeChange\('strata'/);
+assert.match(source, /fetchInfo\(false, \{ afterPending: true \}\)/);
 
 // Concurrent refreshes may not overwrite the newest system-info snapshot.
 assert.match(source, /const requestId = \+\+systemInfoRequestRef\.current/);
@@ -156,17 +177,17 @@ function configFlow(api, loadSystemInfo = async () => ({})) {
   const callbacks = [];
   function visit(node) {
     if (ts.isVariableDeclaration(node) &&
-        ['fetchInfo', 'handleFlmBuildChange'].includes(node.name.getText(parsed))) {
+        ['fetchInfo', 'handleRuntimeChange'].includes(node.name.getText(parsed))) {
       callbacks.push(`const ${node.getText(parsed)};`);
     }
     ts.forEachChild(node, visit);
   }
   visit(parsed);
   const module = { exports: {} };
-  let config = { flm: { runtime: 'xrt', args: '--pmode 1' } };
+  let config = { flm: { runtime: 'xrt', args: '--pmode 1' }, strata: { runtime: 'qwen', args: '--chunk 512' } };
   const errors = [];
   vm.runInNewContext(ts.transpileModule(callbacks.join('\n') +
-    '\nmodule.exports = { fetchInfo, handleFlmBuildChange };', {
+    '\nmodule.exports = { fetchInfo, handleRuntimeChange };', {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, {
     module,
@@ -178,7 +199,7 @@ function configFlow(api, loadSystemInfo = async () => ({})) {
     backendRuntimeRecord: value => value && typeof value === 'object' ? value : null,
     setLoading: () => {},
     setError: error => { if (error) errors.push(error); },
-    setSavingFlmBuild: () => {},
+    setSavingRuntime: () => {},
     friendlyErrorMessage: error => error.message,
     toast: error => errors.push(error),
   });
@@ -186,6 +207,39 @@ function configFlow(api, loadSystemInfo = async () => ({})) {
 }
 
 async function runConfigFlowChecks() {
+  {
+    const postSave = deferred();
+    let changes;
+    const systemInfoOptions = [];
+    const flow = configFlow({
+      setRuntimeConfig: async value => { changes = value; return {}; },
+      getRuntimeConfig: () => postSave.promise,
+    }, async options => {
+      systemInfoOptions.push(options);
+      return {};
+    });
+    const saving = flow.handleRuntimeChange('strata', 'inkling');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(JSON.parse(JSON.stringify(changes)), { strata_runtime: 'inkling' });
+    assert.equal(flow.config().strata.runtime, 'inkling');
+    assert.equal(flow.config().strata.args, '--chunk 512');
+    assert.equal(flow.config().flm.runtime, 'xrt', 'Strata does not alter FLM runtime selection');
+    postSave.resolve(flow.config());
+    await saving;
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(systemInfoOptions)),
+      [{ afterPending: true }],
+      'runtime confirmation refreshes system-info after earlier requests settle',
+    );
+  }
+  {
+    const flow = configFlow({
+      setRuntimeConfig: async () => { throw new Error('runtime save rejected'); },
+    });
+    await flow.handleRuntimeChange('strata', 'inkling');
+    assert.equal(flow.config().strata.runtime, 'qwen', 'a failed save preserves the selected runtime');
+    assert.deepEqual(flow.errors, ['runtime save rejected']);
+  }
   {
     const older = deferred();
     const newer = deferred();
@@ -210,7 +264,7 @@ async function runConfigFlowChecks() {
       setRuntimeConfig: () => save.promise,
     });
     const beforeSave = flow.fetchInfo(false);
-    const saving = flow.handleFlmBuildChange('hrx');
+    const saving = flow.handleRuntimeChange('flm', 'hrx');
     const duringSave = flow.fetchInfo(false);
     save.resolve({ updated: { flm: { runtime: 'hrx' } } });
     await new Promise(resolve => setImmediate(resolve));
@@ -229,7 +283,7 @@ async function runConfigFlowChecks() {
       setRuntimeConfig: async () => ({}),
       getRuntimeConfig: async () => ({ flm: { runtime: 'hrx' } }),
     }, async () => { throw new Error('system-info unavailable'); });
-    await flow.handleFlmBuildChange('hrx');
+    await flow.handleRuntimeChange('flm', 'hrx');
     assert.equal(flow.config().flm.runtime, 'hrx', 'refresh failure preserves the accepted selection');
     assert.deepEqual(flow.errors, ['system-info unavailable']);
   }
@@ -237,6 +291,87 @@ async function runConfigFlowChecks() {
 
 async function runBehaviorChecks() {
   await runConfigFlowChecks();
+  {
+    const parsed = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let initializer;
+    function find(node) {
+      if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'handleInstall') {
+        initializer = node.initializer.getText(parsed);
+      }
+      ts.forEachChild(node, find);
+    }
+    find(parsed);
+    const output = ts.transpileModule(`module.exports = ${initializer};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    for (const scenario of ['success', 'failure', 'server-change', 'other-runtime', 'newer-selection']) {
+      const install = deferred();
+      const terminal = deferred();
+      const serverGenerationRef = { current: 0 };
+      const messages = [];
+      let callbacks;
+      let configReads = 0;
+      let draft = 'inkling';
+      const api = {
+        baseUrl: 'server-a',
+        installBackend: async (_recipe, _backend, value) => { callbacks = value; await install.promise; },
+        getRuntimeConfig: async () => {
+          configReads++;
+          return { strata: { runtime: scenario === 'other-runtime' ? 'hy4' : 'inkling' } };
+        },
+      };
+      const module = { exports: {} };
+      vm.runInNewContext(output, {
+        module, api, serverGenerationRef, AbortController,
+        useCallback: fn => fn,
+        backendKey: (recipe, backend) => `${recipe}:${backend}`,
+        backendDownloadName: (recipe, backend) => `${recipe}:${backend}`,
+        RECIPE_LABELS: {}, sysInfoRef: { current: null },
+        setInstalling: () => {}, strataRuntimeDraft: 'inkling',
+        setSavingRuntime: () => {},
+        handleRuntimeChange: () => { throw new Error('must not save before install'); },
+        setStrataRuntimeDraft: update => {
+          draft = typeof update === 'function' ? update(draft) : update;
+        },
+        runtimeConfigRequestRef: { current: 0 },
+        setRuntimeConfig: () => {},
+        backendRuntimeRecord: value => value,
+        cleanString: value => value || '',
+        pendingBackendActionsRef: { current: new Map() },
+        downloadStore: { wake: () => {}, refresh: async () => {} },
+        waitForBackendDownloadTerminal: () => terminal.promise,
+        BackendDownloadMissingError: class BackendDownloadMissingError extends Error {},
+        friendlyErrorMessage: error => error.message,
+        fetchInfo: async () => {},
+        syncBackendStatus: async () => ({ settled: true }),
+        toast: message => messages.push(message),
+      });
+      const pending = module.exports('strata', 'rocm', true);
+      assert.equal(callbacks.strataRuntime, 'inkling');
+      assert.equal(configReads, 0, 'runtime is not committed by the client before installation');
+      if (scenario === 'failure') callbacks.onError(new Error('download failed'));
+      if (scenario === 'server-change') {
+        serverGenerationRef.current++;
+        api.baseUrl = 'server-b';
+        draft = 'hy4';
+      }
+      if (scenario === 'newer-selection') draft = 'hy4';
+      install.resolve();
+      terminal.resolve({ status: 'completed' });
+      await pending;
+      assert.equal(
+        draft,
+        scenario === 'server-change' || scenario === 'newer-selection' ? 'hy4' : null,
+        `cleanup restores the saved selection only if the server and draft still match the request (${scenario})`,
+      );
+      if (scenario === 'failure') assert.match(messages.at(-1), /download failed/);
+      if (scenario === 'server-change') {
+        assert.equal(configReads, 0);
+        assert.match(messages.at(-1), /Server changed/);
+      }
+      if (scenario === 'other-runtime') assert.match(messages.at(-1), /not activated/);
+    }
+  }
   {
     const store = createDownloadStore([backendItem('downloading', true)]);
     const { waitForBackendDownloadTerminal } = buildRuntimeHelpers(store);

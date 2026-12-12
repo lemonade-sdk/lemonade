@@ -152,6 +152,27 @@ async function waitFor(predicate, timeoutMs = 1500) {
     await waitFor(() => downloadStore.snapshot().some(item =>
       item.id === 'backend:llamacpp:vulkan' && item.percent === 32), 1800);
     assert.ok(downloadStore.visibleSnapshot().some(item => item.downloadType === 'backend'));
+    serverDownloads = [{
+      id: 'backend:strata:cpu',
+      type: 'backend',
+      model_name: 'strata:cpu',
+      strata_runtime: 'inkling',
+      status: 'paused',
+      running: false,
+    }];
+    await downloadStore.refresh();
+    assert.equal(
+      downloadStore.snapshot().find(item => item.id === 'backend:strata:cpu')?.strataRuntime,
+      'inkling',
+      'Strata runtime metadata from /downloads must survive normalization for resume/retry',
+    );
+    serverDownloads[0].strata_runtime = '';
+    await downloadStore.refresh();
+    assert.equal(
+      downloadStore.snapshot().find(item => item.id === 'backend:strata:cpu')?.strataRuntime,
+      undefined,
+      'an ordinary replacement install must clear the previous runtime',
+    );
     stopWatchingLoad();
     stopWatchingLoad(); // Idempotent release must not leave a negative watcher count.
     serverDownloads = [];

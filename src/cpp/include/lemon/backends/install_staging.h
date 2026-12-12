@@ -3,6 +3,7 @@
 #include "lemon/utils/long_path.h"
 
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -14,8 +15,8 @@ namespace lemon::backends {
 
     /**
      * Recursively search `dir` for a regular file named `binary_name` (or
-     * `binary_name + ".exe"` on Windows). Returns the full path, or "" if not
-     * found or `dir` does not exist.
+     * `binary_name + ".exe"` on Windows), preferring files directly in `dir`.
+     * Returns the full path, or "" if not found or `dir` does not exist.
      */
     inline std::string find_executable_in_dir(const std::string& dir,
                                               const std::string& binary_name) {
@@ -27,8 +28,16 @@ namespace lemon::backends {
         if (!fs::exists(root, ec)) {
             return "";
         }
+        const fs::path root_binary = fs::path(dir) / binary_name;
+        if (fs::is_regular_file(root_binary)) {
+            return root_binary.string();
+        }
 #ifdef _WIN32
         const std::string binary_name_exe = binary_name + ".exe";
+        const fs::path root_binary_exe = fs::path(dir) / binary_name_exe;
+        if (fs::is_regular_file(root_binary_exe)) {
+            return root_binary_exe.string();
+        }
 #endif
         for (const fs::directory_entry& dir_entry : fs::recursive_directory_iterator(root)) {
             if (dir_entry.is_regular_file()) {
@@ -71,7 +80,8 @@ namespace lemon::backends {
      */
     inline std::string commit_staged_install(const std::string& staging_dir,
                                              const std::string& install_dir,
-                                             const std::string& binary_name) {
+                                             const std::string& binary_name,
+                                             const std::function<void()>& after_promotion = {}) {
         namespace fs = std::filesystem;
 
         // Verify the freshly-staged tree actually contains the backend
@@ -115,10 +125,29 @@ namespace lemon::backends {
                 + install_dir + " (" + ec.message() + ")");
         }
 
+        try {
+            if (after_promotion) after_promotion();
+        } catch (...) {
+            fs::rename(install_dir, staging_dir, ec);
+            if (ec) {
+                throw std::runtime_error("backend install rollback failed: could not move new install: " +
+                                         ec.message());
+            }
+            if (had_install) {
+                fs::rename(backup_dir, install_dir, ec);
+                if (ec) {
+                    throw std::runtime_error("backend install rollback failed: could not restore previous install: " +
+                                             ec.message());
+                }
+            }
+            throw;
+        }
+
         // New install is in place; drop the backup.
         utils::remove_all_long(backup_dir, ec);
 
-        return find_executable_in_dir(install_dir, binary_name);
+        const auto relative_exe = fs::path(staged_exe).lexically_relative(staging_dir);
+        return (fs::path(install_dir) / relative_exe).string();
     }
 
 }  // namespace lemon::backends

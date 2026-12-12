@@ -119,7 +119,8 @@ assert.match(styles, /\.detail-configuration__context-row\s*\{[^}]*display:\s*fl
 // Load must apply the configuration on screen, saved or not.
 // Only once the saved options are in hand: an empty draft would otherwise read
 // as an explicit "ignore everything saved".
-assert.match(detailSource, /loadOptionsRef\.current = serverOptionsLoaded \? buildLoadOptions : null;/);
+assert.match(detailSource,
+  /loadOptionsRef\.current = serverOptionsLoaded\s*\?\s*\(\) => validateParallel\(\) \? buildLoadOptions\(\) : null\s*:\s*null;/);
 assert.match(detailSource, /onClick=\{\(\) => loadWithShownConfiguration\(onLoad, model\)\}/);
 assert.match(detailSource, /onClick=\{\(\) => loadWithShownConfiguration\(onPullAndLoad, model\)\}/);
 // Non-argument options still state the shown value or explicitly clear it.
