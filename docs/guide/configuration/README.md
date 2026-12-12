@@ -584,6 +584,8 @@ Supplying backend command-line arguments (`*_args`) or changing `merge_args` thr
 
 Submitting a collection's manifest checkpoint or its registry source also requires admin authorization because the manifest can supply backend arguments, even when resending an unchanged value. Regular clients can still load or pull existing operator-configured collections without these fields; their configured manifest sources remain trusted.
 
+Registering or pulling a model from files on the server's machine also requires admin authorization: a `file://` checkpoint, an absolute path, or a local `source` (`local_path`, `local_upload`, or `extra_models_dir`), including in `checkpoints` and embedded collection model definitions. These requests return HTTP 403 before `lemond` reads the path, so the response does not depend on what is at it. Regular clients can still load and pull models the operator registered this way, and models found in [`extra_models_dir`](./custom-models.md#imported-models-extra_models_dir). The MCP `lemonade_pull_model` tool is never admin-authorized while a key is configured, so it can name such a checkpoint only when no key is set.
+
 Set different regular and admin keys to separate these permissions. With only the regular key configured, that key authorizes argument overrides too; with neither key configured, no authentication is required. With only an admin key configured, ordinary API operations remain open, but argument overrides require the admin key.
 
 **Authentication Hierarchy:**

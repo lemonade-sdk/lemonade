@@ -2255,7 +2255,7 @@ ${t('Shared model files are kept while another registration references them.')}`
           await api.registerModelDefinition(record.name, customRegistrationOptions(info));
           imported += 1;
         } catch (err) {
-          errors.push(`${record.name}: ${err instanceof Error ? err.message : String(err)}`);
+          errors.push(`${record.name}: ${friendlyErrorMessage(err)}`);
         }
       }
       await refresh();
@@ -2446,7 +2446,7 @@ ${t('Shared model files are kept while another registration references them.')}`
       setCustomJsonNotice(`Saved ${persistedName} to lemond.`);
       window.setTimeout(() => setCustomJsonNotice(null), 2600);
     } catch (err) {
-      setCustomError(err instanceof Error ? err.message : 'Could not save custom model.');
+      setCustomError(err instanceof Error ? friendlyErrorMessage(err) : 'Could not save custom model.');
     }
   };
 
