@@ -141,53 +141,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_RELEASE: ${{ steps.release.outputs.base_release }}
-          BASE_SHORT_RELEASE: ${{ steps.release.outputs.base_short_release }}
+          UPDATE_RUN: ${{ steps.release.outputs.is_update_run }}
         run: |
           set -euo pipefail
 
-          echo "Base assets from ${SDCPP_REPO}@${BASE_RELEASE}:"
-          gh api repos/${SDCPP_REPO}/releases/tags/${BASE_RELEASE} --jq '.assets[].name' | sort > assets.txt
-          cat assets.txt
-
-          python3 <<'PY'
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          base_short = os.environ['BASE_SHORT_RELEASE']
-          base_assets = set(Path('assets.txt').read_text(encoding='utf-8').splitlines())
-
-          checks = {
-              'cpu': [
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-win-cpu-x64\.zip$'),
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-Linux-Ubuntu-24\.04-x86_64\.zip$'),
-              ],
-              'vulkan': [
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-win-vulkan-x64\.zip$'),
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-Linux-Ubuntu-24\.04-x86_64-vulkan\.zip$'),
-              ],
-              'rocm-stable': [
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-win-rocm-[0-9][^/]*-x64\.zip$'),
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-Linux-Ubuntu-24\.04-x86_64-rocm-[0-9][^/]*\.zip$'),
-              ],
-              'metal': [
-                  (base_assets, rf'^sd-{re.escape(base_short)}-bin-Darwin-macOS-[^/]+-arm64\.zip$'),
-              ],
-          }
-
-          missing = []
-          for backend, patterns in checks.items():
-              for assets, pattern in patterns:
-                  if not any(re.match(pattern, asset) for asset in assets):
-                      missing.append(f"{backend}: {pattern}")
-
-          if missing:
-              print('Missing expected release assets:', file=sys.stderr)
-              for item in missing:
-                  print(f'  - {item}', file=sys.stderr)
-              sys.exit(1)
-          PY
+          # Other runs build the committed pins, which check_backend_pins.yml
+          # checked when a PR changed them.
+          if [ "$UPDATE_RUN" = "true" ]; then
+            python3 .github/scripts/update_sdcpp_versions.py --verify --release "$BASE_RELEASE" --backends "$SDCPP_BASE_UPDATE_BACKENDS"
+          fi
 
           echo "base_update_backends=${SDCPP_BASE_UPDATE_BACKENDS}" >> "$GITHUB_OUTPUT"
           echo "cuda_update_backends=${SDCPP_CUDA_UPDATE_BACKENDS}" >> "$GITHUB_OUTPUT"
@@ -549,44 +511,18 @@ jobs:
     if: always() && needs.discover-release.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
       - name: Verify CUDA release assets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUDA_RELEASE: ${{ needs.discover-release.outputs.cuda_release }}
-          CUDA_SHORT_RELEASE: ${{ needs.discover-release.outputs.cuda_short_release }}
         run: |
           set -euo pipefail
           echo "CUDA asset validation intentionally runs after the image validation matrix."
           echo "If CUDA assets are missing, this job hard-fails after CPU/Vulkan/ROCm evidence is available."
-          echo "CUDA assets from ${SDCPP_CUDA_REPO}@${CUDA_RELEASE}:"
-          gh api repos/${SDCPP_CUDA_REPO}/releases/tags/${CUDA_RELEASE} --jq '.assets[].name' | sort > cuda-assets.txt
-          cat cuda-assets.txt
-
-          python3 <<'PY'
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          cuda_short = os.environ['CUDA_SHORT_RELEASE']
-          cuda_assets = set(Path('cuda-assets.txt').read_text(encoding='utf-8').splitlines())
-          patterns = [
-              rf'^sd-{re.escape(cuda_short)}-windows-cuda-sm_[0-9]+-x64\.zip$',
-              rf'^sd-{re.escape(cuda_short)}-ubuntu-cuda-sm_[0-9]+-x64\.tar\.xz$',
-          ]
-
-          missing = []
-          for pattern in patterns:
-              if not any(re.match(pattern, asset) for asset in cuda_assets):
-                  missing.append(pattern)
-
-          if missing:
-              print('Missing expected CUDA release assets:', file=sys.stderr)
-              for pattern in missing:
-                  print(f'  - {pattern}', file=sys.stderr)
-              sys.exit(1)
-          PY
+          python3 .github/scripts/update_sdcpp_versions.py --verify --release "$CUDA_RELEASE" --backends "$SDCPP_CUDA_UPDATE_BACKENDS"
 
   create-pr:
     name: Create update PR

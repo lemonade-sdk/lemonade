@@ -106,199 +106,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch release asset lists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GGML_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
-          ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
-          LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
-        run: |
-          set -euo pipefail
-
-          for value in GGML_RELEASE ROCM_RELEASE LEMONADE_RELEASE; do
-            if [ -z "${!value}" ]; then
-              echo "::error::$value was not resolved."
-              exit 1
-            fi
-          done
-
-          gh api "repos/ggml-org/llama.cpp/releases/tags/${GGML_RELEASE}" \
-            --jq '.assets[].name' | sort > ggml_assets.txt
-          gh api "repos/lemonade-sdk/llamacpp-rocm/releases/tags/${ROCM_RELEASE}" \
-            --jq '.assets[].name' | sort > rocm_assets.txt
-          gh api "repos/lemonade-sdk/llama.cpp/releases/tags/${LEMONADE_RELEASE}" \
-            --jq '.assets[].name' | sort > lemonade_assets.txt
-
-          echo "ggml-org/llama.cpp assets for ${GGML_RELEASE}:"
-          cat ggml_assets.txt
-          echo "lemonade-sdk/llamacpp-rocm assets for ${ROCM_RELEASE}:"
-          cat rocm_assets.txt
-          echo "lemonade-sdk/llama.cpp assets for ${LEMONADE_RELEASE}:"
-          cat lemonade_assets.txt
-
-      - name: Verify expected asset families
+      - name: Check each candidate release
         id: assets
         env:
-          GGML_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
-          ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
-          LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          RELEASE_RE = re.compile(r"^b[0-9]+$")
-          CUDA_SMS = (
-              "sm_75",
-              "sm_80",
-              "sm_86",
-              "sm_89",
-              "sm_90",
-              "sm_100",
-              "sm_120",
-              "sm_121",
-              "sm_all",
-          )
-          ROCM_NIGHTLY_ARCHES = (
-              "gfx1151",
-              "gfx1150",
-              "gfx120X",
-              "gfx110X",
-              "gfx103X",
-              "gfx90a",
-              "gfx908",
-          )
-
-          def require_release(name):
-              value = os.environ[name].strip()
-              if not RELEASE_RE.match(value):
-                  raise SystemExit(f"Invalid {name}: {value!r}")
-              return value
-
-          def read_assets(path):
-              return set(Path(path).read_text(encoding="utf-8").splitlines())
-
-          def update_outputs(values):
-              github_output = os.environ.get("GITHUB_OUTPUT")
-              if not github_output:
-                  return
-              with open(github_output, "a", encoding="utf-8") as out:
-                  for key, value in values.items():
-                      out.write(f"{key}={value}\n")
-
-          def report_group(name, release, backend_requirements):
-              update_backends = []
-              missing_by_backend = {}
-              for backend, required in backend_requirements.items():
-                  missing = [asset for asset in required if asset not in release]
-                  missing_by_backend[backend] = missing
-                  if missing:
-                      print(f"{name}: {backend} assets incomplete; keeping existing pin.")
-                      for asset in missing:
-                          print(f"  missing: {asset}")
-                  else:
-                      print(f"{name}: {backend} assets complete; pin may update.")
-                      update_backends.append(backend)
-              return update_backends, missing_by_backend
-
-          ggml_release = require_release("GGML_RELEASE")
-          rocm_release = require_release("ROCM_RELEASE")
-          lemonade_release = require_release("LEMONADE_RELEASE")
-
-          ggml_assets = read_assets("ggml_assets.txt")
-          rocm_assets = read_assets("rocm_assets.txt")
-          lemonade_assets = read_assets("lemonade_assets.txt")
-
-          with open("src/cpp/resources/backend_versions.json", encoding="utf-8") as f:
-              versions = json.load(f)
-
-          therock = str(versions.get("therock", {}).get("version", "")).strip()
-          if therock.startswith("v"):
-              therock = therock[1:]
-          therock_parts = therock.split(".")
-          if len(therock_parts) >= 2:
-              therock = ".".join(therock_parts[:2])
-          if not therock:
-              raise SystemExit("backend_versions.json is missing therock.version")
-
-          asset_families = versions.get("rocm_asset_families", {})
-          if not isinstance(asset_families, dict):
-              raise SystemExit("backend_versions.json rocm_asset_families must be an object")
-
-          rocm_nightly_targets = sorted({asset_families.get(arch, arch) for arch in ROCM_NIGHTLY_ARCHES})
-
-          ggml_requirements = {
-              "vulkan": [
-                  f"llama-{ggml_release}-bin-win-vulkan-x64.zip",
-                  f"llama-{ggml_release}-bin-ubuntu-vulkan-x64.tar.gz",
-                  f"llama-{ggml_release}-bin-ubuntu-vulkan-arm64.tar.gz",
-              ],
-              "cpu": [
-                  f"llama-{ggml_release}-bin-win-cpu-x64.zip",
-                  f"llama-{ggml_release}-bin-ubuntu-x64.tar.gz",
-                  f"llama-{ggml_release}-bin-ubuntu-arm64.tar.gz",
-              ],
-              "metal": [
-                  f"llama-{ggml_release}-bin-macos-arm64.tar.gz",
-              ],
-          }
-
-          rocm_nightly_requirements = {
-              "rocm-nightly": [
-                  asset
-                  for target in rocm_nightly_targets
-                  for asset in (
-                      f"llama-{rocm_release}-windows-rocm-{target}-x64.zip",
-                      f"llama-{rocm_release}-ubuntu-rocm-{target}-x64.zip",
-                  )
-              ],
-          }
-
-          lemonade_requirements = {
-              "rocm-stable": [
-                  f"llama-{lemonade_release}-bin-win-rocm-{therock}-x64.zip",
-                  f"llama-{lemonade_release}-bin-ubuntu-rocm-{therock}-x64.tar.gz",
-              ],
-              "cuda": [
-                  asset
-                  for sm in CUDA_SMS
-                  for asset in (
-                      f"llama-{lemonade_release}-windows-cuda-{sm}-x64.7z",
-                      f"llama-{lemonade_release}-ubuntu-cuda-{sm}-x64.tar.xz",
-                      f"llama-{lemonade_release}-ubuntu-cuda-{sm}-arm64.tar.xz",
-                  )
-              ],
-          }
-
-          ggml_updates, ggml_missing = report_group("ggml-org/llama.cpp", ggml_assets, ggml_requirements)
-          rocm_updates, rocm_missing = report_group("lemonade-sdk/llamacpp-rocm", rocm_assets, rocm_nightly_requirements)
-          lemonade_updates, lemonade_missing = report_group("lemonade-sdk/llama.cpp", lemonade_assets, lemonade_requirements)
-
-          values = {
-              "ggml_update_backends": ",".join(ggml_updates),
-              "lemonade_update_backends": ",".join(lemonade_updates),
-              "rocm_update_backends": ",".join(rocm_updates),
-              "ggml_missing_count": str(sum(len(items) for items in ggml_missing.values())),
-              "rocm_nightly_missing_count": str(len(rocm_missing["rocm-nightly"])),
-              "rocm_stable_missing_count": str(len(lemonade_missing["rocm-stable"])),
-              "cuda_missing_count": str(len(lemonade_missing["cuda"])),
-              "vulkan_available": "true" if not ggml_missing["vulkan"] else "false",
-              "cpu_available": "true" if not ggml_missing["cpu"] else "false",
-              "metal_available": "true" if not ggml_missing["metal"] else "false",
-              "rocm_nightly_available": "true" if not rocm_missing["rocm-nightly"] else "false",
-              "rocm_stable_available": "true" if not lemonade_missing["rocm-stable"] else "false",
-              "cuda_available": "true" if not lemonade_missing["cuda"] else "false",
-          }
-          update_outputs(values)
-
-          print("Eligible ggml-org/llama.cpp backend updates: " + (values["ggml_update_backends"] or "none"))
-          print("Eligible lemonade-sdk/llamacpp-rocm backend updates: " + (values["rocm_update_backends"] or "none"))
-          print("Eligible lemonade-sdk/llama.cpp backend updates: " + (values["lemonade_update_backends"] or "none"))
-          PY
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLAMACPP_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_release }}
+          LLAMACPP_ROCM_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_rocm_release }}
+          LLAMACPP_LEMONADE_RELEASE: ${{ needs.get-latest-releases.outputs.llamacpp_lemonade_release }}
+        run: python3 .github/scripts/update_backend_versions.py --verify
 
   build:
     name: Build
@@ -1311,7 +1126,7 @@ jobs:
 
           body_lines.append("## Auto-update llama.cpp backends")
           body_lines.append("")
-          body_lines.append("This PR updates only backend pins whose expected release assets were found.")
+          body_lines.append("This PR updates only backend pins whose release passed `.github/scripts/backend_pins.py`.")
           body_lines.append("")
           body_lines.append(f"- **ggml-org/llama.cpp candidate**: `{llamacpp}`")
           body_lines.append(f"- **lemonade-sdk/llamacpp-rocm candidate**: `{rocm_nightly}`")
@@ -1326,7 +1141,7 @@ jobs:
           body_lines.append(f"| `rocm-stable` | `{pin_plan['rocm-stable']}` | {'complete' if yes('ROCM_STABLE_AVAILABLE') else 'incomplete'} |")
           body_lines.append(f"| `cuda` | `{pin_plan['cuda']}` | {'complete' if yes('CUDA_AVAILABLE') else 'incomplete'} |")
           body_lines.append("")
-          body_lines.append("Missing asset counts:")
+          body_lines.append("Pin check problems:")
           body_lines.append(f"- ggml-org/llama.cpp: `{os.environ.get('GGML_MISSING_COUNT', 'unknown')}`")
           body_lines.append(f"- lemonade-sdk/llamacpp-rocm rocm-nightly: `{os.environ.get('ROCM_NIGHTLY_MISSING_COUNT', 'unknown')}`")
           body_lines.append(f"- lemonade-sdk/llama.cpp rocm-stable: `{os.environ.get('ROCM_STABLE_MISSING_COUNT', 'unknown')}`")

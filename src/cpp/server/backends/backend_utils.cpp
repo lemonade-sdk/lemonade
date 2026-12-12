@@ -2949,16 +2949,42 @@ namespace lemon::backends {
     }
 #endif
 
-#ifdef _WIN32
-    static bool is_hip_runtime_dll(const std::string& name) {
+    bool BackendUtils::is_hip_runtime_dll(const std::string& name) {
         std::string lower = name;
         std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
         if (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".dll") != 0) {
             return false;
         }
-        return lower.rfind("amdhip64", 0) == 0 || lower.rfind("amd_comgr", 0) == 0;
+        return lower.rfind("amdhip64", 0) == 0 || lower.rfind("amd_comgr", 0) == 0 ||
+               lower.rfind("rocm_kpack", 0) == 0;
     }
-#endif
+
+    bool BackendUtils::files_identical(const fs::path& a, const fs::path& b) {
+        std::error_code ec_a;
+        std::error_code ec_b;
+        const auto size_a = fs::file_size(a, ec_a);
+        const auto size_b = fs::file_size(b, ec_b);
+        if (ec_a || ec_b || size_a != size_b) {
+            return false;
+        }
+        std::ifstream in_a(a, std::ios::binary);
+        std::ifstream in_b(b, std::ios::binary);
+        if (!in_a || !in_b) {
+            return false;
+        }
+        std::vector<char> buf_a(1 << 16);
+        std::vector<char> buf_b(1 << 16);
+        while (in_a && in_b) {
+            in_a.read(buf_a.data(), static_cast<std::streamsize>(buf_a.size()));
+            in_b.read(buf_b.data(), static_cast<std::streamsize>(buf_b.size()));
+            const std::streamsize n = in_a.gcount();
+            if (n != in_b.gcount() ||
+                std::memcmp(buf_a.data(), buf_b.data(), static_cast<size_t>(n)) != 0) {
+                return false;
+            }
+        }
+        return in_a.eof() && in_b.eof() && !in_a.bad() && !in_b.bad();
+    }
 
     bool BackendUtils::stage_therock_hip_runtime(const std::string& rocm_arch,
                                                  const fs::path& target_dir) {
@@ -2983,12 +3009,13 @@ namespace lemon::backends {
         }
         const fs::path system_dir(sysdir);
 
-        // amdhip64 loads amd_comgr through the ordinary loader search, which
-        // reaches System32 before PATH. Staging one without the other pairs
-        // TheRock's HIP with the display driver's comgr (or the reverse), and a
-        // mixed pair fails device discovery: hipGetDeviceCount() returns 0.
-        // Stage every member of the set that System32 would otherwise supply so
-        // the exe directory holds one internally consistent runtime.
+        // amdhip64 loads amd_comgr and rocm_kpack through the ordinary loader
+        // search, which reaches the exe directory first and System32 before PATH.
+        // Staging one without the others pairs TheRock's HIP with the display
+        // driver's or the backend archive's copies, and a mixed set can fail
+        // device discovery: hipGetDeviceCount() returns 0. Stage every member
+        // that the exe directory or System32 would otherwise supply so the exe
+        // directory holds one internally consistent runtime.
         bool staged_any = false;
         std::error_code iter_ec;
         for (const auto& entry : fs::directory_iterator(therock_bin, iter_ec)) {
@@ -3007,12 +3034,15 @@ namespace lemon::backends {
             std::error_code target_ec;
             const bool target_exists = fs::exists(target, target_ec) && !target_ec;
 
-            // A copy an older build left here still outranks TheRock's on PATH,
-            // so it has to be refreshed even when System32 has nothing to shadow it.
+            // A copy already here (bundled with the backend, or staged for an
+            // older TheRock) still outranks TheRock's on PATH, so it has to be
+            // refreshed even when System32 has nothing to shadow it.
             if (!system_shadows && !target_exists) {
                 continue;
             }
-            if (target_exists && read_dll_version(target) == read_dll_version(entry.path())) {
+            // Different builds can carry the same file version, and rocm_kpack
+            // has none, so only identical bytes mean the copy is current.
+            if (target_exists && files_identical(target, entry.path())) {
                 continue;
             }
 

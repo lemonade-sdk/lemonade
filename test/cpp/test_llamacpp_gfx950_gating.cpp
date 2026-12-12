@@ -1,7 +1,8 @@
 // Verifies the per-arch install gate on the llamacpp:rocm support row: gfx950
 // (MI350) only has a Linux + stable-channel asset published so far, so it must
-// not be advertised installable on Windows or on the nightly channel, while the
-// established RDNA families and gfx942 keep their full reach.
+// not be advertised installable on Windows or on the nightly channel. gfx942 has
+// no nightly-channel asset either, while the established RDNA families keep their
+// full reach.
 
 #include <cstdlib>
 #include <iostream>
@@ -49,9 +50,11 @@ int main() {
     expect(SystemInfo::backend_supports_arch("llamacpp", "rocm", "gfx950") == on_linux,
            "llamacpp gfx950 (bare rocm) honors the Linux-only OS gate");
 
-    // gfx942 carries no gate, so its behavior is untouched by this change.
-    expect(SystemInfo::backend_supports_arch("llamacpp", "rocm-stable", "gfx942"),
-           "llamacpp gfx942 stable is unaffected by the gfx950 gate");
+    // gfx942 has no nightly-channel asset either; its stable reach is unchanged.
+    expect(SystemInfo::backend_supports_arch("llamacpp", "rocm-stable", "gfx942") == on_linux,
+           "llamacpp gfx942 stable is installable on Linux only");
+    expect(!SystemInfo::backend_supports_arch("llamacpp", "rocm-nightly", "gfx942"),
+           "llamacpp gfx942 nightly is never advertised (asset not published)");
 
     if (failures == 0) {
         std::cout << "All llamacpp gfx950 gating assertions passed" << std::endl;

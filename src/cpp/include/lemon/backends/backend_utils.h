@@ -296,11 +296,19 @@ namespace lemon::backends {
          *  get_therock_lib_paths). Returns "" for empty input. */
         static std::string join_runtime_dirs(const std::vector<std::string>& dirs);
 
-        /** Stage TheRock's HIP runtime set (the amdhip64 and amd_comgr DLLs)
-         *  next to a ROCm backend exe, so the loader cannot mix it with the
-         *  display driver's copies in System32. No-op off Windows. */
+        /** Stage TheRock's HIP runtime set (the amdhip64, amd_comgr and
+         *  rocm_kpack DLLs) next to a ROCm backend exe, so the loader cannot mix
+         *  it with the display driver's copies in System32 or the copies the
+         *  backend archive bundles. A staged file is replaced whenever its bytes
+         *  differ from TheRock's. No-op off Windows. */
         static bool stage_therock_hip_runtime(const std::string& rocm_arch,
                                               const fs::path& target_dir);
+
+        /** True for the DLL file names stage_therock_hip_runtime() stages. */
+        static bool is_hip_runtime_dll(const std::string& name);
+
+        /** True when both files exist and have the same bytes. */
+        static bool files_identical(const fs::path& a, const fs::path& b);
 
         /** Read a DLL's VS_FIXEDFILEINFO version (packed MS<<32|LS). Windows
          *  only; returns 0 elsewhere. GetFileVersionInfoW returns stale data

@@ -97,10 +97,10 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 <!-- END GENERATED: backends-matrix -->
 
 > **Note:** The `llamacpp` `rocm` row lists `linux, windows` for the family as a
-> whole, but MI350X (`gfx950`) is currently gated to **Linux + stable channel
-> only** — the Windows TheRock distribution and the ROCm nightly build for
-> gfx950 are not yet published, so `gfx950` installs are rejected on Windows and
-> on the nightly channel. The OS column reflects the row's overall reach; the
+> whole, but MI300X (`gfx942`) and MI350X (`gfx950`) are currently gated to
+> **Linux + stable channel only** — the Windows TheRock distribution and the ROCm
+> nightly build for them are not yet published, so their installs are rejected on
+> Windows and on the nightly channel. The OS column reflects the row's overall reach; the
 > per-architecture restriction is enforced by the backend's install gate.
 
 ## Recipe options
