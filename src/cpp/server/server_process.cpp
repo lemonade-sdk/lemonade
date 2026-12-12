@@ -52,7 +52,8 @@ void ServerProcess::spawn(std::vector<std::string> command_line, const std::stri
     command_line_ = std::move(command_line);
     const std::vector<std::string> args(command_line_.begin() + 1, command_line_.end());
     handle_ = ProcessManager::start_process(command_line_.front(), args, working_dir,
-                                            output_.inherit, output_.filter_health_logs, env);
+                                            output_.inherit, output_.filter_health_logs, env,
+                                            output_.classify_line);
     if (!has_handle(handle_)) {
         throw std::runtime_error("Failed to start " + command_line_.front());
     }

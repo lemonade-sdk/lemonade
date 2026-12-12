@@ -1,6 +1,9 @@
 #include "lemon/backends/gufo/gufo_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
+#include "lemon/error_types.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/gufo/gufo.h"
@@ -174,6 +177,7 @@ GufoServer::~GufoServer() {
 void GufoServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     (void)do_not_upgrade;  // install_backend() is a no-op once the pinned image or build is present
+    chat_context_capacity_ = 0;
     LOG(INFO, "Gufo") << "Loading model: " << model_name << std::endl;
 
     backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
@@ -199,6 +203,7 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
 
     const int ctx_size = options.get_option("ctx_size");
     const std::string gufo_args = options.get_option("gufo_args");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
     const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
     device_type_ = DEVICE_GPU;
     port_ = choose_port();
@@ -212,6 +217,10 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
                                            speculative, ctx_size,
                                            container ? "0.0.0.0" : "127.0.0.1", port_,
                                            gufo_args);
+    // Each gufo session reserves a full --context, which is per request.
+    const auto sessions =
+        parallel::gufo_session_args(parallel_requests, utils::parse_custom_args(gufo_args));
+    command.args.insert(command.args.end(), sessions.begin(), sessions.end());
     if (container) {
         for (const std::string& path : {gguf_path, mmproj_path, draft_path}) {
             if (!path.empty()) {
@@ -234,6 +243,20 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
         process = std::make_unique<NativeProcess>(output);
     }
     start_server(std::move(process), command, utils::HttpClient::get_default_timeout());
+    chat_context_capacity_ = chat_context::model_capacity(
+        read_context_metadata("/v1/models"), model_name, "context_length");
+    const json props = read_context_metadata("/props");
+    if (parallel_requests > 0) {
+        const std::string problem = parallel::gufo_props_problem(props, parallel_requests);
+        if (!problem.empty()) {
+            stop_server();
+            // The same arguments start the same sessions on every attempt.
+            throw ConfigurationException("gufo did not start " + std::to_string(parallel_requests) +
+                                         " parallel requests: " + problem);
+        }
+    }
+    parallel_report_ =
+        parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
 }
 

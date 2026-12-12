@@ -635,6 +635,17 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     return false;
 }
 
+json WrappedServer::read_context_metadata(const std::string& endpoint) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + endpoint, {}, 5, utils::HttpSecurityPolicy::TrustedLoopback);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception&) {
+        LOG(DEBUG, "WrappedServer") << "Optional context metadata unavailable" << std::endl;
+    }
+    return json();
+}
+
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {
     if (!is_backend_alive()) {
         if (was_watchdog_triggered() || has_backend_process_exited()) {

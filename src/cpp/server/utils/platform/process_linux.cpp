@@ -43,16 +43,54 @@ static bool is_error_line(const std::string& line) {
     return lowered.find("error") != std::string::npos;
 }
 
-static void log_process_line(const std::string& line) {
+static ProcessLineLevel classify_generic_line(const std::string& line) {
     if (should_filter_line(line)) {
-        return;
+        return ProcessLineLevel::Drop;
+    }
+    return is_error_line(line) ? ProcessLineLevel::Error : ProcessLineLevel::Info;
+}
+
+static void log_process_line(const std::string& line, const ProcessLineClassifier& classify_line) {
+    switch (classify_line ? classify_line(line) : classify_generic_line(line)) {
+    case ProcessLineLevel::Drop:
+        break;
+    case ProcessLineLevel::Debug:
+        LOG(DEBUG, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Info:
+        LOG(INFO, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Warning:
+        LOG(WARNING, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Error:
+        LOG(ERROR, "Process") << line << std::endl;
+        break;
+    }
+}
+
+static void forward_output(int fd, ProcessLineClassifier classify_line) {
+    char buffer[4096];
+    std::string line_buffer;
+    ssize_t bytes_read;
+
+    while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
+        buffer[bytes_read] = '\0';
+        line_buffer += buffer;
+
+        size_t pos;
+        while ((pos = line_buffer.find('\n')) != std::string::npos) {
+            std::string line = line_buffer.substr(0, pos);
+            line_buffer = line_buffer.substr(pos + 1);
+            log_process_line(line, classify_line);
+        }
     }
 
-    if (is_error_line(line)) {
-        LOG(ERROR, "Process") << line << std::endl;
-    } else {
-        LOG(INFO, "Process") << line << std::endl;
+    if (!line_buffer.empty()) {
+        log_process_line(line_buffer, classify_line);
     }
+
+    close(fd);
 }
 
 #ifdef HAVE_LIBCAP
@@ -101,7 +139,8 @@ public:
         const std::string& working_dir,
         bool inherit_output,
         bool filter_health_logs,
-        const std::vector<std::pair<std::string, std::string>>& env_vars) override;
+        const std::vector<std::pair<std::string, std::string>>& env_vars,
+        const ProcessLineClassifier& classify_line) override;
 
     void terminate(ProcessHandle handle) override;
     bool is_running(ProcessHandle handle) override;
@@ -211,7 +250,8 @@ ProcessHandle LinuxProcessPlatform::spawn(
     const std::string& working_dir,
     bool inherit_output,
     bool filter_health_logs,
-    const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    const std::vector<std::pair<std::string, std::string>>& env_vars,
+    const ProcessLineClassifier& classify_line) {
 
     ProcessHandle handle;
     handle.handle = nullptr;
@@ -222,7 +262,12 @@ ProcessHandle LinuxProcessPlatform::spawn(
 
     // Create pipes for filtering if requested
     if (inherit_output && filter_health_logs) {
-        if (pipe(stdout_pipe) < 0 || pipe(stderr_pipe) < 0) {
+        if (pipe(stdout_pipe) < 0) {
+            throw std::runtime_error("Failed to create pipes for output filtering");
+        }
+        if (pipe(stderr_pipe) < 0) {
+            close(stdout_pipe[0]);
+            close(stdout_pipe[1]);
             throw std::runtime_error("Failed to create pipes for output filtering");
         }
     }
@@ -239,8 +284,18 @@ ProcessHandle LinuxProcessPlatform::spawn(
         }
     }
 
-    pid_t pid = spawn_process(executable, args, working_dir, inherit_output,
-                              filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    pid_t pid;
+    try {
+        pid = spawn_process(executable, args, working_dir, inherit_output,
+                            filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    } catch (...) {
+        for (int fd : {stdout_pipe[0], stdout_pipe[1], stderr_pipe[0], stderr_pipe[1]}) {
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+        throw;
+    }
 
     handle.pid = pid;
 
@@ -253,53 +308,24 @@ ProcessHandle LinuxProcessPlatform::spawn(
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
 
-        std::thread([fd = stdout_pipe[0]]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
-                }
+        int unread_fds[2] = {stdout_pipe[0], stderr_pipe[0]};
+        try {
+            std::thread(forward_output, stdout_pipe[0], classify_line).detach();
+            unread_fds[0] = -1;
+            std::thread(forward_output, stderr_pipe[0], classify_line).detach();
+        } catch (const std::exception& e) {
+            // A pipe nobody reads would block the child once it fills, so a
+            // reader that cannot start ends the child. Killing it closes the
+            // write ends, which lets an already started reader reach EOF.
+            ::kill(pid, SIGKILL);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            for (int fd : unread_fds) {
+                if (fd >= 0) close(fd);
             }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
-            }
-
-            close(fd);
-        }).detach();
-
-        std::thread([fd = stderr_pipe[0]]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
-                }
-            }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
-            }
-
-            close(fd);
-        }).detach();
+            const std::string error = "Failed to start output reader for '" + executable + "': " + e.what();
+            LOG(ERROR, "ProcessManager") << error << std::endl;
+            throw std::runtime_error(error);
+        }
     }
 
     return handle;

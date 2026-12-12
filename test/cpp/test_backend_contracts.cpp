@@ -10,6 +10,8 @@
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
 #include "lemon/model_manager.h"
 #include "lemon/runtime_config.h"
+#include "lemon/recipe_options.h"
+#include "lemon/utils/custom_args.h"
 #include "lemon/utils/path_utils.h"
 #include <chrono>
 #include <cstdio>
@@ -404,8 +406,190 @@ int run() {
 
 }  // namespace flm_installation
 
+namespace companion_checkpoints {
+
+namespace fs = std::filesystem;
+using lemon::ModelInfo;
+using lemon::backends::ops_for;
+using lemon::utils::path_to_utf8;
+
+int run() {
+    int failures = 0;
+    auto check = [&](const std::string& name, bool ok) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name.c_str());
+        if (!ok) ++failures;
+    };
+    const fs::path root = fs::temp_directory_path() /
+        ("lemonade_companions_" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto main_dir = root / "main" / "snapshots" / "a";
+    const auto other_dir = root / "other" / "snapshots" / "b";
+    fs::create_directories(main_dir);
+    fs::create_directories(other_dir);
+
+    // Both directory-scanning audio engines accept same-snapshot companions,
+    // but must reject every explicitly declared role outside that directory.
+    for (const std::string recipe : {"acestep", "thinksound"}) {
+        ModelInfo info;
+        info.recipe = recipe;
+        info.model_name = "user.audio";
+        info.checkpoints["main"] = "org/main:main.gguf";
+        info.resolved_paths["main"] = path_to_utf8(main_dir);
+        const auto* desc = lemon::backends::descriptor_for(recipe);
+        const auto* ops = ops_for(recipe);
+        check(recipe + ": main-only directory stays valid", ops->validate_load(info).empty());
+        for (const auto& role : desc->optional_checkpoints) {
+            const std::string file = role + ".gguf";
+            info.checkpoints[role] = "org/main:" + file;
+            std::ofstream(main_dir / file).put('x');
+            std::ofstream(other_dir / file).put('x');
+            info.resolved_paths[role] = path_to_utf8(main_dir / file);
+            check(recipe + ": accepts colocated " + role, ops->validate_load(info).empty());
+            info.resolved_paths[role] = path_to_utf8(other_dir / file);
+            check(recipe + ": rejects external " + role,
+                  ops->validate_load(info).find("'" + role + "'") != std::string::npos);
+            info.resolved_paths.erase(role);
+            check(recipe + ": defers unresolved " + role, ops->validate_load(info).empty());
+            info.resolved_paths[role] = path_to_utf8(other_dir / ("missing-" + file));
+            check(recipe + ": defers missing " + role, ops->validate_load(info).empty());
+            info.resolved_paths.erase(role);
+            info.checkpoints.erase(role);
+        }
+    }
+
+    // Halogen receives one tokenizer directory, but passes its main, lookup
+    // table and vision files individually. Only the tokenizer companions must
+    // share a directory.
+    ModelInfo halogen;
+    halogen.recipe = "halogen";
+    halogen.model_name = "user.halogen";
+    halogen.checkpoints = {{"main", "org/main:model.hgn"},
+                          {"tokenizer", "org/tokenizer:tokenizer.json"},
+                          {"lookup_table", "org/lookup:table.hgn"},
+                          {"vision_tower", "org/vision:vision.hgn"}};
+    halogen.resolved_paths = {{"main", path_to_utf8(other_dir / "model.hgn")},
+                              {"tokenizer", path_to_utf8(main_dir / "tokenizer.json")},
+                              {"lookup_table", path_to_utf8(other_dir / "table.hgn")},
+                              {"vision_tower", path_to_utf8(other_dir / "vision.hgn")}};
+    std::ofstream(main_dir / "tokenizer.json").put('x');
+    const auto* halogen_ops = ops_for("halogen");
+    check("Halogen allows separately located non-tokenizer files",
+          halogen_ops->validate_load(halogen).empty());
+    for (const std::string role : {"chat_template", "generation_config", "merges",
+                                   "tokenizer_config", "vocab"}) {
+        const auto file = role + ".json";
+        std::ofstream(main_dir / file).put('x');
+        std::ofstream(other_dir / file).put('x');
+        halogen.checkpoints[role] = "org/tokenizer:" + file;
+        halogen.resolved_paths[role] = path_to_utf8(main_dir / file);
+        check("Halogen accepts colocated " + role, halogen_ops->validate_load(halogen).empty());
+        halogen.resolved_paths[role] = path_to_utf8(other_dir / file);
+        check("Halogen rejects external " + role,
+              halogen_ops->validate_load(halogen).find("'" + role + "'") != std::string::npos);
+        halogen.resolved_paths.erase(role);
+        check("Halogen defers unresolved " + role, halogen_ops->validate_load(halogen).empty());
+        halogen.resolved_paths[role] = path_to_utf8(other_dir / ("missing-" + file));
+        check("Halogen defers missing " + role, halogen_ops->validate_load(halogen).empty());
+        halogen.resolved_paths[role] = path_to_utf8(other_dir / file);
+        halogen.resolved_paths.erase("tokenizer");
+        check("Halogen defers placement without resolved tokenizer directory",
+              halogen_ops->validate_load(halogen).empty());
+        halogen.resolved_paths["tokenizer"] = path_to_utf8(root / "missing" / "tokenizer.json");
+        check("Halogen defers placement without existing tokenizer directory",
+              halogen_ops->validate_load(halogen).empty());
+        halogen.resolved_paths["tokenizer"] = path_to_utf8(main_dir / "tokenizer.json");
+        check("Halogen rejects external " + role + " after resolving tokenizer",
+              halogen_ops->validate_load(halogen).find("'" + role + "'") != std::string::npos);
+        halogen.checkpoints.erase(role);
+        halogen.resolved_paths.erase(role);
+    }
+
+#ifndef _WIN32
+    // Hub snapshots often contain symlinks to a separate blobs directory.
+    // Validate the snapshot directory, not the canonical leaf target.
+    const auto blobs = root / "blobs";
+    fs::create_directories(blobs);
+    std::ofstream(blobs / "hash").put('x');
+    fs::create_symlink(blobs / "hash", main_dir / "linked.gguf");
+    ModelInfo linked;
+    linked.recipe = "acestep";
+    linked.model_name = "user.linked";
+    linked.checkpoints = {{"main", "org/main:main.gguf"}, {"lm", "org/main:linked.gguf"}};
+    linked.resolved_paths = {{"main", path_to_utf8(main_dir)},
+                             {"lm", path_to_utf8(main_dir / "linked.gguf")}};
+    check("HF snapshot symlink remains colocated", ops_for("acestep")->validate_load(linked).empty());
+#endif
+
+    ModelInfo llama;
+    llama.recipe = "llamacpp";
+    llama.model_name = "user.llama";
+    llama.labels = {"chat"};
+    llama.checkpoints["main"] = "org/main:main.gguf";
+    const auto* llama_ops = ops_for("llamacpp");
+    for (const std::string draft : {"org/main:dflash-kquant.gguf", "org/main:DFlash.GGUF"}) {
+        llama.checkpoints["draft"] = draft;
+        check("DFlash without label is refused",
+              llama_ops->validate_load(llama).find("'dflash' label") != std::string::npos);
+    }
+    llama.labels.push_back("dflash");
+    check("DFlash with label is accepted", llama_ops->validate_load(llama).empty());
+    llama.labels = {"chat"};
+    llama.checkpoints["draft"] = "org/main:mtp-model.gguf";
+    check("ordinary drafts are unchanged", llama_ops->validate_load(llama).empty());
+    llama.checkpoints.erase("draft");
+    check("models without a draft are unchanged", llama_ops->validate_load(llama).empty());
+
+    fs::remove_all(root);
+    return failures == 0 ? 0 : 1;
+}
+
+}  // namespace companion_checkpoints
+
+namespace llamacpp_parallel_pin {
+
+int run() {
+    int failures = 0;
+    auto check = [&](const std::string& name, bool ok) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name.c_str());
+        if (!ok) ++failures;
+    };
+    lemon::ModelInfo info;
+    info.recipe = "llamacpp";
+    info.labels = {"chat"};
+    const auto* ops = lemon::backends::ops_for("llamacpp");
+    auto effective = [&](const lemon::json& saved) {
+        lemon::RecipeOptions options("llamacpp", saved);
+        ops->resolve_runtime_options(info, options);
+        return lemon::utils::parse_custom_args(options.get_option("llamacpp_args").get<std::string>());
+    };
+    auto has = [](const std::vector<std::string>& args, const std::string& flag) {
+        return lemon::utils::custom_args_has_flag(args, flag);
+    };
+
+    auto args = effective({{"parallel_requests", 4}, {"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("an explicit count drops the saved --parallel 1",
+          !has(args, "--parallel") && has(args, "--temp"));
+    args = effective({{"parallel_requests", 1}, {"llamacpp_args", "-np 1"}});
+    check("an explicit count of one drops the saved -np 1", !has(args, "-np"));
+    args = effective({{"parallel_requests", 4}, {"merge_args", false},
+                      {"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("merge_args=false drops the saved pin too",
+          args == std::vector<std::string>({"--temp", "0.7"}));
+    args = effective({{"parallel_requests", 4}, {"llamacpp_args", "--parallel 2"}});
+    check("another saved count stays for the conflict check", has(args, "--parallel"));
+    args = effective({{"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("without parallel_requests the saved pin is kept", has(args, "--parallel"));
+    args = effective({{"parallel_requests", 0}, {"llamacpp_args", "--parallel 1"}});
+    check("parallel_requests 0 keeps the saved pin", has(args, "--parallel"));
+    return failures == 0 ? 0 : 1;
+}
+
+}  // namespace llamacpp_parallel_pin
+
 int main() {
     int failures = 0;
+    std::printf("\n=== companion checkpoints ===\n");
+    failures |= companion_checkpoints::run();
     std::printf("\n=== download policy ===\n");
     failures |= download_policy::run();
     std::printf("\n=== engine protocols ===\n");
@@ -416,5 +600,7 @@ int main() {
     failures |= backend_about::run();
     std::printf("\n=== flm installation ===\n");
     failures |= flm_installation::run();
+    std::printf("\n=== llama.cpp saved --parallel pin ===\n");
+    failures |= llamacpp_parallel_pin::run();
     return failures;
 }

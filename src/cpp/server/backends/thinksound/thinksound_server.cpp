@@ -151,6 +151,11 @@ namespace {
 // ts-server scans via --dir.
 class ThinkSoundOps : public BackendOps {
 public:
+    std::string validate_load(const ModelInfo& info) const override {
+        return validate_companion_directory(info, info.resolved_path(),
+                                            thinksound::descriptor.optional_checkpoints);
+    }
+
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
         if (ctx.type != "main") return BackendOps::resolve_checkpoint_path(info, ctx);

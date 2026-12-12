@@ -67,6 +67,13 @@ ordered_json health_schema() {
                         "watchdog_reset": {"type": "boolean", "description": "Always `false` for a listed model, since a model whose backend the watchdog reset is left out."},
                         "watchdog_reset_reason": {"type": "string", "description": "Why the watchdog reset the backend; present after a reset."},
                         "max_context_window": {"type": "integer", "description": "Largest context the model supports, when known."},
+                        "parallel": {"type": "object", "description": "How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (`llamacpp`, `gufo`, `loom`, `vllm`). See `parallel_requests` in [`POST /v1/load`](#post-v1load).", "properties": {
+                            "requests": {"type": "integer", "description": "Requests that compute at once. Further requests wait for a free one. Absent when unknown."},
+                            "context_tokens": {"type": "integer", "description": "Context each request may use, in tokens."},
+                            "kv": {"type": "string", "description": "`per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache."},
+                            "on_overflow": {"type": "string", "description": "For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown."},
+                            "verified": {"type": "boolean", "description": "`true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments."}
+                        }},
                         "cost_input_per_million": {"type": "number", "description": "Cloud models only: USD per million input tokens, when the provider reports it."},
                         "cost_output_per_million": {"type": "number", "description": "Cloud models only: USD per million output tokens, when the provider reports it."}
                     }

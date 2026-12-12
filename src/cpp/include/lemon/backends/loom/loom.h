@@ -37,6 +37,9 @@ inline const BackendDescriptor descriptor = {
     /*options*/ {
         {"loom_args", "--loom-args", "", "ARGS",
          "Custom arguments to pass to loom-serve", "Loom Options"},
+        {"parallel_requests", "--parallel-requests", 0, "SIZE",
+         "Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required",
+         "Loom Options"},
     },
     /*support*/ {
         // gfx120X because Windows names the R9700 and RX 9070 by family only; load() turns
@@ -53,6 +56,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},

@@ -2,6 +2,7 @@
 
 #include <lemon/backends/backend_registry.h>
 #include <lemon/canonical_id.h>
+#include <lemon/model_types.h>
 #include <lemon/models/alias_manager.h>
 #include <lemon/models/artifact_store.h>
 #include <lemon/models/catalog_set.h>
@@ -185,7 +186,9 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
         return false;
     }
     const backends::DownloadPolicy policy = artifacts.download_policy(*row);
+    // A collection has no files of its own; composition derives its state from its components.
     if (!row->downloaded ||
+        is_model_collection_recipe(row->recipe) ||
         policy == backends::DownloadPolicy::SelfManaged ||
         policy == backends::DownloadPolicy::None ||
         artifacts.complete(*row)) {
@@ -382,6 +385,13 @@ void ModelStore::patch_removed(const std::string& model_name) {
             it->second.update_available = false;
             LOG(INFO, "ModelStore") << "Marked '" << model_name << "' as not downloaded" << std::endl;
         }
+    }
+    // is_downloaded() trusts a collection's stored state, so it must follow its components here.
+    for (const auto& [name, state] :
+         collection_states_after_component(store_write.draft(), model_name, false)) {
+        store_write.draft()[name].downloaded = state;
+        LOG(INFO, "ModelStore") << "Collection '" << name << "' downloaded=" << state
+                                << " (dependent on " << model_name << ")" << std::endl;
     }
 }
 
