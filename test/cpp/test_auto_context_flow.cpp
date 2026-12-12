@@ -1,5 +1,6 @@
 #include <lemon/auto_tune.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <chrono>
@@ -44,6 +45,70 @@ int main() {
     // 3 GiB weights + 1.5 GiB reserves + 1200 * 128 KiB KV = 4.646484375 GiB.
     const auto short_ctx = fixture("llamacpp", 3.0, DEVICE_GPU);
     CHECK(resolve(short_ctx, 4.646484375) == 1200);
+
+    // Multi-GPU layer split: a 4090 + 5090 with 3 + 4 GiB occupied (21 + 28 GiB
+    // free). Each device keeps 1 GiB headroom + 1 GiB workspace; weights and KV
+    // are placed once, in whole layers (one may be stranded per boundary).
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    // 32k would cap both estimates; give the model room to show the split.
+    auto split_model = fixture("llamacpp", 20.0, DEVICE_GPU);
+    split_model.max_context_window = 262144;
+    const AutoContextGpuSplit fit_split{{28.0, 21.0}, 32, true};
+    const auto single_budget = estimate_auto_context_budget(
+        28.0, 20.0, 128.0 * 1024.0, true, false);
+    const auto split_budget = estimate_auto_context_budget(
+        49.0, 20.0, 128.0 * 1024.0, true, false, false, -1.0, &fit_split);
+    CHECK(single_budget.reserve_gib == 2.0);
+    CHECK(near(split_budget.kv_gib, 45.0 / (1.0 + 1.0 / 32.0) - 20.0));
+    CHECK(near(split_budget.model_gib + split_budget.kv_gib + split_budget.reserve_gib, 49.0));
+    CHECK(split_budget.kv_gib > single_budget.kv_gib);
+    CHECK(compute_auto_context_size(split_model, 49.0, false, false, -1.0,
+                                    false, 1.0, &fit_split) > resolve(split_model, 28.0));
+
+    // --fit off: llama.cpp splits proportionally to free memory, so the device
+    // with the least usable share bounds the total.
+    const AutoContextGpuSplit proportional{{28.0, 21.0}, 32, false};
+    const auto proportional_budget = estimate_auto_context_budget(
+        49.0, 20.0, 128.0 * 1024.0, true, false, false, -1.0, &proportional);
+    CHECK(near(proportional_budget.kv_gib, (19.0 / 21.0) * 49.0 / (1.0 + 1.0 / 32.0) - 20.0));
+    CHECK(proportional_budget.kv_gib < split_budget.kv_gib);
+    const AutoContextGpuSplit lopsided_fit{{28.0, 2.5}, 32, true};
+    const AutoContextGpuSplit lopsided_proportional{{28.0, 2.5}, 32, false};
+    CHECK(estimate_auto_context_budget(30.5, 20.0, 128.0 * 1024.0, true, false, false, -1.0,
+                                       &lopsided_fit).kv_gib > 5.0);
+    CHECK(estimate_auto_context_budget(30.5, 20.0, 128.0 * 1024.0, true, false, false, -1.0,
+                                       &lopsided_proportional).kv_gib == 0.0);
+
+    // A draft model is not split: its workspace is charged once, not per GPU.
+    const auto speculative_split = estimate_auto_context_budget(
+        49.0, 20.0, 128.0 * 1024.0, true, true, false, -1.0, &fit_split);
+    CHECK(near(speculative_split.kv_gib, 44.75 / (1.0 + 1.0 / 32.0) - 20.0));
+
+    // A unified GPU or a single device ignores the split description.
+    const AutoContextGpuSplit one_device{{28.0}, 32, true};
+    CHECK(estimate_auto_context_budget(28.0, 20.0, 128.0 * 1024.0, true, false, false, -1.0,
+                                       &one_device).kv_gib == single_budget.kv_gib);
+    CHECK(estimate_auto_context_budget(49.0, 20.0, 128.0 * 1024.0, true, false, true, -1.0,
+                                       &fit_split).kv_gib ==
+          estimate_auto_context_budget(49.0, 20.0, 128.0 * 1024.0, true, false, true).kv_gib);
+
+    // vLLM tensor parallel: even shards bounded by the smallest GPU, no layer
+    // granularity. One 15 GiB GPU cannot hold 20 GiB of weights; two can.
+    const AutoContextGpuSplit tensor_parallel{{15.0, 15.0}, 0, false};
+    CHECK(near(estimate_auto_context_budget(30.0, 20.0, 128.0 * 1024.0, true, false, false,
+                                            -1.0, &tensor_parallel).kv_gib, 26.0 - 20.0));
+    CHECK(estimate_auto_context_budget(15.0, 20.0, 128.0 * 1024.0, true, false).kv_gib == 0.0);
+    auto vllm_model = fixture("vllm", 20.0, DEVICE_GPU);
+    vllm_model.max_context_window = 262144;
+    CHECK(compute_auto_context_size(vllm_model, 30.0, false, false, -1.0, false, 1.0,
+                                    &tensor_parallel) > resolve(vllm_model, 15.0));
+
+    // A second GPU must not change auto context when one GPU already
+    // accommodates the complete advertised window.
+    auto small_window = split_model;
+    small_window.max_context_window = 4096;
+    CHECK(compute_auto_context_size(small_window, 49.0, false, false, -1.0,
+                                    false, 1.0, &fit_split) == resolve(small_window, 28.0));
 
     // The actual production estimator must still exploit Gemma4's bounded
     // KV cache rather than charge all sliding layers for every token.

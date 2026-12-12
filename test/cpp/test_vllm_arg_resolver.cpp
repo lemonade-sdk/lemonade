@@ -3,6 +3,7 @@
 // Run with: ctest --test-dir build -R vllm_arg_resolver --output-on-failure
 
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
+#include "lemon/llamacpp_multi_gpu.h"
 
 #include <cmath>
 #include <cstdint>
@@ -137,6 +138,25 @@ static bool expect_utilization(const char* name,
 int main() {
     int failures = 0;
 
+    json split_config = test_config();
+    split_config["models"]["Split-vLLM"]["args"] = "--tensor-parallel-size 2";
+    auto expect_split = [&](const char* name, const std::string& checkpoint,
+                            const std::string& user_args, std::optional<int> expected) {
+        const auto resolved = resolve_vllm_args("Split-vLLM", checkpoint, split_config, user_args);
+        const auto actual = lemon::vllm_parallel_world_size_from_args(resolved.args);
+        const bool ok = actual == expected;
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+        failures += !ok;
+    };
+    expect_split("model tensor parallelism", "Other/Checkpoint", "", 2);
+    expect_split("family memory utilization skips default split", "Memory/Checkpoint", "", std::nullopt);
+    expect_split("user overrides model tensor parallelism", "Other/Checkpoint",
+                 "--tensor-parallel-size 1", 1);
+    expect_split("user KV budget overrides family utilization", "Memory/Checkpoint",
+                 "--kv-cache-memory-bytes 4G", std::nullopt);
+    split_config["families"]["memory_family"]["args"] = "--kv-cache-memory-bytes 4G";
+    expect_split("family KV budget skips default split", "Memory/Checkpoint", "", std::nullopt);
+
     failures += !expect_args(
         "checkpoint regex applies family args",
         resolve_vllm_args("Unlisted-vLLM", "Qwen/Qwen3.5-4B", test_config(), ""),
@@ -260,6 +280,14 @@ int main() {
         resolve_vllm_args("Qwen3.5-4B-vLLM", "Qwen/Qwen3.5-4B", test_config(), "--gpu-memory-utilization 0.9"),
         "--enable-auto-tool-choice --tool-call-parser qwen3_coder --quantization awq --max-num-seqs 4 --gpu-memory-utilization 0.9",
         true);
+
+    failures += !expect_args(
+        "underscore cache cap overrides family memory utilization",
+        resolve_vllm_args("Memory-vLLM", "Memory/Model", test_config(), "--kv_cache_memory_bytes=2147483648"),
+        "--tool-call-parser hermes --kv-cache-memory-bytes 2147483648",
+        true);
+
+    failures += !expect_error("underscore protected flag fails", "--max_model_len 4096", "--max-model-len");
 
     failures += !expect_args(
         "config memory arg is detected",

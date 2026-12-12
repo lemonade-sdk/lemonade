@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -7,6 +8,16 @@
 
 namespace lemon {
 namespace backends {
+
+// vLLM accepts underscores in long option names. Leave values and short flags alone.
+inline std::string normalize_vllm_flag(std::string flag) {
+    if (flag.rfind("--", 0) == 0) {
+        const auto dot = flag.find('.');
+        std::replace(flag.begin() + 2,
+                     dot == std::string::npos ? flag.end() : flag.begin() + dot, '_', '-');
+    }
+    return flag;
+}
 
 struct VLLMArgResolution {
     std::vector<std::string> args;
