@@ -190,3 +190,7 @@ CLAUDE.local.md
 # WiX Toolset build artifacts
 *.msi
 *.wixpdb
+
+# Local snapshots for docs/universe.html (python docs/tools/gen_universe.py --issues / --ci)
+docs/universe-issues.json
+docs/universe-ci.json
