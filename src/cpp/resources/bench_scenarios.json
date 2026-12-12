@@ -43,8 +43,7 @@
         { "role": "system", "content": "You are a helpful coding assistant." },
         { "role": "user", "content": "My binary search implementation isn't working. Here's the code:\n\n```python\ndef binary_search(arr, target):\n    low = 0\n    high = len(arr)\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid\n        else:\n            high = mid\n    return -1\n```" },
         { "role": "assistant", "content": "There are two bugs in your binary search:\n\n1. `high` should be `len(arr) - 1` (off-by-one)\n2. When narrowing the search, you should use `mid + 1` and `mid - 1` instead of just `mid`, otherwise you can get an infinite loop." },
-        { "role": "user", "content": "Can you show me the corrected version and explain why each fix matters?" },
-        { "role": "assistant", "content": "Here's the corrected version:\n\n```python\ndef binary_search(arr, target):\n    low = 0\n    high = len(arr) - 1  # Fix 1: inclusive upper bound\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid + 1   # Fix 2a: skip past mid\n        else:\n            high = mid - 1  # Fix 2b: skip past mid\n    return -1\n```" }
+        { "role": "user", "content": "Can you show me the corrected version and explain why each fix matters?" }
       ],
       "max_tokens": 100
     },
