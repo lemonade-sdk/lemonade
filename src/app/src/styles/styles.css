@@ -1938,6 +1938,8 @@ input[type="checkbox"]:disabled {
   bottom: calc(100% + var(--space-2));
   z-index: var(--z-dropdown);
   width: 270px;
+  max-height: max(0px, calc(100vh - 180px));
+  overflow-y: auto;
   padding: var(--space-2);
   display: grid;
   gap: 2px;
@@ -1947,9 +1949,21 @@ input[type="checkbox"]:disabled {
   box-shadow: var(--shadow-lg);
 }
 
+.composer__thinking-menu-header {
+  display: grid;
+  gap: 2px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.composer__thinking-menu-items {
+  display: grid;
+  gap: 2px;
+}
+
 .composer__thinking-option {
   width: 100%;
-  min-height: 54px;
+  min-height: 36px;
   padding: 7px 9px 7px 10px;
   display: flex;
   align-items: center;
@@ -1962,6 +1976,10 @@ input[type="checkbox"]:disabled {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.composer__thinking-option.has-description {
+  min-height: 54px;
 }
 
 .composer__thinking-option-copy {

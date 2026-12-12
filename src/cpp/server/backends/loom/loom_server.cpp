@@ -9,6 +9,7 @@
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/model_manager.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/models/artifact_layout.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_resolver.h"
@@ -636,6 +637,8 @@ void LoomServer::wait_for_bundle(const std::string& model_name) {
         if (state.state == loom::Readiness::Ready) {
             const auto deployed = chat_context::model_capacity(models, served_model_id_, "context_length");
             if (deployed > 0) chat_context_capacity_ = deployed;
+            set_reasoning_effort_levels(reasoning::from_models(models, served_model_id_)
+                                            .value_or(std::vector<std::string>{}));
             LOG(INFO, "Loom") << model_name << " is ready" << std::endl;
             return;
         }

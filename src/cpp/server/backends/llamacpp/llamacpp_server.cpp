@@ -4,6 +4,7 @@
 #include "lemon/backends/llamacpp/llamacpp_request.h"
 #include "lemon/chat_context.h"
 #include "lemon/parallel_requests.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -632,6 +633,9 @@ void LlamaCppServer::load(const std::string& model_name,
             chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
             report_parallel_requests(parallel_requests, ctx_size);
         }
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -822,6 +826,9 @@ void LlamaCppServer::load(const std::string& model_name,
     if (!supports_embeddings && !supports_reranking && !decision_model_) {
         chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
         report_parallel_requests(parallel_requests, ctx_size);
+    }
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
     }
 }
 

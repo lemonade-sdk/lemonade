@@ -2,6 +2,7 @@
 
 #include <string>
 #include <cstdint>
+#include <vector>
 #include <memory>
 #include <functional>
 #include <chrono>
@@ -389,6 +390,10 @@ public:
 
     std::string get_model_name() const { return model_name_; }
     std::string get_checkpoint() const { return checkpoint_; }
+    std::vector<std::string> get_reasoning_effort_levels() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return reasoning_effort_levels_;
+    }
     ModelType get_model_type() const { return model_type_; }
     ResidencyClass get_residency_class() const { return residency_class_; }
     void set_residency_class(ResidencyClass residency_class) { residency_class_ = residency_class; }
@@ -644,6 +649,13 @@ protected:
 
     std::string get_base_url() const;
 
+    // Optional backend metadata is probed once at load, never during health polling.
+    json read_reasoning_metadata(const std::string& path) const;
+    void set_reasoning_effort_levels(std::vector<std::string> levels) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        reasoning_effort_levels_ = std::move(levels);
+    }
+
     json create_watchdog_reset_response() const;
 
     std::string server_name_;
@@ -665,6 +677,7 @@ protected:
     DeviceType device_type_ = DEVICE_NONE;
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
+    std::vector<std::string> reasoning_effort_levels_;
     bool ctx_size_auto_ = false;
     std::int64_t chat_context_capacity_ = 0;
     nlohmann::json parallel_report_ = nlohmann::json::object();

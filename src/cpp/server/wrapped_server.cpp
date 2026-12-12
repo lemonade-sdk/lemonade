@@ -16,6 +16,18 @@
 
 namespace lemon {
 
+json WrappedServer::read_reasoning_metadata(const std::string& path) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + path, {}, 2, utils::HttpSecurityPolicy::TrustedLoopback,
+            2 * 1024 * 1024, {}, false);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception& error) {
+        LOG(DEBUG, "WrappedServer") << "Reasoning metadata unavailable: " << error.what() << std::endl;
+    }
+    return json();
+}
+
 static thread_local utils::RequestCancelToken t_request_cancel_ctx{};
 
 WrappedServer::RequestCancelScope::RequestCancelScope(const utils::RequestCancelToken& token)

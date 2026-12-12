@@ -3,14 +3,11 @@ import type { ChatMessage, LiveStreamStats, ChatCompletionStats } from '../api';
 import type { ToolCall, ToolResult } from '../tools/lemonadeTools';
 import { ToolLoopDetector } from './toolLoopDetector';
 import { directImageFollowupContent } from '../features/images/directImageAnalysis';
+import { chatThinkingParams, type ChatThinkingMode } from '../features/chat/thinkingMode';
 
 export type { ToolCall } from '../tools/lemonadeTools';
 
-export type ChatThinkingMode = 'normal' | 'off';
-
-export function chatThinkingParams(mode: ChatThinkingMode): Record<string, unknown> {
-  return { enable_thinking: mode !== 'off' };
-}
+export { chatThinkingParams, type ChatThinkingMode } from '../features/chat/thinkingMode';
 
 
 const TOOL_FOLLOWUP_PROMPT = [

@@ -1658,6 +1658,8 @@ json Router::get_all_loaded_models() const {
         RecipeOptions recipe_options =  server->get_recipe_options();
         model_info["recipe"] = recipe_options.get_recipe();
         model_info["recipe_options"] = recipe_options.to_json();
+        const auto reasoning_efforts = server->get_reasoning_effort_levels();
+        if (!reasoning_efforts.empty()) model_info["reasoning_effort_levels"] = reasoning_efforts;
         model_info["is_busy"] = server->is_busy();
         model_info["is_streaming"] = server->is_streaming();
         if (const json parallel = server->parallel_report(); !parallel.empty()) {
