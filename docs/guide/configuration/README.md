@@ -257,7 +257,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `disable_model_filtering` | bool | false | Show all models regardless of hardware capabilities |
 | `inhibit_suspend` | bool | true | Prevent the OS from suspending while inference is active. Linux only (uses systemd-logind); no-op on Windows/macOS/non-systemd environments. |
 | `enable_dgpu_gtt` | bool | false | Include GTT for hardware-based model filtering |
-| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". See [llama.cpp Backend](./llamacpp.md) for details |
+| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". It applies to `llamacpp:rocm` and `vllm:rocm`. See [llama.cpp Backend](./llamacpp.md#rocm-channel-configuration) and [vLLM Backend](./vllm.md#rocm-channels) for details |
 | `rocm_install_method` | string | "auto" | How to install the bundled ROCm runtime: "auto" (pip wheels, tarball fallback), "wheel" (wheels only), or "tarball" (no Python/pip). See [llama.cpp Backend](./llamacpp.md#choosing-the-rocm-install-method) for details |
 
 Run `lemonade config set default_model_source=auto` to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with `auto` active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.
@@ -278,7 +278,7 @@ lemonade config set default_model_source=modelscope
 - Each file must match the SHA-256 pinned for it in `checksums.modelscope`; a file without one is refused. GitHub downloads do not use these hashes.
 - Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
 - `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
-- `vllm` is published by AMD rather than on GitHub, so it always downloads from AMD's server, still checked against its pinned SHA-256.
+- `vllm` is published by AMD rather than on GitHub, so on either ROCm channel it always downloads from AMD's servers, still checked against its pinned SHA-256.
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 
@@ -291,6 +291,7 @@ Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POS
 Backend-specific settings are nested under their backend name:
 
 **llamacpp** — LLM inference via llama.cpp:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -301,6 +302,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **whispercpp** — Audio transcription:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -309,6 +311,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **sdcpp** — Image generation:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -321,6 +324,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **flm** — FastFlowLM NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
@@ -330,11 +334,13 @@ Backend-specific settings are nested under their backend name:
 Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `server_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **kokoro** — Text-to-speech:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cpu_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |

@@ -14,6 +14,7 @@
 #include "lemon/server_capabilities.h"
 #include "lemon/streaming_proxy.h"
 #include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/error_types.h"
 #include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
@@ -465,12 +466,27 @@ bool Router::ensure_loaded_model_residency_canonical(
         residency_class_for_load_purpose(load_purpose);
 
     std::unique_lock<std::mutex> lock(load_mutex_);
+    WrappedServer* reusable = nullptr;
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_ &&
-               (!exclusive_active_ ||
-                exclusive_owner_ == std::this_thread::get_id());
+        if (exclusive_active_ && exclusive_owner_ != std::this_thread::get_id()) {
+            return false;
+        }
+        if (!is_loading_) return true;
+
+        auto* existing = find_server_by_model_name(canonical_model_name);
+        if (existing && existing->is_backend_alive() &&
+            existing->get_residency_class() == requested_residency_class) {
+            reusable = existing;
+            return true;
+        }
+        return false;
     }, cancel);
     if (!ready) throw std::runtime_error("load cancelled");
+
+    if (reusable) {
+        reusable->update_access_time();
+        return true;
+    }
 
     prune_unavailable_servers_locked();
 
@@ -1259,7 +1275,7 @@ void Router::load_model(const std::string& model_name,
 
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
-        int64_t auto_ctx = resolve_auto_ctx_size(effective_options, model_info);
+        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info);
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
@@ -1427,7 +1443,7 @@ void Router::load_model(const std::string& model_name,
             // The eviction freed memory the first auto-tune could not count.
             if (ctx_size_auto) {
                 effective_options.set_option("ctx_size", -1);
-                const int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                const int64_t retry_ctx = per_request_auto_ctx_size(effective_options, model_info);
                 if (retry_ctx > 0) {
                     LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << retry_ctx
                                         << " for the retry" << std::endl;
@@ -1644,6 +1660,9 @@ json Router::get_all_loaded_models() const {
         model_info["recipe_options"] = recipe_options.to_json();
         model_info["is_busy"] = server->is_busy();
         model_info["is_streaming"] = server->is_streaming();
+        if (const json parallel = server->parallel_report(); !parallel.empty()) {
+            model_info["parallel"] = parallel;
+        }
 
         // Static metadata from the registry entry. Cloud models carry the
         // provider-reported context window + per-million-token cost (recorded

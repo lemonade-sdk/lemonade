@@ -581,7 +581,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get update && apt-get build-dep ./contrib -y
+          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get build-dep ./contrib -y'
 
       - name: Build and run C++ unit tests
         shell: bash

@@ -9,7 +9,7 @@ not report success.
 
 It feeds ``validation-gate`` (which blocks merge). When it fails, the weekly
 llama.cpp and sd-cpp auto-bump PRs still open with the failing rows visible for
-a reviewer to judge; the vLLM one is not opened.
+a reviewer to judge; the vLLM one only bumps the ROCm channels that passed.
 """
 
 from __future__ import annotations

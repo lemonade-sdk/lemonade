@@ -1,4 +1,5 @@
 #include <lemon/utils/archive_platform.h>
+#include <lemon/utils/long_path.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/aixlog.hpp>
 #include <cstdio>
@@ -53,7 +54,7 @@ public:
     bool extract_zip(const std::string& zip_path,
                     const std::string& dest_dir,
                     const std::string& backend_name) override {
-        fs::create_directories(dest_dir);
+        fs::create_directories(long_path(dest_dir));
         std::string output;
         int result;
 
@@ -100,7 +101,7 @@ public:
     bool extract_tarball(const std::string& tarball_path,
                          const std::string& dest_dir,
                          const std::string& backend_name) override {
-        fs::create_directories(dest_dir);
+        fs::create_directories(long_path(dest_dir));
         LOG(DEBUG, backend_name) << "Extracting tarball to " << dest_dir << std::endl;
 
         if (!is_native_tar_available()) {

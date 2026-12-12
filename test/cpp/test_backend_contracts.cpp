@@ -10,6 +10,8 @@
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
 #include "lemon/model_manager.h"
 #include "lemon/runtime_config.h"
+#include "lemon/recipe_options.h"
+#include "lemon/utils/custom_args.h"
 #include "lemon/utils/path_utils.h"
 #include <chrono>
 #include <cstdio>
@@ -543,6 +545,47 @@ int run() {
 
 }  // namespace companion_checkpoints
 
+namespace llamacpp_parallel_pin {
+
+int run() {
+    int failures = 0;
+    auto check = [&](const std::string& name, bool ok) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name.c_str());
+        if (!ok) ++failures;
+    };
+    lemon::ModelInfo info;
+    info.recipe = "llamacpp";
+    info.labels = {"chat"};
+    const auto* ops = lemon::backends::ops_for("llamacpp");
+    auto effective = [&](const lemon::json& saved) {
+        lemon::RecipeOptions options("llamacpp", saved);
+        ops->resolve_runtime_options(info, options);
+        return lemon::utils::parse_custom_args(options.get_option("llamacpp_args").get<std::string>());
+    };
+    auto has = [](const std::vector<std::string>& args, const std::string& flag) {
+        return lemon::utils::custom_args_has_flag(args, flag);
+    };
+
+    auto args = effective({{"parallel_requests", 4}, {"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("an explicit count drops the saved --parallel 1",
+          !has(args, "--parallel") && has(args, "--temp"));
+    args = effective({{"parallel_requests", 1}, {"llamacpp_args", "-np 1"}});
+    check("an explicit count of one drops the saved -np 1", !has(args, "-np"));
+    args = effective({{"parallel_requests", 4}, {"merge_args", false},
+                      {"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("merge_args=false drops the saved pin too",
+          args == std::vector<std::string>({"--temp", "0.7"}));
+    args = effective({{"parallel_requests", 4}, {"llamacpp_args", "--parallel 2"}});
+    check("another saved count stays for the conflict check", has(args, "--parallel"));
+    args = effective({{"llamacpp_args", "--parallel 1 --temp 0.7"}});
+    check("without parallel_requests the saved pin is kept", has(args, "--parallel"));
+    args = effective({{"parallel_requests", 0}, {"llamacpp_args", "--parallel 1"}});
+    check("parallel_requests 0 keeps the saved pin", has(args, "--parallel"));
+    return failures == 0 ? 0 : 1;
+}
+
+}  // namespace llamacpp_parallel_pin
+
 int main() {
     int failures = 0;
     std::printf("\n=== companion checkpoints ===\n");
@@ -557,5 +600,7 @@ int main() {
     failures |= backend_about::run();
     std::printf("\n=== flm installation ===\n");
     failures |= flm_installation::run();
+    std::printf("\n=== llama.cpp saved --parallel pin ===\n");
+    failures |= llamacpp_parallel_pin::run();
     return failures;
 }

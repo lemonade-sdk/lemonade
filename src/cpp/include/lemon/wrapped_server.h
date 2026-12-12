@@ -526,6 +526,9 @@ public:
     // Loaded context limit (per sequence/slot where applicable). Zero means unknown.
     std::int64_t chat_context_capacity() const { return chat_context_capacity_; }
 
+    // parallel::Report::to_json() from the last load; empty when unknown.
+    nlohmann::json parallel_report() const { return parallel_report_; }
+
     // Get the server address
     std::string get_address() const {
         return get_base_url() + "/v1";
@@ -664,6 +667,7 @@ protected:
     RecipeOptions recipe_options_;
     bool ctx_size_auto_ = false;
     std::int64_t chat_context_capacity_ = 0;
+    nlohmann::json parallel_report_ = nlohmann::json::object();
 
     // Busy state tracking (for safe eviction)
     mutable std::mutex state_mutex_;

@@ -109,6 +109,23 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/lemonade-sdk/lemonade/build-environment:buildcache-${{ matrix.ubuntu_version }}
           cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,mode=max,ref=ghcr.io/lemonade-sdk/lemonade/build-environment:buildcache-{0}', matrix.ubuntu_version) || '' }}
 
+      - name: Verify the PPA packages were saved
+        # Ahead of the compiler cache check, which can stay red for unrelated
+        # reasons and would otherwise skip this one.
+        if: matrix.ubuntu_ppa != ''
+        shell: bash
+        env:
+          IMAGE: ${{ github.event_name == 'pull_request' && 'lemonade-build-environment:test' || format('ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu{0}', matrix.ubuntu_version) }}
+        run: |
+          set -euo pipefail
+
+          debs="$(docker run --rm "$IMAGE" sh -c 'ls /opt/lemonade-ppa-debs/*.deb 2>/dev/null || true')"
+          echo "$debs"
+          if [ -z "$debs" ]; then
+            echo "::error title=Build image is missing the PPA packages::/opt/lemonade-ppa-debs holds no .deb although the image was built with ${{ matrix.ubuntu_ppa }}. See the build-dep layer in .ubuntu/Dockerfile."
+            exit 1
+          fi
+
       - name: Verify the compiler cache was primed
         # Runs on the publish path too, against the tag that was just pushed:
         # a prime that silently produces nothing would otherwise reach every
