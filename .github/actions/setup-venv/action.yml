@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ''
   constraints-file:
-    description: 'Optional pip constraints file applied when installing the requirements file'
+    description: 'Optional pip constraints file applied when installing the requirements file and install-package'
     required: false
     default: ''
   install-package:
@@ -189,34 +189,42 @@ runs:
     - name: Install requirements file (Windows)
       if: inputs.requirements-file != '' && runner.os == 'Windows'
       shell: powershell
+      env:
+        REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
         $PIP = "$VENV_PATH\Scripts\pip.exe"
 
-        Write-Host "Installing requirements from ${{ inputs.requirements-file }}..."
-        if ("${{ inputs.constraints-file }}" -ne "") {
-          & $PIP install -r "${{ inputs.requirements-file }}" -c "${{ inputs.constraints-file }}"
+        Write-Host "Installing requirements from ${env:REQUIREMENTS_FILE}..."
+        if ($env:CONSTRAINTS_FILE) {
+          & $PIP install -r "$env:REQUIREMENTS_FILE" -c "$env:CONSTRAINTS_FILE"
         } else {
-          & $PIP install -r "${{ inputs.requirements-file }}"
+          & $PIP install -r "$env:REQUIREMENTS_FILE"
         }
 
     - name: Install requirements file (Linux/macOS)
       if: inputs.requirements-file != '' && runner.os != 'Windows'
       shell: bash
+      env:
+        REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
         PIP="$VENV_PATH/bin/pip"
 
-        echo "Installing requirements from ${{ inputs.requirements-file }}..."
-        if [ -n "${{ inputs.constraints-file }}" ]; then
-          "$PIP" install -r "${{ inputs.requirements-file }}" -c "${{ inputs.constraints-file }}"
+        echo "Installing requirements from $REQUIREMENTS_FILE..."
+        if [ -n "$CONSTRAINTS_FILE" ]; then
+          "$PIP" install -r "$REQUIREMENTS_FILE" -c "$CONSTRAINTS_FILE"
         else
-          "$PIP" install -r "${{ inputs.requirements-file }}"
+          "$PIP" install -r "$REQUIREMENTS_FILE"
         fi
 
     - name: Install package (Windows)
       if: inputs.install-package != '' && runner.os == 'Windows'
       shell: powershell
+      env:
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
         $PIP = "$VENV_PATH\Scripts\pip.exe"
@@ -228,11 +236,17 @@ runs:
 
         Write-Host "Installing package: ${{ inputs.install-package }}..."
         $cmd = "$PIP install ${{ inputs.install-package }} $EXTRA_INDEX"
+        if ($env:CONSTRAINTS_FILE) {
+          # Single quotes defer expansion, so Invoke-Expression never parses the path itself.
+          $cmd += ' -c "$env:CONSTRAINTS_FILE"'
+        }
         Invoke-Expression $cmd
 
     - name: Install package (Linux/macOS)
       if: inputs.install-package != '' && runner.os != 'Windows'
       shell: bash
+      env:
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
         PIP="$VENV_PATH/bin/pip"
@@ -243,4 +257,4 @@ runs:
         fi
 
         echo "Installing package: ${{ inputs.install-package }}..."
-        "$PIP" install ${{ inputs.install-package }} $EXTRA_INDEX
+        "$PIP" install ${{ inputs.install-package }} $EXTRA_INDEX ${CONSTRAINTS_FILE:+-c "$CONSTRAINTS_FILE"}

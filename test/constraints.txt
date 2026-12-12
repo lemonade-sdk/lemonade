@@ -1,7 +1,7 @@
 # Pins every package (direct and transitive) that test/requirements.txt resolves to in CI.
-# To refresh: run `pip install -r test/requirements.txt && pip freeze` in fresh venvs on Python 3.10
-# and 3.12 (CI uses both; include Windows, which adds colorama), copy the versions here, and keep a
-# python_version marker on packages whose version differs between the two.
+# To refresh: run `pip install -r test/requirements.txt && pip freeze` in fresh venvs on Python 3.10,
+# 3.11 and 3.12 (include Windows, which adds colorama), copy the versions here, and keep python_version
+# range markers (e.g. < "3.11" / >= "3.11") on packages whose version differs, so newer Pythons are pinned too.
 
 annotated-types==0.8.0
 anyio==4.16.0
