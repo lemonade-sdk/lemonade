@@ -546,9 +546,8 @@ void VLLMServer::load(const std::string& model_name,
 
     bool inherit_output = (log_level_ == "info") || is_debug();
     try {
-        // vLLM can take longer to start (loading model, compiling kernels)
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command,
-                     HttpClient::get_default_timeout());
+        // Cold vLLM model loads and ROCm JIT compilation can exceed 10 minutes.
+        start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command, 1800);
     } catch (const std::runtime_error& e) {
         cleanup_vllm_rocm_shim_dir(rocm_shim_dir_);
         max_model_len_ = 0;
@@ -724,7 +723,7 @@ int64_t VLLMServer::count_openai_prompt_tokens(const json& request) {
     // This is a synchronous backend round trip on the request path. It only
     // runs for oversized max-token requests so vLLM receives a context-safe
     // limit before generation or streaming begins.
-    auto response = forward_request("/tokenize", tokenize_request);
+    auto response = forward_request("/tokenize", tokenize_request, 0);
     if (response.contains("error")) {
         LOG(DEBUG, "vLLM") << "Skipping max token fit; /tokenize returned error: "
                            << response.dump() << std::endl;

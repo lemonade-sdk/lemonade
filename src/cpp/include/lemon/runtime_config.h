@@ -42,7 +42,9 @@ public:
     json model_catalogs() const;
     bool broadcast() const;
     void set_broadcast_override(std::optional<bool> override_val);
-    long global_timeout() const;
+    long legacy_global_timeout_seconds() const; // deprecated; 0 = no legacy floor
+    long backend_startup_timeout_seconds(long backend_default) const; // effective deadline
+    long inference_inactivity_timeout_seconds() const; // effective idle limit; 0 = disabled
     int max_loaded_models() const;
     int64_t download_rate_limit_bytes_per_second() const;
     std::string allowed_origins() const;

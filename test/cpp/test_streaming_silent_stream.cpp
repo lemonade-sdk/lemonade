@@ -10,6 +10,9 @@
 
 #include <curl/curl.h>
 #include <httplib.h>
+#include <lemon/backends/cloud/cloud_server.h>
+#include <lemon/models/model_info.h>
+#include <lemon/recipe_options.h>
 #include <lemon/streaming_proxy.h>
 #include <lemon/utils/http_client.h>
 
@@ -379,6 +382,107 @@ static void test_get_cancellation_during_backend_silence(bool predicate_only) {
                     returned_at - cancelled_at).count()));
 }
 
+// Exercise CloudServer itself: the generic StreamingProxy tests do not reach
+// either of its post_stream result handlers.
+static void test_cloud_silent_stream(bool sse, bool send_first_event, bool expire) {
+    using namespace std::chrono_literals;
+    using lemon::utils::HttpClient;
+    std::atomic<bool> started{false};
+    std::atomic<bool> release_backend{false};
+    httplib::Server backend;
+    const auto wait_for_release = [&]() {
+        const auto deadline = std::chrono::steady_clock::now() + 6s;
+        while (!release_backend.load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+    };
+    backend.Post("/v1/chat/completions",
+        [&](const httplib::Request&, httplib::Response& res) {
+            started.store(true);
+            if (send_first_event) {
+                res.set_chunked_content_provider("text/event-stream",
+                    [&](size_t, httplib::DataSink& sink) {
+                        const std::string event = kEvent + "\n\n";
+                        sink.write(event.data(), event.size());
+                        wait_for_release();
+                        sink.done();
+                        return false;
+                    });
+            } else {
+                wait_for_release();
+                res.set_content("", sse ? "text/event-stream" : "application/octet-stream");
+            }
+        });
+
+    const int port = backend.bind_to_any_port("127.0.0.1");
+    check(port > 0, "Cloud: mock backend bound");
+    if (port <= 0) return;
+    std::thread backend_thread([&]() { backend.listen_after_bind(); });
+    backend.wait_until_ready();
+
+    lemon::CloudProviderRegistry registry;
+    lemon::CloudProviderRegistry::InstallOptions options;
+    options.allow_insecure_http = true;
+    const std::string provider = "test-cloud-disconnect";
+    registry.install(provider, "http://127.0.0.1:" + std::to_string(port) + "/v1", options);
+    registry.set_runtime_key(provider, "test-key");
+    lemon::backends::CloudServer cloud(provider, "info", nullptr, nullptr, &registry);
+    lemon::ModelInfo model;
+    model.cloud_provider = provider;
+    model.checkpoints["main"] = "mock-model";
+    cloud.load("mock-model", model, lemon::RecipeOptions{});
+
+    std::string output;
+    bool cancelled = false;
+    int callbacks = 0;
+    lemon::StreamingProxy::TelemetryData telemetry;
+    httplib::DataSink sink;
+    sink.write = [&](const char* data, size_t length) {
+        output.append(data, length);
+        return true;
+    };
+    sink.done = []() {};
+    sink.is_writable = [&]() {
+        // Keep writes successful: cancellation must come from the progress
+        // predicate during silence, not CURLE_WRITE_ERROR.
+        cancelled = !expire && (send_first_event ? output == kEvent + "\n\n" : started.load());
+        return !cancelled;
+    };
+
+    const long saved_timeout = HttpClient::inference_inactivity_timeout_seconds();
+    HttpClient::set_inference_inactivity_timeout_seconds(expire ? 1 : 0);
+    const auto start = std::chrono::steady_clock::now();
+    cloud.forward_streaming_request(
+        "/v1/chat/completions",
+        R"({"model":"mock-model","stream":true,"stream_options":{"include_usage":true}})",
+        sink, sse, HttpClient::kNoTimeout,
+        [&](const lemon::StreamingProxy::TelemetryData& data) {
+            ++callbacks;
+            telemetry = data;
+        });
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    HttpClient::set_inference_inactivity_timeout_seconds(saved_timeout);
+    release_backend.store(true);
+    backend.stop();
+    backend_thread.join();
+
+    const std::string name = std::string(sse ? "Cloud SSE" : "Cloud byte stream") +
+                             (expire ? " inactivity" : " disconnect") +
+                             (send_first_event ? " after event" : " before first byte");
+    check(started.load(), name + ": request reached backend");
+    check(elapsed < 5s, name + ": request ended during upstream silence");
+    check(callbacks == 1, name + ": exactly one telemetry callback");
+    check(telemetry.client_disconnected == !expire, name + ": correct disconnect classification");
+    check(!telemetry.error_message.empty(), name + ": termination reason reported");
+    if (!expire) {
+        check(cancelled, name + ": disconnect predicate fired");
+        check(telemetry.output_chunks == (send_first_event ? 1 : 0),
+              name + ": accumulated output chunks preserved");
+        check(output == (send_first_event ? kEvent + "\n\n" : ""),
+              name + ": no synthetic error sent on disconnect");
+    }
+}
+
 int main() {
     test_get_cancellation_during_backend_silence(false);
     test_get_cancellation_during_backend_silence(true);
@@ -392,6 +496,12 @@ int main() {
     test_cancellation_during_backend_silence(false, true);
     test_cancellation_during_backend_silence(true, false);
     test_cancellation_during_backend_silence(true, true);
+
+    test_cloud_silent_stream(true, false, false);
+    test_cloud_silent_stream(false, false, false);
+    test_cloud_silent_stream(true, true, false);
+    test_cloud_silent_stream(true, false, true);
+    test_cloud_silent_stream(false, false, true);
 
     if (g_failures == 0) {
         std::printf("All silent stream tests passed.\n");

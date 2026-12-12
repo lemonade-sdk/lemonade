@@ -49,11 +49,13 @@ public:
         recipe_options_ = lemon::RecipeOptions("thenoise", json::object());
         set_state(lemon::ModelState::READY);
     }
-    json short_job(const std::string& kind) {
+    json short_job(const std::string& kind,
+                   std::chrono::milliseconds render_timeout = std::chrono::milliseconds(100),
+                   std::chrono::milliseconds poll_interval = std::chrono::milliseconds(10)) {
         json job_status;
         lemon::utils::HttpResponse content;
         return run_job(kind, {{"image", "aW1hZ2U="}}, {}, job_status, content, 120,
-                       std::chrono::milliseconds(100), std::chrono::milliseconds(10));
+                       render_timeout, poll_interval);
     }
     bool start_watchdog() {
         start_backend_watchdog("/health");
@@ -194,6 +196,8 @@ int main() {
             } else {
                 res.set_content(R"({"status":"canceled"})", "application/json");
             }
+        } else if (mode == 24 && polls <= 8) {
+            res.set_content(R"({"status":"running"})", "application/json");
         } else if (mode == 14 || mode == 20) {
             res.status = 404;
             res.set_content(R"({"error":"unknown job"})", "application/json");
@@ -366,15 +370,24 @@ int main() {
     mode = 0;
     check("next image succeeds on same backend", model.image_generations({{"prompt", "test"}}).contains("data") &&
           stops == 0);
-    const auto old_timeout = lemon::utils::HttpClient::get_default_timeout();
-    lemon::utils::HttpClient::set_default_timeout(2);
     mode = 11;
     refusals = 0;
     const int before_retry = calls.load();
     check("image retries only explicit queue-full refusal",
           model.image_generations({{"prompt", "test"}}).contains("data") &&
           calls == before_retry + 3 && stops == 0);
-    lemon::utils::HttpClient::set_default_timeout(1);
+
+    // Successful polling is control-plane activity, not a render deadline.
+    // Eight running polls span about two seconds with the production interval.
+    const auto old_idle = lemon::utils::HttpClient::inference_inactivity_timeout_seconds();
+    lemon::utils::HttpClient::set_inference_inactivity_timeout_seconds(1);
+    mode = 24;
+    check("healthy image job outlives the inference inactivity setting",
+          model.image_generations({{"prompt", "test"}}).contains("data") &&
+          polls == 9 && cancels == 0 && model.is_backend_alive() && stops == 0);
+    lemon::utils::HttpClient::set_inference_inactivity_timeout_seconds(old_idle);
+
+    // Keep testing explicitly requested render deadlines through run_job.
     mode = 12;
     refusals = 0;
     const auto overload = model.short_job("edit");
@@ -411,7 +424,6 @@ int main() {
     check("image render timeout cancels and settles",
           image_timeout.contains("error") && image_timeout["error"].value("status_code", 0) == 504 &&
           cancels == 1 && after_cancel == 3 && model.is_backend_alive() && stops == 0);
-    lemon::utils::HttpClient::set_default_timeout(old_timeout);
     mode = 14;
     const auto pruned = model.image_generations({{"prompt", "test"}});
     check("pruned terminal job does not stop backend",
@@ -460,7 +472,6 @@ int main() {
     }
     cancel = false;
 
-    lemon::utils::HttpClient::set_default_timeout(1);
     mode = 15;
     int initial_stops = 0, retry_stops = 0;
     FakeMeshModel initial_model(port, initial_stops), retry_model(port, retry_stops);
@@ -468,8 +479,14 @@ int main() {
     retry_model.type(lemon::ModelType::IMAGE);
     json initial_result, retry_result;
     const int before_slow_polls = polls.load();
-    std::thread initial([&] { initial_result = initial_model.image_generations({{"prompt", "test"}}); });
-    std::thread retry([&] { retry_result = retry_model.image_edits(edit); });
+    std::thread initial([&] {
+        initial_result = initial_model.short_job("text2image", std::chrono::seconds(1),
+                                                 std::chrono::milliseconds(250));
+    });
+    std::thread retry([&] {
+        retry_result = retry_model.short_job("edit", std::chrono::seconds(1),
+                                             std::chrono::milliseconds(250));
+    });
     initial.join();
     retry.join();
     release_slow_submits = true;
@@ -484,7 +501,6 @@ int main() {
             retry_model.is_backend_alive() && retry_stops == 0) ||
            (slow_retry_calls == 2 && retry_result["error"].value("status_code", 0) != 429 &&
             !retry_model.is_backend_alive() && retry_stops == 1)));
-    lemon::utils::HttpClient::set_default_timeout(old_timeout);
 
     int concurrent_stops = 0;
     FakeMeshModel concurrent_model(port, concurrent_stops);

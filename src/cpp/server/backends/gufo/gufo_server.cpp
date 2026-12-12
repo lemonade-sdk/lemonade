@@ -242,7 +242,7 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
     } else {
         process = std::make_unique<NativeProcess>(output);
     }
-    start_server(std::move(process), command, utils::HttpClient::get_default_timeout());
+    start_server(std::move(process), command);
     chat_context_capacity_ = chat_context::model_capacity(
         read_context_metadata("/v1/models"), model_name, "context_length");
     const json props = read_context_metadata("/props");
