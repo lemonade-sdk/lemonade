@@ -55,11 +55,21 @@
 
    **Primary: Hugging Face Cache**
 
-   Models downloaded through Lemonade are stored using the Hugging Face Hub specification. By default, models are located at `~/.cache/huggingface/hub/`, where `~` is your home directory.
+   Models downloaded through Lemonade are stored using the Hugging Face Hub specification. With `models_dir` left at `"auto"` and neither `HF_HUB_CACHE` nor `HF_HOME` set for the server (the macOS service sets `HF_HOME` itself), where that cache is depends on how Lemonade was installed:
 
-   For example, `Qwen/Qwen2.5-0.5B` is stored at `~/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B`.
+   | Install | Default model location |
+   |---|---|
+   | macOS system install (`.pkg` or Homebrew cask, server run by launchd) | `/Library/Application Support/lemonade/hub` |
+   | Linux `.deb`/`.rpm` (systemd service as the `lemonade` user) | `<home>/.cache/huggingface/hub`, where `<home>` is the `lemonade` user's home: `/var/lib/lemonade` for `.deb`, `/opt/var/lib/lemonade` when the `.rpm` creates the user. `getent passwd lemonade` shows it. |
+   | Windows, macOS user install, standalone `lemond` | `~/.cache/huggingface/hub`, where `~` is your home directory |
 
-   You can change this location by setting the `HF_HOME` env var, which will store your models in `$HF_HOME/hub` (e.g., `$HF_HOME/hub/models--Qwen--Qwen2.5-0.5B`). Alternatively, you can set `HF_HUB_CACHE` and your models will be in `$HF_HUB_CACHE` (e.g., `$HF_HUB_CACHE/models--Qwen--Qwen2.5-0.5B`).
+   The macOS service sets `HF_HOME` to `/Library/Application Support/lemonade` in its launchd property list, so models land in `$HF_HOME/hub` there. This doesn't depend on `sudo` or on your user's home directory.
+
+   For example, on a Windows or macOS user install, `Qwen/Qwen2.5-0.5B` is stored at `~/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B`.
+
+   To change it, set `models_dir` (see [Server Configuration](./configuration/README.md)), e.g. `lemonade config set models_dir="/path/to/models"`. This is the way to change it for a service install, and it persists. With `models_dir` left at `"auto"`, you can instead set the `HF_HOME` env var, which will store your models in `$HF_HOME/hub` (e.g., `$HF_HOME/hub/models--Qwen--Qwen2.5-0.5B`). Alternatively, you can set `HF_HUB_CACHE`, which takes precedence over `HF_HOME`, and your models will be in `$HF_HUB_CACHE` (e.g., `$HF_HUB_CACHE/models--Qwen--Qwen2.5-0.5B`). These variables must be set in the server's own environment: with a service install (launchd on macOS, systemd on Linux), setting them in your shell doesn't reach the server, and the macOS service sets `HF_HOME` itself in its launchd property list.
+
+   With the Linux `.deb`/`.rpm` packages, the service runs with `ProtectHome=yes`, so a `models_dir` under `/home` is hidden from it and downloads there fail. Use a folder outside `/home` that the `lemonade` user can write, for example `/srv/lemonade/models`. The drop-in shown under [Imported models](./configuration/custom-models.md#imported-models-extra_models_dir) is read-only (`BindReadOnlyPaths`), so it isn't enough for `models_dir`.
 
    You can use the official Hugging Face Hub utility (`pip install huggingface-hub`) to manage models outside of Lemonade, e.g., `hf cache ls` will print all models and their sizes.
 
