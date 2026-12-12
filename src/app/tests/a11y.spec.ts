@@ -2967,7 +2967,7 @@ test.describe('Accessibility — model view refinements (#2424)', () => {
 // (PR #2437). The tab renders the physical files backing a model — filename,
 // role badge, human-readable size, and download status — in an accessible
 // <table> with column headers and a caption. Empty/error/loading states are
-// covered too. Range: A180–A184.
+// covered too, as is the Location block above the table. Range: A180–A184c.
 
 test.describe('Accessibility — model-detail Files tab (#2428)', () => {
   const SAMPLE_FILES = [
@@ -3001,7 +3001,7 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     );
     // Registered AFTER the generic /models** route so this more specific handler
     // wins (Playwright matches routes in reverse registration order).
-    await page.route('**/api/v1/models/*/files', async route =>
+    await page.route('**/api/v1/models/*/files?*', async route =>
       route.fulfill({
         status: filesStatus,
         contentType: 'application/json',
@@ -3046,6 +3046,36 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     await expect(missingRow.locator('.detail-files__status--missing')).toContainText(/Not downloaded/i);
   });
 
+  test('A184a — Location lists the folders holding the downloaded files', async ({ page }) => {
+    await goToFilesTab(page, {
+      files: [
+        { ...SAMPLE_FILES[0], path: '/mnt/storage/Models/Llama-3.1-8B-Q4_K_M.gguf' },
+        { ...SAMPLE_FILES[1], path: 'C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf' },
+        { ...SAMPLE_FILES[2], path: '/mnt/storage/missing/tokenizer.json' },
+      ],
+    });
+    const paths = page.locator('.detail-files__location-path');
+    await expect(paths).toHaveText(['/mnt/storage/Models', 'C:\\Models\\vision']);
+  });
+
+  test('A184c — Location keeps drive roots and POSIX backslashes intact', async ({ page }) => {
+    await goToFilesTab(page, {
+      files: [
+        { ...SAMPLE_FILES[0], path: 'C:\\Llama-3.1-8B-Q4_K_M.gguf' },
+        { ...SAMPLE_FILES[1], path: '/models/foo\\mmproj-Llama-3.1-8B.gguf' },
+        { ...SAMPLE_FILES[2], exists: true, path: '\\\\nas\\models\\tokenizer.json' },
+      ],
+    });
+    const paths = page.locator('.detail-files__location-path');
+    await expect(paths).toHaveText(['C:\\', '/models', '\\\\nas\\models']);
+  });
+
+  test('A184b — Location is omitted when the server sends no paths', async ({ page }) => {
+    await goToFilesTab(page);
+    await expect(page.locator('.detail-files__table')).toBeVisible();
+    await expect(page.locator('.detail-files__location')).toHaveCount(0);
+  });
+
   test('A182 — empty file list shows an accessible empty state', async ({ page }) => {
     await goToFilesTab(page, { files: [] });
     await expect(page.locator('.detail-files__table')).toHaveCount(0);
@@ -3061,8 +3091,11 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
   });
 
   test('A184 — the Files tab passes a WCAG 2.1 AA axe-core scan', async ({ page }) => {
-    await goToFilesTab(page);
+    await goToFilesTab(page, {
+      files: SAMPLE_FILES.map(file => ({ ...file, path: `/mnt/storage/Models/${file.name}` })),
+    });
     await expect(page.locator('.detail-files__table')).toBeVisible();
+    await expect(page.locator('.detail-files__location')).toBeVisible();
     const results = await new AxeBuilder({ page })
       .withTags([...WCAG_TAGS])
       .analyze();

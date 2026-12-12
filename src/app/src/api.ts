@@ -316,6 +316,7 @@ export interface ModelFileInfo {
   role: string;
   size_bytes: number;
   exists: boolean;
+  path?: string;
 }
 
 /** Response shape of GET /api/v1/models/{id}/files. */
@@ -1639,7 +1640,7 @@ class LemonadeAPI {
   async getModelFiles(id: string): Promise<ModelFilesResponse | null> {
     try {
       const data = await this._json<ModelFilesResponse>(
-        `/api/v1/models/${encodeURIComponent(id)}/files`,
+        `/api/v1/models/${encodeURIComponent(id)}/files?include_paths=true`,
       );
       if (!data || !Array.isArray(data.files)) return null;
       return data;

@@ -2350,6 +2350,35 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
+// The path is in the server's format, which may differ from the client's OS: a
+// backslash is a separator only in Windows paths, and is a legal filename
+// character on POSIX.
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+}
+
+function parentDir(path: string): string {
+  const windows = isWindowsPath(path);
+  const trimmed = path.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+  const cut = windows
+    ? Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+    : trimmed.lastIndexOf('/');
+  if (cut < 0) return trimmed;
+  if (cut === 0) return trimmed.slice(0, 1);
+  const dir = trimmed.slice(0, cut);
+  return windows && /^[A-Za-z]:$/.test(dir) ? trimmed.slice(0, cut + 1) : dir;
+}
+
+function fileLocations(files: ModelFileInfo[]): string[] {
+  const dirs: string[] = [];
+  for (const file of files) {
+    if (!file.exists || !file.path) continue;
+    const dir = parentDir(file.path);
+    if (dir && !dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
+}
+
 const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: boolean }> = ({ model, isActive }) => {
   const { t } = useI18n();
   const modelId = model ? String(model.id || '') : '';
@@ -2403,8 +2432,23 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     );
   }
 
+  const locations = fileLocations(files);
+
   return (
     <div className="detail-tab-content detail-files">
+      {locations.length > 0 && (
+        <div className="detail-files__location">
+          <span className="detail-files__location-label">{t('Location')}</span>
+          <ul className="detail-files__location-list">
+            {locations.map(dir => (
+              <li key={dir} className="detail-files__location-path" title={dir}>
+                <Icon name="hard-drive" size={14} aria-hidden="true" />
+                <span>{dir}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <table className="detail-files__table">
         <caption className="sr-only">Files backing {mdName(model) || modelId}</caption>
         <thead>
