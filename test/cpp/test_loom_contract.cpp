@@ -7,6 +7,8 @@
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
+#include "lemon/models/artifact_source.h"
+#include "lemon/models/artifact_store.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/http_client.h"
@@ -22,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -818,6 +821,28 @@ void check_cache_layout() {
         loom::ops()->remove_self_managed_model(FixtureHub::model());
         check("Deleting removes the bundle repository's cache", !fs::exists(hub.bundle_cache()));
         check("Deleting keeps the GGUF repository other tools share", fs::exists(hub.gguf_cache()));
+    }
+    {
+        FixtureHub hub("loom_delete_shared");
+        hub.write_bundle();
+        const lemon::models::ModelArtifactStore store{lemon::models::ModelArtifactStore::Hooks{
+            [] { return std::string(); },
+            [](const lemon::ModelInfo&, const std::string&)
+                -> std::unique_ptr<lemon::models::ArtifactSource> {
+                return std::make_unique<lemon::models::SelfManagedArtifactSource>(
+                    lemon::models::ArtifactRef{}, "loom");
+            },
+            [] { return std::string(); },
+        }};
+        const lemon::ModelInfo victim = FixtureHub::model();
+        lemon::ModelInfo twin = victim;
+        twin.model_name = "user.Fixture-Loom-Alias";
+        const lemon::models::KnownModels both{{victim.model_name, victim}, {twin.model_name, twin}};
+        const lemon::models::KnownModels last{{twin.model_name, twin}};
+        store.delete_artifacts(victim, both);
+        check("Deleting keeps a bundle another registered model names", fs::exists(hub.bundle_cache()));
+        store.delete_artifacts(twin, last);
+        check("Deleting the last model naming a bundle removes it", !fs::exists(hub.bundle_cache()));
     }
     {
         // Moved as fetched: the bundle carries the weights its card places.

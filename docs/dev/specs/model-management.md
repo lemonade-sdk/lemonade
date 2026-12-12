@@ -1231,7 +1231,7 @@ Deleting a checkpoint is polymorphic, because a forgotten branch deletes a user'
 | `LocalPathArtifactSource`, `local_path` origin | `Nothing` | unregister the model; the bytes the user placed stay |
 | `LocalPathArtifactSource`, `extra_models_dir` origin | `Nothing` | the bytes are the user's, and rule 5 refuses the request before any of it applies |
 | `LocalPathArtifactSource`, `local_upload` origin | `CacheDir` | remove the copy lemond wrote inside its own cache directory |
-| `SelfManagedArtifactSource` | `Delegate("flm remove")` | the backend removes its own weights |
+| `SelfManagedArtifactSource` | `Delegate("flm remove")` | the backend removes its own weights, unless another registered model of the same recipe names the same checkpoint |
 | `NoArtifactsSource` | `Nothing` | unregister only |
 
 Rules:
