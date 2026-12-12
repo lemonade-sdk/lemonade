@@ -1802,8 +1802,13 @@ class LemonadeAPI {
 
   async loadedModelContextSize(model: LoadedModel): Promise<number | null> {
     const configured = Number(model.recipe_options?.ctx_size);
-    if (Number.isFinite(configured) && configured > 0) return configured;
+    if (model.recipe !== 'loom' && Number.isFinite(configured) && configured > 0) return configured;
     try {
+      // Loom's bundle preset fixes its context capacity; it has no ctx_size option.
+      if (model.recipe === 'loom') {
+        const { resolved_ctx_size } = await this.getModelOptions(model.model_name);
+        return Number.isFinite(resolved_ctx_size) && resolved_ctx_size > 0 ? resolved_ctx_size : null;
+      }
       const runtime = await this._json<{ ctx_size?: unknown }>(
         `/api/v1/models/${encodeURIComponent(model.model_name)}/runtime`,
       );

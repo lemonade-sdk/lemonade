@@ -256,3 +256,43 @@ assert.ok(secondImageStream.systemTokens > 0 && secondImageStream.toolDefinition
 assert.equal(withPendingImageCost(estimateChatContextUsage([], []), 1, null).otherTokens,
   ESTIMATED_IMAGE_TOKENS, 'first image in an otherwise empty chat is visible before sending');
 console.log('PASS: pending images, carried media usage, stable system/tools and zero-prompt protection');
+
+// Exercise the real API method with mocked responses, without starting a backend.
+async function testLoadedModelContextSize() {
+  const source = ts.createSourceFile('api.ts', apiSource, ts.ScriptTarget.Latest, true);
+  const apiClass = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'LemonadeAPI');
+  const methods = ['_modelOptionsPath', 'getModelOptions', 'loadedModelContextSize'].map(name => {
+    const method = apiClass.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === name);
+    assert.ok(method, name);
+    return method.getText(source);
+  });
+  const { outputText } = ts.transpileModule(`class ContextApi { ${methods.join('\n')} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  });
+  const ContextApi = new Function(`${outputText}\nreturn ContextApi;`)();
+  const client = new ContextApi();
+  const calls = [];
+  let response = { resolved_ctx_size: 1048576 };
+  client._json = async url => {
+    calls.push(url);
+    if (response instanceof Error) throw response;
+    return response;
+  };
+  const loom = { model_name: 'user/Loom', recipe: 'loom' };
+  assert.equal(await client.loadedModelContextSize(loom), 1048576);
+  assert.deepEqual(calls, ['/api/v1/models/user%2FLoom/options']);
+  assert.equal(await client.loadedModelContextSize({ ...loom, recipe_options: { ctx_size: 4096 } }), 1048576);
+  for (response of [{}, { resolved_ctx_size: -1 }, { resolved_ctx_size: 0 }, new Error('offline')]) {
+    assert.equal(await client.loadedModelContextSize(loom), null);
+  }
+  calls.length = 0;
+  const llama = { model_name: 'GGUF', recipe: 'llamacpp' };
+  assert.equal(await client.loadedModelContextSize({ ...llama, recipe_options: { ctx_size: 8192 } }), 8192);
+  assert.deepEqual(calls, []);
+  response = { ctx_size: 16384 };
+  assert.equal(await client.loadedModelContextSize(llama), 16384);
+  assert.deepEqual(calls, ['/api/v1/models/GGUF/runtime']);
+  console.log('PASS: Loom preset capacity and unchanged llama.cpp context resolution');
+}
+
+testLoadedModelContextSize().catch(error => { console.error(error); process.exitCode = 1; });
