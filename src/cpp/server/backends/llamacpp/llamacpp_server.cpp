@@ -52,6 +52,8 @@
 #endif
 
 #ifdef _WIN32
+    #include "../../system_info_utils.h"
+    #include "../../utils/wmi_helper.h"
     #include <windows.h>
 #elif defined(__APPLE__)
     #include <mach-o/dyld.h>
@@ -112,6 +114,40 @@ static std::string resolve_llamacpp_backend(const std::string& backend) {
 static bool is_llamacpp_rocm_backend(const std::string& backend) {
     return backend == "rocm-stable" || backend == "rocm-nightly";
 }
+
+#ifdef _WIN32
+static std::string resolve_windows_rocm_pci_pin(
+        const std::string& selection, const fs::path& backend_dir,
+        const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    system_info_detail::validate_windows_rocm_pci_selector(selection);
+    const auto windows_pci_ids = wmi::present_amd_pci_bus_ids();
+    if (!windows_pci_ids) {
+        throw std::runtime_error("Cannot verify the selected AMD GPU in the Windows PCI inventory; "
+                                 "use a llama.cpp ROCm device name instead");
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        throw std::runtime_error("Cannot locate the HIP probe for the selected ROCm device");
+    }
+    const fs::path probe = fs::path(path).parent_path() / L"lemonade-hip-probe.exe";
+    const auto directory = path_to_utf8(backend_dir);
+    // Append a dot to drive roots so the final separator cannot escape the closing quote.
+    const auto probe_directory = path_to_utf8(
+        backend_dir.has_filename() ? backend_dir : backend_dir / ".");
+    std::string output;
+    const int rc = ProcessManager::run_process_with_output(
+        path_to_utf8(probe), {"--backend-dir", probe_directory},
+        [&output](const std::string& line) { output += line + "\n"; return true; },
+        directory, 30, /*capture_stderr=*/false, env_vars);
+    if (rc != 0) {
+        throw std::runtime_error("The HIP probe could not enumerate devices for this llama.cpp "
+                                 "ROCm runtime (exit " + std::to_string(rc) + ")");
+    }
+    return system_info_detail::llamacpp_rocm_device_for_pci(
+        system_info_detail::parse_hip_probe_output(output), *windows_pci_ids, selection);
+}
+#endif
 
 static bool is_llamacpp_cuda_backend(const std::string& backend) {
     return backend == "cuda";
@@ -464,6 +500,11 @@ void LlamaCppServer::load(const std::string& model_name,
         push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
     }
 
+    bool resolve_rocm_pci = false;
+#ifdef _WIN32
+    resolve_rocm_pci = !container && is_llamacpp_rocm_backend(llamacpp_backend) &&
+                      llamacpp_device.find(':') != std::string::npos;
+#endif
     std::optional<CudaUuidSelection> cuda_uuid_selection;
     if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
         const auto gpus = create_system_info()->get_nvidia_gpu_devices();
@@ -484,7 +525,7 @@ void LlamaCppServer::load(const std::string& model_name,
             }
         }
         push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
-    } else if (!llamacpp_device.empty()) {
+    } else if (!llamacpp_device.empty() && !resolve_rocm_pci) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -605,9 +646,8 @@ void LlamaCppServer::load(const std::string& model_name,
         args.insert(args.end(), custom_args_vec.begin(), custom_args_vec.end());
     }
 
-    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
-
     if (container) {
+        LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
         ServerCommand command;
         command.program = llamacpp::descriptor.binary;
         command.args = std::move(args);
@@ -805,6 +845,13 @@ void LlamaCppServer::load(const std::string& model_name,
 #ifdef _WIN32
     // Avoid inheriting a protected launcher cwd while keeping Linux/macOS behavior unchanged.
     fs::path executable_path = fs::absolute(fs::path(executable));
+    if (resolve_rocm_pci) {
+        const auto runtime_device = resolve_windows_rocm_pci_pin(
+            llamacpp_device, executable_path.parent_path(), env_vars);
+        LOG(INFO, "LlamaCpp") << "Resolved ROCm PCI device " << llamacpp_device
+                             << " to " << runtime_device << std::endl;
+        push_arg(args, reserved_flags, "--device", runtime_device);
+    }
     process_executable = path_to_utf8(executable_path);
     working_dir = path_to_utf8(executable_path.parent_path());
 #endif
@@ -815,6 +862,7 @@ void LlamaCppServer::load(const std::string& model_name,
     command.env = std::move(env_vars);
     command.port = port_;
 
+    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
     bool inherit_llama_output = (log_level_ == "info") || is_debug();
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),

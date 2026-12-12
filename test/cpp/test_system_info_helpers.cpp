@@ -5,6 +5,7 @@
 // Build: cmake --build --preset default --target test_system_info_helpers
 // Run:   ctest --test-dir build -R '^SystemInfoHelpersTest$' --output-on-failure
 
+#include "../../src/cpp/hip_probe/runtime_dll.h"
 #include "platform/nvidia_metrics.h"
 #include "system_info_utils.h"
 
@@ -161,8 +162,114 @@ static bool expect_device_memory(const char* name,
     return ok;
 }
 
+static bool expect_missing_rocm_device(
+        const char* name, const std::string& selection,
+        const std::vector<lemon::system_info_detail::HipProbeDevice>& devices,
+        const std::vector<std::string>& windows_pci_ids) {
+    try {
+        (void)lemon::system_info_detail::llamacpp_rocm_device_for_pci(devices, windows_pci_ids, selection);
+        return expect_bool(name, false, true);
+    } catch (const std::invalid_argument&) {
+        return expect_bool(name, true, true);
+    }
+}
+
+static bool test_llamacpp_rocm_pci_binding() {
+    using lemon::system_info_detail::HipProbeDevice;
+    using lemon::system_info_detail::llamacpp_rocm_device_for_pci;
+    // Host telemetry lists the iGPU first, but the backend cannot use it.
+    const std::vector<HipProbeDevice> devices{
+        {-1, "0000:0a:00.0", "Radeon(TM) Graphics"},
+        {0, "0000:03:00.0", "Radeon RX 7800 XT"},
+    };
+    const std::vector<std::string> windows_pci_ids{"0000:03:00.0", "0000:0a:00.0"};
+    bool ok = expect_string("Windows ROCm: PCI pin becomes a llama.cpp device",
+                            llamacpp_rocm_device_for_pci(devices, windows_pci_ids, "0000:03:00.0"), "ROCm0");
+    ok &= expect_string("Windows ROCm: use backend HIP ordinal, not list order",
+                        llamacpp_rocm_device_for_pci({{2, "0a:00.0", "GPU"}}, windows_pci_ids,
+                                                    "0000:0A:00.0"), "ROCm2");
+    ok &= expect_string("Windows ROCm: domainless upper boundary",
+                        llamacpp_rocm_device_for_pci({{1, "0004:ff:1f.7", "GPU"}},
+                                                    {"0000:ff:1f.7"}, "FF:1F.7"), "ROCm1");
+    for (const char* invalid : {"garbage:03:00.0", ":03:00.0", "ffff:03:00.0", "0:03:00.0",
+                                "100:00.0", "03:20.0", "03:00.8", "03:0g.0", "03:00.00"}) {
+        ok &= expect_missing_rocm_device(invalid, invalid, devices, windows_pci_ids);
+    }
+    ok &= expect_missing_rocm_device("Windows ROCm: unavailable iGPU is rejected",
+                                    "0000:0a:00.0", devices, windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: missing PCI pin is rejected",
+                                    "0000:04:00.0", devices, windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: ambiguous cross-domain match is rejected",
+                                    "0000:03:00.0",
+                                    {{0, "0000:03:00.0", "GPU A"}, {1, "0001:03:00.0", "GPU B"}},
+                                    windows_pci_ids);
+    ok &= expect_missing_rocm_device("Windows ROCm: hidden cross-domain twin is rejected",
+                                     "0000:03:00.0", {{0, "0001:03:00.0", "GPU B"}},
+                                     {"0000:03:00.0", "0000:03:00.0"});
+    ok &= expect_missing_rocm_device("Windows ROCm: HIP-only match lacks physical identity",
+                                     "0000:03:00.0", {{0, "0001:03:00.0", "GPU B"}},
+                                     {"0000:0a:00.0"});
+    ok &= expect_missing_rocm_device("Windows ROCm: mixed identifier list is rejected",
+                                    "0000:03:00.0,rocm1", devices, windows_pci_ids);
+    return ok;
+}
+
+static bool test_windows_rocm_runtime_dll_discovery() {
+    using lemon::hip_probe_detail::find_runtime_dll;
+    const auto root = fs::temp_directory_path() / ("lemonade_hip_dll_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto backend = root / "backend";
+    const auto system = root / "System32";
+    const auto path_dir = root / "TheRock bin";
+    const auto later_path_dir = root / "later";
+    for (const auto& dir : {backend, system, path_dir, later_path_dir}) {
+        fs::create_directories(dir);
+    }
+    const auto path_env = fs::path("relative;").native() +
+        fs::path("\"").native() + path_dir.native() +
+        fs::path("\";").native() + later_path_dir.native();
+    const auto backend_dll = backend / "amdhip64_7.dll";
+    const auto system_dll = system / "amdhip64_7.dll";
+    const auto path_dll = path_dir / "amdhip64_7.dll";
+    const auto later_dll = later_path_dir / "amdhip64_7.dll";
+
+    bool ok = expect_bool("Windows HIP DLL: missing everywhere",
+                          find_runtime_dll(backend, system, path_env).empty(), true);
+    std::ofstream(later_dll) << "later";
+    ok &= expect_bool("Windows HIP DLL: missing first PATH entry advances to next",
+                      find_runtime_dll(backend, system, path_env) == later_dll, true);
+    std::ofstream(path_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: first present PATH candidate wins even if broken",
+                      find_runtime_dll(backend, system, path_env) == path_dll, true);
+    std::ofstream(system_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: existing System32 candidate wins over PATH",
+                      find_runtime_dll(backend, system, path_env) == system_dll, true);
+    std::ofstream(backend_dll) << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: broken backend candidate is not skipped",
+                      find_runtime_dll(backend, system, path_env) == backend_dll, true);
+    fs::remove(backend_dll);
+    fs::remove(system_dll);
+    fs::remove(path_dll);
+    fs::remove(later_dll);
+    fs::create_directories(backend / "relative");
+    std::ofstream(backend / "relative" / "amdhip64_7.dll") << "not a DLL";
+    ok &= expect_bool("Windows HIP DLL: relative PATH entry is not a lookup root",
+                      find_runtime_dll(backend, system, fs::path("relative").native()).empty(), true);
+    return ok;
+}
+
 int main() {
-    int failures = 0;
+    const bool rocm_pci_binding_ok = test_llamacpp_rocm_pci_binding();
+    const bool rocm_runtime_dll_ok = test_windows_rocm_runtime_dll_discovery();
+    int failures = (rocm_pci_binding_ok && rocm_runtime_dll_ok) ? 0 : 1;
 
     const std::vector<std::pair<std::string, std::string>> compute_cap_cases = {
         {"7.5", "sm_75"},

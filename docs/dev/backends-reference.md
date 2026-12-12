@@ -267,6 +267,16 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `whispercpp_args` | `--whispercpp-args` | ARGS | "" | Custom arguments to pass to whisper-server |
 <!-- END GENERATED: backend-options -->
 
+### Windows ROCm device selection
+
+On Windows, llama.cpp's `--llamacpp-device` option also accepts a single AMD PCI
+ID from `/v1/system-info` with the native `rocm-stable` and `rocm-nightly`
+backends. Lemonade resolves it to the selected llama.cpp runtime's HIP index
+when the model loads. Windows discovery does not expose the PCI domain. If the
+physical bus/device/function is not unique or cannot be verified, use a
+runtime device name such as `ROCm0` instead. The selected GPU must still be
+visible to that HIP runtime.
+
 
 ## Implementation notes
 
