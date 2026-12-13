@@ -140,26 +140,17 @@ public:
             if (!require_local_recipe(recipe, res)) {
                 return;
             }
+            if (backend == "system") {
+                write_plain_error(
+                    res, kArgInvalid,
+                    "Cannot uninstall system backend '" + recipe + ":" + backend +
+                        "'; it is managed outside Lemonade");
+                return;
+            }
 
             LOG(INFO, "Server") << "Uninstalling backend: " << recipe << ":" << backend << std::endl;
 
-            auto loaded_models = router.get_all_loaded_models();
-            std::string backend_option_key = recipe + "_backend";
-            for (const auto& model : loaded_models) {
-                if (model.value("recipe", "") == recipe) {
-                    std::string model_backend;
-                    if (model.contains("recipe_options") && model["recipe_options"].contains(backend_option_key)) {
-                        model_backend = model["recipe_options"].value(backend_option_key, "");
-                    }
-                    if (!model_backend.empty() && model_backend != backend) {
-                        continue;
-                    }
-                    std::string model_name = model.value("model_name", "");
-                    LOG(INFO, "Server") << "Unloading model " << model_name
-                              << " before uninstalling " << recipe << ":" << backend << std::endl;
-                    router.unload_model(model_name);
-                }
-            }
+            router.unload_models_for_backend(recipe, backend);
 
             ctx_.backend_manager->uninstall_backend(recipe, backend);
 

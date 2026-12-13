@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -494,6 +495,63 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
     }
     if (detail.size() > kMaxChars) detail = "..." + detail.substr(detail.size() - kMaxChars);
     return detail;
+}
+
+std::string parse_system_version(const std::string& output) {
+    const auto first = output.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "unknown";
+    const auto line_end = output.find_first_of("\r\n", first);
+    const std::string line =
+        output.substr(first, line_end == std::string::npos ? std::string::npos : line_end - first);
+    static const std::regex kSemver(
+        R"((?:^|[^0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)?(?:[A-Za-z0-9.+-]*)?))");
+    std::smatch match;
+    if (std::regex_search(line, match, kSemver)) {
+        return "v" + match[1].str();
+    }
+    std::string lower = line;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.find("development") != std::string::npos) {
+        return "development";
+    }
+    return "detected";
+}
+
+bool system_version_matches_release(const std::string& system_version, const SdkRelease& release) {
+    auto strip_v = [](const std::string& value) -> std::string {
+        if (!value.empty() && (value.front() == 'v' || value.front() == 'V')) {
+            return value.substr(1);
+        }
+        return value;
+    };
+    const std::string installed = strip_v(system_version);
+    if (installed.empty() || !std::isdigit(static_cast<unsigned char>(installed.front()))) {
+        return false;
+    }
+    const std::string expected_version = strip_v(release.version);
+    const std::string expected_tag = strip_v(release.tag);
+    return (!expected_version.empty() && installed == expected_version) ||
+           (!expected_tag.empty() && installed == expected_tag);
+}
+
+RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
+                                     bool explicit_backend,
+                                     bool has_external_hrx_override,
+                                     const std::string& system_version,
+                                     const SdkRelease& release) {
+    if (requested_backend != "system") {
+        return RuntimeChoice::ManagedHrx;
+    }
+    if (explicit_backend) {
+        return RuntimeChoice::System;
+    }
+    if (has_external_hrx_override) {
+        return RuntimeChoice::ManagedHrx;
+    }
+    return system_version_matches_release(system_version, release)
+        ? RuntimeChoice::System
+        : RuntimeChoice::ManagedHrx;
 }
 
 std::vector<std::string> suggested_labels(const json& info, const std::string& name) {
