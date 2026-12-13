@@ -406,6 +406,52 @@ bool WrappedServer::has_backend_process_exited() const {
     return process_ && !process_->running();
 }
 
+std::function<ServerPresence()> WrappedServer::presence_probe() const {
+    std::lock_guard<std::mutex> lock(process_mutex_);
+    return process_ ? process_->presence_probe() : std::function<ServerPresence()>();
+}
+
+std::string WrappedServer::presence_suffix(const std::function<ServerPresence()>& probe) {
+    return probe ? " (" + probe().detail + ")" : std::string();
+}
+
+std::string WrappedServer::backend_lost_reason(const std::string& error,
+                                               const std::string& during) const {
+    if (has_backend_process_exited()) {
+        return "backend process exited during " + during + presence_suffix(presence_probe());
+    }
+    const auto probe = presence_probe();
+    if (is_backend_connection_failure(error)) {
+        return "backend connection failed during " + during + ": " + error +
+               presence_suffix(probe);
+    }
+    // Other errors, such as a timeout reaching the address of a container
+    // that is gone, are what one slow or failed request also produces. Only a
+    // look at the server itself tells them apart, and only a container
+    // backend's `run` client can be alive while its server is not.
+    if (!probe) {
+        return "";
+    }
+    const ServerPresence presence = probe();
+    if (presence.state == ServerPresence::State::Present) {
+        return "";
+    }
+    if (presence.state == ServerPresence::State::Unknown) {
+        // The tool cannot say; whether the server still answers decides.
+        std::string health_endpoint;
+        {
+            std::lock_guard<std::mutex> lock(watchdog_mutex_);
+            health_endpoint = watchdog_policy_.health_endpoint;
+        }
+        if (!health_endpoint.empty() &&
+            utils::HttpClient::is_reachable(get_base_url() + health_endpoint, 2,
+                                            utils::HttpSecurityPolicy::TrustedLoopback)) {
+            return "";
+        }
+    }
+    return "backend lost during " + during + ": " + error + " (" + presence.detail + ")";
+}
+
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
     ServerCommand launch = command;
@@ -487,8 +533,18 @@ void WrappedServer::backend_watchdog_loop() {
         get_env_long("LEMONADE_BACKEND_WATCHDOG_PROBE_TIMEOUT_SECONDS", 2, 1));
     const int max_failures = static_cast<int>(
         get_env_long("LEMONADE_BACKEND_WATCHDOG_MAX_FAILURES", 3, 1));
+    // 0 turns idle probing off.
+    const auto idle_probe_interval = std::chrono::seconds(
+        get_env_long("LEMONADE_BACKEND_WATCHDOG_IDLE_PROBE_SECONDS", 10, 0));
 
     int consecutive_failures = 0;
+    int idle_failures = 0;
+    auto last_idle_probe = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point idle_probe_activity;
+    {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        idle_probe_activity = last_backend_activity_;
+    }
 
     while (!watchdog_stop_requested_.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(watchdog_mutex_);
@@ -509,15 +565,86 @@ void WrappedServer::backend_watchdog_loop() {
         // so the router can lazily reload/retry recoverable calls.
         if (has_backend_process_exited()) {
             lock.unlock();
-            request_backend_reset_from_watchdog("backend process exited while watchdog was active");
+            // For a container, say what became of it: with --rm it is usually
+            // gone, and an error from the tool itself points at the tool.
+            request_backend_reset_from_watchdog("backend process exited while watchdog was active" +
+                                                presence_suffix(presence_probe()));
             break;
         }
 
         const int active = active_backend_requests_.load(std::memory_order_acquire);
         if (active <= 0) {
             consecutive_failures = 0;
+
+            // A container's `run` client can outlive its container, so the
+            // process check above does not show that the server is still
+            // there. Without a request to notice, the next one would fail
+            // instead. Probe such a backend while idle too, at a slower pace.
+            // A native backend's process is the server, so it is left alone.
+            const BackendWatchdogPolicy policy = watchdog_policy_;
+            const auto now = std::chrono::steady_clock::now();
+            if (idle_probe_interval.count() <= 0 || !policy.enabled ||
+                policy.health_endpoint.empty() || now - last_idle_probe < idle_probe_interval) {
+                continue;
+            }
+            last_idle_probe = now;
+            // Traffic since the last probe, even a request that has already
+            // finished, shows the backend answered: start counting afresh.
+            const auto activity = last_backend_activity_;
+            if (activity != idle_probe_activity) {
+                idle_failures = 0;
+                idle_probe_activity = activity;
+            }
+            lock.unlock();
+
+            const auto probe = presence_probe();
+            // is_busy() also covers a request the router holds before it
+            // reaches the backend and a maintenance downsize, which can keep
+            // the backend from answering without anything being wrong.
+            if (!probe || is_busy()) {
+                idle_failures = 0;
+                continue;
+            }
+            const bool reachable = utils::HttpClient::is_reachable(
+                get_base_url() + policy.health_endpoint,
+                probe_timeout_seconds,
+                utils::HttpSecurityPolicy::TrustedLoopback);
+            // Both the health check and inspect can block. Discard a stale
+            // failure even if the request has already finished.
+            const auto no_longer_idle = [this, activity]() {
+                if (active_backend_requests_.load(std::memory_order_acquire) > 0 || is_busy()) {
+                    return true;
+                }
+                std::lock_guard<std::mutex> activity_lock(watchdog_mutex_);
+                return last_backend_activity_ != activity;
+            };
+            if (reachable || no_longer_idle()) {
+                idle_failures = 0;
+                continue;
+            }
+
+            const ServerPresence presence = probe();
+            if (no_longer_idle()) {
+                idle_failures = 0;
+                continue;
+            }
+            ++idle_failures;
+            LOG(WARNING, "BackendWatchdog") << server_name_ << " idle health probe failed "
+                                             << idle_failures << "/" << max_failures << " ("
+                                             << presence.detail << ")" << std::endl;
+            if (watchdog_stop_requested_.load(std::memory_order_acquire) ||
+                watchdog_triggered_.load(std::memory_order_acquire)) {
+                break;
+            }
+            // A container that is known to be gone will not come back.
+            if (idle_failures >= max_failures || presence.state == ServerPresence::State::Gone) {
+                request_backend_reset_from_watchdog(
+                    "health endpoint did not respond while idle (" + presence.detail + ")");
+                break;
+            }
             continue;
         }
+        idle_failures = 0;
 
         const BackendWatchdogPolicy policy = watchdog_policy_;
         const bool has_streaming = active_streaming_requests_.load(std::memory_order_acquire) > 0;
@@ -567,7 +694,8 @@ void WrappedServer::backend_watchdog_loop() {
         if (consecutive_failures >= max_failures) {
             request_backend_reset_from_watchdog(
                 "health endpoint did not respond after " + std::to_string(max_failures) +
-                " consecutive probes while a request was active");
+                " consecutive probes while a request was active" +
+                presence_suffix(presence_probe()));
             break;
         }
     }
@@ -680,12 +808,11 @@ json WrappedServer::forward_get_request(const std::string& endpoint, long timeou
 
         return create_backend_error_response(server_name_, response.status_code, error_details);
     } catch (const std::exception& e) {
-        if (was_watchdog_triggered() || has_backend_process_exited() || is_backend_connection_failure(e.what())) {
-            if (!was_watchdog_triggered()) {
-                const std::string reset_reason = has_backend_process_exited()
-                    ? "backend process exited during request"
-                    : "backend connection failed during request: " + std::string(e.what());
-                request_backend_reset_from_watchdog(reset_reason);
+        const std::string lost_reason =
+            was_watchdog_triggered() ? std::string() : backend_lost_reason(e.what(), "request");
+        if (was_watchdog_triggered() || !lost_reason.empty()) {
+            if (!lost_reason.empty()) {
+                request_backend_reset_from_watchdog(lost_reason);
             }
             return create_watchdog_reset_response();
         }
@@ -749,12 +876,11 @@ Json WrappedServer::forward_body(const std::string& endpoint,
         LOG(WARNING, "WrappedServer") << "Non-streaming request aborted due to client disconnect: " << e.what() << std::endl;
         return ErrorResponse::create("Request cancelled by client", ErrorType::INVALID_REQUEST);
     } catch (const std::exception& e) {
-        if (was_watchdog_triggered() || has_backend_process_exited() || is_backend_connection_failure(e.what())) {
-            if (!was_watchdog_triggered()) {
-                const std::string reset_reason = has_backend_process_exited()
-                    ? "backend process exited during request"
-                    : "backend connection failed during request: " + std::string(e.what());
-                request_backend_reset_from_watchdog(reset_reason);
+        const std::string lost_reason =
+            was_watchdog_triggered() ? std::string() : backend_lost_reason(e.what(), "request");
+        if (was_watchdog_triggered() || !lost_reason.empty()) {
+            if (!lost_reason.empty()) {
+                request_backend_reset_from_watchdog(lost_reason);
             }
             return create_watchdog_reset_response();
         }
@@ -832,12 +958,11 @@ json WrappedServer::forward_multipart_request(const std::string& endpoint,
         LOG(WARNING, "WrappedServer") << "Multipart request aborted due to client disconnect: " << e.what() << std::endl;
         return ErrorResponse::create("Request cancelled by client", ErrorType::INVALID_REQUEST);
     } catch (const std::exception& e) {
-        if (was_watchdog_triggered() || has_backend_process_exited() || is_backend_connection_failure(e.what())) {
-            if (!was_watchdog_triggered()) {
-                const std::string reset_reason = has_backend_process_exited()
-                    ? "backend process exited during request"
-                    : "backend connection failed during request: " + std::string(e.what());
-                request_backend_reset_from_watchdog(reset_reason);
+        const std::string lost_reason =
+            was_watchdog_triggered() ? std::string() : backend_lost_reason(e.what(), "request");
+        if (was_watchdog_triggered() || !lost_reason.empty()) {
+            if (!lost_reason.empty()) {
+                request_backend_reset_from_watchdog(lost_reason);
             }
             return create_watchdog_reset_response();
         }
@@ -904,9 +1029,14 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
         // Log the error but don't crash the server
         LOG(ERROR, "WrappedServer") << "Streaming request failed: " << e.what() << std::endl;
 
-        bool will_retry = (was_watchdog_triggered() || has_backend_process_exited() ||
-                           is_backend_connection_failure(e.what()) ||
-                           is_gpu_hang_or_compute_error(e.what())) && !streamed_any_bytes;
+        std::string lost_reason;
+        if (!was_watchdog_triggered()) {
+            lost_reason = !has_backend_process_exited() && is_gpu_hang_or_compute_error(e.what())
+                ? "gpu hang or compute error during streaming request"
+                : backend_lost_reason(e.what(), "streaming request");
+        }
+        const bool backend_reset = was_watchdog_triggered() || !lost_reason.empty();
+        bool will_retry = backend_reset && !streamed_any_bytes;
 
         if (telemetry_callback && !will_retry) {
             StreamingProxy::TelemetryData error_telemetry;
@@ -917,16 +1047,9 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
         // Try to send error to client if possible
         try {
             json error;
-            if (was_watchdog_triggered() || has_backend_process_exited() ||
-                is_backend_connection_failure(e.what()) ||
-                is_gpu_hang_or_compute_error(e.what())) {
-                if (!was_watchdog_triggered()) {
-                    const std::string reset_reason = has_backend_process_exited()
-                        ? "backend process exited during streaming request"
-                        : (is_gpu_hang_or_compute_error(e.what())
-                            ? "gpu hang or compute error during streaming request"
-                            : "backend connection failed during streaming request: " + std::string(e.what()));
-                    request_backend_reset_from_watchdog(reset_reason);
+            if (backend_reset) {
+                if (!lost_reason.empty()) {
+                    request_backend_reset_from_watchdog(lost_reason);
                 }
 
                 // If the backend died before the client received any stream bytes,

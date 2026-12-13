@@ -705,6 +705,15 @@ private:
     void backend_watchdog_loop();
     bool has_backend_process_exited() const;
     bool process_running() const;
+    // The process's presence probe, copied under process_mutex_ so it can run
+    // after the lock is released. Empty when the PID is the server.
+    std::function<ServerPresence()> presence_probe() const;
+    // " (<what the probe found>)" for a reset reason, or "" without a probe.
+    static std::string presence_suffix(const std::function<ServerPresence()>& probe);
+    // After a request to the backend threw `error`, the reason to reset the
+    // backend when the failure shows that the backend is gone, or "" when
+    // only this request failed. `during` names the request for the reason.
+    std::string backend_lost_reason(const std::string& error, const std::string& during) const;
     std::unique_ptr<ServerProcess> take_process();
     bool wait_for_ready(const std::string& endpoint, long timeout_seconds);
 

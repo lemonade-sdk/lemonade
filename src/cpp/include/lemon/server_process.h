@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -8,6 +9,10 @@
 #include "lemon/utils/process_manager.h"
 
 namespace lemon {
+
+namespace utils {
+struct ContainerStatus;
+}  // namespace utils
 
 struct ServerCommand {
     std::string program;
@@ -18,6 +23,14 @@ struct ServerCommand {
     // Polled until it answers before the load completes, then polled by the
     // backend watchdog for as long as the server runs.
     std::string ready_endpoint = "/health";
+};
+
+// Whether the server behind a ServerProcess is still there, for a process
+// whose handle() is not the server itself.
+struct ServerPresence {
+    enum class State { Present, Gone, Unknown };
+    State state = State::Unknown;
+    std::string detail;  // what was found, for logs and reset reasons
 };
 
 struct ProcessOutput {
@@ -41,6 +54,11 @@ public:
     // already exited. Does nothing when it never started.
     virtual void stop();
     virtual bool running() const;
+    // For a process whose handle() is not the server, a check of the server
+    // itself. The check holds copies of what it needs, so the caller can run
+    // it after releasing its locks: it may run a command for seconds. Empty
+    // when running() already answers for the server, as for a native one.
+    virtual std::function<ServerPresence()> presence_probe() const { return {}; }
 
     utils::ProcessHandle handle() const { return handle_; }
     const std::vector<std::string>& command_line() const { return command_line_; }
@@ -67,6 +85,9 @@ private:
     std::string working_dir_;
 };
 
+// The presence of the container `name`, from what the tool reports about it.
+ServerPresence container_presence(const std::string& name, const utils::ContainerStatus& status);
+
 // A backend server that runs in a container from a pinned image, through a
 // `podman run` or `docker run` client that is a child of lemond. handle() is
 // that client: when lemond dies it gets SIGTERM and forwards it to the
@@ -84,6 +105,9 @@ public:
     // on its own and is reaped quietly; the exit log is for a client that had
     // already exited before stop().
     void stop() override;
+    // The client can outlive its container, for instance when the tool's own
+    // state is lost, so the probe asks the tool about the container by name.
+    std::function<ServerPresence()> presence_probe() const override;
 
 private:
     std::string recipe_;
