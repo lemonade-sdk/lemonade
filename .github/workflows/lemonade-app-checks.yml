@@ -23,6 +23,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   app-tests:
     name: App docs, typecheck, runtime and UI tests
@@ -104,25 +108,34 @@ jobs:
             exit 1
           fi
           for attempt in $(seq 1 90); do
-            runs=$(gh api --method GET \
+            run_id=""
+            found=""
+            if runs=$(gh api --method GET \
               "repos/${GITHUB_REPOSITORY}/actions/workflows/cpp_server_build_test_release.yml/runs" \
-              -f event="$SERVER_SOURCE_EVENT" -f head_sha="$SERVER_SOURCE_SHA" -f per_page=100)
-            run_id=$(jq -r --arg sha "$SERVER_SOURCE_SHA" \
-              --arg event "$SERVER_SOURCE_EVENT" --arg branch "$SERVER_SOURCE_BRANCH" \
-              '[.workflow_runs[] | select(.head_sha == $sha and ($event != "pull_request" or .head_branch == $branch))][0].id // empty' \
-              <<< "$runs")
+              -f event="$SERVER_SOURCE_EVENT" -f head_sha="$SERVER_SOURCE_SHA" -f per_page=100); then
+              run_id=$(jq -r --arg sha "$SERVER_SOURCE_SHA" \
+                --arg event "$SERVER_SOURCE_EVENT" --arg branch "$SERVER_SOURCE_BRANCH" \
+                '[.workflow_runs[] | select(.head_sha == $sha and ($event != "pull_request" or .head_branch == $branch))][0].id // empty' \
+                <<< "$runs")
+            else
+              echo "::warning::GitHub API error listing C++ CI runs (poll $attempt/90); polling again"
+            fi
             if [[ -n "$run_id" ]]; then
-              found=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+              if found=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
                 -f name=lemonade-deb \
-                --jq '[.artifacts[] | select(.name == "lemonade-deb" and .expired == false)] | length')
-              if (( found > 0 )); then
-                echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-                echo "Reusing lemonade-deb from C++ CI run $run_id ($SERVER_SOURCE_SHA)"
-                exit 0
+                --jq '[.artifacts[] | select(.name == "lemonade-deb" and .expired == false)] | length'); then
+                if (( ${found:-0} > 0 )); then
+                  echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+                  echo "Reusing lemonade-deb from C++ CI run $run_id ($SERVER_SOURCE_SHA)"
+                  exit 0
+                fi
+              else
+                found=""
+                echo "::warning::GitHub API error listing artifacts of C++ CI run $run_id (poll $attempt/90); polling again"
               fi
             fi
             if (( attempt < 90 )); then
-              echo "Waiting for C++ CI server artifact ($attempt/90, SHA $SERVER_SOURCE_SHA)..."
+              echo "Waiting for C++ CI server artifact ($attempt/90, SHA $SERVER_SOURCE_SHA, C++ CI run ${run_id:-not found}, lemonade-deb artifacts ${found:-unknown})..."
               sleep 20
             fi
           done
