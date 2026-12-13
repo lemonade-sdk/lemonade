@@ -37,7 +37,7 @@ function makeHarness(executeTool) {
   const ownsConversation = () => true;
   const dropTokenBufferIfOwned = () => {};
   const cleanupIfOwned = () => {};
-  const onError = (_id, error) => { throw new Error(error); };
+  const reportError = error => { throw new Error(error); };
   const resolve = () => {};
   const reject = error => { throw error; };
   const convoId = 'test';

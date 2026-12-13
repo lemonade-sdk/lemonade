@@ -458,7 +458,7 @@ async function main(): Promise<void> {
   assert.match(notDownloaded.content, /not downloaded/);
 
   const external = await buildSelectedMcpRuntime(['srv']);
-  assert.equal(external, null, 'external MCP selections must remain inactive during the transport transition');
+  assert.equal(external, null, 'unconfigured external MCP selections must remain inactive');
 
   const first: ChatToolRuntime = { tools: [{ type: 'function', function: { name: 'same', parameters: {} } }], execute: async call => ({ tool_call_id: call.id, role: 'tool', content: 'first' }) };
   const second: ChatToolRuntime = { tools: [{ type: 'function', function: { name: 'same', parameters: {} } }], execute: async call => ({ tool_call_id: call.id, role: 'tool', content: 'second' }) };

@@ -13,6 +13,7 @@ const files = {
   modelManager: path.join(root, 'src/components/ModelManager.tsx'),
   catalogLayout: path.join(root, 'src/components/WorkspaceCatalogLayout.tsx'),
   mcpPanel: path.join(root, 'src/components/McpPanel.tsx'),
+  externalMcpPanel: path.join(root, 'src/components/ExternalMcpPanel.tsx'),
   api: path.join(root, 'src/api.ts'),
   mcpRuntime: path.join(root, 'src/tools/mcpRuntime.ts'),
   navigation: path.join(root, 'src/features/navigation/workspaceNavigation.ts'),
@@ -145,19 +146,16 @@ assert.match(sources.modelManager, /const draftFile = recipe !== 'strata' \? vda
 assert.match(sources.modelManager, /draft: `\$\{modelId\}:\$\{draftFile\}`/);
 assert.match(sources.modelManager, /mmproj: recipe !== 'strata' \? vdata\?\.mmproj_files\?\.\[0\] : undefined,[\s\S]*?checkpoints,[\s\S]*?labels:/);
 
-assert.match(sources.mcpPanel, /transport: 'streamable-http'/);
-assert.match(sources.mcpPanel, />(?:HTTP endpoint|\{t\('HTTP endpoint'\)\})</);
-assert.match(sources.mcpPanel, />(?:Local process|\{t\('Local process'\)\})</);
-assert.match(sources.mcpPanel, /placeholder="http:\/\/127\.0\.0\.1:3000\/mcp"/);
-assert.match(sources.mcpPanel, />(?:Bearer token from environment|\{t\('Bearer token from environment'\)\})</);
-assert.match(sources.mcpPanel, /Test connection/);
-assert.match(sources.mcpPanel, /api\.testMcpServer\(serverPayload\(draft\)\)/);
-assert.match(sources.mcpPanel, /External MCP connections are temporarily unavailable/);
+assert.match(sources.mcpPanel, /<ExternalMcpPanel\s*\/>/);
+assert.match(sources.externalMcpPanel, /connectProvider\(name, url, token, apps && appsAvailable, pairingKey\)/);
+assert.match(sources.externalMcpPanel, /placeholder="http:\/\/127\.0\.0\.1:3000\/mcp"/);
+assert.doesNotMatch(sources.externalMcpPanel, /api\.adminApiKey|api\.apiKey|\/internal\/mcp/);
 assert.match(sources.api, /export type McpTransport = 'streamable-http' \| 'stdio' \| 'builtin'/);
 assert.match(sources.api, /async testMcpServer\(/);
 assert.doesNotMatch(sources.api, /body: \{ server: \{ \.\.\.server, transport: 'stdio' \} \}/);
 assert.doesNotMatch(sources.api, /\/internal\/mcp/);
-assert.match(sources.mcpRuntime, /return \[LEMONADE_MCP_SERVER\]/);
+assert.match(sources.mcpRuntime, /return \[LEMONADE_MCP_SERVER, \.\.\.externalOptions\(\)\]/);
+assert.match(sources.mcpRuntime, /externalRuntime\(selectedIds, allowed\)/);
 assert.match(
   sources.chat,
   /const selectionEpoch = modelSelectionEpochRef\.current;[\s\S]{0,80}try \{\s*const video = await start\(/,

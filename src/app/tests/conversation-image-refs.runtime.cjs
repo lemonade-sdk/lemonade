@@ -219,7 +219,16 @@ function testIntegrationGuards() {
   assert.match(mcp, /acceptsImageReferences/);
   assert.match(mcp, /Image data URLs are not accepted from the planner/);
   assert.match(mcp, /Vision model returned no analysis/);
-  assert.match(persistence, /artifacts: _artifacts/);
+  const storage = { exports: {} };
+  new Function('module', 'exports', transpile(persistence))(storage, storage.exports);
+  const call = { name: 'generate_image', args: '', rawArgs: '{}', result: 'Done', status: 'done' };
+  const transient = {
+    ...call,
+    artifacts: [{ type: 'image', url: imageDataUrl(1) }],
+    app: { id: 'private-app' },
+    futureField: 'private',
+  };
+  assert.deepEqual(storage.exports.prepareToolCallsForStorage([transient]), [call]);
   assert.match(read('src/hooks/useChatStreaming.ts'), /acceptsImageReferences\?: boolean/);
   assert.match(read('src/hooks/useChatStreaming.ts'), /runtime!\.execute\(tc as ToolCall, controller\.signal\)/);
 }

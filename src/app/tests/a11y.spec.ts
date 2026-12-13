@@ -1595,9 +1595,9 @@ test.describe('Accessibility — MCP Gateway panel (#2417)', () => {
     expect(serious, formatViolations(serious)).toHaveLength(0);
   });
 
-  test('A88b — external MCP setup reports the temporary local-client transition', async ({ page }) => {
+  test('A88b — external MCP setup is client-owned and accessible without admin credentials', async ({ page }) => {
     await page.route('**/api/v1/health**', route =>
-      route.fulfill({ json: { status: 'ok', all_models_loaded: [], version: '1.0.0', high_security: true } }),
+      route.fulfill({ json: { status: 'ok', all_models_loaded: [], version: '1.0.0', high_security: false } }),
     );
     await page.route(/\/mcp(?:\?.*)?$/, async route => {
       const body = route.request().postDataJSON() as { method?: string; id?: number };
@@ -1622,10 +1622,10 @@ test.describe('Accessibility — MCP Gateway panel (#2417)', () => {
     await page.goto('/');
     await page.waitForSelector('.titlebar__nav');
     await navigateToConnectSection(page, 'MCP gateway');
-    await expect(page.locator('[data-mcp-host-unavailable]')).toContainText(
-      'External MCP connections are temporarily unavailable',
-    );
-    await expect(page.getByRole('button', { name: 'Add server', exact: true })).toHaveCount(0);
+    const external = page.getByRole('region', { name: 'External MCP servers' });
+    await expect(external.getByRole('textbox', { name: 'HTTP endpoint' })).toBeVisible();
+    await expect(external.getByRole('button', { name: 'Connect', exact: true })).toBeEnabled();
+    await expect(page.locator('[data-mcp-admin-auth]')).toHaveCount(0);
 
     const results = await new AxeBuilder({ page })
       .withTags([...WCAG_TAGS])
@@ -3266,7 +3266,7 @@ test.describe('Chat toolbar accessibility', () => {
     await page.waitForTimeout(300);
   }
 
-  test('A187d — MCP selection survives model changes, picker reopen, and reload', async ({ page }) => {
+  test('A187d — built-in MCP selection survives reload without stale external providers', async ({ page }) => {
     await goToChatWithLoadedModels(page, ['model-one', 'model-two']);
     await page.evaluate(() => {
       localStorage.setItem('lemonade:mcp_enabled', 'true');
@@ -3290,7 +3290,7 @@ test.describe('Chat toolbar accessibility', () => {
       await expect(addButton).toHaveAttribute('aria-expanded', 'false');
     };
     let dialog = await openPicker();
-    await expect(dialog).toContainText('2 servers');
+    await expect(dialog).toContainText('1 server');
     await page.getByRole('button', { name: 'Back to add to chat options' }).click();
     await dismissAddMenu();
 
@@ -3298,7 +3298,7 @@ test.describe('Chat toolbar accessibility', () => {
     await page.getByRole('option', { name: /model-two/i }).click();
     await page.waitForTimeout(250);
     dialog = await openPicker();
-    await expect(dialog).toContainText('2 servers');
+    await expect(dialog).toContainText('1 server');
     await page.getByRole('button', { name: 'Back to add to chat options' }).click();
     await dismissAddMenu();
 
@@ -3316,7 +3316,7 @@ test.describe('Chat toolbar accessibility', () => {
     await page.reload();
     await page.waitForSelector('.chat');
     dialog = await openPicker();
-    await expect(dialog).toContainText('2 servers');
+    await expect(dialog).toContainText('1 server');
   });
 
   test('A187e — legacy use_tools is only a fallback when explicit MCP enablement is absent', async ({ page }) => {
@@ -3358,7 +3358,42 @@ test.describe('Chat toolbar accessibility', () => {
       servers: JSON.parse(localStorage.getItem('lemonade:mcp_server_ids') || '[]'),
       tools: JSON.parse(localStorage.getItem('lemonade:mcp_tool_names') || '[]'),
     }));
-    expect(selection).toEqual({ servers: ['external-echo', 'lemonade'], tools: ['web_search'] });
+    // External MCP connections are session-only; the reload drops the stale selection.
+    expect(selection).toEqual({ servers: ['lemonade'], tools: ['web_search'] });
+  });
+
+  test('A187g — a provider finishing discovery appears in an open Tools picker', async ({ page }) => {
+    await goToChatWithLoadedModel(page);
+    let releaseTools!: () => void;
+    const pending = new Promise<void>(resolve => { releaseTools = resolve; });
+    const requested = page.waitForRequest(request => request.url().endsWith('/external-mcp-test')
+      && request.method() === 'POST' && request.postDataJSON()?.method === 'tools/list');
+    await page.route('**/external-mcp-test', async route => {
+      const { id, method } = route.request().postDataJSON();
+      if (method === 'tools/list') await pending;
+      const result = method === 'server/discover'
+        ? { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: {} }
+        : { resultType: 'complete', tools: [{ name: 'echo', inputSchema: { type: 'object' } }] };
+      await route.fulfill({ json: { jsonrpc: '2.0', id, result } });
+    });
+    try {
+      await navigateToConnectSection(page, 'MCP gateway');
+      const external = page.getByRole('region', { name: 'External MCP servers' });
+      await external.getByRole('textbox', { name: 'Name', exact: true }).fill('Delayed provider');
+      await external.getByRole('textbox', { name: 'HTTP endpoint' }).fill(new URL('/external-mcp-test', page.url()).href);
+      await external.getByRole('button', { name: 'Connect', exact: true }).click();
+      await requested;
+      await navigateToView(page, 'Chat');
+      await page.getByRole('button', { name: /Add files, photos, or tools/i }).click();
+      await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Tools for this chat' });
+      await dialog.getByRole('tab', { name: 'External MCP servers' }).click();
+      await expect(dialog.getByText('No external MCP servers are connected.')).toBeVisible();
+      releaseTools();
+      const provider = dialog.getByRole('checkbox', { name: /Delayed provider/ });
+      await expect(provider).toBeVisible();
+      await expect(provider).not.toBeChecked();
+    } finally { releaseTools(); }
   });
 });
 
