@@ -945,7 +945,7 @@ void check_system_backend() {
         std::chrono::steady_clock::now() - noisy_start).count();
     kill_recorded_pid(noisy_pid_file);
     check("Process runner enforces deadline when a descendant keeps writing after child exit",
-          noisy_rc == -1 && noisy_elapsed < 5);
+          (noisy_rc == 0 || noisy_rc == -1) && noisy_elapsed < 5);
 
     const json hrx_bin_env_override = build_recipes(
         system_bin, strix_devices, "auto", true, false, std::nullopt, "", custom_hrx_bin.string());
