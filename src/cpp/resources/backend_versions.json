@@ -114,20 +114,20 @@
       "comment": "Generated; do not edit by hand. SHA-256 of every file backend_source=modelscope can download: checksums.modelscope.github.<owner/repo>.<tag>.<asset> from GitHub's published digests, checksums.modelscope.therock.<version>.<tarball> hashed from stable.repo.amd.com. A ModelScope download without an entry here (or in checksums.github) is refused; GitHub downloads ignore this section.",
       "github": {
         "ROCm/FastFlowLM": {
-          "v1.0.15": {
-            "HRX_fastflowlm_1.0.15_debian13_amd64.deb": "sha256:342647de8a2add068e0cf5439a0ace9c8e2b56eee834ade8e4aebd1abf4c0d38",
-            "HRX_fastflowlm_1.0.15_linux.tar.gz": "sha256:5634454057105da939db2cf11af4bfc7e93d0e9b56cef101a4d45e01b51560bd",
-            "HRX_fastflowlm_1.0.15_ubuntu24.04_amd64.deb": "sha256:4d549905423617f42317a0f4982ac70f143dfde5682dc556584f94bacba4bc7a",
-            "HRX_fastflowlm_1.0.15_ubuntu25.10_amd64.deb": "sha256:f74b0e82888072cfc972a9e69fffdaeaf902c1f4b122b5c60dedf2e0d0ee112a",
-            "HRX_fastflowlm_1.0.15_ubuntu26.04_amd64.deb": "sha256:02e9f9d95c08be9b3dd28afc260524af12eaecd99578a2c072f1f238c3a48ee6",
-            "HRX_fastflowlm_1.0.15_windows_amd64.zip": "sha256:3d0dbef8e8b550b6f8870147978dfc95d9eedbc576ddb798342ac762c808f739",
-            "fastflowlm_1.0.15_debian13_amd64.deb": "sha256:413263dcc35b58049d3008e7e4cb7e831f8b3d14f9576485c5a6cca251852aad",
-            "fastflowlm_1.0.15_linux.tar.gz": "sha256:681d44c17b9f82ce086e5c85fab00bb6f0c8bc6bcd0dec29e8b040db92bcf6bb",
-            "fastflowlm_1.0.15_ubuntu24.04_amd64.deb": "sha256:b50023eb92b153b805701c742b00e830dbd6265daf9417d3554aa84f21201c3c",
-            "fastflowlm_1.0.15_ubuntu25.10_amd64.deb": "sha256:c012e0895c4531cfb247bc428162a32812b35e3a0eda3f35298896f11f8278cc",
-            "fastflowlm_1.0.15_ubuntu26.04_amd64.deb": "sha256:a8f01fb3e581bd99b5d726f51725384ea01e63a6498d61a7b5fe2dd44664023f",
-            "fastflowlm_1.0.15_windows_amd64.zip": "sha256:1fc900702332c9570e3f7aa443d4397a850474f3c70ae963e532a68b2fc42760",
-            "flm-setup.msi": "sha256:305c08d601091dc20e992d8215fd04188ddea22ed6ffa4992dffad26a17e498a"
+          "v1.0.16": {
+            "HRX_fastflowlm_1.0.16_debian13_amd64.deb": "sha256:bea0fae1ee1808dfabf9d071cbaa26b98890d6be16849c5c050e44450a614fa8",
+            "HRX_fastflowlm_1.0.16_linux.tar.gz": "sha256:17061033c2173a9132e0e0c1a5660adfd1aca8eacb50a1a6777aa99530cfce42",
+            "HRX_fastflowlm_1.0.16_ubuntu24.04_amd64.deb": "sha256:429232351319b5fc3427e2b06d392a67ecf7ccd6000cb93e34d8147556e2df4c",
+            "HRX_fastflowlm_1.0.16_ubuntu25.10_amd64.deb": "sha256:24b3e18049e11150c297073036aebc512df7ed11b2ad4f6aaa6bcbaa92952645",
+            "HRX_fastflowlm_1.0.16_ubuntu26.04_amd64.deb": "sha256:a68317e935682716a9a49aa96c2b44889477291aa9359b041524cce5128aa8e3",
+            "HRX_fastflowlm_1.0.16_windows_amd64.zip": "sha256:225bf630b011017241f7993be3cfa2a979eb051f5367df76d3e91a800531d0a6",
+            "fastflowlm_1.0.16_debian13_amd64.deb": "sha256:5d8bed616329b96e45bfdcc0209211f3c14ab51a08857015819532f241a0e372",
+            "fastflowlm_1.0.16_linux.tar.gz": "sha256:84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9",
+            "fastflowlm_1.0.16_ubuntu24.04_amd64.deb": "sha256:67f9b4620b887e7eba874d4e55f2a049f2856e00fb47ff600505a52ba3e76a1f",
+            "fastflowlm_1.0.16_ubuntu25.10_amd64.deb": "sha256:d72fc8a434367ddb640c341ce33b0e53f148adc5b7214dc753fcb803ff2ebe3a",
+            "fastflowlm_1.0.16_ubuntu26.04_amd64.deb": "sha256:f7ff27de404271e2a0959f6bbe017d7a599b0e06f92505b8ad802d7464a0bbcb",
+            "fastflowlm_1.0.16_windows_amd64.zip": "sha256:a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338",
+            "flm-setup.msi": "sha256:38e5a45fe260151bfcadf078d30ae2b4bdb9ec636afc1e4f5c00c1bdea966040"
           }
         },
         "ROCm/ggml-staging-automation": {
@@ -612,7 +612,7 @@
     "npu": "v1.9.0"
   },
   "flm": {
-    "npu": "v1.0.15"
+    "npu": "v1.0.16"
   },
   "strata": {
     "cuda": "v0.2.13",
