@@ -731,6 +731,47 @@ static void test_a_download_moves_its_row() {
           f.store.read()->find("Alpha")->max_context_window == 0);
 }
 
+static void test_a_stale_file_check_cannot_clear_a_recovered_copy(const std::string& initial_source) {
+    Fixture f;
+    const auto weights = lemon::test::state_dir() / "recovered.gguf";
+    const auto projector = lemon::test::state_dir() / "recovered-projector.gguf";
+    std::ofstream(weights, std::ios::binary) << "GGUF";
+    std::ofstream(projector, std::ios::binary) << "GGUF";
+    auto copy = row("Alpha");
+    copy.downloaded = true;
+    copy.checkpoints["main"] = "org/Alpha:model.gguf";
+    copy.checkpoints["mmproj"] = "org/Alpha:projector.gguf";
+    copy.registry_source = initial_source;
+    copy.resolved_paths["main"] = lemon::utils::path_to_utf8(weights) + ".missing";
+    copy.resolved_paths["mmproj"] = lemon::utils::path_to_utf8(projector) + ".missing";
+    publish(f.store, {{"Alpha", copy}});
+    ModelInfo for_load = copy;
+    copy.registry_source = "huggingface";
+    copy.resolved_paths["main"] = lemon::utils::path_to_utf8(weights);
+    copy.resolved_paths["mmproj"] = lemon::utils::path_to_utf8(projector);
+
+    std::future<bool> checked;
+    {
+        ModelStore::Write recovery(f.store);
+        recovery.draft().at("Alpha") = copy;
+        const auto old = f.store.read();
+        const auto owners = old.use_count();
+        checked = std::async(std::launch::async, [&] { return f.store.is_downloaded(f.artifacts, "Alpha", &for_load); });
+        // Publish the recovered paths after the checker has pinned the incomplete copy.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (old.use_count() == owners && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        check("the checker pinned the incomplete " + initial_source + " snapshot", old.use_count() > owners);
+    }
+    check("the pending check reports the recovered copy", checked.get());
+    check("the load receives the verified HF weights and projector",
+          for_load.registry_source == copy.registry_source && for_load.resolved_paths == copy.resolved_paths);
+    const auto current = f.store.find("Alpha");
+    check("the stale check leaves the HF copy installed after replacing " + initial_source, current && current->downloaded &&
+          current->registry_source == copy.registry_source && current->resolved_paths == copy.resolved_paths);
+}
+
 static void test_a_cloud_row_is_never_corrected_to_not_downloaded() {
     Fixture f;
     ModelInfo cloud = row("Nimbus");
@@ -940,6 +981,8 @@ int run() {
     store_rebuild::test_a_write_seeds_from_what_readers_hold();
         // one row moving
     store_patch::test_a_download_moves_its_row();
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("modelscope");
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface");
     store_patch::test_a_model_that_is_not_here();
     store_patch::test_a_collection_follows_its_component();
     store_patch::test_two_components_landing_together();
