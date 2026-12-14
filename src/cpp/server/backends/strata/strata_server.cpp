@@ -595,7 +595,7 @@ json StrataServer::get_slots() {
 }
 
 json StrataServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
-    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body);
+    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body, 0);
 }
 
 }  // namespace backends

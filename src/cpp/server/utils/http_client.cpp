@@ -394,6 +394,18 @@ static int response_progress_callback(void* clientp, curl_off_t, curl_off_t dlno
     return 0;
 }
 
+struct ResponseHeaderData {
+    std::map<std::string, std::string>* headers;
+    ResponseProgress* progress;
+};
+
+static size_t response_activity_header_callback(
+    char* buffer, size_t size, size_t nitems, void* userdata) {
+    auto* data = static_cast<ResponseHeaderData*>(userdata);
+    data->progress->last_received = std::chrono::steady_clock::now();
+    return response_header_callback(buffer, size, nitems, data->headers);
+}
+
 static void enable_response_progress(CURL* curl, ResponseProgress& progress) {
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, response_progress_callback);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
@@ -814,6 +826,9 @@ HttpResponse HttpClient::post(const std::string& url,
     progress.cancel = &cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
         ? inference_inactivity_timeout_seconds() : 0;
+    ResponseHeaderData header_data{&response.headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
     if (progress.inactivity_seconds > 0 || cancel.flag || cancel.should_cancel) {
         enable_response_progress(curl, progress);
     }
@@ -910,6 +925,9 @@ HttpResponse HttpClient::post_multipart(const std::string& url,
     progress.cancel = &cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
         ? inference_inactivity_timeout_seconds() : 0;
+    ResponseHeaderData header_data{&response.headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
     if (progress.inactivity_seconds > 0 || cancel.flag || cancel.should_cancel) {
         enable_response_progress(curl, progress);
     }
@@ -1026,6 +1044,9 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     progress.should_cancel = &should_cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
         ? inference_inactivity_timeout_seconds() : effective_timeout(timeout_seconds);
+    ResponseHeaderData header_data{out_response_headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
     if (options.total_timeout_ms > 0)
         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.total_timeout_ms);
