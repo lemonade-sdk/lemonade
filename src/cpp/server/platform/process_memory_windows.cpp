@@ -5,6 +5,7 @@
 #include <d3dkmthk.h>
 #include <psapi.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #pragma comment(lib, "pdh.lib")
 
 #include <algorithm>
