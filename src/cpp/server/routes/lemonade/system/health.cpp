@@ -74,6 +74,7 @@ ordered_json health_schema() {
                             "on_overflow": {"type": "string", "description": "For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown."},
                             "verified": {"type": "boolean", "description": "`true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments."}
                         }},
+                        "reasoning_effort_levels": {"type": "array", "items": {"type": "string"}, "description": "Native reasoning effort values available for this loaded model, when known."},
                         "cost_input_per_million": {"type": "number", "description": "Cloud models only: USD per million input tokens, when the provider reports it."},
                         "cost_output_per_million": {"type": "number", "description": "Cloud models only: USD per million output tokens, when the provider reports it."}
                     }
