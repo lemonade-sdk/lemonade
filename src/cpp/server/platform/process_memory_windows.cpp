@@ -5,15 +5,14 @@
 #include <d3dkmthk.h>
 #include <psapi.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
 namespace lemon {
 namespace {
 
-// The kernel graphics statistics behind Task Manager's per-process "Dedicated
-// GPU memory" and "Shared GPU memory" columns, for GPUs and NPUs alike. gdi32 exports them; they are
-// resolved at runtime because the import library omits some on older SDKs.
+// Resolved at runtime because older SDK import libraries omit some of these exports.
 class GraphicsStatistics {
 public:
     GraphicsStatistics() {
@@ -31,11 +30,10 @@ public:
     }
 
     struct Committed {
-        uint64_t dedicated = 0;  // device-local segments
-        uint64_t shared = 0;     // system-memory aperture segments
+        uint64_t dedicated = 0;
+        uint64_t shared = 0;
     };
 
-    // Bytes the process has committed in the GPU memory segments of every adapter.
     std::optional<Committed> process_committed(HANDLE process) const {
         if (!query_ || !close_) return std::nullopt;
         const std::optional<std::vector<D3DKMT_ADAPTERINFO>> infos = enumerate();
@@ -56,9 +54,10 @@ public:
 private:
     using Enum2Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS2*);
     using Enum3Fn = NTSTATUS(APIENTRY*)(D3DKMT_ENUMADAPTERS3*);
+    using QueryFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
+    using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
-    // EnumAdapters2 lists only graphics adapters; EnumAdapters3 can include
-    // compute-only adapters such as the NPU, on Windows versions that have it.
+    // Only EnumAdapters3 lists compute-only adapters such as the NPU.
     std::optional<std::vector<D3DKMT_ADAPTERINFO>> enumerate() const {
         if (enum3_) {
             D3DKMT_ENUMADAPTERS3 adapters{};
@@ -80,11 +79,9 @@ private:
         infos.resize(adapters.NumAdapters);
         return infos;
     }
-    using QueryFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
-    using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
 
     bool add_adapter_committed(const LUID& luid, HANDLE process, Committed& total) const {
-        // Fails for an adapter the process has never opened: it holds nothing there.
+        // Fails for an adapter the process never opened, which holds nothing.
         D3DKMT_QUERYSTATISTICS uses{};
         uses.Type = D3DKMT_QUERYSTATISTICS_PROCESS_ADAPTER;
         uses.AdapterLuid = luid;
@@ -139,12 +136,9 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid) {
     const auto gpu = graphics.process_committed(process);
     if (gpu && GetProcessMemoryInfo(process, &counters, sizeof(counters)) &&
         GetExitCodeProcess(process, &exit_code) && exit_code == STILL_ACTIVE) {
-        // Shared GPU memory is system RAM, and the pages the process maps are in
-        // its working set too: on a Radeon 8060S, Vulkan's 5.8 GB of shared
-        // memory raised the working set by the same amount, while HIP mapped
-        // only part of its 6.0 GB. Dedicated memory is outside the working set.
-        const uint64_t working_set = counters.WorkingSetSize;
-        result = (working_set > gpu->shared ? working_set : gpu->shared) + gpu->dedicated;
+        // The working set includes whatever part of shared GPU memory the process
+        // maps: all of it for Vulkan, only some for HIP.
+        result = std::max<uint64_t>(counters.WorkingSetSize, gpu->shared) + gpu->dedicated;
     }
     CloseHandle(process);
     return result;

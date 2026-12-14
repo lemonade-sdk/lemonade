@@ -27,9 +27,8 @@ std::optional<uint64_t> parse_size(const std::string& value) {
     return std::nullopt;
 }
 
-// VmRSS rather than smaps_rollup's Pss: Pss walks every page table, which takes
-// tens of milliseconds for a large model, and it moves whenever another process
-// maps or unmaps a shared library.
+// VmRSS rather than smaps_rollup Pss: Pss walks every page table, which takes
+// tens of milliseconds for a large model.
 std::optional<uint64_t> read_rss_bytes(const std::string& proc_dir) {
     std::ifstream in(proc_dir + "/status");
     std::string line;
@@ -43,7 +42,7 @@ std::optional<uint64_t> read_rss_bytes(const std::string& proc_dir) {
 
 struct DrmClientMemory {
     std::string driver;
-    std::string client;  // drm-pdev + drm-client-id: one DRM file, however many fds share it
+    std::string client;  // fds that share one DRM file share this id
     std::optional<uint64_t> gtt;
     std::optional<uint64_t> vram;
 };
@@ -79,9 +78,8 @@ DrmClientMemory read_drm_client(const std::string& fdinfo_path) {
     return client;
 }
 
-// amdxdna prints no memory stats in fdinfo. Its buffers are shmem the process
-// maps through the accel node and keeps resident, outside its RSS, so their
-// mapped size is their memory. A buffer mapped twice shares one offset.
+// amdxdna reports no memory in fdinfo. Its buffers are resident shmem mapped
+// through the accel node and are not in RSS. A buffer mapped twice shares one offset.
 std::optional<uint64_t> read_accel_mapped_bytes(const std::string& proc_dir) {
     std::ifstream in(proc_dir + "/maps");
     if (!in) return std::nullopt;
@@ -112,8 +110,6 @@ std::string accel_driver(const std::string& device_path) {
         .string();
 }
 
-// GPU and NPU memory the process holds through its DRM files, or nullopt when
-// it holds a device handle whose memory cannot be attributed.
 std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
     std::error_code ec;
     fs::directory_iterator fds(proc_dir + "/fd", ec);
@@ -144,9 +140,7 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
         if (!fs::exists(fdinfo, link_ec)) continue;
         DrmClientMemory client = read_drm_client(fdinfo);
         if (client.driver.empty()) continue;  // closed while we iterated
-        // Only amdgpu is counted. Its gtt and vram regions are pages the process
-        // does not map into its RSS (its render-node mappings show Rss 0), and
-        // its cpu region is shmem that RSS already holds.
+        // amdgpu gtt and vram are not in RSS; its cpu region is.
         if (client.driver != "amdgpu" || client.client.empty() ||
             (!client.gtt && !client.vram)) {
             return std::nullopt;
@@ -156,8 +150,7 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
             total += client.gtt.value_or(0) + client.vram.value_or(0);
         }
     }
-    // ROCm allocates through /dev/kfd, and the kernel books those buffers
-    // against the process's render-node client.
+    // The kernel books /dev/kfd (ROCm) buffers against the render-node client.
     if (has_kfd && !has_amdgpu_client) return std::nullopt;
     if (has_npu) {
         const std::optional<uint64_t> npu = read_accel_mapped_bytes(proc_dir);
@@ -174,7 +167,7 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid) {
     const std::string proc_dir = "/proc/" + std::to_string(pid);
     const std::optional<uint64_t> gpu = read_gpu_bytes(proc_dir);
     if (!gpu) return std::nullopt;
-    // Read last, so a process that exits during the sample reads as gone.
+    // Read last so a process that exits mid-sample reads as gone.
     const std::optional<uint64_t> rss = read_rss_bytes(proc_dir);
     if (!rss) return std::nullopt;
     return *rss + *gpu;

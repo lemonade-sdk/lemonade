@@ -56,7 +56,7 @@ ordered_json health_schema() {
                         "is_streaming": {"type": "boolean", "description": "Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes."},
                         "backend_url": {"type": "string", "description": "URL of the backend process serving the model."},
                         "pid": {"type": "integer", "description": "Process ID of the backend process serving the model."},
-                        "memory_used_bytes": {"type": ["integer", "null"], "description": "Estimated physical memory, in bytes, the model's backend process uses right now, counting its RAM and GPU memory once each; `null` when the platform or GPU driver cannot measure it."},
+                        "memory_used_bytes": {"type": ["integer", "null"], "description": "Estimated physical memory, in bytes, for the model. `null` when it cannot be measured."},
                         "launch_command": {"type": "array", "items": {"type": "string"}, "description": "The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models."},
                         "recipe": {"type": "string", "description": "Recipe used to load the model, e.g. `llamacpp` or `flm`."},
                         "recipe_options": {"type": "object", "description": "Options the model was loaded with, such as `ctx_size` or `llamacpp_args`."},
