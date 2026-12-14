@@ -1626,6 +1626,8 @@ json Router::get_all_loaded_models() const {
         model_info["backend_url"] = server->get_address();  // For debugging port issues
         const WrappedServer::ProcessInfo process_info = server->get_process_info();
         model_info["pid"] = process_info.pid;
+        // pid is the podman/docker client, not the server inside the container.
+        if (process_info.in_container) model_info["memory_used_bytes"] = nullptr;
         if (!process_info.launch_command.empty()) {
             model_info["launch_command"] = process_info.launch_command;
         }

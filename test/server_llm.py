@@ -1011,18 +1011,39 @@ class LLMTests(ServerTestBase):
         self.assertIn(model1, model_names)
         self.assertIn(model2, model_names)
 
+    @skip_if_unsupported("memory_used_bytes")
+    def test_019c_memory_used_exceeds_model_size(self):
+        """A loaded model's memory_used_bytes exceeds its size on disk."""
+        if sys.platform == "darwin":
+            self.skipTest("memory_used_bytes is not measured on macOS")
         wrapped_server, backend, _ = get_current_config()
-        expect_memory = (
-            wrapped_server == "llamacpp"
-            and backend in {"vulkan", "rocm", "cpu"}
-            and sys.platform in {"linux", "win32"}
+        system_info = requests.get(
+            f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+        ).json()
+        backends = system_info["recipes"][wrapped_server]["backends"]
+        if backends.get(backend, {}).get("format") == "container":
+            self.skipTest("memory_used_bytes is not measured for container backends")
+
+        model = self.get_test_model("llm")
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={"model_name": model},
+            timeout=TIMEOUT_MODEL_OPERATION,
         )
-        for loaded in health_data["all_models_loaded"]:
-            used = loaded["memory_used_bytes"]
-            if expect_memory:
-                self.assertIsInstance(used, int, loaded)
-            if used is not None:
-                self.assertGreater(used, 0, loaded)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        info = requests.get(f"{self.base_url}/models/{model}", timeout=TIMEOUT_DEFAULT)
+        self.assertEqual(info.status_code, 200, info.text)
+        model_bytes = info.json()["size"] * 2**30
+
+        health = requests.get(f"{self.base_url}/health", timeout=TIMEOUT_DEFAULT)
+        self.assertEqual(health.status_code, 200, health.text)
+        loaded = next(
+            m for m in health.json()["all_models_loaded"] if m["model_name"] == model
+        )
+        used = loaded["memory_used_bytes"]
+        self.assertIsInstance(used, int, loaded)
+        self.assertGreater(used, model_bytes, loaded)
 
     @skip_if_unsupported("host_exclusive")
     def test_019b_host_exclusive(self):

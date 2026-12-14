@@ -176,6 +176,7 @@ public:
         response["model_loaded"] = loaded_model.empty() ? json(nullptr) : json(loaded_model);
         json loaded_models = ctx_.router->get_all_loaded_models();
         for (auto& model : loaded_models) {
+            if (model.contains("memory_used_bytes")) continue;
             const auto bytes = sample_process_memory_bytes(model.value("pid", 0));
             model["memory_used_bytes"] = bytes ? json(*bytes) : json(nullptr);
         }
