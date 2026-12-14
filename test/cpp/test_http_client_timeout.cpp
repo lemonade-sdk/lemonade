@@ -274,13 +274,17 @@ int main() {
     }
     HttpClient::set_inference_inactivity_timeout_seconds(original_idle);
 
-    r.check(HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds) == 7200 &&
-            HttpClient::legacy_timeout_floor(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 7200,
+    r.check(HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds) == 7200 &&
+            HttpClient::legacy_timeout_or_default(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 7200,
             "legacy compatibility extends automatic HTTP and download defaults");
     HttpClient::set_legacy_global_timeout_seconds(1);
-    r.check(HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds) == 300 &&
-            HttpClient::legacy_timeout_floor(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 600,
-            "legacy compatibility never shortens automatic defaults");
+    r.check(HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds) == 1 &&
+            HttpClient::legacy_timeout_or_default(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 1,
+            "positive legacy values override automatic HTTP and download defaults");
+    HttpClient::set_legacy_global_timeout_seconds(0);
+    r.check(HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds) == 600 &&
+            HttpClient::legacy_timeout_or_default(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 600,
+            "zero legacy value restores automatic HTTP and download defaults");
     // Keep a high legacy value active for the explicit download deadline below.
     HttpClient::set_legacy_global_timeout_seconds(7200);
 

@@ -301,7 +301,7 @@ RuntimeConfig::RuntimeConfig(const json& config)
             config_["global_timeout"] = 0;
         }
         if (config_["global_timeout"].get<long>() > 0) {
-            LOG(WARNING, "RuntimeConfig") << "global_timeout is deprecated; it only extends automatic timeout defaults" << std::endl;
+            LOG(WARNING, "RuntimeConfig") << "global_timeout is deprecated; it overrides automatic HTTP/download timeouts and only extends automatic inference inactivity and backend startup timeouts" << std::endl;
         }
     }
 
@@ -1449,7 +1449,7 @@ json RuntimeConfig::set(const json& changes, ConfigSideEffectCallback side_effec
     }
 
     if (normalized_changes.contains("global_timeout")) {
-        const std::string warning = "global_timeout is deprecated; it only extends automatic timeout defaults";
+        const std::string warning = "global_timeout is deprecated; it overrides automatic HTTP/download timeouts and only extends automatic inference inactivity and backend startup timeouts";
         LOG(WARNING, "RuntimeConfig") << warning << std::endl;
         if (!message.empty()) message += "; ";
         message += warning;

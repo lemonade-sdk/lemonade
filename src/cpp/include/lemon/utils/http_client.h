@@ -93,7 +93,7 @@ struct DownloadOptions {
     int low_speed_limit = 0;       // Minimum bytes/sec before timeout (disabled — 0 = no limit)
     long low_speed_time = 0;       // Seconds below low_speed_limit before timeout (disabled)
     int connect_timeout = 30;         // Connection timeout in seconds
-    int no_progress_timeout = 0;       // 0 uses the automatic 600s minimum; -1 disables it
+    int no_progress_timeout = 0;       // 0 uses the legacy value or 600s; -1 disables it
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
     bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
@@ -112,10 +112,10 @@ public:
     // A request argument of 0 selects the automatic control-plane default.
     // A caller doing inference opts out of an overall duration limit explicitly.
     static constexpr long kNoTimeout = -1;
-    static constexpr long kDefaultRequestTimeoutSeconds = 300;
+    static constexpr long kDefaultRequestTimeoutSeconds = 600;
     static constexpr long kDefaultInferenceInactivityTimeoutSeconds = 1800;
 
-    // Temporary compatibility for automatic operational timeouts only. Never
+    // Legacy compatibility for automatic HTTP and download timeouts. Never
     // apply the legacy setting to an explicit call-site deadline or kNoTimeout.
     static void set_legacy_global_timeout_seconds(long seconds) {
         legacy_global_timeout_seconds_.store(seconds, std::memory_order_relaxed);
@@ -123,9 +123,9 @@ public:
     static long legacy_global_timeout_seconds() {
         return legacy_global_timeout_seconds_.load(std::memory_order_relaxed);
     }
-    static long legacy_timeout_floor(long fallback) {
+    static long legacy_timeout_or_default(long fallback) {
         const long legacy = legacy_global_timeout_seconds();
-        return legacy > fallback ? legacy : fallback;
+        return legacy > 0 ? legacy : fallback;
     }
 
     // A no-total-timeout inference request retains an independent idle guard.

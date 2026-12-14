@@ -41,14 +41,14 @@ namespace {
 // full request timeout.
 constexpr long kConnectTimeoutSeconds = 30;
 
-// Only the previously global-dependent default inherits the legacy floor.
+// Only the previously global-dependent default inherits the legacy override.
 // Explicit deadlines and unlimited inference retain their own semantics.
 long effective_timeout(long timeout_seconds) {
     if (timeout_seconds == HttpClient::kNoTimeout) {
         return 0;
     }
     return timeout_seconds > 0 ? timeout_seconds
-                               : HttpClient::legacy_timeout_floor(HttpClient::kDefaultRequestTimeoutSeconds);
+                               : HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds);
 }
 
 static std::string trim_copy(const std::string& value) {
@@ -1163,7 +1163,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     const long legacy = legacy_global_timeout_seconds();
     const long no_progress_timeout = options.no_progress_timeout < 0
         ? 0L : (options.no_progress_timeout > 0 ? options.no_progress_timeout
-            : (std::max)(static_cast<long>(DownloadOptions::kDefaultNoProgressTimeoutSeconds), legacy));
+            : (legacy > 0 ? legacy : DownloadOptions::kDefaultNoProgressTimeoutSeconds));
     auto prog_data = std::make_unique<ProgressData>();
     prog_data->callback = callback;
     prog_data->cancel = &cancel;
