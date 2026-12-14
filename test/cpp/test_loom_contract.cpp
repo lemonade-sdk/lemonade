@@ -336,8 +336,17 @@ void check_card_metadata() {
     const Args elastic_args = {"--pool_backing=elastic", "--memory_prewarm_bytes=8gib"};
     json elastic_card = cards;
     elastic_card["devices"]["strix-halo"]["quick_start"]["args"] = elastic_args;
+    const auto elastic = loom::quick_start(elastic_card, loom::kStrixHaloTarget);
     check("An elastic pool preserves its recorded prewarm size",
-          loom::serve_args(loom::quick_start(elastic_card, loom::kStrixHaloTarget), false, "") == elastic_args);
+          loom::serve_args(elastic, false, "") == elastic_args);
+    check("Custom fixed backing drops the recorded elastic pool and prewarm",
+          loom::serve_args(elastic, true, "--pool_backing=fixed").empty());
+    check("A custom memory limit drops the recorded prewarm",
+          loom::serve_args(elastic, true, "--memory_bytes=4gib").empty());
+    check("A final elastic backing keeps the recorded prewarm",
+          loom::serve_args(elastic, true, "--pool_backing=fixed --pool_backing=elastic") == elastic_args);
+    check("A final fixed backing drops the recorded prewarm",
+          loom::serve_args(elastic, true, "--pool_backing=elastic --pool_backing=fixed").empty());
     check("The R9700 serves its own recorded preset",
           loom::quick_start(cards, loom::kRadeonR9700Target).preset == "chat-r9700");
     const loom::QuickStart gfx1201 = loom::quick_start(cards, loom::kGfx120116gbTarget);
@@ -352,6 +361,8 @@ void check_card_metadata() {
               Args({"--parameter_mode=preload"}));
     check("A size the user asks for replaces the recorded one",
           loom::serve_args(gfx1201, true, "--memory_bytes 8gib") == Args({"--state_slab_bytes=4mib"}));
+    check("Custom fixed backing drops the recorded limit but keeps slab sizing",
+          loom::serve_args(gfx1201, true, "--pool_backing=fixed") == Args({"--state_slab_bytes=4mib"}));
     check("Other custom flags keep the recorded size",
           loom::serve_args(gfx1201, true, "--workers=4") == gfx1201.args);
     check("Preload is not added when the card omits it",

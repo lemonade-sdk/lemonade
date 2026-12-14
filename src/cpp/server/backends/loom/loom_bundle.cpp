@@ -386,11 +386,16 @@ std::vector<std::string> serve_args(const QuickStart& quick_start,
                                     bool preload, const std::string& custom_args) {
     std::vector<std::string> args = quick_start.args;
     if (!preload) args.erase(std::remove(args.begin(), args.end(), kPreloadFlag), args.end());
-    if (utils::custom_args_has_flag(utils::parse_custom_args(custom_args), "--memory_bytes")) {
+    const auto custom_args_map = utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+    const auto backing = custom_args_map.find("--pool_backing");
+    const bool fixed = backing != custom_args_map.end() && !backing->second.back().empty() &&
+                       backing->second.back().front() == "fixed";
+    if (fixed || custom_args_map.count("--memory_bytes")) {
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
