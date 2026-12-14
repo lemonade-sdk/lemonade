@@ -20,7 +20,6 @@ Usage:
 
 import asyncio
 import os
-import sys
 import time
 import requests
 import numpy as np
@@ -1014,8 +1013,6 @@ class LLMTests(ServerTestBase):
     @skip_if_unsupported("memory_used_bytes")
     def test_019c_memory_used_exceeds_model_size(self):
         """A loaded model's memory_used_bytes exceeds its size on disk."""
-        if sys.platform == "darwin":
-            self.skipTest("memory_used_bytes is not measured on macOS")
         wrapped_server, backend, _ = get_current_config()
         system_info = requests.get(
             f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
