@@ -205,6 +205,35 @@ def check_memory_used(loaded_model, size_gib):
     """Return (stats, error) for the loaded model's memory_used_bytes."""
     used = loaded_model.get("memory_used_bytes")
     print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
+    if sys.platform == "win32":  # DEBUG: temporary, remove before merge
+        import subprocess, time
+
+        pid = loaded_model.get("pid")
+        ps = (
+            f"(Get-Process -Id {pid}).WorkingSet64; "
+            f"(Get-Counter '\\GPU Process Memory(pid_{pid}_*)\\*').CounterSamples"
+            " | % { $_.Path + ' = ' + $_.CookedValue }; "
+            "(Get-Counter '\\GPU Adapter Memory(*)\\*').CounterSamples"
+            " | % { $_.Path + ' = ' + $_.CookedValue }"
+        )
+        for label in ("now", "after 10s"):
+            if label != "now":
+                time.sleep(10)
+                health = requests.get(
+                    f"http://127.0.0.1:{PORT}/api/v1/health", timeout=30
+                ).json()
+                again = [
+                    m.get("memory_used_bytes")
+                    for m in health.get("all_models_loaded", [])
+                ]
+                print(f"  DEBUG memory_used_bytes {label}: {again}", flush=True)
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            print(f"  DEBUG counters {label}:\n{out.stdout}{out.stderr}", flush=True)
     stats = {"memory_used_bytes": used, "size_gib": size_gib}
     if size_gib is None:
         return stats, None
