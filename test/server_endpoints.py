@@ -784,6 +784,36 @@ class EndpointTests(ServerTestBase):
             )
         print(f"[OK] /system-stats reported {len(data['gpus'])} GPU(s)")
 
+    def test_002d_system_stats_npu_percent(self):
+        """/system-stats reports npu_percent as a percentage or null."""
+        response = requests.get(
+            f"{self.base_url}/system-stats", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertIn("npu_percent", data)
+        npu = data["npu_percent"]
+        if npu is not None:
+            self.assertIsInstance(npu, (int, float))
+            self.assertGreaterEqual(npu, 0.0)
+            self.assertLessEqual(npu, 100.0)
+
+        # Windows reads NPU load from the always-present PDH GPU counters, so an
+        # NPU advertised in system-info must be measurable. Linux can legitimately
+        # be null (an old amdxdna driver, or no access to /dev/accel).
+        if platform.system() == "Windows":
+            info = requests.get(
+                f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+            ).json()
+            npu_info = info.get("devices", {}).get("amd_npu", {})
+            if npu_info.get("available"):
+                self.assertIsNotNone(
+                    npu,
+                    "AMD NPU advertised in system-info but npu_percent is null",
+                )
+        print(f"[OK] /system-stats npu_percent={npu}")
+
     def test_003_models_list(self):
         """Test listing available models via /models endpoint."""
         # Model is already pulled in setUpClass

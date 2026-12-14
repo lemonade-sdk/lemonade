@@ -1,5 +1,6 @@
 #include "amd_metrics_windows.h"
 #include "nvidia_metrics.h"
+#include "windows_adapter_metrics.h"
 #include <lemon/system_metrics_platform.h>
 #include <windows.h>
 #include <cmath>
@@ -88,8 +89,7 @@ public:
     }
 
     double get_npu_utilization() override {
-        // NPU monitoring not implemented for Windows
-        return -1.0;
+        return query_npu_utilization();
     }
 private:
     GpuMetricsTracker gpu_tracker_;
