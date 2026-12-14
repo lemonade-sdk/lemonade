@@ -6,6 +6,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdint>
 #include <vector>
 
@@ -87,6 +88,15 @@ private:
         uses.AdapterLuid = luid;
         uses.hProcess = process;
         if (!NT_SUCCESS(query_(&uses))) return true;
+        {  // DEBUG: temporary
+            const auto& c = uses.QueryResult.ProcessAdapterInformation.CommitmentData;
+            unsigned long long pref = 0;
+            for (ULONG64 b : c.BytesBySegmentPreference) pref += b;
+            std::fprintf(stderr, "MEMDEBUG luid=%lx:%lx commit_by_pref=%llu evicted=%llu vmusage=%lu\n",
+                         luid.HighPart, luid.LowPart, pref,
+                         (unsigned long long)c.TotalBytesEvictedFromProcess,
+                         uses.QueryResult.ProcessAdapterInformation.VirtualMemoryUsage);
+        }
 
         D3DKMT_QUERYSTATISTICS adapter{};
         adapter.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
@@ -106,6 +116,12 @@ private:
             stats.QueryProcessSegment.SegmentId = segment;
             if (!NT_SUCCESS(query_(&info)) || !NT_SUCCESS(query_(&stats))) return false;
             const uint64_t bytes = stats.QueryResult.ProcessSegmentInformation.BytesCommitted;
+            std::fprintf(stderr, "MEMDEBUG  seg=%lu aperture=%lu proc_committed=%llu seg_commit_limit=%llu seg_committed=%llu seg_resident=%llu\n",
+                         segment, info.QueryResult.SegmentInformation.Aperture,
+                         (unsigned long long)bytes,
+                         (unsigned long long)info.QueryResult.SegmentInformation.CommitLimit,
+                         (unsigned long long)info.QueryResult.SegmentInformation.BytesCommitted,
+                         (unsigned long long)info.QueryResult.SegmentInformation.BytesResident);
             if (info.QueryResult.SegmentInformation.Aperture) {
                 total.shared += bytes;
             } else {
@@ -139,6 +155,10 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid) {
         // The working set includes whatever part of shared GPU memory the process
         // maps: all of it for Vulkan, only some for HIP.
         result = std::max<uint64_t>(counters.WorkingSetSize, gpu->shared) + gpu->dedicated;
+        std::fprintf(stderr, "MEMDEBUG pid=%d ws=%llu shared=%llu dedicated=%llu\n", pid,
+                     (unsigned long long)counters.WorkingSetSize,
+                     (unsigned long long)gpu->shared, (unsigned long long)gpu->dedicated);
+        std::fflush(stderr);
     }
     CloseHandle(process);
     return result;
