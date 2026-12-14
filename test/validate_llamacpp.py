@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -201,9 +202,54 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def test_model(base_url, model_name, backend, max_tokens=50):
+def nvidia_smi(*query):
+    """Return nvidia-smi's CSV output for a query, or "" without an NVIDIA GPU."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", *query, "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip()
+
+
+def check_memory_used(loaded_model, size_gib):
+    """Return (stats, error) for the loaded model's memory_used_bytes."""
+    used = loaded_model.get("memory_used_bytes")
+    stats = {"memory_used_bytes": used, "size_gib": size_gib}
+    print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
+    gpu_name = nvidia_smi("--query-gpu=name")
+    if gpu_name:
+        pid = str(loaded_model.get("pid"))
+        apps = nvidia_smi("--query-compute-apps=pid,used_memory").splitlines()
+        process = [app for app in apps if app.split(",")[0].strip() == pid]
+        print(
+            f"  nvidia-smi: {gpu_name}, used "
+            f"{nvidia_smi('--query-gpu=memory.used,memory.total')}; "
+            f"backend pid {pid}: {process or 'not listed'}",
+            flush=True,
+        )
+    if sys.platform == "darwin" or size_gib is None:
+        return stats, None
+    if used is None:
+        # DGX Spark's GB10 shares system memory and NVML reports no
+        # per-process GPU memory for it.
+        if "GB10" in gpu_name:
+            return stats, None
+        return stats, "memory_used_bytes is null"
+    if used <= size_gib * 2**30:
+        return stats, f"memory_used_bytes {used} is not above size {size_gib} GiB"
+    return stats, None
+
+
+def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
     """Send a chat/completions request and return (success, response_text, stats)."""
     print(f"  Loading model: {model_name} (backend={backend})", flush=True)
+    memory_stats = {}
     try:
         load_resp, load_body = request_json(
             "POST",
@@ -237,6 +283,9 @@ def test_model(base_url, model_name, backend, max_tokens=50):
                     f"Model loaded with backend '{actual_backend}' instead of '{backend}'",
                     {},
                 )
+            memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
+            if memory_error:
+                return False, memory_error, memory_stats
 
         print("  Sending chat/completions request...", flush=True)
         chat_resp, chat_body = request_json(
@@ -250,23 +299,27 @@ def test_model(base_url, model_name, backend, max_tokens=50):
             },
         )
         if chat_resp.status_code != 200:
-            return False, f"HTTP {chat_resp.status_code}: {chat_body}", {}
+            return False, f"HTTP {chat_resp.status_code}: {chat_body}", memory_stats
 
         message = chat_body["choices"][0]["message"]
         content = message.get("content") or ""
         reasoning = message.get("reasoning_content") or ""
         combined = content + reasoning
         if not combined:
-            return False, "Empty response (no content or reasoning_content)", {}
+            return (
+                False,
+                "Empty response (no content or reasoning_content)",
+                memory_stats,
+            )
 
-        stats = {}
+        stats = dict(memory_stats)
         stats_resp, stats_body = request_json(
             "GET",
             f"{base_url}/stats",
             timeout=TIMEOUT_DEFAULT,
         )
         if stats_resp.status_code == 200:
-            stats = stats_body
+            stats.update(stats_body)
             print(f"  Stats: {json.dumps(stats)}", flush=True)
         else:
             print(
@@ -426,7 +479,7 @@ def main():
             model_name = model["id"]
             print(f"\nTesting: {model_name}", flush=True)
             success, response_text, stats = test_model(
-                base_url, model_name, args.backend
+                base_url, model_name, args.backend, size_gib=model.get("size")
             )
             gpu_status = "N/A"
             if gpu_patterns is not None:
@@ -448,6 +501,8 @@ def main():
                 "output_tokens": stats.get("output_tokens", "N/A"),
                 "time_to_first_token": stats.get("time_to_first_token", "N/A"),
                 "tokens_per_second": stats.get("tokens_per_second", "N/A"),
+                "memory_used_bytes": stats.get("memory_used_bytes"),
+                "size_gib": stats.get("size_gib"),
             }
             results.append(result)
             status = "PASS" if success else "FAIL"

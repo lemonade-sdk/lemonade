@@ -1,5 +1,7 @@
 #include <lemon/process_memory.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -8,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace lemon {
 namespace {
@@ -102,6 +105,105 @@ std::optional<uint64_t> read_accel_mapped_bytes(const std::string& proc_dir) {
     return total;
 }
 
+// NVML is loaded at runtime so neither the build nor CI needs the CUDA toolkit.
+class Nvml {
+public:
+    static const Nvml& instance() {
+        static const Nvml nvml;
+        return nvml;
+    }
+
+    // usedGpuMemory is device memory only; pinned host memory is already in RSS.
+    std::optional<uint64_t> process_used_bytes(int pid) const {
+        if (!ready_) return std::nullopt;
+        unsigned int count = 0;
+        if (device_count_(&count) != kSuccess) return std::nullopt;
+        uint64_t total = 0;
+        bool listed = false;
+        for (unsigned int index = 0; index < count; ++index) {
+            Device device = nullptr;
+            if (device_by_index_(index, &device) != kSuccess) return std::nullopt;
+            const bool ok = processes_v3_
+                ? add_device_bytes<ProcessInfoV3>(processes_v3_, device, pid, total, listed)
+                : add_device_bytes<ProcessInfoV2>(processes_v2_, device, pid, total, listed);
+            if (!ok) return std::nullopt;
+        }
+        if (!listed) return std::nullopt;
+        return total;
+    }
+
+private:
+    using Return = int;
+    using Device = struct NvmlDevice*;
+    static constexpr Return kSuccess = 0;
+    static constexpr Return kInsufficientSize = 7;
+    static constexpr unsigned long long kValueNotAvailable = ~0ULL;
+
+    struct ProcessInfoV2 {
+        unsigned int pid;
+        unsigned long long usedGpuMemory;
+        unsigned int gpuInstanceId;
+        unsigned int computeInstanceId;
+    };
+    struct ProcessInfoV3 {
+        unsigned int pid;
+        unsigned long long usedGpuMemory;
+        unsigned int gpuInstanceId;
+        unsigned int computeInstanceId;
+        unsigned long long usedGpuCcProtectedMemory;
+    };
+
+    using InitFn = Return (*)();
+    using DeviceCountFn = Return (*)(unsigned int*);
+    using DeviceByIndexFn = Return (*)(unsigned int, Device*);
+    using ProcessesV2Fn = Return (*)(Device, unsigned int*, ProcessInfoV2*);
+    using ProcessesV3Fn = Return (*)(Device, unsigned int*, ProcessInfoV3*);
+
+    Nvml() {
+        // Never dlclose'd: NVML keeps driver state for the life of the process.
+        void* lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return;
+        const auto init = reinterpret_cast<InitFn>(dlsym(lib, "nvmlInit_v2"));
+        device_count_ = reinterpret_cast<DeviceCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
+        device_by_index_ =
+            reinterpret_cast<DeviceByIndexFn>(dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
+        processes_v3_ = reinterpret_cast<ProcessesV3Fn>(
+            dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v3"));
+        processes_v2_ = reinterpret_cast<ProcessesV2Fn>(
+            dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v2"));
+        ready_ = init && device_count_ && device_by_index_ && (processes_v3_ || processes_v2_) &&
+                 init() == kSuccess;
+    }
+
+    template <typename Info, typename Fn>
+    static bool add_device_bytes(Fn query, Device device, int pid, uint64_t& total,
+                                 bool& listed) {
+        std::vector<Info> infos;
+        unsigned int count = 0;
+        Return status = query(device, &count, nullptr);
+        // Processes can start between the sizing call and the read.
+        for (int attempt = 0; status == kInsufficientSize && attempt < 4; ++attempt) {
+            infos.resize(count + 8);
+            count = static_cast<unsigned int>(infos.size());
+            status = query(device, &count, infos.data());
+        }
+        if (status != kSuccess) return false;
+        for (unsigned int i = 0; i < count && i < infos.size(); ++i) {
+            if (infos[i].pid != static_cast<unsigned int>(pid)) continue;
+            if (infos[i].usedGpuMemory == kValueNotAvailable) return false;
+            total += infos[i].usedGpuMemory;
+            listed = true;
+        }
+        return true;
+    }
+
+    bool ready_ = false;
+    DeviceCountFn device_count_ = nullptr;
+    DeviceByIndexFn device_by_index_ = nullptr;
+    ProcessesV2Fn processes_v2_ = nullptr;
+    ProcessesV3Fn processes_v3_ = nullptr;
+};
+
 std::string accel_driver(const std::string& device_path) {
     std::error_code ec;
     const std::string node = fs::path(device_path).filename().string();
@@ -110,7 +212,7 @@ std::string accel_driver(const std::string& device_path) {
         .string();
 }
 
-std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
+std::optional<uint64_t> read_gpu_bytes(int pid, const std::string& proc_dir) {
     std::error_code ec;
     fs::directory_iterator fds(proc_dir + "/fd", ec);
     if (ec) return std::nullopt;
@@ -119,12 +221,16 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
     bool has_kfd = false;
     bool has_amdgpu_client = false;
     bool has_npu = false;
+    bool has_nvidia = false;
     std::set<std::string> seen;
     for (const auto& entry : fds) {
         std::error_code link_ec;
         const std::string target = fs::read_symlink(entry.path(), link_ec).string();
         if (link_ec) continue;  // closed while we iterated
-        if (target.rfind("/dev/nvidia", 0) == 0) return std::nullopt;
+        if (target.rfind("/dev/nvidia", 0) == 0) {
+            has_nvidia = true;
+            continue;
+        }
         if (target == "/dev/kfd") {
             has_kfd = true;
             continue;
@@ -157,6 +263,11 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
         if (!npu) return std::nullopt;
         total += *npu;
     }
+    if (has_nvidia) {
+        const std::optional<uint64_t> cuda = Nvml::instance().process_used_bytes(pid);
+        if (!cuda) return std::nullopt;
+        total += *cuda;
+    }
     return total;
 }
 
@@ -165,7 +276,7 @@ std::optional<uint64_t> read_gpu_bytes(const std::string& proc_dir) {
 std::optional<uint64_t> sample_process_memory_bytes(int pid) {
     if (pid <= 0) return std::nullopt;
     const std::string proc_dir = "/proc/" + std::to_string(pid);
-    const std::optional<uint64_t> gpu = read_gpu_bytes(proc_dir);
+    const std::optional<uint64_t> gpu = read_gpu_bytes(pid, proc_dir);
     if (!gpu) return std::nullopt;
     // Read last so a process that exits mid-sample reads as gone.
     const std::optional<uint64_t> rss = read_rss_bytes(proc_dir);
