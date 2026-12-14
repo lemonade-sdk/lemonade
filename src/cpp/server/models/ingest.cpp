@@ -1073,6 +1073,7 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
         }
         LOG(INFO, "ModelManager") << "Model " << info.model_name
                                   << " uses files on this machine; nothing to download" << std::endl;
+        deps_.store->patch_download(*deps_.artifacts, info.model_name, true, &info);
         return;
     }
 
