@@ -117,7 +117,9 @@ struct ModelInfo {
     // model_info key and the reasoning API's effort-levels key.
     std::vector<std::string> reasoning_effort_levels;
     // Input/output modalities reported by the provider (e.g. input ["text",
-    // "image"], output ["text"]). Empty when unknown. Cloud models only.
+    // "image"], output ["text"]), or derived from the vision label (input
+    // ["text", "image"]) when no list was reported. Empty when unknown.
+    // Cloud models only.
     std::vector<std::string> input_modalities;
     std::vector<std::string> output_modalities;
     // Whether the provider reports the model accepts a "temperature"

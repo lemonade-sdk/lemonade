@@ -488,7 +488,7 @@ std::vector<std::string> CloudServer::parse_cloud_reasoning_efforts(const json& 
         return {};
     }
 
-    // Canonical order, matching the plugin's effort vocabulary.
+    // Known effort tiers (see kEffortTiers).
     static const std::set<std::string> kKnownTierSet(kEffortTiers.begin(),
                                                      kEffortTiers.end());
 
@@ -667,7 +667,7 @@ std::map<std::string, json> CloudServer::parse_model_info_index(const json& body
         auto info_it = entry.find("model_info");
         if (info_it == entry.end() || !info_it->is_object()) continue;
         const std::string name = name_it->get<std::string>();
-        if (counts[name] != 1) continue;  // conflicting entries: fall back to listing
+        if (counts[name] != 1) continue;  // duplicated name: fall back to listing
         index[name] = *info_it;
     }
     return index;

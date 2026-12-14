@@ -137,8 +137,8 @@ public:
     /// Parse the reasoning effort tiers a provider reports for a model,
     /// normalised to lowercase ("none", "minimal", "low", "medium", "high",
     /// "xhigh", "max", "ultra"). Reads OpenRouter-style reasoning.supported_efforts
-    /// and supported_efforts, plus LiteLLM-style supports_<tier>_reasoning_effort
-    /// flags. Empty when the provider reports none.
+    /// and supported_efforts, plus LiteLLM-style reasoning_effort_levels and
+    /// supports_<tier>_reasoning_effort flags. Empty when the provider reports none.
     static std::vector<std::string> parse_cloud_reasoning_efforts(const nlohmann::json& m);
 
     /// Parse input/output modalities from a provider's model JSON entry.
