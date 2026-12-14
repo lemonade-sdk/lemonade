@@ -249,10 +249,6 @@ def check_memory_used(loaded_model, size_gib):
     if sys.platform == "darwin" or size_gib is None:
         return stats, None
     if used is None:
-        # DGX Spark's GB10 shares system memory and NVML reports no
-        # per-process GPU memory for it.
-        if "GB10" in gpu_name:
-            return stats, None
         return stats, "memory_used_bytes is null"
     if used <= size_gib * 2**30:
         return stats, f"memory_used_bytes {used} is not above size {size_gib} GiB"
