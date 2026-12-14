@@ -4,9 +4,12 @@
 #include <winternl.h>
 #include <d3dkmthk.h>
 #include <psapi.h>
+#include <pdh.h>
+#pragma comment(lib, "pdh.lib")
 
 #include <algorithm>
 #include <cstdio>
+#include <string>
 #include <cstdint>
 #include <vector>
 
@@ -150,6 +153,49 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid) {
     PROCESS_MEMORY_COUNTERS counters{};
     DWORD exit_code = 0;
     const auto gpu = graphics.process_committed(process);
+    {  // DEBUG: temporary
+        static HMODULE gdi = GetModuleHandleA("gdi32.dll");
+        using QueryFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*);
+        static auto query = reinterpret_cast<QueryFn>(
+            reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTQueryStatistics")));
+        D3DKMT_QUERYSTATISTICS q{};
+        q.Type = D3DKMT_QUERYSTATISTICS_PROCESS;
+        q.hProcess = process;
+        const NTSTATUS st = query ? query(&q) : -1;
+        const auto& m = q.QueryResult.ProcessInformation.SystemMemory;
+        std::fprintf(stderr,
+                     "MEMDEBUG process st=%ld alloc=%llu reserved=%llu wc_alloc=%llu cached_alloc=%llu section_alloc=%llu\n",
+                     (long)st, (unsigned long long)m.BytesAllocated, (unsigned long long)m.BytesReserved,
+                     (unsigned long long)m.WriteCombinedBytesAllocated,
+                     (unsigned long long)m.CachedBytesAllocated, (unsigned long long)m.SectionBytesAllocated);
+        LARGE_INTEGER f, t0, t1;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&t0);
+        PDH_HQUERY pq = nullptr;
+        unsigned long long committed = 0;
+        PDH_STATUS ps = PdhOpenQueryW(nullptr, 0, &pq);
+        if (ps == ERROR_SUCCESS) {
+            PDH_HCOUNTER c = nullptr;
+            const std::wstring path = L"\\GPU Process Memory(pid_" + std::to_wstring(pid) + L"_*)\\Total Committed";
+            ps = PdhAddEnglishCounterW(pq, path.c_str(), 0, &c);
+            if (ps == ERROR_SUCCESS) ps = PdhCollectQueryData(pq);
+            if (ps == ERROR_SUCCESS) {
+                DWORD size = 0, count = 0;
+                ps = PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &size, &count, nullptr);
+                if (ps == PDH_MORE_DATA) {
+                    std::vector<unsigned char> buf(size);
+                    auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf.data());
+                    ps = PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &size, &count, items);
+                    for (DWORD i = 0; ps == ERROR_SUCCESS && i < count; ++i) committed += items[i].FmtValue.largeValue;
+                }
+            }
+            PdhCloseQuery(pq);
+        }
+        QueryPerformanceCounter(&t1);
+        std::fprintf(stderr, "MEMDEBUG pdh status=0x%lx total_committed=%llu ms=%.2f\n", (unsigned long)ps, committed,
+                     1000.0 * (t1.QuadPart - t0.QuadPart) / f.QuadPart);
+        std::fflush(stderr);
+    }
     if (gpu && GetProcessMemoryInfo(process, &counters, sizeof(counters)) &&
         GetExitCodeProcess(process, &exit_code) && exit_code == STILL_ACTIVE) {
         // The working set includes whatever part of shared GPU memory the process
