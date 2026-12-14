@@ -1922,51 +1922,39 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.51.0~1892.baf2515c",
+  "version": "2026.52.0~1940.6d3ef990",
   "model_loaded": "Qwen3-0.6B-GGUF",
-  "update_check_done": true,
-  "models_generation": 4,
+  "update_check_done": false,
+  "models_generation": 1,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
-      "model_name": "nomic-embed-text-v1-GGUF",
-      "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 1066013033,
-      "type": "embedding",
+      "model_name": "Qwen3-0.6B-GGUF",
+      "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
+      "last_use": 501445972,
+      "type": "llm",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7928,
-      "launch_command": [
-        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
-        "-m",
-        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
-        "--ctx-size",
-        "8192",
-        "--port",
-        "8002",
-        "--jinja",
-        "--metrics",
-        "-lv",
-        "4",
-        "--embeddings",
-        "--parallel",
-        "1"
-      ],
+      "pid": 1814228,
+      "memory_used_bytes": 5489184768,
+      "launch_command": ["~/.cache/lemonade/bin/llamacpp/vulkan/llama-server", "-m", "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "--ctx-size", "40960", "--port", "8002", "--jinja", ... 13 more],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": "--parallel 1"},
+      "recipe_options": {
+        "ctx_size": 40960,
+        "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0 --parallel 1"
+      },
       "residency_class": "standard",
-      "slot_pool": "standard/embedding",
+      "slot_pool": "standard/llm",
       "status": "ready",
       "backend_alive": true,
       "backend_health": "ready",
       "loaded": true,
       "watchdog_reset": false,
-      "max_context_window": 2048
-    },
-    ... 1 more
+      "max_context_window": 40960
+    }
   ],
   "pinned_models": {"classification": 0, ... 6 more},
   "max_models": {
@@ -1978,7 +1966,7 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9000,
+  "websocket_port": 9001,
   "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
