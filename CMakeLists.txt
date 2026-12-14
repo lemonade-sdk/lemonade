@@ -1378,6 +1378,13 @@ if(BUILD_TESTING AND EXISTS "${PARALLEL_REQUESTS_TEST_SOURCE}")
     add_cpp_ci_test(parallel_requests CI ON COMMAND test_parallel_requests)
 endif()
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_reasoning_efforts.cpp")
+    add_executable(test_reasoning_efforts test/cpp/test_reasoning_efforts.cpp)
+    target_include_directories(test_reasoning_efforts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    target_link_libraries(test_reasoning_efforts PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(reasoning_efforts CI ON COMMAND test_reasoning_efforts)
+endif()
+
 set(LLAMACPP_SYSTEMONE_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_systemone.cpp")
 if(BUILD_TESTING AND EXISTS "${LLAMACPP_SYSTEMONE_TEST_SOURCE}")
     add_executable(test_llamacpp_systemone
