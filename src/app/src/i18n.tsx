@@ -847,6 +847,7 @@ const ZH_CN: Record<string, string> = {
   'Hide path for {name}': '隐藏 {name} 的路径',
   'Copy path for {name}': '复制 {name} 的路径',
   'Copied path for {name}': '已复制 {name} 的路径',
+  'Could not copy the path. Select it above and copy it manually.': '无法复制路径。请选中上方路径并手动复制。',
   'Role': '角色',
   'Size': '大小',
   'Not downloaded': '未下载',

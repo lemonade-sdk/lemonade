@@ -7953,12 +7953,24 @@ optgroup {
 
 .detail-files__path > svg { flex-shrink: 0; margin-top: 2px; color: var(--text-tertiary); }
 
-.detail-files__path-text {
+.detail-files__path-body {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-files__path-text {
   word-break: break-all;
   user-select: text;
 }
+
+.detail-files__copy-error {
+  font-family: var(--font-sans, inherit);
+  color: var(--danger, var(--text-secondary));
+}
+
+.detail-files__copy-error:not(:empty) { margin-top: var(--space-1); }
 
 .detail-files__copy-path {
   display: inline-flex;
@@ -7974,6 +7986,7 @@ optgroup {
 .detail-files__copy-path:hover { color: var(--text-primary); }
 .detail-files__copy-path:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 1px; }
 .detail-files__copy-path--copied { color: var(--success, var(--accent-fg)); }
+.detail-files__copy-path--failed { color: var(--danger, var(--text-secondary)); }
 
 /* ── Responsive: list-first → tap-to-detail on narrow viewports ── */
 @media (max-width: 768px) {

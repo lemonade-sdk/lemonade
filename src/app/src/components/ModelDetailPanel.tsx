@@ -2350,31 +2350,43 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
-const CopyPathButton: React.FC<{ path: string; fileName: string }> = ({ path, fileName }) => {
+const FilePath: React.FC<{ path: string; fileName: string }> = ({ path, fileName }) => {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   const handleClick = async () => {
+    setCopyState('idle');
     try {
       await copyTextToClipboard(path);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
+      setCopyState('copied');
+      window.setTimeout(() => setCopyState(state => (state === 'copied' ? 'idle' : state)), 1200);
     } catch {
-      setCopied(false);
+      setCopyState('failed');
     }
   };
 
-  const label = copied ? t('Copied path for {name}', { name: fileName }) : t('Copy path for {name}', { name: fileName });
+  const label = copyState === 'copied'
+    ? t('Copied path for {name}', { name: fileName })
+    : t('Copy path for {name}', { name: fileName });
   return (
-    <button
-      type="button"
-      className={`detail-files__copy-path${copied ? ' detail-files__copy-path--copied' : ''}`}
-      onClick={handleClick}
-      title={label}
-      aria-label={label}
-    >
-      <Icon name={copied ? 'check' : 'copy'} size={14} aria-hidden="true" />
-    </button>
+    <div className="detail-files__path">
+      <Icon name="hard-drive" size={14} aria-hidden="true" />
+      <div className="detail-files__path-body">
+        <span className="detail-files__path-text">{path}</span>
+        <span className="detail-files__copy-error" role="status">
+          {copyState === 'failed' ? t('Could not copy the path. Select it above and copy it manually.') : ''}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={`detail-files__copy-path${copyState === 'copied' ? ' detail-files__copy-path--copied' : ''}${copyState === 'failed' ? ' detail-files__copy-path--failed' : ''}`}
+        onClick={handleClick}
+        title={label}
+        aria-label={label}
+      >
+        <Icon name={copyState === 'copied' ? 'check' : copyState === 'failed' ? 'alert' : 'copy'} size={14} aria-hidden="true" />
+      </button>
+    </div>
   );
 };
 
@@ -2518,11 +2530,7 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
                 {expanded && file.path && (
                   <tr id={pathRowId(idx)} className="detail-files__path-row">
                     <td colSpan={4}>
-                      <div className="detail-files__path">
-                        <Icon name="hard-drive" size={14} aria-hidden="true" />
-                        <span className="detail-files__path-text">{file.path}</span>
-                        <CopyPathButton path={file.path} fileName={file.name} />
-                      </div>
+                      <FilePath path={file.path} fileName={file.name} />
                     </td>
                   </tr>
                 )}

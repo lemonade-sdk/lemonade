@@ -2967,7 +2967,7 @@ test.describe('Accessibility — model view refinements (#2424)', () => {
 // (PR #2437). The tab renders the physical files backing a model — filename,
 // role badge, human-readable size, and download status — in an accessible
 // <table> with column headers and a caption. Empty/error/loading states are
-// covered too, as are the collapsible per-file paths. Range: A180–A184d.
+// covered too, as are the collapsible per-file paths. Range: A180–A184e.
 
 test.describe('Accessibility — model-detail Files tab (#2428)', () => {
   const SAMPLE_FILES = [
@@ -3100,6 +3100,34 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     await expect(page.getByRole('button', { name: 'Copied path for mmproj-Llama-3.1-8B.gguf' })).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied))
       .toEqual(['C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf']);
+  });
+
+  test('A184e — a failed copy says so and clears on a successful retry', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __failCopy: boolean };
+      w.__failCopy = true;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            if (w.__failCopy) throw new Error('denied');
+          },
+        },
+      });
+      document.execCommand = () => !w.__failCopy;
+    });
+    await goToFilesTab(page, { files: FILES_WITH_PATHS });
+    const name = 'mmproj-Llama-3.1-8B.gguf';
+    const error = page.locator('.detail-files__copy-error', { hasText: 'Could not copy the path' });
+
+    await page.getByRole('button', { name: `Copy path for ${name}` }).click();
+    await expect(error).toBeVisible();
+    await expect(page.getByRole('button', { name: `Copied path for ${name}` })).toHaveCount(0);
+
+    await page.evaluate(() => { (window as unknown as { __failCopy: boolean }).__failCopy = false; });
+    await page.getByRole('button', { name: `Copy path for ${name}` }).click();
+    await expect(page.getByRole('button', { name: `Copied path for ${name}` })).toBeVisible();
+    await expect(error).toHaveCount(0);
   });
 
   test('A184b — no path toggles when the server sends no paths', async ({ page }) => {
