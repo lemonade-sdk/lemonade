@@ -97,11 +97,19 @@ public:
 
     /// One installed provider's listing: resolves its key and applies the
     /// credential and plaintext-endpoint policy first, so every caller of a
-    /// listing enforces the same rules. Empty when the provider is ruled out or
-    /// the upstream failed; never throws.
+    /// listing enforces the same rules. Models the operator declared are added
+    /// to what the upstream lists, so they survive an upstream with no listing
+    /// endpoint. Empty when the provider is ruled out; never throws.
     static std::vector<ModelInfo> discover_provider_models(
         const CloudProviderRegistry& registry,
         const std::string& provider);
+
+    /// Appends a model for each declared upstream id the listing did not
+    /// already produce. A listed model always wins: it carries the provider's
+    /// own metadata, while a declared one has only what its id suggests.
+    static void append_declared_models(const std::string& provider,
+                                       const std::vector<std::string>& declared,
+                                       std::vector<ModelInfo>& models);
 
     /// Strict gateways reject any call that omits this, discovery included, so
     /// relay and discovery must send the same value.

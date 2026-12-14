@@ -198,6 +198,7 @@ struct CliConfig {
     std::optional<std::string> cloud_auth_header_name;
     std::optional<std::string> cloud_auth_header_prefix;
     std::optional<std::string> cloud_wire_format;
+    std::vector<std::string> cloud_models;
 
     // Alias management options
     std::string alias_name;
@@ -1700,6 +1701,10 @@ int main(int argc, char* argv[]) {
         "'anthropic' providers are reachable via /v1/messages only.")
         ->check(CLI::IsMember({"openai", "anthropic"}))
         ->type_name("FORMAT");
+    cloud_install_cmd->add_option("--model", config.cloud_models,
+        "Register this upstream model id in addition to the ones the provider lists. "
+        "Repeat for several; needed for a provider with no /models endpoint.")
+        ->type_name("ID");
 
     CLI::App* cloud_uninstall_cmd = cloud_cmd->add_subcommand("uninstall", "Remove a cloud provider")->group("Subcommands");
     cloud_uninstall_cmd->add_option("provider", config.cloud_provider, "Provider name")->required()->type_name("PROVIDER");
@@ -2017,7 +2022,10 @@ int main(int argc, char* argv[]) {
                                                   config.cloud_allow_insecure_http,
                                                   config.cloud_auth_header_name,
                                                   config.cloud_auth_header_prefix,
-                                                  config.cloud_wire_format);
+                                                  config.cloud_wire_format,
+                                                  cloud_install_cmd->count("--model") > 0
+                                                      ? std::optional<std::vector<std::string>>(config.cloud_models)
+                                                      : std::nullopt);
         }
         if (cloud_uninstall_cmd->count() > 0) {
             return client.uninstall_cloud_provider(config.cloud_provider);

@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include <lemon/cloud_provider_registry.h>
 
@@ -294,6 +295,85 @@ int main() {
         registry.load_from_config(bad_array);
         r.check(registry.wire_format_for("acme") == "openai",
                 "invalid persisted wire_format falls back to openai");
+    }
+
+    {
+        r.check(CloudProviderRegistry::validate_model_id("openai.gpt-4.1-mini").empty(),
+                "validate_model_id() accepts a dotted id");
+        r.check(CloudProviderRegistry::validate_model_id("accounts/acme/models/kimi").empty(),
+                "validate_model_id() accepts a slashed id");
+        r.check(!CloudProviderRegistry::validate_model_id("").empty(),
+                "validate_model_id() rejects an empty id");
+        r.check(!CloudProviderRegistry::validate_model_id("gpt 4").empty(),
+                "validate_model_id() rejects whitespace");
+        r.check(!CloudProviderRegistry::validate_model_id("gpt\r\n4").empty(),
+                "validate_model_id() rejects control characters");
+        r.check(!CloudProviderRegistry::validate_model_id(std::string(257, 'a')).empty(),
+                "validate_model_id() rejects an id over 256 characters");
+        r.check(CloudProviderRegistry::validate_models({}).empty(),
+                "validate_models() accepts an empty list");
+        r.check(!CloudProviderRegistry::validate_models({"a", "b", "a"}).empty(),
+                "validate_models() rejects a repeated id");
+        r.check(!CloudProviderRegistry::validate_models(
+                    std::vector<std::string>(CloudProviderRegistry::kMaxDeclaredModels + 1, "a"))
+                     .empty(),
+                "validate_models() rejects a list over the limit");
+    }
+
+    {
+        CloudProviderRegistry registry;
+        registry.install("acme", "https://gateway.example.com/v1");
+        r.check(registry.models_for("acme").empty(), "models default to none declared");
+        r.check(registry.models_for("not-installed").empty(),
+                "models_for() on unknown provider -> empty");
+        r.check(!registry.to_config_array()[0].contains("models"),
+                "an empty declared list is omitted from the serialized config");
+
+        CloudProviderRegistry::InstallOptions options;
+        options.models = std::vector<std::string>{"model-b", "model-a"};
+        r.check(registry.install("acme", "https://gateway.example.com/v1", options),
+                "install with declared models -> reports a change");
+        r.check(!registry.install("acme", "https://gateway.example.com/v1", options),
+                "re-install with identical declared models -> reports no change");
+        r.check(registry.models_for("acme") == std::vector<std::string>{"model-b", "model-a"},
+                "declared models keep the order given");
+
+        CloudProviderRegistry reloaded;
+        reloaded.load_from_config(registry.to_config_array());
+        r.check(reloaded.models_for("acme") == std::vector<std::string>{"model-b", "model-a"},
+                "declared models round-trip through the config");
+
+        r.check(!registry.install("acme", "https://gateway.example.com/v1"),
+                "re-install without models -> reports no change");
+        r.check(registry.models_for("acme").size() == 2,
+                "re-install without models -> declared list preserved");
+
+        CloudProviderRegistry::InstallOptions cleared;
+        cleared.models = std::vector<std::string>{};
+        r.check(registry.install("acme", "https://gateway.example.com/v1", cleared),
+                "re-install with an empty list -> reports a change");
+        r.check(registry.models_for("acme").empty(),
+                "re-install with an empty list -> declared list cleared");
+    }
+
+    {
+        // config.json is hand-editable: one bad entry must not cost the rest.
+        json mixed_array = json::array({
+            {{"name", "acme"}, {"base_url", "https://gateway.example.com/v1"},
+             {"models", json::array({"good-1", "", 7, "has space", "good-1", "good-2"})}}
+        });
+        CloudProviderRegistry registry;
+        registry.load_from_config(mixed_array);
+        r.check(registry.models_for("acme") == std::vector<std::string>{"good-1", "good-2"},
+                "invalid and repeated persisted model ids are dropped individually");
+
+        json not_array = json::array({
+            {{"name", "acme"}, {"base_url", "https://gateway.example.com/v1"},
+             {"models", "good-1"}}
+        });
+        registry.load_from_config(not_array);
+        r.check(registry.is_installed("acme") && registry.models_for("acme").empty(),
+                "a non-array persisted models value is ignored, provider kept");
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
