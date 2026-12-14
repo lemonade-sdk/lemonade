@@ -100,6 +100,14 @@ runs:
                 done
                 if [ "${#BUNDLED_DEBS[@]}" -gt 0 ]; then
                     echo "Installing bundled runtime packages: ${BUNDLED_DEBS[*]}"
+                    # When a repo also lists the same version, apt reads these files as its
+                    # _apt sandbox user, which cannot reach the workspace on hosted runners.
+                    BUNDLE_DIR="$(mktemp -d /tmp/lemonade-ppa-debs.XXXXXX)"
+                    trap 'rm -rf "$BUNDLE_DIR"' EXIT
+                    cp "${BUNDLED_DEBS[@]}" "$BUNDLE_DIR/"
+                    chmod 755 "$BUNDLE_DIR"
+                    chmod 644 "$BUNDLE_DIR"/*.deb
+                    BUNDLED_DEBS=("$BUNDLE_DIR"/*.deb)
                 fi
                 # Launchpad serves 503s for hours at a time, but only on some requests, so retry.
                 # Each attempt overwrites APT_LOG, so the checks below see only the final attempt's output.
