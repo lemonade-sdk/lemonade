@@ -40,6 +40,7 @@ from utils.server_base import (
     run_server_tests,
     OpenAI,
     pull_model_with_retry,
+    post_pull_with_registry_retry,
     _auth_headers,
 )
 from utils.test_models import (
@@ -1115,9 +1116,9 @@ class EndpointTests(ServerTestBase):
         )
 
         # Now pull the model
-        response = requests.post(
+        response = post_pull_with_registry_retry(
             f"{self.base_url}/pull",
-            json={"model_name": DELETE_TEST_MODEL, "stream": False},
+            {"model_name": DELETE_TEST_MODEL, "stream": False},
             timeout=TIMEOUT_MODEL_OPERATION,
         )
         self.assertEqual(response.status_code, 200)

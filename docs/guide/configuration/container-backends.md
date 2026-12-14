@@ -12,6 +12,8 @@ Container backends run on Linux with Podman or Docker. Lemonade picks one when i
 
 Rootful Podman and Docker give that account root-equivalent control of the host's containers.
 
+For Lemonade running in Docker on Linux, see [Container backends through host Podman](../install/docker.md#container-backends-through-host-podman-linux).
+
 | Backend | Engine | Image |
 |---------|--------|-------|
 | `ds4:rocm` | DS4 | [kyuz0/strix-halo-ds4-toolbox](https://hub.docker.com/r/kyuz0/strix-halo-ds4-toolbox) |

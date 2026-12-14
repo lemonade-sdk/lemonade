@@ -37,6 +37,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace lemon {
@@ -478,6 +482,40 @@ json get_loopback_json(int port, const std::string& path) {
     return json::parse(response.body, nullptr, false);
 }
 
+bool is_runnable_external_binary(const std::string& path) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    const fs::path resolved = utils::path_from_utf8(path);
+    if (!fs::is_regular_file(resolved, ec) || ec) return false;
+#ifndef _WIN32
+    if (::access(resolved.c_str(), X_OK) != 0) return false;
+#endif
+    return true;
+}
+
+std::string system_loom_version(const std::string& program = loom::spec()->binary) {
+    std::string first_line;
+    int exit_code = -1;
+    try {
+        constexpr int kVersionProbeSeconds = 5;
+        exit_code = utils::ProcessManager::run_process_with_output(
+            program, {"--version"},
+            [&first_line](const std::string& line) {
+                if (first_line.empty() && line.find_first_not_of(" \t\r\n") != std::string::npos) {
+                    first_line = line;
+                }
+                return true;
+            },
+            "", kVersionProbeSeconds, /*capture_stderr=*/false);
+    } catch (const std::exception&) {
+        return "unknown";
+    }
+    if (exit_code != 0) {
+        return "unknown";
+    }
+    return loom::parse_system_version(first_line);
+}
+
 }  // namespace
 
 LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
@@ -485,6 +523,9 @@ LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager
     : WrappedServer("loom-serve", log_level, model_manager, backend_manager) {}
 
 InstallParams LoomServer::get_install_params(const std::string& backend, const std::string& version) {
+    if (backend == "system") {
+        return {};
+    }
     if (backend != kBackend) {
         throw std::runtime_error("Loom has no '" + backend + "' backend");
     }
@@ -505,9 +546,41 @@ InstallParams LoomServer::get_install_params(const std::string& backend, const s
 void LoomServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     chat_context_capacity_ = 0;
+    set_active_backend("");
     (void)do_not_upgrade;
+    const bool explicit_backend = options.has_option("loom_backend");
+    const std::string loom_backend = options.get_option("loom_backend").get<std::string>();
+    RuntimeConfig::validate_backend_choice("loom", loom_backend);
+    LOG(INFO, "Loom") << "Using Loom backend: " << loom_backend << std::endl;
+
     const std::string target = require_supported_gpu();
     device_type_ = DEVICE_GPU;
+
+    bool has_external_hrx_override = false;
+    if (!explicit_backend && loom_backend == "system") {
+        try {
+            has_external_hrx_override = is_runnable_external_binary(
+                BackendUtils::find_external_backend_binary("loom", kBackend));
+        } catch (const std::exception&) {
+            has_external_hrx_override = false;
+        }
+    }
+
+    std::string system_program;
+    if (loom_backend == "system") {
+        if (explicit_backend) {
+            system_program = BackendUtils::get_backend_binary_path(*loom::spec(), loom_backend);
+        } else if (!has_external_hrx_override) {
+            try {
+                system_program = BackendUtils::get_backend_binary_path(*loom::spec(), loom_backend);
+            } catch (const std::exception& error) {
+                LOG(WARNING, "Loom") << "System loom-serve is unavailable (" << error.what()
+                                     << "); falling back to managed loom:hrx backend" << std::endl;
+            }
+        }
+    } else if (loom_backend != kBackend) {
+        throw std::runtime_error("Loom has no '" + loom_backend + "' backend");
+    }
 
     const std::string checkpoint = model_info.checkpoint();
     const auto fetch = [&] {
@@ -558,8 +631,47 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     port_ = choose_port();
     ServerCommand command;
     const fs::path config = dir / loom::kConfigFile;
-    const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
-    command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
+    if (loom_backend == "system" && explicit_backend) {
+        try {
+            const auto release =
+                loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
+            const std::string system_version = system_loom_version(system_program);
+            if (!loom::system_version_matches_release(system_version, release)) {
+                LOG(WARNING, "Loom")
+                    << "System loom-serve version (" << system_version << ") does not match "
+                    << model_name << "'s required Loom SDK (" << release.tag
+                    << "); continuing because loom:system was explicitly selected" << std::endl;
+            }
+        } catch (const std::exception&) {
+        }
+        command.program = system_program;
+        set_active_backend("system");
+    } else {
+        const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
+        const std::string system_version =
+            (loom_backend == "system" && !system_program.empty())
+                ? system_loom_version(system_program)
+                : std::string();
+        const loom::RuntimeChoice runtime = loom::resolve_runtime_choice(
+            loom_backend, explicit_backend, has_external_hrx_override, system_version, release);
+        if (runtime == loom::RuntimeChoice::System && !system_program.empty()) {
+            command.program = system_program;
+            set_active_backend("system");
+        } else {
+            if (loom_backend == "system" && has_external_hrx_override) {
+                LOG(INFO, "Loom") << "Using explicit loom.hrx_bin override instead of auto-selected "
+                                     "loom:system backend"
+                                  << std::endl;
+            } else if (loom_backend == "system" && !system_program.empty()) {
+                LOG(INFO, "Loom") << "System loom-serve version (" << system_version
+                                  << ") does not match " << model_name << "'s required Loom SDK ("
+                                  << release.tag << "); falling back to managed loom:hrx backend"
+                                  << std::endl;
+            }
+            command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
+            set_active_backend(kBackend);
+        }
+    }
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
     // parallel_requests runs a deployment that references the bundle's card
@@ -743,6 +855,14 @@ public:
             return error.what();
         }
         return "";
+    }
+
+    std::string resolve_version(const std::string& backend,
+                                const std::string& file_version) const override {
+        if (backend == "system") {
+            return system_loom_version();
+        }
+        return file_version;
     }
 
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
