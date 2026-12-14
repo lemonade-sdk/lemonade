@@ -129,6 +129,33 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         model_json["max_completion_tokens"] = info.max_output_tokens;
     }
 
+    // Capability block for OpenAI-compatible discovery clients (e.g. the
+    // opencode models-discovery plugin's omniroute format): reasoning flag,
+    // tool-calling, vision, temperature and reasoning effort tiers, derived
+    // from the same labels/extraction the rest of the server uses.
+    const bool has_reasoning = has_label(info.labels, "reasoning");
+    const bool has_tools = has_label(info.labels, "tool-calling") || has_label(info.labels, "tools");
+    const bool has_vision = has_label(info.labels, "vision");
+    if (has_reasoning || has_tools || has_vision || info.supports_temperature.value_or(false) ||
+        !info.reasoning_effort_levels.empty()) {
+        json caps = json::object();
+        // Effort tiers imply reasoning support even if the label was missed.
+        caps["reasoning"] = has_reasoning || !info.reasoning_effort_levels.empty();
+        caps["tool_calling"] = has_tools;
+        caps["vision"] = has_vision;
+        if (info.supports_temperature.value_or(false)) caps["temperature"] = true;
+        if (!info.reasoning_effort_levels.empty()) caps["effort_tiers"] = info.reasoning_effort_levels;
+        model_json["capabilities"] = caps;
+    }
+
+    // Modalities, top-level, for the same discovery clients.
+    if (!info.input_modalities.empty()) {
+        model_json["input_modalities"] = info.input_modalities;
+    }
+    if (!info.output_modalities.empty()) {
+        model_json["output_modalities"] = info.output_modalities;
+    }
+
     model_json.update(resolve_model_cost_info(info).to_json());
 
     if (!info.system_prompt.empty()) {
@@ -210,6 +237,19 @@ nlohmann::ordered_json ModelJson::schema() {
             "context_length": {"type": "integer", "description": "Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known."},
             "max_output_tokens": {"type": "integer", "description": "Cloud models only: the most tokens one completion can generate, when the provider reports it."},
             "max_completion_tokens": {"type": "integer", "description": "Cloud models only: `max_output_tokens` under its OpenAI name."},
+            "capabilities": {
+                "type": "object",
+                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
+                "properties": {
+                    "reasoning": {"type": "boolean"},
+                    "tool_calling": {"type": "boolean"},
+                    "vision": {"type": "boolean"},
+                    "temperature": {"type": "boolean"},
+                    "effort_tiers": {"type": "array", "items": {"type": "string"}}
+                }
+            },
+            "input_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: input modalities the provider reports, e.g. [\"text\", \"image\"]."},
+            "output_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: output modalities the provider reports, e.g. [\"text\"]."},
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},
             "update_available": {"type": "boolean", "description": "Whether the model's registry has a newer commit; `false` except for downloaded registry models."},
             "suggested": {"type": "boolean", "description": "Whether the model is recommended for general use."},
