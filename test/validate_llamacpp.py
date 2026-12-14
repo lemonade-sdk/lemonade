@@ -205,35 +205,6 @@ def check_memory_used(loaded_model, size_gib):
     """Return (stats, error) for the loaded model's memory_used_bytes."""
     used = loaded_model.get("memory_used_bytes")
     print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
-    if sys.platform == "win32":  # DEBUG: temporary, remove before merge
-        import subprocess, time
-
-        pid = loaded_model.get("pid")
-        ps = (
-            f"(Get-Process -Id {pid}).WorkingSet64; "
-            f"(Get-Counter '\\GPU Process Memory(pid_{pid}_*)\\*').CounterSamples"
-            " | % { $_.Path + ' = ' + $_.CookedValue }; "
-            "(Get-Counter '\\GPU Adapter Memory(*)\\*').CounterSamples"
-            " | % { $_.Path + ' = ' + $_.CookedValue }"
-        )
-        for label in ("now", "after 10s"):
-            if label != "now":
-                time.sleep(10)
-                health = requests.get(
-                    f"http://127.0.0.1:{PORT}/api/v1/health", timeout=30
-                ).json()
-                again = [
-                    m.get("memory_used_bytes")
-                    for m in health.get("all_models_loaded", [])
-                ]
-                print(f"  DEBUG memory_used_bytes {label}: {again}", flush=True)
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            print(f"  DEBUG counters {label}:\n{out.stdout}{out.stderr}", flush=True)
     stats = {"memory_used_bytes": used, "size_gib": size_gib}
     if size_gib is None:
         return stats, None
@@ -248,25 +219,6 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
     """Send a chat/completions request and return (success, response_text, stats)."""
     print(f"  Loading model: {model_name} (backend={backend})", flush=True)
     memory_stats = {}
-    memory_error = None
-    if sys.platform == "win32":  # DEBUG: temporary
-        import subprocess
-
-        def sysmem(label):
-            ps = (
-                "(Get-Counter '\\Memory\\Available Bytes').CounterSamples[0].CookedValue; "
-                "(Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage').CounterSamples"
-                " | % { $_.Path + ' = ' + $_.CookedValue }"
-            )
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            print(f"  DEBUG sysmem {label}:\n{out.stdout}{out.stderr}", flush=True)
-
-        sysmem("before load")
     try:
         load_resp, load_body = request_json(
             "POST",
@@ -300,10 +252,8 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
                     f"Model loaded with backend '{actual_backend}' instead of '{backend}'",
                     {},
                 )
-            if sys.platform == "win32":  # DEBUG: temporary
-                sysmem("after load")
             memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
-            if memory_error and sys.platform != "win32":  # DEBUG: temporary
+            if memory_error:
                 return False, memory_error, memory_stats
 
         print("  Sending chat/completions request...", flush=True)
@@ -326,17 +276,6 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
         combined = content + reasoning
         if not combined:
             return False, "Empty response (no content or reasoning_content)", {}
-
-        if sys.platform == "win32":  # DEBUG: temporary
-            sysmem("after inference")
-            _, h = request_json("GET", f"{base_url}/health", timeout=TIMEOUT_DEFAULT)
-            print(
-                "  DEBUG memory_used_bytes after inference: "
-                f"{[m.get('memory_used_bytes') for m in h.get('all_models_loaded', [])]}",
-                flush=True,
-            )
-            if memory_error:
-                return False, memory_error, memory_stats
 
         stats = dict(memory_stats)
         stats_resp, stats_body = request_json(
