@@ -143,12 +143,12 @@ private:
     static constexpr Return kInsufficientSize = 7;
     static constexpr unsigned long long kValueNotAvailable = ~0ULL;
 
+    // nvmlProcessInfo_t, the record nvmlDeviceGetComputeRunningProcesses_v3 fills.
     struct ProcessInfo {
         unsigned int pid;
         unsigned long long usedGpuMemory;
         unsigned int gpuInstanceId;
         unsigned int computeInstanceId;
-        unsigned long long usedGpuCcProtectedMemory;
     };
 
     using InitFn = Return (*)();

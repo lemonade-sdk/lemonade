@@ -32,7 +32,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -202,34 +201,12 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def nvidia_smi(query):
-    """Return nvidia-smi's CSV output for a query, or "" without an NVIDIA GPU."""
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", query, "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout.strip()
-
-
 def check_memory_used(loaded_model, size_gib):
     """Return (stats, error) for the loaded model's memory_used_bytes."""
     used = loaded_model.get("memory_used_bytes")
     print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
-    device = nvidia_smi("--query-gpu=memory.used")
-    if device:
-        pid = str(loaded_model.get("pid"))
-        apps = nvidia_smi("--query-compute-apps=pid,used_memory").splitlines()
-        backend = [app for app in apps if app.split(",")[0] == pid]
-        print(f"  nvidia-smi: device {device}, backend {backend}", flush=True)
-
     stats = {"memory_used_bytes": used, "size_gib": size_gib}
-    if sys.platform == "darwin" or size_gib is None:
+    if size_gib is None:
         return stats, None
     if used is None:
         return stats, "memory_used_bytes is null"
