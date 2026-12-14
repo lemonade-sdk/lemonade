@@ -116,17 +116,21 @@ public:
     // usedGpuMemory is device memory only; pinned host memory is already in RSS.
     std::optional<uint64_t> process_used_bytes(int pid) const {
         if (!ready_) return std::nullopt;
-        unsigned int count = 0;
-        if (device_count_(&count) != kSuccess) return std::nullopt;
+        unsigned int devices = 0;
+        if (device_count_(&devices) != kSuccess) return std::nullopt;
         uint64_t total = 0;
         bool listed = false;
-        for (unsigned int index = 0; index < count; ++index) {
+        for (unsigned int index = 0; index < devices; ++index) {
             Device device = nullptr;
             if (device_by_index_(index, &device) != kSuccess) return std::nullopt;
-            const bool ok = processes_v3_
-                ? add_device_bytes<ProcessInfoV3>(processes_v3_, device, pid, total, listed)
-                : add_device_bytes<ProcessInfoV2>(processes_v2_, device, pid, total, listed);
-            if (!ok) return std::nullopt;
+            const std::optional<std::vector<ProcessInfo>> processes = compute_processes(device);
+            if (!processes) return std::nullopt;
+            for (const ProcessInfo& process : *processes) {
+                if (process.pid != static_cast<unsigned int>(pid)) continue;
+                if (process.usedGpuMemory == kValueNotAvailable) return std::nullopt;
+                total += process.usedGpuMemory;
+                listed = true;
+            }
         }
         if (!listed) return std::nullopt;
         return total;
@@ -139,13 +143,7 @@ private:
     static constexpr Return kInsufficientSize = 7;
     static constexpr unsigned long long kValueNotAvailable = ~0ULL;
 
-    struct ProcessInfoV2 {
-        unsigned int pid;
-        unsigned long long usedGpuMemory;
-        unsigned int gpuInstanceId;
-        unsigned int computeInstanceId;
-    };
-    struct ProcessInfoV3 {
+    struct ProcessInfo {
         unsigned int pid;
         unsigned long long usedGpuMemory;
         unsigned int gpuInstanceId;
@@ -156,52 +154,37 @@ private:
     using InitFn = Return (*)();
     using DeviceCountFn = Return (*)(unsigned int*);
     using DeviceByIndexFn = Return (*)(unsigned int, Device*);
-    using ProcessesV2Fn = Return (*)(Device, unsigned int*, ProcessInfoV2*);
-    using ProcessesV3Fn = Return (*)(Device, unsigned int*, ProcessInfoV3*);
+    using ProcessesFn = Return (*)(Device, unsigned int*, ProcessInfo*);
 
     Nvml() {
-        // Never dlclose'd: NVML keeps driver state for the life of the process.
         void* lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
         if (!lib) return;
         const auto init = reinterpret_cast<InitFn>(dlsym(lib, "nvmlInit_v2"));
         device_count_ = reinterpret_cast<DeviceCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
         device_by_index_ =
             reinterpret_cast<DeviceByIndexFn>(dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
-        processes_v3_ = reinterpret_cast<ProcessesV3Fn>(
+        processes_ = reinterpret_cast<ProcessesFn>(
             dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v3"));
-        processes_v2_ = reinterpret_cast<ProcessesV2Fn>(
-            dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v2"));
-        ready_ = init && device_count_ && device_by_index_ && (processes_v3_ || processes_v2_) &&
-                 init() == kSuccess;
+        ready_ = init && device_count_ && device_by_index_ && processes_ && init() == kSuccess;
     }
 
-    template <typename Info, typename Fn>
-    static bool add_device_bytes(Fn query, Device device, int pid, uint64_t& total,
-                                 bool& listed) {
-        std::vector<Info> infos;
+    std::optional<std::vector<ProcessInfo>> compute_processes(Device device) const {
         unsigned int count = 0;
-        Return status = query(device, &count, nullptr);
-        // Processes can start between the sizing call and the read.
-        for (int attempt = 0; status == kInsufficientSize && attempt < 4; ++attempt) {
-            infos.resize(count + 8);
-            count = static_cast<unsigned int>(infos.size());
-            status = query(device, &count, infos.data());
-        }
-        if (status != kSuccess) return false;
-        for (unsigned int i = 0; i < count && i < infos.size(); ++i) {
-            if (infos[i].pid != static_cast<unsigned int>(pid)) continue;
-            if (infos[i].usedGpuMemory == kValueNotAvailable) return false;
-            total += infos[i].usedGpuMemory;
-            listed = true;
-        }
-        return true;
+        const Return status = processes_(device, &count, nullptr);
+        if (status == kSuccess) return std::vector<ProcessInfo>{};
+        if (status != kInsufficientSize) return std::nullopt;
+        // Room for processes that start between the two calls.
+        std::vector<ProcessInfo> processes(count + 8);
+        count = static_cast<unsigned int>(processes.size());
+        if (processes_(device, &count, processes.data()) != kSuccess) return std::nullopt;
+        processes.resize(count);
+        return processes;
     }
 
     bool ready_ = false;
     DeviceCountFn device_count_ = nullptr;
     DeviceByIndexFn device_by_index_ = nullptr;
-    ProcessesV2Fn processes_v2_ = nullptr;
-    ProcessesV3Fn processes_v3_ = nullptr;
+    ProcessesFn processes_ = nullptr;
 };
 
 std::string accel_driver(const std::string& device_path) {

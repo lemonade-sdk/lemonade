@@ -32,11 +32,9 @@ import json
 import os
 import re
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
 import requests
 
@@ -204,11 +202,11 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def nvidia_smi(*query):
+def nvidia_smi(query):
     """Return nvidia-smi's CSV output for a query, or "" without an NVIDIA GPU."""
     try:
         result = subprocess.run(
-            ["nvidia-smi", *query, "--format=csv,noheader"],
+            ["nvidia-smi", query, "--format=csv,noheader"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -219,33 +217,18 @@ def nvidia_smi(*query):
     return result.stdout.strip()
 
 
-def time_health(base_url, samples=50):
-    """Median /health round trip in milliseconds."""
-    times = []
-    with requests.Session() as session:
-        for _ in range(samples):
-            start = time.perf_counter()
-            session.get(f"{base_url}/health", headers=_auth_headers(), timeout=30)
-            times.append((time.perf_counter() - start) * 1000)
-    return statistics.median(times)
-
-
 def check_memory_used(loaded_model, size_gib):
     """Return (stats, error) for the loaded model's memory_used_bytes."""
     used = loaded_model.get("memory_used_bytes")
-    stats = {"memory_used_bytes": used, "size_gib": size_gib}
     print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
-    gpu_name = nvidia_smi("--query-gpu=name")
-    if gpu_name:
+    device = nvidia_smi("--query-gpu=memory.used")
+    if device:
         pid = str(loaded_model.get("pid"))
         apps = nvidia_smi("--query-compute-apps=pid,used_memory").splitlines()
-        process = [app for app in apps if app.split(",")[0].strip() == pid]
-        print(
-            f"  nvidia-smi: {gpu_name}, used "
-            f"{nvidia_smi('--query-gpu=memory.used,memory.total')}; "
-            f"backend pid {pid}: {process or 'not listed'}",
-            flush=True,
-        )
+        backend = [app for app in apps if app.split(",")[0] == pid]
+        print(f"  nvidia-smi: device {device}, backend {backend}", flush=True)
+
+    stats = {"memory_used_bytes": used, "size_gib": size_gib}
     if sys.platform == "darwin" or size_gib is None:
         return stats, None
     if used is None:
@@ -293,8 +276,6 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
                     {},
                 )
             memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
-            memory_stats["health_ms"] = time_health(base_url)
-            print(f"  /health median: {memory_stats['health_ms']:.2f} ms", flush=True)
             if memory_error:
                 return False, memory_error, memory_stats
 
@@ -310,18 +291,14 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
             },
         )
         if chat_resp.status_code != 200:
-            return False, f"HTTP {chat_resp.status_code}: {chat_body}", memory_stats
+            return False, f"HTTP {chat_resp.status_code}: {chat_body}", {}
 
         message = chat_body["choices"][0]["message"]
         content = message.get("content") or ""
         reasoning = message.get("reasoning_content") or ""
         combined = content + reasoning
         if not combined:
-            return (
-                False,
-                "Empty response (no content or reasoning_content)",
-                memory_stats,
-            )
+            return False, "Empty response (no content or reasoning_content)", {}
 
         stats = dict(memory_stats)
         stats_resp, stats_body = request_json(
@@ -514,7 +491,6 @@ def main():
                 "tokens_per_second": stats.get("tokens_per_second", "N/A"),
                 "memory_used_bytes": stats.get("memory_used_bytes"),
                 "size_gib": stats.get("size_gib"),
-                "health_ms": stats.get("health_ms"),
             }
             results.append(result)
             status = "PASS" if success else "FAIL"
