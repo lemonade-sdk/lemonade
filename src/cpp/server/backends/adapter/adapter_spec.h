@@ -66,15 +66,15 @@ inline const std::vector<std::string> kEnvNames = {"LD_LIBRARY_PATH", "TZ"};
 // placeholders from `values` as build_argv does. Returns pairs in the object's key order.
 // Throws SpecError when: env is not an object (null or absent is fine: empty result); a value is
 // not a string; a name is not allowed (named in the message); LD_LIBRARY_PATH has an entry (split
-// on ':', empty entries ignored) that is not absolute or not inside one of `allowed_dirs` after
-// filling (a dir D contains P when P == D or P starts with D + "/"; an entry containing ".." is
-// refused). The refused entry is named in the message. The returned value is the filled string as given.
+// on ':' and ';' as the dynamic loader does, empty entries ignored) that is not absolute or not
+// inside one of `allowed_dirs` after filling (a dir D contains P when P == D or P starts with
+// D + "/"; an entry containing ".." is refused). The refused entry is named in the message. The returned value is the filled string as given.
 std::vector<std::pair<std::string, std::string>> build_env(
     const json& env, const std::map<std::string, std::string>& values, const std::vector<std::string>& allowed_dirs);
 
 // LD_LIBRARY_PATH as handed to the engine: empty entries removed (including leading, trailing and
-// repeated ':'). An empty entry makes the dynamic loader search the current working directory, which
-// a spec does not control. Other values are returned as given. Applied where the launch environment
+// repeated separators), ':' between the rest. An empty entry makes the dynamic loader search the
+// current working directory, which a spec does not control. Other values are returned as given. Applied where the launch environment
 // is assembled, so build_env keeps returning the filled string as given.
 std::string launch_env_value(const std::string& name, const std::string& value);
 

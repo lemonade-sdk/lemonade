@@ -34,7 +34,13 @@ static int body() {
     THROWS(build_env(json{{"LD_LIBRARY_PATH", "/opt/engine2/lib"}}, vals, dirs), "/opt/engine2/lib");  // prefix, not a dir
     THROWS(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng/../../tmp"}}, vals, dirs), "..");
     THROWS(build_env(json{{"LD_LIBRARY_PATH", "lib"}}, vals, dirs), "lib");
+    // the dynamic loader also splits on ';', so each side of one is an entry of its own
+    THROWS(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng/lib;/tmp/evil"}}, vals, dirs), "/tmp/evil");
+    THROWS(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng/lib;lib"}}, vals, dirs), "lib");
+    THROWS(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng:/opt/eng/lib;/tmp/evil:/opt/eng"}}, vals, dirs), "/tmp/evil");
+    CHECK(build_env(json{{"LD_LIBRARY_PATH", "/opt/eng;/opt/eng/lib"}}, vals, dirs).size() == 1);
     // what the engine gets: no empty entries (an empty entry means the current directory to ld.so)
+    CHECK(launch_env_value("LD_LIBRARY_PATH", "/opt/eng;;/opt/eng/lib;") == "/opt/eng:/opt/eng/lib");
     CHECK(launch_env_value("LD_LIBRARY_PATH", "/opt/eng/lib::") == "/opt/eng/lib");
     CHECK(launch_env_value("LD_LIBRARY_PATH", ":/opt/eng::/opt/eng/lib:") == "/opt/eng:/opt/eng/lib");
     CHECK(launch_env_value("LD_LIBRARY_PATH", "/opt/eng/lib") == "/opt/eng/lib");

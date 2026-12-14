@@ -114,6 +114,18 @@ std::vector<std::string> build_argv(const json& spec, const std::map<std::string
     return argv;
 }
 
+// The non-empty entries of an LD_LIBRARY_PATH value. The dynamic loader splits on ':' and on ';' (ld.so(8)).
+static std::vector<std::string> library_path_entries(const std::string& value) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= value.size()) {
+        const size_t end = std::min(value.find_first_of(":;", start), value.size());
+        if (end > start) out.push_back(value.substr(start, end - start));
+        start = end + 1;
+    }
+    return out;
+}
+
 std::vector<std::pair<std::string, std::string>> build_env(
     const json& env, const std::map<std::string, std::string>& values, const std::vector<std::string>& allowed_dirs) {
     // Contract: "env is not an object (null or absent is fine: empty result)"
@@ -156,17 +168,13 @@ std::vector<std::pair<std::string, std::string>> build_env(
 
         // Special handling for LD_LIBRARY_PATH
         if (name == "LD_LIBRARY_PATH") {
-            std::vector<std::string> parts;
-            std::istringstream iss(filled_val);
-            std::string part;
-            while (std::getline(iss, part, ':')) {
-                if (part.empty()) continue;
+            for (const std::string& part : library_path_entries(filled_val)) {
                 // "an entry containing ".." is refused"
                 if (part.find("..") != std::string::npos) {
                     throw SpecError("LD_LIBRARY_PATH entry '" + part + "' contains '..'");
                 }
                 // "not absolute"
-                if (part.empty() || part[0] != '/') {
+                if (part[0] != '/') {
                     throw SpecError("LD_LIBRARY_PATH entry '" + part + "' is not absolute");
                 }
                 // "not inside one of allowed_dirs"
@@ -180,7 +188,6 @@ std::vector<std::pair<std::string, std::string>> build_env(
                 if (!ok) {
                     throw SpecError("LD_LIBRARY_PATH entry '" + part + "' not inside allowed directory");
                 }
-                parts.push_back(part);
             }
             // Keep filled_val unchanged - validation passed, return original string
         }
@@ -193,10 +200,7 @@ std::vector<std::pair<std::string, std::string>> build_env(
 std::string launch_env_value(const std::string& name, const std::string& value) {
     if (name != "LD_LIBRARY_PATH") return value;
     std::string out;
-    std::istringstream iss(value);
-    std::string part;
-    while (std::getline(iss, part, ':')) {
-        if (part.empty()) continue;
+    for (const std::string& part : library_path_entries(value)) {
         if (!out.empty()) out += ':';
         out += part;
     }
