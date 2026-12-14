@@ -1528,6 +1528,7 @@
         },
         "backend": "cloud",
         "base_url": "https://api.fireworks.ai/inference/v1",
+        "models": [],
         "models_discovered": 0,
         "provider": "fireworks",
         "status": "success",

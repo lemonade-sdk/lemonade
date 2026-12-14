@@ -2294,7 +2294,7 @@ class EndpointTests(ServerTestBase):
             )
 
     def _start_mock_cloud_provider(
-        self, upstream_ids, chat_handler=None, sse_chunks=None
+        self, upstream_ids, chat_handler=None, sse_chunks=None, serve_models=True
     ):
         """Spin up an in-process OpenAI-compatible mock provider.
 
@@ -2303,8 +2303,10 @@ class EndpointTests(ServerTestBase):
         endpoint emits each chunk as an SSE `data:` line (the caller is
         responsible for shaping each chunk as OpenAI-compat JSON) and
         terminates with `data: [DONE]\n\n`. Otherwise it falls back to
-        the non-streaming chat_handler(body) -> dict shape. Returns
-        (base_url, stop_fn). The base URL ends with /v1.
+        the non-streaming chat_handler(body) -> dict shape. With
+        `serve_models=False` GET /v1/models answers 404, as a provider with
+        no listing endpoint does. Returns (base_url, stop_fn). The base URL
+        ends with /v1.
         """
         import json as _json
         import threading
@@ -2312,7 +2314,7 @@ class EndpointTests(ServerTestBase):
 
         class _FakeProvider(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                if self.path.rstrip("/").endswith("/models"):
+                if serve_models and self.path.rstrip("/").endswith("/models"):
                     data = []
                     for item in upstream_ids:
                         if isinstance(item, dict):
@@ -3073,6 +3075,130 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
         print("[OK] Cloud refresh is idempotent — re-auth produces no duplicates")
+
+    def test_012x_cloud_declared_models_without_a_listing(self):
+        """A provider with no /models endpoint has nothing to discover, so the
+        models named in the install's `models` field are what gets registered.
+        Covers the count before and after declaring, the upstream id reaching
+        the provider unchanged, a listed model not being doubled by a
+        declaration, and `[]` clearing the list."""
+        provider = "nolisting"
+        declared = ["vendor.model-a", "vendor.model-b"]
+        seen_models = []
+
+        def chat_response(req):
+            seen_models.append(req.get("model"))
+            return {
+                "id": "cmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": req.get("model"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "pong"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+
+        def install(base_url, **extra):
+            body = {
+                "backend": "cloud",
+                "provider": provider,
+                "base_url": base_url,
+                "api_key": "k1",
+                "allow_insecure_http": True,
+            }
+            body.update(extra)
+            return requests.post(
+                f"{self.base_url}/install", json=body, timeout=TIMEOUT_DEFAULT
+            )
+
+        def listed_ids():
+            models = requests.get(
+                f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
+            ).json()
+            return [
+                m["id"]
+                for m in models.get("data", [])
+                if m["id"].startswith(f"{provider}.")
+            ]
+
+        base_url, stop_provider = self._start_mock_cloud_provider(
+            [], chat_handler=chat_response, serve_models=False
+        )
+        listing_url, stop_listing = self._start_mock_cloud_provider(
+            ["vendor.model-a"], chat_handler=chat_response
+        )
+        try:
+            resp = install(base_url)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models"], [])
+            self.assertEqual(resp.json()["models_discovered"], 0)
+
+            resp = install(base_url, models=declared)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["models_discovered"], 2)
+            self.assertEqual(
+                sorted(listed_ids()), sorted(f"{provider}.{m}" for m in declared)
+            )
+
+            resp = requests.post(
+                f"{self.base_url}/chat/completions",
+                json={
+                    "model": f"{provider}.vendor.model-b",
+                    "messages": [{"role": "user", "content": "ping"}],
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["choices"][0]["message"]["content"], "pong")
+            self.assertEqual(seen_models, ["vendor.model-b"])
+
+            # A re-install that omits `models` keeps the declared list.
+            resp = install(base_url)
+            self.assertEqual(resp.json()["models"], declared)
+
+            info = requests.get(
+                f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+            ).json()
+            entry = next(p for p in info["cloud"]["providers"] if p["name"] == provider)
+            self.assertEqual(entry["models"], declared)
+
+            # Against a provider that lists model-a, declaring it adds nothing.
+            resp = install(listing_url)
+            self.assertEqual(resp.json()["models_discovered"], 2)
+            ids = listed_ids()
+            self.assertEqual(ids.count(f"{provider}.vendor.model-a"), 1, ids)
+
+            resp = install(base_url, models=["has space"])
+            self.assertEqual(resp.status_code, 400, resp.text)
+
+            resp = install(base_url, models=[])
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models"], [])
+            self.assertEqual(resp.json()["models_discovered"], 0)
+            self.assertEqual(listed_ids(), [])
+        finally:
+            stop_provider()
+            stop_listing()
+            requests.delete(
+                f"{self.base_url}/cloud/auth/{provider}",
+                timeout=TIMEOUT_DEFAULT,
+            )
+            requests.post(
+                f"{self.base_url}/uninstall",
+                json={"backend": "cloud", "provider": provider},
+                timeout=TIMEOUT_DEFAULT,
+            )
+        print("[OK] Declared cloud models are registered without a listing")
 
     def test_012w_cloud_startup_preserves_discovered_limits(self):
         """A cloud provider configured in config.json with an API key in env

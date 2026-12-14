@@ -1536,14 +1536,36 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
         return {};
     }
 
+    std::vector<ModelInfo> models;
     try {
-        return discover_models(provider, api_key, base_url, insecure_allowed,
-                               registry.auth_header_for(provider),
-                               registry.wire_format_for(provider));
+        models = discover_models(provider, api_key, base_url, insecure_allowed,
+                                 registry.auth_header_for(provider),
+                                 registry.wire_format_for(provider));
     } catch (const std::exception& e) {
         LOG(WARNING, "CloudServer") << "Cloud listing threw for '" << provider << "': "
                                     << e.what() << std::endl;
-        return {};
+        models.clear();
+    }
+    append_declared_models(provider, registry.models_for(provider), models);
+    return models;
+}
+
+void CloudServer::append_declared_models(const std::string& provider,
+                                         const std::vector<std::string>& declared,
+                                         std::vector<ModelInfo>& models) {
+    size_t added = 0;
+    for (const auto& upstream_id : declared) {
+        ModelInfo info = build_discovered_model(provider, json{{"id", upstream_id}}, nullptr);
+        const bool listed = std::any_of(models.begin(), models.end(), [&](const ModelInfo& m) {
+            return m.checkpoint() == upstream_id || m.model_name == info.model_name;
+        });
+        if (listed) continue;
+        models.push_back(std::move(info));
+        ++added;
+    }
+    if (added > 0) {
+        LOG(INFO, "Cloud") << "Registered " << added << " declared model(s) for provider '"
+                           << provider << "'" << std::endl;
     }
 }
 

@@ -16,6 +16,7 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -1347,6 +1348,67 @@ int main() {
                                       {"supported_openai_params", nlohmann::json::array({"temperature"})}};
             r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
                     "merge: openai parameter metadata suppresses the o1 reasoning inference");
+        }
+    }
+
+    // Declared models: registered in addition to the listing, and the only
+    // models a provider with no /models endpoint can have.
+    {
+        std::vector<lemon::ModelInfo> models;
+        models.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "listed-model"}, {"context_length", 8000}}, nullptr));
+        CloudServer::append_declared_models("acme", {"listed-model", "declared-model"}, models);
+        r.check(models.size() == 2, "declared: an id the listing already has is not added twice");
+        r.check(models[0].checkpoint() == "listed-model" && models[0].max_context_window == 8000,
+                "declared: the listed entry keeps the provider's own metadata");
+        r.check(models[1].model_name == "acme.declared-model" &&
+                    models[1].checkpoint() == "declared-model" &&
+                    models[1].recipe == "cloud" && models[1].cloud_provider == "acme",
+                "declared: an unlisted id becomes a cloud model under the provider's namespace");
+
+        std::vector<lemon::ModelInfo> none;
+        CloudServer::append_declared_models("acme", {}, none);
+        r.check(none.empty(), "declared: an empty declared list adds nothing");
+    }
+
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        r.check(port > 0, "declared: bound a local port for the no-listing provider");
+        if (port > 0) {
+            // No /models route registered: httplib answers 404, as a provider
+            // without a listing endpoint does.
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+
+            CloudProviderRegistry registry;
+            CloudProviderRegistry::InstallOptions options;
+            options.allow_insecure_http = true;
+            options.models = std::vector<std::string>{"vendor.model-a", "vendor.model-b"};
+            registry.install("nolist", base_url, options);
+
+            r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
+                    "declared: no API key -> nothing registered, declared or not");
+
+            registry.set_runtime_key("nolist", "test-key");
+            auto models = CloudServer::discover_provider_models(registry, "nolist");
+            r.check(models.size() == 2,
+                    "declared: a 404 listing still yields the declared models");
+            if (models.size() == 2) {
+                r.check(models[0].checkpoint() == "vendor.model-a" &&
+                            models[1].checkpoint() == "vendor.model-b",
+                        "declared: models keep the declared order and upstream ids");
+            }
+
+            CloudProviderRegistry::InstallOptions cleared;
+            cleared.models = std::vector<std::string>{};
+            registry.install("nolist", base_url, cleared);
+            r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
+                    "declared: clearing the list leaves a 404 listing with no models");
+
+            svr.stop();
+            server_thread.join();
         }
     }
 

@@ -38,6 +38,7 @@ apply_options(CloudProviderRegistry::Record record,
     if (options.auth_header_name) record.auth_header_name = *options.auth_header_name;
     if (options.auth_header_prefix) record.auth_header_prefix = *options.auth_header_prefix;
     if (options.wire_format) record.wire_format = *options.wire_format;
+    if (options.models) record.models = *options.models;
     return record;
 }
 
@@ -129,6 +130,37 @@ std::string CloudProviderRegistry::validate_wire_format(const std::string& wire_
     return "Wire format must be one of: openai, anthropic";
 }
 
+std::string CloudProviderRegistry::validate_model_id(const std::string& model_id) {
+    if (model_id.empty()) {
+        return "Model id must not be empty";
+    }
+    if (model_id.size() > 256) {
+        return "Model id must be 256 characters or fewer";
+    }
+    const bool ok = std::all_of(model_id.begin(), model_id.end(), [](unsigned char c) {
+        return c > 0x20 && c != 0x7F;
+    });
+    if (!ok) {
+        return "Model id must not contain whitespace or control characters";
+    }
+    return "";
+}
+
+std::string CloudProviderRegistry::validate_models(const std::vector<std::string>& models) {
+    if (models.size() > kMaxDeclaredModels) {
+        return "At most " + std::to_string(kMaxDeclaredModels) + " models can be declared";
+    }
+    for (size_t i = 0; i < models.size(); ++i) {
+        if (auto err = validate_model_id(models[i]); !err.empty()) {
+            return err;
+        }
+        if (std::find(models.begin(), models.begin() + i, models[i]) != models.begin() + i) {
+            return "Model id '" + models[i] + "' is declared more than once";
+        }
+    }
+    return "";
+}
+
 bool CloudProviderRegistry::is_http_base_url(const std::string& base_url) {
     return starts_with_scheme(base_url, "http://");
 }
@@ -194,6 +226,17 @@ void CloudProviderRegistry::load_from_config(const json& cloud_providers_array) 
             validate_wire_format(entry["wire_format"].get<std::string>()).empty()) {
             r.wire_format = entry["wire_format"].get<std::string>();
         }
+        // Invalid or repeated ids are dropped one by one rather than discarding
+        // the list: the remaining models stay usable after a hand-edit typo.
+        if (entry.contains("models") && entry["models"].is_array()) {
+            for (const auto& id : entry["models"]) {
+                if (!id.is_string() || r.models.size() >= kMaxDeclaredModels) continue;
+                auto model_id = id.get<std::string>();
+                if (!validate_model_id(model_id).empty()) continue;
+                if (std::find(r.models.begin(), r.models.end(), model_id) != r.models.end()) continue;
+                r.models.push_back(std::move(model_id));
+            }
+        }
         if (r.name.empty() || r.base_url.empty()) continue;
         installed_.push_back(std::move(r));
     }
@@ -219,6 +262,9 @@ json CloudProviderRegistry::to_config_array() const {
         }
         if (r.wire_format != defaults.wire_format) {
             entry["wire_format"] = r.wire_format;
+        }
+        if (!r.models.empty()) {
+            entry["models"] = r.models;
         }
         arr.push_back(std::move(entry));
     }
@@ -310,6 +356,14 @@ std::string CloudProviderRegistry::wire_format_for(const std::string& provider) 
         if (r.name == provider) return r.wire_format;
     }
     return "openai";
+}
+
+std::vector<std::string> CloudProviderRegistry::models_for(const std::string& provider) const {
+    std::shared_lock lock(mu_);
+    for (const auto& r : installed_) {
+        if (r.name == provider) return r.models;
+    }
+    return {};
 }
 
 std::string CloudProviderRegistry::resolve_key(const std::string& provider) const {
