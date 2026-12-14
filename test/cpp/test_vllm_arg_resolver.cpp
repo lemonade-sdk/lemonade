@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 using lemon::backends::VLLMArgResolution;
+using lemon::backends::apply_speculative_override;
 using lemon::backends::resolve_vllm_args;
 using lemon::backends::shared_memory_gpu_utilization;
 using nlohmann::json;
@@ -387,6 +389,40 @@ int main() {
     failures += !expect_utilization(
         "the same free share on a large pool is still worth requesting",
         gib_of(32.0), gib_of(256.0), 0.07);
+
+    const std::string mtp = R"({"method":"mtp","num_speculative_tokens":1})";
+    const auto expect_spec = [&](const char* name, const std::string& got, const std::string& want) {
+        const bool ok = want.empty() ? got.empty() : json::parse(got) == json::parse(want);
+        std::printf("[%s] %s\n  got:  %s\n  want: %s\n", ok ? "PASS" : "FAIL", name, got.c_str(), want.c_str());
+        failures += !ok;
+    };
+    expect_spec("no override keeps the model's config", apply_speculative_override(mtp, ""), mtp);
+    expect_spec("a field override keeps the rest",
+                apply_speculative_override(mtp, R"({"num_speculative_tokens":3})"),
+                R"({"method":"mtp","num_speculative_tokens":3})");
+    expect_spec("off turns speculation off", apply_speculative_override(mtp, "off"), "");
+    expect_spec("a full config turns it on for a model without one",
+                apply_speculative_override("", R"({"method":"ngram","num_speculative_tokens":3})"),
+                R"({"method":"ngram","num_speculative_tokens":3})");
+    expect_spec("null removes a field",
+                apply_speculative_override(mtp, R"({"num_speculative_tokens":null})"),
+                R"({"method":"mtp"})");
+    expect_spec("an mtp model can switch to ngram",
+                apply_speculative_override(mtp, R"({"method":"ngram"})"),
+                R"({"method":"ngram","num_speculative_tokens":1})");
+    const auto expect_refused = [&](const char* name, const std::string& base, const std::string& patch) {
+        try {
+            (void)apply_speculative_override(base, patch);
+            expect_spec(name, "accepted", "");
+        } catch (const std::invalid_argument& e) {
+            std::printf("  error: %s\n", e.what());
+            expect_spec(name, "", "");
+        }
+    };
+    expect_refused("invalid JSON is refused", mtp, "not json");
+    expect_refused("an unsupported method is refused", mtp, R"({"method":"dspark"})");
+    expect_refused("a model without a config cannot pick mtp", "", R"({"method":"mtp","num_speculative_tokens":1})");
+    expect_refused("removing the method is refused", mtp, R"({"method":null})");
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;

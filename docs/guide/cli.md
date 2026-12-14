@@ -436,6 +436,7 @@ The following options are available depending on the recipe being used:
 | `--ctx-size SIZE` | Context size for the model | auto |
 | `--vllm BACKEND` | vLLM backend to use | Auto-detected |
 | `--vllm-args ARGS` | Custom arguments to pass to vllm-server | `""` |
+| `--vllm-speculative-config ARGS` | Speculative decoding config: a JSON object merged into the model's own (null removes a field; method must be the model's own or ngram), or "off" | `""` |
 
 #### TheNoise (`thenoise` recipe)
 

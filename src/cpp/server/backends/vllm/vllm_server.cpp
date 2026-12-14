@@ -399,6 +399,10 @@ void VLLMServer::load(const std::string& model_name,
         load_vllm_model_config(vllm_model_config_path, model_name, model_id);
     VLLMArgResolution resolved_vllm_args =
         resolve_vllm_args(model_name, model_id, vllm_model_config, vllm_args);
+    const json spec_override = options.get_option("vllm_speculative_config");
+    resolved_vllm_args.speculative_config = apply_speculative_override(
+        resolved_vllm_args.speculative_config,
+        spec_override.is_string() ? spec_override.get<std::string>() : "");
 
     port_ = choose_port();
 
