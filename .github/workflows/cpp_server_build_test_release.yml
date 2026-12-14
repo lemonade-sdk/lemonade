@@ -1839,6 +1839,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # TEMPORARY proof for #4469 - don't merge
+      - name: TEMP block Launchpad before adding the PPA
+        if: matrix.tool == 'docker'
+        run: |
+          set -euo pipefail
+          for h in ppa.launchpadcontent.net ppa.launchpad.net launchpad.net api.launchpad.net keyserver.ubuntu.com; do
+            printf '0.0.0.0 %s\n:: %s\n' "$h" "$h" | sudo tee -a /etc/hosts >/dev/null
+          done
+          getent ahosts ppa.launchpadcontent.net api.launchpad.net || true
+          for url in https://ppa.launchpadcontent.net/ https://ppa.launchpad.net/ https://launchpad.net/ https://api.launchpad.net/devel/ https://keyserver.ubuntu.com/; do
+            if curl -sS --max-time 20 -o /dev/null "$url"; then
+              echo "::error::$url is still reachable"
+              exit 1
+            fi
+            echo "TEMP blocked: $url"
+          done
+
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA.
       # add-apt-repository queries the Launchpad API, which can hang or
       # return 5xx, so each attempt is time-limited and retried. If it never
@@ -1850,11 +1867,45 @@ jobs:
             echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
           fi
 
+      # TEMPORARY proof for #4469 - don't merge
+      - name: TEMP block Launchpad after adding the PPA
+        if: matrix.tool == 'podman'
+        run: |
+          set -euo pipefail
+          src=$(grep -rls 'lemonade-team/bleeding-edge' /etc/apt/sources.list.d/ || true)
+          if [ -z "$src" ]; then
+            echo "::error::The PPA was not added, so this leg cannot test a PPA source that is present but unreachable. Re-run the job."
+            exit 1
+          fi
+          echo "TEMP PPA source: $src"
+          grep -E '^(Types|URIs|Suites|Components):' $src
+          grep -A1 '^Signed-By:' $src || echo "TEMP no Signed-By in $src"
+          ls /var/lib/apt/lists | grep -i launchpad || true
+          for h in ppa.launchpadcontent.net ppa.launchpad.net launchpad.net api.launchpad.net keyserver.ubuntu.com; do
+            printf '0.0.0.0 %s\n:: %s\n' "$h" "$h" | sudo tee -a /etc/hosts >/dev/null
+          done
+          getent ahosts ppa.launchpadcontent.net api.launchpad.net || true
+          for url in https://ppa.launchpadcontent.net/ https://ppa.launchpad.net/ https://launchpad.net/ https://api.launchpad.net/devel/ https://keyserver.ubuntu.com/; do
+            if curl -sS --max-time 20 -o /dev/null "$url"; then
+              echo "::error::$url is still reachable"
+              exit 1
+            fi
+            echo "TEMP blocked: $url"
+          done
+
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
         with:
           version: ${{ needs.build-lemonade-deb.outputs.version }}
           start-server: 'false'
+
+      # TEMPORARY proof for #4469 - don't merge
+      - name: TEMP show where libcpp-httplib0.26 came from
+        if: always()
+        run: |
+          ls -l ppa-debs || true
+          dpkg-query -W libcpp-httplib0.26 || true
+          apt-cache policy libcpp-httplib0.26 || true
 
       - name: Setup Python and virtual environment
         uses: ./.github/actions/setup-venv
