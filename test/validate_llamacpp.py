@@ -32,9 +32,11 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 import requests
 
@@ -217,6 +219,17 @@ def nvidia_smi(*query):
     return result.stdout.strip()
 
 
+def time_health(base_url, samples=50):
+    """Median /health round trip in milliseconds."""
+    times = []
+    with requests.Session() as session:
+        for _ in range(samples):
+            start = time.perf_counter()
+            session.get(f"{base_url}/health", headers=_auth_headers(), timeout=30)
+            times.append((time.perf_counter() - start) * 1000)
+    return statistics.median(times)
+
+
 def check_memory_used(loaded_model, size_gib):
     """Return (stats, error) for the loaded model's memory_used_bytes."""
     used = loaded_model.get("memory_used_bytes")
@@ -284,6 +297,8 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
                     {},
                 )
             memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
+            memory_stats["health_ms"] = time_health(base_url)
+            print(f"  /health median: {memory_stats['health_ms']:.2f} ms", flush=True)
             if memory_error:
                 return False, memory_error, memory_stats
 
@@ -503,6 +518,7 @@ def main():
                 "tokens_per_second": stats.get("tokens_per_second", "N/A"),
                 "memory_used_bytes": stats.get("memory_used_bytes"),
                 "size_gib": stats.get("size_gib"),
+                "health_ms": stats.get("health_ms"),
             }
             results.append(result)
             status = "PASS" if success else "FAIL"
