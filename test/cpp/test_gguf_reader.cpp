@@ -143,6 +143,28 @@ int main() {
     check(meta.caps.vision, "a hint-bearing key names the vision capability");
     check(meta.caps.tool_calling, "the chat template names the tool-calling capability");
 
+    lemon::GgufMetadata scalar_template;
+    std::string text;
+    check(lemon::parse_gguf_metadata(scalar_template, path.string(),
+                                    [&](const std::string& value) { text = value; }) &&
+              text == "<|im_start|>tool_call ...",
+          "visitor receives the original scalar template");
+
+    GgufWriter templates;
+    templates.header(4);
+    templates.string("general.name", "unrelated name");
+    templates.string("tokenizer.chat_template.tools", "named template");
+    templates.string("tokenizer.ggml.tokens", "vocabulary");
+    templates.string_array("tokenizer.chat_template", {"first", "second"});
+    templates.write(path);
+
+    lemon::GgufMetadata parsed;
+    std::vector<std::string> seen;
+    const auto visit = [&](const std::string& value) { seen.push_back(value); };
+    check(lemon::parse_gguf_metadata(parsed, path.string(), visit) &&
+              seen == std::vector<std::string>{"first", "second"},
+          "only default chat template entries reach the visitor");
+
     // Only hint-bearing keys carry capabilities: a vocabulary entry that happens to
     // read like a hint must not label the model.
     GgufWriter quiet;

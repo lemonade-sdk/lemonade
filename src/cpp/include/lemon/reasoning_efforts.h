@@ -47,8 +47,8 @@ inline EffortLevels from_llamacpp_props(const nlohmann::json& props) {
     return result;
 }
 
-// Loom exposes native levels in the served model's /v1/models row. An explicit
-// empty list is different from missing metadata (needed for the GUFO fallback).
+// An explicit empty list in /v1/models is authoritative. Only missing or
+// malformed metadata permits a backend-specific fallback.
 inline std::optional<EffortLevels> from_models(const nlohmann::json& models,
                                                const std::string& model_id) {
     if (!models.is_object()) return std::nullopt;
@@ -63,22 +63,6 @@ inline std::optional<EffortLevels> from_models(const nlohmann::json& models,
         return std::nullopt;
     }
     return std::nullopt;
-}
-
-// GUFO v0.37.0 compiles model-specific formatters instead of evaluating GGUF
-// Jinja. These are the distinct native levels, without redundant aliases:
-// https://github.com/gufo-org/gufo/tree/v0.37.0/src/families/qwen/text
-// https://github.com/gufo-org/gufo/tree/v0.37.0/docs/models
-// Unknown formatters stay on the existing binary thinking control.
-inline EffortLevels gufo_fallback(const std::string& architecture, bool qwen38_template) {
-    if (architecture == "deepseek4") return {"none", "low", "high", "max"};
-    if (architecture == "inkling2_loop") return {"none", "minimal", "low", "medium", "high", "xhigh"};
-    if (architecture == "qwen4exp" ||
-        (qwen38_template && (architecture == "qwen35" || architecture == "qwen38" ||
-                            architecture == "qwen" || architecture == "qwen2"))) {
-        return {"none", "low", "medium", "xhigh"};
-    }
-    return {};
 }
 
 } // namespace lemon::reasoning

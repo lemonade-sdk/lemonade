@@ -1,11 +1,12 @@
 #include "lemon/reasoning_efforts.h"
-#include "lemon/gguf_capabilities.h"
+#include "lemon/backends/gufo/reasoning_efforts.h"
 
 #include <cstdlib>
 #include <iostream>
 
 using namespace lemon::reasoning;
 using nlohmann::json;
+namespace gufo = lemon::backends::gufo;
 
 namespace {
 int failures = 0;
@@ -41,22 +42,21 @@ int main() {
     expect(from_models(models, "binary") == EffortLevels{}, "explicit empty metadata is authoritative");
     expect(!from_models(nullptr, "served"), "unavailable backend metadata");
 
-    expect(gufo_fallback("qwen4exp", false) == EffortLevels{"none", "low", "medium", "xhigh"},
+    expect(gufo::fallback_efforts("qwen4exp", false) == EffortLevels{"none", "low", "medium", "xhigh"},
            "Gufo Flash-Next native effort set");
-    expect(gufo_fallback("qwen35", false).empty(), "older Qwen is not assumed to be Qwen3.8");
-    lemon::GgufCapabilities caps;
-    lemon::inspect_gguf_string("general.name", "reasoning_effort not in ('xhigh', 'medium', 'low') "
-                              "Supported types are xhigh (default), medium, and low.", caps);
-    expect(!caps.qwen38_reasoning_template, "model name cannot supply a template capability");
-    lemon::inspect_gguf_string("tokenizer.chat_template", "reasoning_effort not in ('xhigh', 'medium', 'low') "
-                              "Supported types are xhigh (default), medium, and low.", caps);
-    expect(gufo_fallback("qwen35", caps.qwen38_reasoning_template) == EffortLevels{"none", "low", "medium", "xhigh"},
+    expect(gufo::fallback_efforts("qwen35", false).empty(), "older Qwen is not assumed to be Qwen3.8");
+    const std::string guard = "reasoning_effort not in ('xhigh', 'medium', 'low')";
+    const std::string diagnostic = "supported types are xhigh (default), medium, and low.";
+    expect(!gufo::is_qwen38_template(guard) && !gufo::is_qwen38_template(diagnostic),
+           "partial template matches stay binary");
+    expect(gufo::fallback_efforts("qwen35", gufo::is_qwen38_template(guard + " " + diagnostic)) ==
+               EffortLevels{"none", "low", "medium", "xhigh"},
            "Gufo Qwen3.8 template selects its formatter's distinct levels");
-    expect(gufo_fallback("deepseek4", false) == EffortLevels{"none", "low", "high", "max"},
+    expect(gufo::fallback_efforts("deepseek4", false) == EffortLevels{"none", "low", "high", "max"},
            "Gufo DeepSeek native effort set");
-    expect(gufo_fallback("inkling2_loop", false) == EffortLevels{"none", "minimal", "low", "medium", "high", "xhigh"},
+    expect(gufo::fallback_efforts("inkling2_loop", false) == EffortLevels{"none", "minimal", "low", "medium", "high", "xhigh"},
            "Gufo Inkling native effort set");
-    expect(gufo_fallback("unknown", true).empty(), "unknown Gufo model stays binary");
+    expect(gufo::fallback_efforts("unknown", true).empty(), "unknown Gufo model stays binary");
     if (failures == 0) std::cout << "Reasoning effort capability tests passed\n";
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
