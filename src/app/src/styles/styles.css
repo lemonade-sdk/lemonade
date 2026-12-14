@@ -1938,6 +1938,8 @@ input[type="checkbox"]:disabled {
   bottom: calc(100% + var(--space-2));
   z-index: var(--z-dropdown);
   width: 270px;
+  max-height: max(0px, calc(100vh - 180px));
+  overflow-y: auto;
   padding: var(--space-2);
   display: grid;
   gap: 2px;
@@ -1947,9 +1949,21 @@ input[type="checkbox"]:disabled {
   box-shadow: var(--shadow-lg);
 }
 
+.composer__thinking-menu-header {
+  display: grid;
+  gap: 2px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.composer__thinking-menu-items {
+  display: grid;
+  gap: 2px;
+}
+
 .composer__thinking-option {
   width: 100%;
-  min-height: 54px;
+  min-height: 36px;
   padding: 7px 9px 7px 10px;
   display: flex;
   align-items: center;
@@ -1962,6 +1976,10 @@ input[type="checkbox"]:disabled {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.composer__thinking-option.has-description {
+  min-height: 54px;
 }
 
 .composer__thinking-option-copy {
@@ -6922,6 +6940,23 @@ optgroup {
   transition: width 0.3s var(--ease-out);
 }
 
+.download-item__progress--indeterminate .download-item__progress-fill {
+  width: 30%;
+  animation: download-progress-indeterminate 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes download-progress-indeterminate {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-item__progress--indeterminate .download-item__progress-fill {
+    animation: none;
+    transform: translateX(116%);
+  }
+}
+
 .download-item__progress span {
   color: var(--accent-fg);
   font-family: var(--font-mono);
@@ -6940,6 +6975,11 @@ optgroup {
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+}
+
+.download-item__details > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .download-manager__clear {

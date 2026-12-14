@@ -15,6 +15,7 @@
 #include <lemon/gguf_reader.h>
 #include <lemon/gpu_memory_selection.h>
 #include <lemon/models/model_info.h>
+#include <lemon/parallel_requests.h>
 #include <lemon/swa_cache_profile.h>
 #include <lemon/system_info.h>
 #include <lemon/system_metrics_platform.h>
@@ -600,6 +601,20 @@ inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
     LOG(DEBUG, "AutoTune") << "resolve_auto_ctx_size: " << model_info.model_name
                            << " → ctx_size=" << result;
     return result;
+}
+
+/// resolve_auto_ctx_size for one request: with parallel_requests on llama.cpp or
+/// gufo, every request reserves its own context, so each gets an equal share of
+/// the budget. Throws std::invalid_argument when a share would be too small.
+inline int64_t per_request_auto_ctx_size(const RecipeOptions& effective_options,
+                                         const ModelInfo& model_info) {
+    const int64_t total = resolve_auto_ctx_size(effective_options, model_info);
+    const std::string recipe = effective_options.get_recipe().empty()
+        ? model_info.recipe
+        : effective_options.get_recipe();
+    if (recipe != "llamacpp" && recipe != "gufo") return total;
+    return parallel::per_request_auto_context(
+        total, parallel::requested(effective_options.get_option(parallel::kOption)));
 }
 
 } // namespace lemon

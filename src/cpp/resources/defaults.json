@@ -61,7 +61,9 @@
   "log_max_files": 5,
   "loom": {
     "args": "",
-    "hrx_bin": "builtin"
+    "backend": "auto",
+    "hrx_bin": "builtin",
+    "prefer_system": true
   },
   "max_loaded_models": 1,
   "model_catalogs": [],

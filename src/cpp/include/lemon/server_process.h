@@ -23,6 +23,7 @@ struct ServerCommand {
 struct ProcessOutput {
     bool inherit = false;
     bool filter_health_logs = false;
+    utils::ProcessLineClassifier classify_line;
 };
 
 // Destroying a ServerProcess stops its server, so a load that throws after

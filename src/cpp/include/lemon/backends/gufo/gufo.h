@@ -46,6 +46,9 @@ inline const BackendDescriptor descriptor = {
     /*options*/ {
         {"gufo_args", "--gufo-args", "", "ARGS",
          "Custom arguments to pass to gufo serve llm", "Gufo Options"},
+        {"parallel_requests", "--parallel-requests", 0, "SIZE",
+         "Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required",
+         "Gufo Options"},
     },
     /*support*/ {
         {"rocm", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
