@@ -248,6 +248,25 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
     """Send a chat/completions request and return (success, response_text, stats)."""
     print(f"  Loading model: {model_name} (backend={backend})", flush=True)
     memory_stats = {}
+    memory_error = None
+    if sys.platform == "win32":  # DEBUG: temporary
+        import subprocess
+
+        def sysmem(label):
+            ps = (
+                "(Get-Counter '\\Memory\\Available Bytes').CounterSamples[0].CookedValue; "
+                "(Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage').CounterSamples"
+                " | % { $_.Path + ' = ' + $_.CookedValue }"
+            )
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            print(f"  DEBUG sysmem {label}:\n{out.stdout}{out.stderr}", flush=True)
+
+        sysmem("before load")
     try:
         load_resp, load_body = request_json(
             "POST",
@@ -281,8 +300,10 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
                     f"Model loaded with backend '{actual_backend}' instead of '{backend}'",
                     {},
                 )
+            if sys.platform == "win32":  # DEBUG: temporary
+                sysmem("after load")
             memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
-            if memory_error:
+            if memory_error and sys.platform != "win32":  # DEBUG: temporary
                 return False, memory_error, memory_stats
 
         print("  Sending chat/completions request...", flush=True)
@@ -305,6 +326,17 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
         combined = content + reasoning
         if not combined:
             return False, "Empty response (no content or reasoning_content)", {}
+
+        if sys.platform == "win32":  # DEBUG: temporary
+            sysmem("after inference")
+            _, h = request_json("GET", f"{base_url}/health", timeout=TIMEOUT_DEFAULT)
+            print(
+                "  DEBUG memory_used_bytes after inference: "
+                f"{[m.get('memory_used_bytes') for m in h.get('all_models_loaded', [])]}",
+                flush=True,
+            )
+            if memory_error:
+                return False, memory_error, memory_stats
 
         stats = dict(memory_stats)
         stats_resp, stats_body = request_json(
