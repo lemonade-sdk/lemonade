@@ -298,6 +298,9 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
   - `max_output_tokens` - Cloud models only: the most tokens one completion can generate, when the provider reports it.
   - `max_completion_tokens` - Cloud models only: `max_output_tokens` under its OpenAI name.
+  - `capabilities` - Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only) and `effort_tiers` (array of reasoning effort strings, cloud models only).
+  - `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`.
+  - `output_modalities` - Cloud models only: output modalities the provider reports, e.g. `["text"]`.
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
