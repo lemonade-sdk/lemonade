@@ -1097,6 +1097,7 @@ set(SOURCES_CORE
     src/cpp/server/models/registry_descriptors.cpp
     src/cpp/server/models/routing_parse_options.cpp
     src/cpp/server/models/registry_repository.cpp
+    src/cpp/server/models/registry_search_cache.cpp
     src/cpp/server/hf_variants.cpp
     src/cpp/server/wrapped_server.cpp
     src/cpp/server/server_process.cpp
@@ -4181,6 +4182,15 @@ if(BUILD_TESTING AND EXISTS "${_HF_VARIANTS_TEST_SRC}")
     add_executable(test_hf_variants test/cpp/test_hf_variants.cpp)
     target_link_libraries(test_hf_variants PRIVATE lemonade-server-core)
     add_cpp_ci_test(HfVariantsTest CI ON COMMAND test_hf_variants)
+endif()
+
+# Registry search: the tasks each search kind keeps, and the cache that keeps repeated
+# searches off the registries' rate limits.
+set(_REGISTRY_SEARCH_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_registry_search.cpp")
+if(BUILD_TESTING AND EXISTS "${_REGISTRY_SEARCH_TEST_SRC}")
+    add_executable(test_registry_search test/cpp/test_registry_search.cpp)
+    target_link_libraries(test_registry_search PRIVATE lemonade-server-core)
+    add_cpp_ci_test(RegistrySearchTest CI ON COMMAND test_registry_search)
 endif()
 
 # vLLM CDNA gating: the vllm descriptor support row + asset-family resolution for

@@ -12,7 +12,7 @@ Open **Models**. The left rail provides:
 - **Hugging Face** and **ModelScope** switches for online search; and
 - a model-storage meter.
 
-The middle pane searches the local catalog and, when enabled, online catalogs. It can sort by name, size, last use, or download count and groups results under **Pinned**, **Downloaded**, and **Local Catalog** as applicable. Favorites are local to this client. Pinning is a server-side property for a loaded model and protects it from automatic eviction.
+The middle pane searches the local catalog and, when enabled, online catalogs. Online catalogs are searched through the connected `lemond` once the query has at least three characters, so its `HF_ENDPOINT` and `HF_TOKEN` apply and a repeated search is answered from its memory instead of the registry. Each search finds GGUF models, and on Hugging Face also the models of every other backend that runs on that server: Loom bundles, vLLM safetensors models, sd.cpp image checkpoints, and whisper.cpp transcription models. Only repositories `lemond` can install are listed. It can sort by name, size, last use, or download count and groups results under **Pinned**, **Downloaded**, and **Local Catalog** as applicable. Favorites are local to this client. Pinning is a server-side property for a loaded model and protects it from automatic eviction.
 
 Select a model to open its detail panel. The header shows its state, recipe, capability, size, and source when available. The tabs provide:
 
@@ -23,6 +23,8 @@ Select a model to open its detail panel. The header shows its state, recipe, cap
 For a model that is not downloaded, select **Get & Load** to download and load it, or **Download** to keep it on disk. For a downloaded model, select **Load**. A running model offers **Unload** and, when eligible, **Pin**. **Favorite** is client-local. **Delete** removes downloaded files or a custom model definition after confirmation.
 
 Download and load errors appear in the detail panel. Download progress also appears in the title-bar download manager.
+
+An image model downloaded from an online catalog may hold only the diffusion model, as FLUX, Qwen-Image and Wan files do. When such a model fails to load, its definition opens in the custom-model editor with the missing text encoder or VAE marked as required. Add those checkpoints, save, and load the model again.
 
 ### Configure a model before it loads
 

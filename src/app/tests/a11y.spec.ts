@@ -2856,33 +2856,37 @@ test.describe('Accessibility — model view refinements (#2424)', () => {
   // ── 8. HuggingFace inline zone in the model list panel (#2564) ──────────────
 
   async function goToModelsRefinedWithHf(page: Page): Promise<void> {
-    await page.route('**huggingface.co/api/models**', async route => {
+    // The GUI searches through lemond; huggingface.co is only asked for a
+    // repository's metadata when variant discovery cannot classify it.
+    await page.route('**huggingface.co/api/models/**', async route => {
       const url = new URL(route.request().url());
-      const modelPath = url.pathname.replace('/api/models', '').replace(/^\//, '');
-      if (modelPath) {
-        const isFlm = modelPath.includes('FastFlowLM');
-        const isImage = modelPath.includes('No-Pipeline-Image');
-        await route.fulfill({
-          contentType: 'application/json',
-          body: JSON.stringify({
-            id: modelPath,
-            tags: isFlm ? ['flm'] : [],
-            siblings: isFlm
-              ? [{ rfilename: 'model.flm' }]
-              : isImage ? [{ rfilename: 'diffusion-model.safetensors' }] : [],
-          }),
-        });
-        return;
-      }
+      const modelPath = url.pathname.replace('/api/models/', '');
+      const isFlm = modelPath.includes('FastFlowLM');
+      const isImage = modelPath.includes('No-Pipeline-Image');
       await route.fulfill({
         contentType: 'application/json',
-        body: JSON.stringify([
-          { id: 'org/Mistral-7B-GGUF', modelId: 'org/Mistral-7B-GGUF', likes: 10, downloads: 999, tags: ['gguf', 'text-generation'], pipeline_tag: 'text-generation' },
-          { id: 'org/Mistral-Image-GGUF', modelId: 'org/Mistral-Image-GGUF', likes: 7, downloads: 700, tags: ['gguf', 'text-to-image'], pipeline_tag: 'text-to-image' },
-          { id: 'org/Mistral-No-Pipeline-Image-GGUF', modelId: 'org/Mistral-No-Pipeline-Image-GGUF', likes: 6, downloads: 600, tags: ['gguf'] },
-          { id: 'org/Phi-3-GGUF', modelId: 'org/Phi-3-GGUF', likes: 5, downloads: 500, tags: ['gguf'], pipeline_tag: 'text-generation' },
-          { id: 'FastFlowLM/Mistral-FLM', modelId: 'FastFlowLM/Mistral-FLM', likes: 4, downloads: 400, tags: ['flm'], pipeline_tag: 'text-generation' },
-        ]),
+        body: JSON.stringify({
+          id: modelPath,
+          tags: isFlm ? ['flm'] : [],
+          siblings: isFlm
+            ? [{ rfilename: 'model.flm' }]
+            : isImage ? [{ rfilename: 'diffusion-model.safetensors' }] : [],
+        }),
+      });
+    });
+    // lemond's default `llm` search has already dropped the text-to-image repository;
+    // RegistrySearchTest covers that filter.
+    await page.route('**/api/v1/registry/search?**', async route => {
+      const params = new URL(route.request().url()).searchParams;
+      const results = params.get('source') !== 'huggingface' || params.get('format') !== 'gguf' ? [] : [
+        { repository_id: 'org/Mistral-7B-GGUF', display_name: 'Mistral-7B-GGUF', source: 'huggingface', likes: 10, downloads: 999, tags: ['gguf', 'text-generation'], task: 'text-generation', has_gguf: true },
+        { repository_id: 'org/Mistral-No-Pipeline-Image-GGUF', display_name: 'Mistral-No-Pipeline-Image-GGUF', source: 'huggingface', likes: 6, downloads: 600, tags: ['gguf'], task: '', has_gguf: true },
+        { repository_id: 'org/Phi-3-GGUF', display_name: 'Phi-3-GGUF', source: 'huggingface', likes: 5, downloads: 500, tags: ['gguf'], task: 'text-generation', has_gguf: true },
+        { repository_id: 'FastFlowLM/Mistral-FLM', display_name: 'Mistral-FLM', source: 'huggingface', likes: 4, downloads: 400, tags: ['flm'], task: 'text-generation', has_gguf: false },
+      ];
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ source: params.get('source'), query: params.get('query'), total: results.length, results }),
       });
     });
     await page.route('**/api/v1/pull/variants?**', async route => {
@@ -2920,11 +2924,9 @@ test.describe('Accessibility — model view refinements (#2424)', () => {
     await expect(hfZone).toBeVisible();
     await expect(hfZone).toContainText('Online Catalog: Hugging Face');
 
-    // GUI2's compatibility filters remove both excluded pipeline categories and
-    // incompatible backends discovered from repository metadata.
+    // The GUI removes backends that repository metadata shows it cannot install.
     const hfRows = page.locator('.zone--hf .workspace-list-row');
     await expect(hfRows).toHaveCount(3);
-    await expect(hfZone).not.toContainText('Mistral-Image');
     await expect(hfZone).not.toContainText('Mistral-No-Pipeline-Image');
     await expect(hfZone).toContainText('Mistral-FLM');
     const flmRow = hfZone.locator('.workspace-list-row').filter({ hasText: 'Mistral-FLM' });

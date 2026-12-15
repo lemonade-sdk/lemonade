@@ -22,7 +22,8 @@ RegistrySearchResponse search_registry_models(
     RegistryId source,
     const std::string& query,
     std::size_t limit = 12,
-    RegistrySearchFormat format = RegistrySearchFormat::Any);
+    RegistrySearchFormat format = RegistrySearchFormat::Any,
+    RegistrySearchKind kind = RegistrySearchKind::Llm);
 
 class ModelRegistry {
 public:

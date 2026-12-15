@@ -54,13 +54,19 @@ constexpr const char* kRegistryUnavailableErrorCode = "registry_unavailable";
 
 class RegistrySearchError : public std::runtime_error {
 public:
-    RegistrySearchError(int status_code, const std::string& message)
-        : std::runtime_error(message), status_code_(status_code) {}
+    RegistrySearchError(int status_code, const std::string& message,
+                        int retry_after_seconds = 0)
+        : std::runtime_error(message),
+          status_code_(status_code),
+          retry_after_seconds_(retry_after_seconds) {}
 
     int status_code() const noexcept { return status_code_; }
+    // Zero when the registry named no wait.
+    int retry_after_seconds() const noexcept { return retry_after_seconds_; }
 
 private:
     int status_code_;
+    int retry_after_seconds_;
 };
 
 struct RegistrySearchResult {
@@ -84,6 +90,15 @@ struct RegistrySearchResponse {
 // Which repositories a search keeps: any, GGUF repositories, or the Loom
 // bundles loom-serve runs (Hugging Face repositories tagged `loom-serve`).
 enum class RegistrySearchFormat { Any, Gguf, Loom };
+
+// The kind of model a search is for, spelled on the wire like ModelType.
+// `Llm` is the historical search: text and vision language models plus the
+// embedding and reranking models llama.cpp also serves, with media pipelines
+// left out. `All` filters nothing. The rest narrow the search to one pipeline.
+enum class RegistrySearchKind { Llm, Image, Transcription, Tts, All };
+
+std::optional<RegistrySearchKind> parse_registry_search_kind(const std::string& name);
+const char* registry_search_kind_name(RegistrySearchKind kind);
 
 struct RegistryFile {
     std::string path;
@@ -171,9 +186,13 @@ RegistrySearchResult normalize_registry_search_result(
 RegistrySearchResponse normalize_registry_search_response(
     models::RegistryId source,
     const nlohmann::json& body,
-    std::size_t limit = 12);
+    std::size_t limit = 12,
+    RegistrySearchKind kind = RegistrySearchKind::Llm);
 
-bool registry_task_is_excluded(const std::string& task);
+// True when a repository with this provider task does not belong to `kind`.
+// An empty task belongs to every kind, because providers often omit it.
+bool registry_task_is_excluded(const std::string& task,
+                               RegistrySearchKind kind = RegistrySearchKind::Llm);
 
 bool probe_model_registry(models::RegistryId source, long timeout_seconds,
                           const utils::CancelToken& cancel);

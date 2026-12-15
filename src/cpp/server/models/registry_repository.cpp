@@ -158,8 +158,9 @@ class RegistryBackedRepository : public FetchableRepository {
     }
 
     RegistrySearchResponse search(const std::string& query, std::size_t limit,
-                                  RegistrySearchFormat format) const override {
-        return search_registry_models(host(), query, limit, format);
+                                  RegistrySearchFormat format,
+                                  RegistrySearchKind kind) const override {
+        return search_registry_models(host(), query, limit, format, kind);
     }
 
     Revision active_revision(const LocalRef& local) const override {

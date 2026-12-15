@@ -1,5 +1,6 @@
 #include <lemon/hf_variants.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -56,6 +57,23 @@ int main() {
                       lemon::llamacpp_gguf_incompatibility(
                           newer_backend_architecture, "huggingface").empty(),
                       "common architecture was rejected");
+
+        bool all_accepted = true;
+        std::string rejected;
+        for (const char* task : {"image-text-to-text", "feature-extraction",
+                                 "sentence-similarity", "text-ranking", "text-classification"}) {
+            const nlohmann::json metadata = {
+                {"pipeline_tag", task},
+                {"gguf", {{"architecture", "llama"}}},
+            };
+            const std::string error = lemon::llamacpp_gguf_incompatibility(metadata, "huggingface");
+            if (!error.empty()) {
+                all_accepted = false;
+                rejected += std::string(task) + ": " + error + "; ";
+            }
+        }
+        result.expect("vision, embedding and reranking GGUFs are accepted", all_accepted,
+                      "rejected " + rejected);
     }
 
     {
@@ -402,6 +420,84 @@ int main() {
         result.expect("non-object is rejected",
                       !lemon::is_omni_collection_manifest(nlohmann::json::array()),
                       "[] was accepted");
+    }
+
+    {
+        using Sizes = std::vector<std::pair<std::string, uint64_t>>;
+        const auto classify = [](const std::string& source, const std::string& task,
+                                 const std::vector<std::string>& files, const Sizes& sizes = {}) {
+            return lemon::classify_native_repository("org/Model", source, task, files, sizes);
+        };
+        const auto names = [](const nlohmann::json& answer) {
+            std::vector<std::string> out;
+            for (const auto& variant : answer["variants"]) out.push_back(variant["name"]);
+            return out;
+        };
+        const auto has_label = [](const nlohmann::json& answer, const std::string& label) {
+            const auto& labels = answer["suggested_labels"];
+            return std::find(labels.begin(), labels.end(), label) != labels.end();
+        };
+
+        const auto whisper = classify("huggingface", "automatic-speech-recognition",
+                                      {"README.md", "ggml-base.bin", "ggml-tiny.bin",
+                                       "ggml-tiny-encoder.mlmodelc.zip"},
+                                      {{"ggml-base.bin", 142}, {"ggml-tiny.bin", 75}});
+        result.expect("ggml-*.bin repositories are whisper.cpp models, smallest first",
+                      whisper && (*whisper)["recipe"] == "whispercpp" &&
+                          names(*whisper) == std::vector<std::string>({"tiny", "base"}) &&
+                          (*whisper)["variants"][0]["primary_file"] == "ggml-tiny.bin" &&
+                          has_label(*whisper, "transcription"),
+                      whisper ? whisper->dump() : "nullopt");
+
+        const auto single_file = classify("huggingface", "text-to-image",
+                                          {"sd_turbo.safetensors", "ae.safetensors",
+                                           "vae/diffusion_pytorch_model.safetensors",
+                                           "sd_turbo_vae.safetensors", "model_index.json"});
+        result.expect("a root image checkpoint is an sd.cpp variant; VAEs and subfolders are not",
+                      single_file && (*single_file)["recipe"] == "sd-cpp" &&
+                          names(*single_file) == std::vector<std::string>({"sd_turbo"}) &&
+                          has_label(*single_file, "image"),
+                      single_file ? single_file->dump() : "nullopt");
+
+        const auto image_gguf = classify("huggingface", "text-to-image",
+                                         {"qwen-image-Q4_K_M.gguf", "qwen-image-Q8_0.gguf"});
+        result.expect("image GGUFs are sd.cpp variants named by quant",
+                      image_gguf && (*image_gguf)["recipe"] == "sd-cpp" &&
+                          names(*image_gguf) == std::vector<std::string>({"Q4_K_M", "Q8_0"}),
+                      image_gguf ? image_gguf->dump() : "nullopt");
+
+        result.expect("a diffusers-only image repository is not installable",
+                      !classify("huggingface", "text-to-image",
+                                {"model_index.json", "unet/diffusion_pytorch_model.safetensors"}),
+                      "diffusers layout was classified");
+
+        const std::vector<std::string> transformers = {
+            "config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
+            "model.safetensors.index.json", "tokenizer.json"};
+        const auto vllm = classify("huggingface", "text-generation", transformers,
+                                   {{"model-00001-of-00002.safetensors", 4000000000},
+                                    {"model-00002-of-00002.safetensors", 1000000000}});
+        result.expect("a safetensors chat model on Hugging Face is a whole-repository vLLM pull",
+                      vllm && (*vllm)["recipe"] == "vllm" &&
+                          (*vllm)["suggested_name"] == "Model-vLLM" &&
+                          names(*vllm) == std::vector<std::string>({"default"}) &&
+                          (*vllm)["variants"][0]["files"].size() == transformers.size() &&
+                          (*vllm)["variants"][0]["size_bytes"] == 5000000000ull &&
+                          has_label(*vllm, "chat") && !has_label(*vllm, "vision"),
+                      vllm ? vllm->dump() : "nullopt");
+        const auto vision = classify("huggingface", "image-text-to-text", transformers);
+        result.expect("a safetensors vision model is labeled vision",
+                      vision && has_label(*vision, "vision"), vision ? vision->dump() : "nullopt");
+        result.expect("vLLM is not offered from ModelScope, which it cannot download from",
+                      !classify("modelscope", "text-generation", transformers),
+                      "ModelScope safetensors were classified");
+        result.expect("vLLM is not offered for embedding models",
+                      !classify("huggingface", "feature-extraction", transformers),
+                      "an embedding model was classified as vLLM");
+        result.expect("GGUF repositories stay with llama.cpp",
+                      !classify("huggingface", "text-generation",
+                                {"config.json", "model.safetensors", "model-Q4_K_M.gguf"}),
+                      "a GGUF repository was claimed by another backend");
     }
 
     printf("\n%d passed, %d failed\n", result.passed, result.failed);

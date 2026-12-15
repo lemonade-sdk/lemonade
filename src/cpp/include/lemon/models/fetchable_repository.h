@@ -98,7 +98,8 @@ class FetchableRepository : public ArtifactSource {
     // supports_search() first; the default throws for sources that cannot.
     virtual RegistrySearchResponse search(const std::string& query,
                                           std::size_t limit,
-                                          RegistrySearchFormat format) const;
+                                          RegistrySearchFormat format,
+                                          RegistrySearchKind kind = RegistrySearchKind::Llm) const;
 
   protected:
     FetchableRepository(ArtifactRef ref, SourcePlacement placement)

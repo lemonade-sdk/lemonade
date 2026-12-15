@@ -47,6 +47,54 @@ std::string filename_only(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+bool is_root_file(const std::string& path) { return path.find('/') == std::string::npos; }
+
+std::string file_stem(const std::string& file) {
+    const size_t dot = file.find_last_of('.');
+    return dot == std::string::npos ? file : file.substr(0, dot);
+}
+
+// A diffusion repository often ships its VAE, text encoders or adapters beside
+// the checkpoint; none of them is something to load as the model itself.
+bool looks_like_image_companion(const std::string& file) {
+    const std::string name = to_lower(filename_only(file));
+    if (name == "ae.safetensors") return true;
+    for (const char* marker :
+         {"vae", "text_encoder", "clip", "t5", "lora", "controlnet", "mmproj", "encoder"}) {
+        if (name.find(marker) != std::string::npos) return true;
+    }
+    return false;
+}
+
+nlohmann::json variant_json(const std::string& name, const std::string& primary_file,
+                            const std::vector<std::string>& files, uint64_t size_bytes) {
+    nlohmann::json variant;
+    variant["name"] = name;
+    variant["primary_file"] = primary_file;
+    variant["files"] = files;
+    variant["sharded"] = false;
+    variant["size_bytes"] = size_bytes;
+    return variant;
+}
+
+nlohmann::json native_answer(const std::string& checkpoint, const std::string& registry_source,
+                             const std::string& recipe, const std::string& repo_kind,
+                             const std::string& suggested_name, std::vector<std::string> labels,
+                             nlohmann::json variants) {
+    backends::ensure_deployment_label(labels, recipe);
+    nlohmann::json out;
+    out["checkpoint"] = checkpoint;
+    out["source"] = registry_source;
+    out["recipe"] = recipe;
+    out["repo_kind"] = repo_kind;
+    out["suggested_name"] = suggested_name;
+    out["suggested_labels"] = labels;
+    out["mmproj_files"] = nlohmann::json::array();
+    out["draft_files"] = nlohmann::json::array();
+    out["variants"] = std::move(variants);
+    return out;
+}
+
 enum class DraftKind { None, Mtp, Dflash };
 
 DraftKind draft_kind(const std::string& path) {
@@ -354,6 +402,98 @@ bool is_omni_collection_manifest(const nlohmann::json& manifest) {
         manifest.contains("models") && manifest["models"].is_array();
 }
 
+std::optional<nlohmann::json> classify_native_repository(
+    const std::string& checkpoint,
+    const std::string& registry_source,
+    const std::string& task,
+    const std::vector<std::string>& repo_files,
+    const std::vector<std::pair<std::string, uint64_t>>& file_sizes) {
+    const std::map<std::string, uint64_t> sizes(file_sizes.begin(), file_sizes.end());
+    const auto size_of = [&sizes](const std::string& file) -> uint64_t {
+        const auto it = sizes.find(file);
+        return it == sizes.end() ? 0 : it->second;
+    };
+    const auto has_file = [&repo_files](const char* name) {
+        return std::find(repo_files.begin(), repo_files.end(), name) != repo_files.end();
+    };
+    const bool has_gguf = std::any_of(repo_files.begin(), repo_files.end(), [](const std::string& f) {
+        return ends_with(to_lower(f), ".gguf");
+    });
+    const std::string repo_name = filename_only(checkpoint);
+    const std::string normalized_task = to_lower(task);
+
+    std::vector<std::string> whisper_files;
+    for (const auto& file : repo_files) {
+        const std::string lower = to_lower(file);
+        if (is_root_file(file) && lower.rfind("ggml-", 0) == 0 && ends_with(lower, ".bin")) {
+            whisper_files.push_back(file);
+        }
+    }
+    if (!has_gguf && !whisper_files.empty()) {
+        std::sort(whisper_files.begin(), whisper_files.end(),
+                  [&size_of](const std::string& a, const std::string& b) {
+                      return size_of(a) != size_of(b) ? size_of(a) < size_of(b) : a < b;
+                  });
+        nlohmann::json variants = nlohmann::json::array();
+        for (const auto& file : whisper_files) {
+            variants.push_back(variant_json(file_stem(file).substr(5), file, {file}, size_of(file)));
+        }
+        return native_answer(checkpoint, registry_source, "whispercpp", "ggml", repo_name, {},
+                             std::move(variants));
+    }
+
+    if (!normalized_task.empty() &&
+        !registry_task_is_excluded(normalized_task, RegistrySearchKind::Image)) {
+        nlohmann::json variants = nlohmann::json::array();
+        if (has_gguf) {
+            std::vector<std::string> checkpoints;
+            for (const auto& file : repo_files) {
+                if (ends_with(to_lower(file), ".gguf") && !looks_like_image_companion(file)) {
+                    checkpoints.push_back(file);
+                }
+            }
+            // sd.cpp loads one file, so a checkpoint split into shards is not offered.
+            for (const auto& v : enumerate_gguf_variants(checkpoints, file_sizes).variants) {
+                if (!v.sharded) variants.push_back(variant_json(v.name, v.primary_file, v.files, v.size_bytes));
+            }
+        } else {
+            for (const auto& file : repo_files) {
+                const std::string lower = to_lower(file);
+                if (is_root_file(file) && !looks_like_image_companion(file) &&
+                    (ends_with(lower, ".safetensors") || ends_with(lower, ".ckpt"))) {
+                    variants.push_back(variant_json(file_stem(file), file, {file}, size_of(file)));
+                }
+            }
+        }
+        if (variants.empty()) return std::nullopt;
+        return native_answer(checkpoint, registry_source, "sd-cpp", "diffusion", repo_name, {},
+                             std::move(variants));
+    }
+
+    // vLLM serves chat models and resolves Hugging Face downloads only. A
+    // diffusers pipeline also has config.json and safetensors, but declares
+    // itself with model_index.json.
+    const bool chat_task = normalized_task.empty() || normalized_task == "text-generation" ||
+                           normalized_task == "image-text-to-text" ||
+                           normalized_task == "conversational";
+    const bool has_weights = std::any_of(repo_files.begin(), repo_files.end(), [](const std::string& f) {
+        return is_root_file(f) && ends_with(to_lower(f), ".safetensors");
+    });
+    if (registry_source == "huggingface" && !has_gguf && chat_task && has_weights &&
+        has_file("config.json") && !has_file("model_index.json")) {
+        uint64_t total = 0;
+        for (const auto& file : repo_files) total += size_of(file);
+        std::vector<std::string> labels;
+        if (normalized_task == "image-text-to-text") labels.push_back("vision");
+        nlohmann::json out = native_answer(
+            checkpoint, registry_source, "vllm", "safetensors", repo_name + "-vLLM", labels,
+            nlohmann::json::array({variant_json("default", "config.json", repo_files, total)}));
+        out["size"] = static_cast<double>(total) / 1e9;
+        return out;
+    }
+    return std::nullopt;
+}
+
 nlohmann::json fetch_pull_variants(const models::ArtifactSourceResolver& resolver,
                                    const std::string& checkpoint,
                                    const std::string& registry_source,
@@ -564,13 +704,21 @@ nlohmann::json fetch_pull_variants(const models::ArtifactSourceResolver& resolve
         return out;
     }
 
+    if (auto native = classify_native_repository(
+            checkpoint, remote_registry_source_name(source),
+            normalize_registry_search_result(source, repository.raw_metadata).task,
+            repo_files, file_sizes)) {
+        return *native;
+    }
+
     auto vset = enumerate_gguf_variants(repo_files, file_sizes);
     if (vset.variants.empty()) {
         throw std::invalid_argument(
             "No supported model files found in repository " + checkpoint +
-            ". Supported repository types: GGUF models (*.gguf), ONNX RyzenAI models, and "
+            ". Supported repository types: GGUF models (*.gguf), ONNX RyzenAI models, "
             "Lemonade Omni collections (a '" + manifest_filename +
-            "' manifest exported by 'lemonade export')");
+            "' manifest exported by 'lemonade export'), whisper.cpp models (ggml-*.bin), "
+            "single-file image checkpoints, and Hugging Face safetensors chat models for vLLM");
     }
 
     nlohmann::json compatibility_metadata = repository.raw_metadata;

@@ -858,7 +858,7 @@ A `pause` or `cancel` for a job that already finished leaves it as it is.
 ## `GET /v1/registry/search`
 <sub>![Status](https://img.shields.io/badge/status-fully_available-green)</sub>
 
-Searches Hugging Face or ModelScope for repositories matching a text query. The results are candidates chosen from registry metadata, so the desktop app's Model Manager checks each one with [`GET /v1/pull/variants`](#get-v1pullvariants) and offers a download only for repositories whose files pass.
+Searches Hugging Face or ModelScope for repositories matching a text query. The results are candidates chosen from registry metadata, so the desktop app's Model Manager checks each one with [`GET /v1/pull/variants`](#get-v1pullvariants) and offers a download only for repositories whose files pass. An identical search is answered from memory for five minutes, identical searches in flight share one upstream request, and a registry that rate-limited a search is not asked again until its `Retry-After` has passed.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -870,6 +870,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `source` (query) | No | Registry to search: `huggingface` or `modelscope`, also accepted as `hf` and `ms`. Defaults to `huggingface`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `limit` (query) | No | Maximum number of results, from `1` to `50`. Defaults to `12`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `format` (query) | No | `gguf` limits a Hugging Face search to GGUF repositories and favors them in a ModelScope search. `loom` limits a Hugging Face search to repositories tagged `loom-serve`, the bundles the `loom` recipe runs. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `kind` (query) | No | Kind of model to search for. `llm` (the default) keeps text and vision language models and the embedding and reranking models llama.cpp serves, and drops image, audio and video pipelines. `image`, `transcription` and `tts` keep only that kind, which Hugging Face filters by its pipeline tag within the same single request. `all` drops nothing. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 ### Example
 
@@ -930,6 +931,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `source` - The registry searched, by its canonical name.
 - `query` - The query, trimmed.
 - `format` - Present only when `format` was requested.
+- `kind` - Present only when `kind` was requested.
 - `total` - Matches the registry reports; can exceed the results returned.
 - `results` - Up to `limit` repositories.
   - `repository_id` - Repository id, such as `unsloth/Qwen3-8B-GGUF`.
@@ -948,9 +950,9 @@ Requires `LEMONADE_API_KEY` when it is set.
 | Status | Code | When |
 |--------|------|------|
 | `400` |  | `query` (or `q`) is shorter than 3 characters after trimming |
-| `400` |  | `source` names an unsupported registry, `limit` is not an integer from 1 to 50, or `format` is not `gguf` or `loom`, or `format=loom` names a registry other than Hugging Face |
+| `400` |  | `source` names an unsupported registry, `limit` is not an integer from 1 to 50, `format` is not `gguf` or `loom`, `format=loom` names a registry other than Hugging Face, or `kind` is not `llm`, `image`, `transcription`, `tts` or `all` |
 | `400` | `lemond_offline` | `offline` is set to `true` |
-| `429` |  | The upstream registry rate-limits the request; `error.upstream_status_code` is its status |
+| `429` |  | The upstream registry rate-limits the request, now or within its `Retry-After`; `error.upstream_status_code` is its status and the `Retry-After` header, when present, the seconds to wait |
 | `502` |  | The upstream registry answers with another error; `error.upstream_status_code` is its status |
 | `502` |  | The search fails with no upstream status, for example on a network error |
 <!-- END GENERATED: lemonade.registry_search -->
@@ -1013,8 +1015,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 
 - `checkpoint` - Echoed input (normalized to `owner/repo` when given as a URL).
 - `source` - Registry the variants came from.
-- `recipe` - Suggested recipe: `llamacpp` for a GGUF repo, `ryzenai-llm` for an ONNX RyzenAI repo, `collection.omni` for an exported collection.
-- `repo_kind` - Kind of repository: `gguf`, `onnx-ryzenai` or `collection`.
+- `recipe` - Suggested recipe: `llamacpp` for a GGUF repo, `ryzenai-llm` for an ONNX RyzenAI repo, `collection.omni` for an exported collection, `loom` for a Loom bundle, `whispercpp` for `ggml-*.bin` weights, `sd-cpp` for single-file checkpoints in an image repository, and `vllm` for a Hugging Face safetensors chat model.
+- `repo_kind` - Kind of repository: `gguf`, `onnx-ryzenai`, `collection`, `loom`, `ggml` (whisper.cpp), `diffusion` (sd.cpp) or `safetensors` (vLLM, pulled whole).
 - `suggested_name` - Repo id stripped of the `owner/` prefix; suitable for use as the `user.<name>` model name.
 - `suggested_labels` - Inferred labels: `vision` if any GGUF file name contains `mmproj`, `mtp` or `dflash` if a variant ships a draft model, plus `embeddings` or `reranking` if the repo id contains `embed` or `rerank`, and the recipe's deployment label (e.g. `chat`) when no other label names one.
 - `mmproj_files` - Bare filenames of the repo's GGUF files whose name contains `mmproj`; pass the first as `mmproj` to [`POST /v1/pull`](#post-v1pull) for a vision model.
@@ -1036,7 +1038,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `400` |  | `checkpoint` is missing or empty |
 | `400` |  | `checkpoint` is a URL whose registry disagrees with `source` |
 | `400` |  | `checkpoint` does not contain `/` |
-| `400` |  | `source` names an unsupported registry, the repository has no GGUF, ONNX RyzenAI or collection files, its collection manifest is invalid or too large, or the Hugging Face GGUF repository is one llama.cpp cannot run |
+| `400` |  | `source` names an unsupported registry, the repository has no GGUF, ONNX RyzenAI, collection, whisper.cpp, single-file image or vLLM files, its collection manifest is invalid or too large, or the Hugging Face GGUF repository is one llama.cpp cannot run |
 | `400` | `lemond_offline` | `offline` is set to `true` |
 | `404` |  | The registry has no such checkpoint |
 | `500` |  | Another failure occurs, for example a network error |

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,18 @@ std::string llamacpp_gguf_incompatibility(
 // True when `manifest` has the shape of an exported Lemonade Omni collection:
 // recipe "collection.omni", a non-empty `components` array and a `models` array.
 bool is_omni_collection_manifest(const nlohmann::json& manifest);
+
+// The /pull/variants answer for a repository whose backend is not llama.cpp,
+// judged from its files and provider task: whisper.cpp `ggml-*.bin` weights, a
+// single-file sd.cpp checkpoint in an image repository, or a transformers
+// safetensors model that vLLM serves (Hugging Face only, the one registry vLLM
+// downloads from). nullopt when the repository is none of these.
+std::optional<nlohmann::json> classify_native_repository(
+    const std::string& checkpoint,
+    const std::string& registry_source,
+    const std::string& task,
+    const std::vector<std::string>& repo_files,
+    const std::vector<std::pair<std::string, uint64_t>>& file_sizes);
 
 // Build the JSON response body for GET /api/v{0,1}/pull/variants.
 //

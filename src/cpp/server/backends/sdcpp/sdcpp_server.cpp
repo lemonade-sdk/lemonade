@@ -1,5 +1,6 @@
 #include "lemon/backends/sdcpp/sdcpp_server.h"
 #include "lemon/backends/sdcpp/sdcpp.h"
+#include "lemon/backends/sdcpp/sdcpp_checkpoint.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backend_manager.h"
@@ -519,8 +520,24 @@ void SDServer::load(const std::string& model_name,
     command.env = std::move(env_vars);
     command.port = port_;
     command.ready_endpoint = "/";
-    start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), false}, working_dir),
-                 command);
+    try {
+        start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), false}, working_dir),
+                     command);
+    } catch (const std::runtime_error& e) {
+        // A diffusion-only checkpoint passed alone through -m is the usual cause,
+        // and the roles it lacks are what the user has to add.
+        std::string missing;
+        for (const std::string& role : sdcpp::missing_companions(model_path)) {
+            const bool provided =
+                role == "vae" ? !vae_path.empty() : !(llm_path.empty() && t5xxl_path.empty());
+            if (provided) continue;
+            missing += (missing.empty() ? "" : ", ") + role;
+        }
+        if (missing.empty()) throw;
+        throw std::runtime_error(std::string(e.what()) +
+                                 ". The image checkpoint holds only the diffusion model; " +
+                                 sdcpp::kMissingCompanionsMarker + missing);
+    }
 }
 
 json SDServer::build_extra_args(const json& request, bool include_flow_shift) const {

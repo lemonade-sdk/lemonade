@@ -905,6 +905,14 @@ class EndpointTests(ServerTestBase):
         self.assertEqual(bad_format.status_code, 400)
         self.assertIn("format", bad_format.text)
 
+        bad_kind = requests.get(
+            f"{self.base_url}/registry/search",
+            params={"query": "qwen", "source": "modelscope", "kind": "chat"},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(bad_kind.status_code, 400)
+        self.assertIn("kind", bad_kind.text)
+
     def test_005_models_retrieve(self):
         """Test retrieving a specific model by ID with extended fields."""
         client = self.get_openai_client()

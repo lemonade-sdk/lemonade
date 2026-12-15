@@ -6,6 +6,7 @@
 
 import type { RecipeOptions } from './modelConfiguration';
 import { COLLECTION_IMAGE_SIZE } from './features/collections/collectionImageConfig';
+import { mergeRegistrySearches, plannedRegistrySearches, registrySearchRows, type PlannedRegistrySearch } from './features/models/registrySearch';
 import {
   resumeVideoJob,
   runVideoJob,
@@ -2658,19 +2659,25 @@ class LemonadeAPI {
     query: string,
     limit = 14,
     signal?: AbortSignal,
+    { ggufOnly = false }: { ggufOnly?: boolean } = {},
   ): Promise<RegistrySearchResponse> {
-    const search = (format: 'gguf' | 'loom') => this._json<RegistrySearchResponse>(
-      `/api/v1/registry/search?${new URLSearchParams({ source, query, limit: String(limit), format })}`,
+    const search = ({ format, kind, limit: count }: PlannedRegistrySearch) => this._json<RegistrySearchResponse>(
+      `/api/v1/registry/search?${new URLSearchParams({
+        source, query, limit: String(count),
+        ...(format ? { format } : {}),
+        ...(kind ? { kind } : {}),
+      })}`,
       { signal },
     );
-    if (source !== 'huggingface') return search('gguf');
-
-    // Loom bundles are a separate Hugging Face tag; a failure there must not
-    // take the GGUF results down with it.
-    const [gguf, loom] = await Promise.all([search('gguf'), search('loom').catch(() => null)]);
-    const seen = new Set((gguf.results || []).map(result => result.repository_id));
-    const extra = (loom?.results || []).filter(result => !seen.has(result.repository_id));
-    return { ...gguf, results: [...(gguf.results || []), ...extra] };
+    // The GGUF search stands alone; a failed search for another backend's
+    // repositories must not take its rows down with it.
+    const [gguf, ...planned] = plannedRegistrySearches(source, this.systemInfoData, limit);
+    const others = ggufOnly ? [] : planned;
+    const [primary, ...extras] = await Promise.all([
+      search(gguf),
+      ...others.map(request => search(request).catch(() => null)),
+    ]);
+    return mergeRegistrySearches(primary, extras);
   }
 
   // ── Model registration / pull ───────────────────────────────────
@@ -3220,7 +3227,7 @@ if (typeof window !== 'undefined') {
 }
 export default api;
 
-/* ── HuggingFace search (standalone — external API) ────────── */
+/* ── Registry search (through lemond) ─────────────────────── */
 
 export interface RegistrySearchResult {
   repository_id?: string;
@@ -3264,36 +3271,26 @@ export interface HFModelResult {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * Search Hugging Face for repositories the connected lemond can install. Every
+ * backend that runs there adds its own repositories unless `ggufOnly` keeps the
+ * search to GGUF, for callers that only ever pull with llama.cpp.
+ */
 export async function searchHuggingFace(
   query: string,
   signal?: AbortSignal,
+  { ggufOnly = false }: { ggufOnly?: boolean } = {},
 ): Promise<HFModelResult[]> {
-  const { filterHuggingFaceSearchResults, HUGGING_FACE_SEARCH_LIMIT } = await import(
+  const { HUGGING_FACE_SEARCH_LIMIT } = await import(
     /* webpackChunkName: "huggingface-search-utils" */ './features/models/huggingFaceSearch'
   );
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('Browser is offline; HuggingFace search is unavailable.');
   }
-  const params = new URLSearchParams({
-    search: query,
-    filter: 'gguf',
-    sort: 'downloads',
-    direction: '-1',
-    limit: String(HUGGING_FACE_SEARCH_LIMIT),
-  });
-  // Variant/file details are fetched on demand via pullVariants()
-  const resp = await fetch(
-    `https://huggingface.co/api/models?${params}`,
-    { signal },
-  );
-  if (!resp.ok) {
-    throw new Error(`HuggingFace search failed with HTTP ${resp.status}`);
-  }
-  const data = await resp.json();
-  return Array.isArray(data)
-    ? filterHuggingFaceSearchResults(data)
-      .map((item: HFModelResult) => ({ ...item, source: 'huggingface' as const }))
-    : [];
+  // Through lemond rather than huggingface.co, so HF_ENDPOINT and HF_TOKEN apply
+  // and lemond's search cache serves every client.
+  const payload = await api.registrySearch('huggingface', query, HUGGING_FACE_SEARCH_LIMIT, signal, { ggufOnly });
+  return registrySearchRows(payload, 'huggingface');
 }
 
 export async function searchModelScope(
@@ -3301,35 +3298,5 @@ export async function searchModelScope(
   signal?: AbortSignal,
 ): Promise<HFModelResult[]> {
   const payload = await api.registrySearch('modelscope', query, 14, signal);
-  if (payload.error) {
-    const message = typeof payload.error === 'string'
-      ? payload.error
-      : payload.error.message || 'ModelScope registry search failed';
-    throw new Error(message);
-  }
-  const deduplicated = new Map<string, HFModelResult>();
-  for (const result of Array.isArray(payload.results) ? payload.results : []) {
-    const id = typeof result.repository_id === 'string' ? result.repository_id.trim() : '';
-    const source = typeof result.source === 'string' ? result.source.toLowerCase() : 'modelscope';
-    if (!id || (source !== 'modelscope' && source !== 'ms')) continue;
-    if (!deduplicated.has(id)) {
-      deduplicated.set(id, {
-        id,
-        modelId: id,
-        likes: typeof result.likes === 'number' ? result.likes : 0,
-        downloads: typeof result.downloads === 'number' ? result.downloads : 0,
-        tags: Array.isArray(result.tags) ? result.tags : [],
-        pipeline_tag: typeof result.task === 'string' ? result.task : undefined,
-        capabilities: Array.isArray(result.capabilities) ? result.capabilities : undefined,
-        input_modalities: Array.isArray(result.input_modalities) ? result.input_modalities : undefined,
-        output_modalities: Array.isArray(result.output_modalities) ? result.output_modalities : undefined,
-        model_type: typeof result.model_type === 'string' ? result.model_type : undefined,
-        architecture: typeof result.architecture === 'string' ? result.architecture : undefined,
-        library_name: typeof result.library_name === 'string' ? result.library_name : undefined,
-        metadata: isObject(result.metadata) ? result.metadata : undefined,
-        source: 'modelscope',
-      });
-    }
-  }
-  return [...deduplicated.values()];
+  return registrySearchRows(payload, 'modelscope');
 }

@@ -19,9 +19,9 @@ const RouteError kSourceMismatch{
 const RouteError kMalformedCheckpoint{400, "", "`checkpoint` does not contain `/`"};
 const RouteError kUnsupportedRepo{
     400, "",
-    "`source` names an unsupported registry, the repository has no GGUF, ONNX RyzenAI or "
-    "collection files, its collection manifest is invalid or too large, or the Hugging Face "
-    "GGUF repository is one llama.cpp cannot run"};
+    "`source` names an unsupported registry, the repository has no GGUF, ONNX RyzenAI, "
+    "collection, whisper.cpp, single-file image or vLLM files, its collection manifest is "
+    "invalid or too large, or the Hugging Face GGUF repository is one llama.cpp cannot run"};
 const RouteError kCheckpointNotFound{404, "", "The registry has no such checkpoint"};
 const RouteError kVariantsFailed{
     500, "",
@@ -60,8 +60,8 @@ public:
             "properties": {
                 "checkpoint": {"type": "string", "description": "Echoed input (normalized to `owner/repo` when given as a URL)."},
                 "source": {"type": "string", "description": "Registry the variants came from."},
-                "recipe": {"type": "string", "description": "Suggested recipe: `llamacpp` for a GGUF repo, `ryzenai-llm` for an ONNX RyzenAI repo, `collection.omni` for an exported collection."},
-                "repo_kind": {"enum": ["gguf", "onnx-ryzenai", "collection"], "description": "Kind of repository: `gguf`, `onnx-ryzenai` or `collection`."},
+                "recipe": {"type": "string", "description": "Suggested recipe: `llamacpp` for a GGUF repo, `ryzenai-llm` for an ONNX RyzenAI repo, `collection.omni` for an exported collection, `loom` for a Loom bundle, `whispercpp` for `ggml-*.bin` weights, `sd-cpp` for single-file checkpoints in an image repository, and `vllm` for a Hugging Face safetensors chat model."},
+                "repo_kind": {"enum": ["gguf", "onnx-ryzenai", "collection", "loom", "ggml", "diffusion", "safetensors"], "description": "Kind of repository: `gguf`, `onnx-ryzenai`, `collection`, `loom`, `ggml` (whisper.cpp), `diffusion` (sd.cpp) or `safetensors` (vLLM, pulled whole)."},
                 "suggested_name": {"type": "string", "description": "Repo id stripped of the `owner/` prefix; suitable for use as the `user.<name>` model name."},
                 "suggested_labels": {"type": "array", "items": {"type": "string"},
                                      "description": "Inferred labels: `vision` if any GGUF file name contains `mmproj`, `mtp` or `dflash` if a variant ships a draft model, plus `embeddings` or `reranking` if the repo id contains `embed` or `rerank`, and the recipe's deployment label (e.g. `chat`) when no other label names one."},

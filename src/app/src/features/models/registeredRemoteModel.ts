@@ -1,8 +1,8 @@
 import type { ModelInfo, ModelRegistryProvider, PullVariantsResult } from '../../api';
 
 /**
- * Reuse lemond's existing model ID when its recorded GGUF exactly matches the selected file,
- * or, for a Loom bundle, when it records the same bundle repository.
+ * Reuse lemond's existing model ID when its recorded file exactly matches the selected one,
+ * or, for a Loom bundle or a vLLM repository, when it records the same repository.
  */
 export function findRegisteredRemoteModel(
   models: readonly ModelInfo[],
@@ -13,12 +13,12 @@ export function findRegisteredRemoteModel(
   details?: PullVariantsResult,
 ): ModelInfo | undefined {
   const backend = recipe.toLowerCase();
-  if (backend === 'loom') {
-    return models.find(model => String(model.recipe || '').toLowerCase() === 'loom'
+  if (backend === 'loom' || backend === 'vllm') {
+    return models.find(model => String(model.recipe || '').toLowerCase() === backend
       && String(model.checkpoint || '') === repository
       && String(model.registry_source || model.source || 'huggingface').toLowerCase() === provider);
   }
-  if (!['llamacpp', 'strata'].includes(backend) ||
+  if (!['llamacpp', 'strata', 'whispercpp', 'sd-cpp'].includes(backend) ||
       (backend === 'llamacpp' && details?.mmproj_files?.length)) return undefined;
   const file = details?.variants?.find(variant => variant.name === variantName)?.primary_file;
   if (!file) return undefined;

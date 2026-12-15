@@ -26,6 +26,7 @@
 #include "models/model_info.h"
 #include "models/registry_documents.h"
 #include "models/registry_id.h"
+#include "models/registry_search_cache.h"
 #include "models/registry_types.h"
 #include "models/recipe_options_store.h"
 #include "models/store.h"
@@ -205,7 +206,8 @@ public:
     RegistrySearchResponse search_registry(const std::string& source,
                                            const std::string& query,
                                            std::size_t limit,
-                                           RegistrySearchFormat format) const;
+                                           RegistrySearchFormat format,
+                                           RegistrySearchKind kind = RegistrySearchKind::Llm) const;
 
     // Delete a model
     void delete_model(const std::string& model_name);
@@ -424,6 +426,7 @@ private:
 
     std::shared_ptr<const models::CatalogFetchClock> catalog_fetch_clock_ =
         std::make_shared<models::CatalogFetchClock>();
+    models::RegistrySearchCache registry_search_cache_;
     // The published model set, its catalogs and the rules for changing either. Declared
     // before what reads it: destruction runs in reverse.
     models::ModelStore store_;

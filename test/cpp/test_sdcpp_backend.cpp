@@ -1,6 +1,9 @@
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -8,6 +11,7 @@
 
 #include <httplib.h>
 
+#include <lemon/backends/sdcpp/sdcpp_checkpoint.h>
 #include <lemon/backends/sdcpp/sdcpp_server.h>
 #include <lemon/utils/http_client.h>
 
@@ -334,7 +338,103 @@ void test_negative_seed_becomes_random() {
 
 } // namespace
 
+void write_le(std::ofstream& out, std::uint64_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i) out.put(static_cast<char>((value >> (8 * i)) & 0xff));
+}
+
+std::filesystem::path write_safetensors(const std::string& name,
+                                        const std::vector<std::string>& tensors) {
+    std::string header = "{\"__metadata__\":{\"format\":\"pt\"}";
+    for (const auto& tensor : tensors) {
+        header += ",\"" + tensor + "\":{\"dtype\":\"F16\",\"shape\":[1],\"data_offsets\":[0,2]}";
+    }
+    header += "}";
+    const auto path = std::filesystem::temp_directory_path() / name;
+    std::ofstream out(path, std::ios::binary);
+    write_le(out, header.size(), 8);
+    out << header << "xx";
+    return path;
+}
+
+std::filesystem::path write_gguf(const std::string& name, const std::vector<std::string>& tensors) {
+    const auto path = std::filesystem::temp_directory_path() / name;
+    std::ofstream out(path, std::ios::binary);
+    const auto string = [&out](const std::string& value) {
+        write_le(out, value.size(), 8);
+        out << value;
+    };
+    out << "GGUF";
+    write_le(out, 3, 4);
+    write_le(out, tensors.size(), 8);
+    write_le(out, 2, 8);
+    string("general.architecture");
+    write_le(out, 8, 4);
+    string("flux");
+    string("general.tags");
+    write_le(out, 9, 4);
+    write_le(out, 8, 4);
+    write_le(out, 2, 8);
+    string("image");
+    string("diffusion");
+    for (const auto& tensor : tensors) {
+        string(tensor);
+        write_le(out, 2, 4);
+        write_le(out, 64, 8);
+        write_le(out, 64, 8);
+        write_le(out, 1, 4);
+        write_le(out, 0, 8);
+    }
+    return path;
+}
+
+void test_missing_companions_are_read_from_the_checkpoint() {
+    using lemon::backends::sdcpp::missing_companions;
+    const auto all_in_one = write_safetensors(
+        "lemonade-sd-all-in-one.safetensors",
+        {"model.diffusion_model.input_blocks.0.weight", "first_stage_model.decoder.conv_in.weight",
+         "cond_stage_model.transformer.text_model.embeddings.weight"});
+    check("an all-in-one checkpoint needs no companions", missing_companions(all_in_one.string()).empty());
+
+    const auto sdxl = write_safetensors(
+        "lemonade-sdxl.safetensors",
+        {"model.diffusion_model.out.weight", "first_stage_model.encoder.weight",
+         "conditioner.embedders.0.transformer.weight"});
+    check("SDXL's conditioner counts as its text encoder", missing_companions(sdxl.string()).empty());
+
+    const auto diffusion_only = write_safetensors("lemonade-flux.safetensors",
+                                                  {"double_blocks.0.img_attn.qkv.weight"});
+    check("a diffusion-only safetensors file lacks both companions",
+          missing_companions(diffusion_only.string()) ==
+              std::vector<std::string>({"text_encoder", "vae"}));
+
+    const auto gguf = write_gguf("lemonade-qwen-image.gguf",
+                                 {"transformer_blocks.0.attn.to_q.weight", "img_in.weight"});
+    check("a diffusion-only GGUF lacks both companions",
+          missing_companions(gguf.string()) == std::vector<std::string>({"text_encoder", "vae"}));
+
+    const auto with_vae = write_gguf("lemonade-with-vae.gguf",
+                                     {"double_blocks.0.weight", "vae.decoder.conv_in.weight"});
+    check("a checkpoint with its VAE lacks only the text encoder",
+          missing_companions(with_vae.string()) == std::vector<std::string>({"text_encoder"}));
+
+    const auto pickle = std::filesystem::temp_directory_path() / "lemonade-upscaler.pth";
+    {
+        std::ofstream out(pickle, std::ios::binary);
+        out << "PK\x03\x04 not a tensor header";
+    }
+    check("an unreadable format is not diagnosed", missing_companions(pickle.string()).empty());
+    check("a missing file is not diagnosed",
+          missing_companions((std::filesystem::temp_directory_path() / "lemonade-none.gguf").string())
+              .empty());
+
+    for (const auto& path : {all_in_one, sdxl, diffusion_only, gguf, with_vae, pickle}) {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+}
+
 int main() {
+    test_missing_companions_are_read_from_the_checkpoint();
     test_a_few_failed_polls_are_tolerated();
     test_progress_is_reported();
     test_persistent_failed_polls_give_up();

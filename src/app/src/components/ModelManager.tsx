@@ -11,7 +11,9 @@ import {
   isCompatibleHuggingFaceRecipe,
   isCompatibleHuggingFaceVariantResult,
   isStrataGguf,
+  wantsHuggingFaceBackendDetection,
 } from '../features/models/huggingFaceSearch';
+import { missingCompanionRoles, recipeMayRunHere } from '../features/models/registrySearch';
 import { DEFAULT_CONTEXT_SIZE } from '../modelConfiguration';
 import { canAddEngineVariant, collectCompanionCheckpoints, companionCheckpointFields, engineVariantGroups, modelCompanionCheckpoints, variantNameTaken, variantSource, type VariantSource } from '../features/models/engineVariants';
 import { DownloadListItem, activeDownloadForModel, downloadStore, isDownloadActive } from '../features/downloadManager/downloadStore';
@@ -504,6 +506,8 @@ type ProviderEnabledState = Record<ModelRegistryProvider, boolean>;
 const REMOTE_SEARCH_CACHE = new Map<string, HFModelResult[]>();
 const REMOTE_VARIANT_CACHE = new Map<string, PullVariantsResult | null>();
 const MODELSCOPE_RESULT_LIMIT = 10;
+// lemond's /registry/search refuses shorter queries; asking would only return an error.
+const REMOTE_SEARCH_MIN_QUERY_LENGTH = 3;
 const REMOTE_VARIANT_CONCURRENCY = 4;
 const FOCUS_SYSTEM_INFO_MAX_AGE_MS = 10_000;
 
@@ -523,8 +527,11 @@ const PROVIDER_META: Record<ModelRegistryProvider, { label: string; compactLabel
   },
 };
 
+// Recipes whose variants are single files that the checkpoint names directly.
+const FILE_VARIANT_RECIPES = new Set(['strata', 'whispercpp', 'sd-cpp']);
+
 function remoteVariantCheckpoint(modelId: string, variantName: string, recipe: string, variants?: PullVariantsResult): string {
-  if (recipe === 'strata') {
+  if (FILE_VARIANT_RECIPES.has(recipe)) {
     const file = variants?.variants.find(variant => variant.name === variantName)?.primary_file || variantName;
     return `${modelId}:${file}`;
   }
@@ -543,7 +550,8 @@ function remoteDefaultModelName(
   const suggested = variants?.suggested_name || modelId.split('/').pop() || modelId;
   const providerScoped = provider === 'modelscope' ? `${suggested}-modelscope` : suggested;
   if (recipe === 'strata') return `${providerScoped}-${variantName}-Strata`;
-  if (String(recipe || '').toLowerCase() !== 'llamacpp' || !variantName) return providerScoped;
+  const perFile = String(recipe || '').toLowerCase() === 'llamacpp' || FILE_VARIANT_RECIPES.has(recipe);
+  if (!perFile || !variantName) return providerScoped;
   return `${providerScoped}-${variantName}`;
 }
 
@@ -1185,6 +1193,9 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [editingCustomModelName, setEditingCustomModelName] = useState<string | null>(null);
   const [customError, setCustomError] = useState<string | null>(null);
+  // Companion roles lemond named when this model failed to load; the editor
+  // requires exactly these until the definition is saved.
+  const [missingCompanions, setMissingCompanions] = useState<string[]>([]);
   const [customJsonNotice, setCustomJsonNotice] = useState<string | null>(null);
   const [externalModelDeleteNotice, setExternalModelDeleteNotice] = useState<ExternalModelDeleteNotice | null>(null);
   const [customDraft, setCustomDraft] = useState<CustomModelDraftState>(() => createEmptyCustomDraft());
@@ -1357,7 +1368,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
   useEffect(() => {
     const q = searchQuery.trim();
-    if (q.length < 2 || !providerEnabled.huggingface) {
+    if (q.length < REMOTE_SEARCH_MIN_QUERY_LENGTH || !providerEnabled.huggingface) {
       setHfResults([]);
       setHfLoading(false);
       setHfError(null);
@@ -1409,7 +1420,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
   useEffect(() => {
     const q = searchQuery.trim();
-    if (q.length < 2 || !providerEnabled.modelscope) {
+    if (q.length < REMOTE_SEARCH_MIN_QUERY_LENGTH || !providerEnabled.modelscope) {
       setModelScopeResults([]);
       setModelScopeLoading(false);
       setModelScopeError(null);
@@ -1456,7 +1467,8 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
             const candidate = candidates[next++];
             try {
               const variants = await loadRemoteVariants('modelscope', candidate.id, ac.signal);
-              if (!variants?.variants?.length || validated.some(item => item.result.id === candidate.id)) continue;
+              if (!variants || !isCompatibleHuggingFaceVariantResult(variants, recipe => recipeMayRunHere(api.systemInfoData, recipe))
+                || validated.some(item => item.result.id === candidate.id)) continue;
               setRemoteVariants(prev => ({ ...prev, [providerKey('modelscope', candidate.id)]: variants }));
               validated.push({ result: candidate, order });
               publishValidated();
@@ -1494,20 +1506,25 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   // Enrich HF rows with server-derived suggested_labels/mmproj metadata. The
   // module cache makes this a one-time probe per provider/repository, and these
   // probes only follow a new search result set — never a local filter change.
+  // Every row is probed: each search already caps how many rows it adds.
+  // hfDetectedRecipes holds the installable recipe of a probed row, or null for
+  // a row nothing here can install.
   useEffect(() => {
     if (!providerEnabled.huggingface || hfResults.length === 0) return;
     const ac = new AbortController();
     let next = 0;
-    const candidates = hfResults.slice(0, 12);
+    const candidates = hfResults;
+    const canRun = (recipe: string) => recipeMayRunHere(api.systemInfoData, recipe);
     const worker = async () => {
       while (!ac.signal.aborted && next < candidates.length) {
         const candidate = candidates[next++];
         const key = providerKey('huggingface', candidate.id);
-        if (remoteVariants[key] || Object.prototype.hasOwnProperty.call(hfDetectedRecipes, key)) continue;
+        if (Object.prototype.hasOwnProperty.call(hfDetectedRecipes, key)) continue;
+        if (isCompatibleHuggingFaceVariantResult(remoteVariants[key], canRun)) continue;
         try {
           const variants = await loadRemoteVariants('huggingface', candidate.id, ac.signal);
           if (ac.signal.aborted) continue;
-          if (variants && isCompatibleHuggingFaceVariantResult(variants)) {
+          if (variants && isCompatibleHuggingFaceVariantResult(variants, canRun)) {
             setRemoteVariants(prev => ({ ...prev, [key]: variants }));
             setHfDetectedRecipes(prev => ({ ...prev, [key]: variants.recipe }));
             continue;
@@ -1515,18 +1532,23 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
         } catch (error) {
           if (ac.signal.aborted) continue;
         }
+        if (!wantsHuggingFaceBackendDetection(candidate)) {
+          setHfDetectedRecipes(prev => ({ ...prev, [key]: null }));
+          continue;
+        }
         try {
           const recipe = await detectHuggingFaceBackend(candidate.id, ac.signal);
           if (ac.signal.aborted) continue;
-          setHfDetectedRecipes(prev => ({ ...prev, [key]: recipe }));
-          if (recipe && isCompatibleHuggingFaceRecipe(recipe)) {
+          const installable = recipe && isCompatibleHuggingFaceRecipe(recipe) ? recipe : null;
+          setHfDetectedRecipes(prev => ({ ...prev, [key]: installable }));
+          if (installable) {
             setRemoteVariants(prev => ({
               ...prev,
               [key]: {
                 checkpoint: candidate.id,
                 source: 'huggingface',
-                recipe,
-                repo_kind: recipe === 'flm' ? 'flm' : 'onnx',
+                recipe: installable,
+                repo_kind: installable === 'flm' ? 'flm' : 'onnx',
                 suggested_name: candidate.id.split('/').pop() || candidate.id,
                 suggested_labels: [],
                 mmproj_files: [],
@@ -1550,8 +1572,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   useEffect(() => {
     if (!selectedRemoteModel || selectedRemoteProvider !== 'huggingface') return;
     const key = providerKey('huggingface', selectedRemoteModel.id);
-    if (!Object.prototype.hasOwnProperty.call(hfDetectedRecipes, key)
-      || isCompatibleHuggingFaceRecipe(hfDetectedRecipes[key])) return;
+    if (hfDetectedRecipes[key] !== null) return;
     setSelectedRemoteModel(null);
     setMobileDetailOpen(false);
   }, [hfDetectedRecipes, selectedRemoteModel, selectedRemoteProvider]);
@@ -1731,7 +1752,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
       if (latestLoadRequestRef.current === name) onModelSelect(name);
     } catch (err) {
       console.error('Load failed:', err);
-      showModelError(name, friendlyErrorMessage(err));
+      if (!openMissingCompanionsEditor(model, err)) showModelError(name, friendlyErrorMessage(err));
     }
     clearBusy(name);
   };
@@ -1940,7 +1961,7 @@ ${t('Shared model files are kept while another registration references them.')}`
           if (latestLoadRequestRef.current === name) onModelSelect(name);
         } catch (err) {
           console.error('Load after pull failed:', err);
-          showModelError(name, friendlyErrorMessage(err));
+          if (!openMissingCompanionsEditor(model, err)) showModelError(name, friendlyErrorMessage(err));
         }
         clearBusy(name);
       },
@@ -2089,6 +2110,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     setEditingCustomModelName(null);
     setCustomDraft(createEmptyCustomDraft(mode));
     setCustomError(null);
+    setMissingCompanions([]);
     setShowCustomForm(true);
     setMobileDetailOpen(true);
     void refreshCustomRecipeAvailability();
@@ -2117,8 +2139,23 @@ ${t('Shared model files are kept while another registration references them.')}`
     setEditingCustomModelName(name);
     setCustomDraft(customDraftFromModel(model));
     setCustomError(null);
+    setMissingCompanions([]);
     setShowCustomForm(true);
     void refreshCustomRecipeAvailability();
+  };
+
+  // An image model whose file holds only the diffusion model fails to load; the
+  // way forward is its definition, so open that with the missing parts named.
+  const openMissingCompanionsEditor = (model: ModelInfo, err: unknown): boolean => {
+    const roles = missingCompanionRoles(friendlyErrorMessage(err));
+    if (roles.length === 0 || !modelIsCustom(model)) return false;
+    openCustomCollectionEditor(model);
+    setMissingCompanions(roles);
+    const parts = roles.length > 1 ? t('a text encoder and a VAE')
+      : roles[0] === 'vae' ? t('a VAE') : t('a text encoder');
+    setCustomError(t('{model} holds only the diffusion model and needs {parts}. Add the checkpoints below, save, and load it again.',
+      { model: String(model.display_name || modelName(model)), parts }));
+    return true;
   };
 
   const closeCustomForm = () => {
@@ -2428,8 +2465,11 @@ ${t('Shared model files are kept while another registration references them.')}`
           throw new Error(t('This model name already exists. Choose a different name.'));
         }
       }
-      const registration = await api.registerModelDefinition(saved.name, customDraft.variantSource
-        ? { ...definition, source: customDraft.variantSource }
+      // An edited definition keeps the registry it was pulled from.
+      const editedModel = editingCustomModelName ? findCurrentModel(editingCustomModelName) : null;
+      const source = customDraft.variantSource || (editedModel ? variantSource(editedModel) : null);
+      const registration = await api.registerModelDefinition(saved.name, source
+        ? { ...definition, source }
         : definition);
       const persistedName = typeof registration.model_name === 'string' && registration.model_name.trim()
         ? registration.model_name.trim()
@@ -2632,15 +2672,13 @@ ${t('Shared model files are kept while another registration references them.')}`
   }, [allModels]);
 
   const filterRemoteResults = useCallback((provider: ModelRegistryProvider, results: HFModelResult[]) => {
-    if (!providerEnabled[provider] || searchQuery.trim().length < 2 || primaryFilter !== 'all') return [];
+    if (!providerEnabled[provider] || searchQuery.trim().length < REMOTE_SEARCH_MIN_QUERY_LENGTH || primaryFilter !== 'all') return [];
     const strataBackends = systemRecipeEntries(systemInfo)?.flatMap(
       ([recipe, raw]) => recipe === 'strata' ? visibleBackendEntries(raw).map(([backend]) => backend) : []) || [];
     return results.filter(result => {
       const key = providerKey(provider, result.id);
       const variants = remoteVariants[key];
-      if (provider === 'huggingface'
-        && Object.prototype.hasOwnProperty.call(hfDetectedRecipes, key)
-        && !isCompatibleHuggingFaceRecipe(hfDetectedRecipes[key])) return false;
+      if (provider === 'huggingface' && hfDetectedRecipes[key] === null) return false;
       const info = remoteResultAsModelInfo(result, variants);
       if (!modelMatchesTasks(info, taskFilters)) return false;
       const strataMatch = variants?.recipe === 'llamacpp'
@@ -2789,15 +2827,18 @@ ${t('Shared model files are kept while another registration references them.')}`
 
   /* ── Stats ───────────────────────────────────────────────── */
   const searchActive = searchQuery.trim().length >= 2;
-  const hasHuggingFaceActivity = searchActive && primaryFilter === 'all' && providerEnabled.huggingface;
-  const hasModelScopeActivity = searchActive && primaryFilter === 'all' && providerEnabled.modelscope;
+  const remoteSearchActive = searchQuery.trim().length >= REMOTE_SEARCH_MIN_QUERY_LENGTH;
+  const hasHuggingFaceActivity = remoteSearchActive && primaryFilter === 'all' && providerEnabled.huggingface;
+  const hasModelScopeActivity = remoteSearchActive && primaryFilter === 'all' && providerEnabled.modelscope;
   const hasRemoteActivity = hasHuggingFaceActivity || hasModelScopeActivity;
   const providerCounts: Record<ModelRegistryProvider, number> = {
     huggingface: hasHuggingFaceActivity ? filteredHfResults.length : 0,
     modelscope: hasModelScopeActivity ? filteredModelScopeResults.length : 0,
   };
   const isCustomOmniCollectionDraft = customDraft.capability === 'omni' && customDraft.omniSource === 'collection';
-  const customFormTitle = customDraft.variantSource ? t('Add engine variant') : editingCustomModelName ? 'Edit Omni collection' : (isCustomOmniCollectionDraft ? 'Custom Omni collection' : 'Custom model');
+  const customFormTitle = customDraft.variantSource ? t('Add engine variant')
+    : editingCustomModelName ? (isCustomOmniCollectionDraft ? 'Edit Omni collection' : t('Edit custom model'))
+    : (isCustomOmniCollectionDraft ? 'Custom Omni collection' : 'Custom model');
   const customRecipeOptions = recipeOptionsForDraft(customDraft.capability, customDraft.omniSource);
   const selectedCustomRecipe = customRecipeOptions.find(option => option.value === customDraft.recipe) || customRecipeOptions[0];
   const selectedCustomRecipeName = selectedCustomRecipe?.recipe || optionRecipe(customDraft.recipe);
@@ -2868,7 +2909,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     const error = provider === 'huggingface' ? hfError : modelScopeError;
     const results = provider === 'huggingface' ? filteredHfResults : filteredModelScopeResults;
     const enabled = providerEnabled[provider];
-    if (!searchActive || !enabled) return null;
+    if (!remoteSearchActive || !enabled) return null;
     const rovingId = remoteRovingId(provider, results);
     return (
       <section
@@ -3014,7 +3055,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         onTagFiltersChange={setTagFilters}
         providerEnabled={providerEnabled}
         providerCounts={providerCounts}
-        searchActive={searchActive}
+        searchActive={remoteSearchActive}
         onToggleProvider={toggleProvider}
         storageInfo={storageInfo}
         collapsed={navRailCollapsed}
@@ -3213,7 +3254,8 @@ ${t('Shared model files are kept while another registration references them.')}`
                       : role === 'vae' ? t('VAE checkpoint') : t('{role} checkpoint', { role });
                     const value = Object.prototype.hasOwnProperty.call(customDraft.companionCheckpoints, role)
                       ? customDraft.companionCheckpoints[role] : '';
-                    const required = supported && (field.required || (requiresTheNoiseCompanions && ['text_encoder', 'vae'].includes(role)));
+                    const required = supported && (field.required || missingCompanions.includes(role)
+                      || (requiresTheNoiseCompanions && ['text_encoder', 'vae'].includes(role)));
                     const invalid = !supported || (required && !value.trim() && (missingTheNoiseCompanions || Boolean(customError)));
                     const fallbackExample = role === 'mmproj' ? 'repo/model:mmproj-model-f16.gguf'
                       : role === 'text_encoder' ? 'repo/text-encoder:model.safetensors'

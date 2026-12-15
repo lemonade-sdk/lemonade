@@ -808,7 +808,8 @@ std::optional<std::string> ModelManager::resolve_alias(const std::string& alias_
 RegistrySearchResponse ModelManager::search_registry(const std::string& source_name,
                                                              const std::string& query,
                                                              std::size_t limit,
-                                                             RegistrySearchFormat format) const {
+                                                             RegistrySearchFormat format,
+                                                             RegistrySearchKind kind) const {
     const auto source = parse_remote_registry_source(source_name);
     models::ArtifactRef probe;
     probe.registry = source;
@@ -817,7 +818,9 @@ RegistrySearchResponse ModelManager::search_registry(const std::string& source_n
         throw std::runtime_error(remote_registry_display_name(source) +
                                  " does not support model search");
     }
-    return repository->search(query, limit, format);
+    return registry_search_cache_.search(
+        {source, query, limit, format, kind},
+        [&] { return repository->search(query, limit, format, kind); });
 }
 
 void ModelManager::delete_model(const std::string& model_name) {

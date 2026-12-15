@@ -61,18 +61,24 @@ async function mockCatalogWithCollidingNames(
       },
     }),
   );
-  await page.route('**huggingface.co/api/models**', route =>
-    route.fulfill({
-      json: [activeRepository, collidingRepository].map((id, index) => ({
-        id,
-        modelId: id,
+  await page.route('**/api/v1/registry/search?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const results = params.get('source') !== 'huggingface' || params.get('format') !== 'gguf'
+      ? []
+      : [activeRepository, collidingRepository].map((id, index) => ({
+        repository_id: id,
+        display_name: id.split('/').pop(),
+        source: 'huggingface',
         likes: 10 - index,
         downloads: 100 - index,
         tags: ['gguf', 'text-generation'],
-        pipeline_tag: 'text-generation',
-      })),
-    }),
-  );
+        task: 'text-generation',
+        has_gguf: true,
+      }));
+    return route.fulfill({
+      json: { source: params.get('source'), query: params.get('query'), total: results.length, results },
+    });
+  });
   await page.route('**/api/v1/pull/variants?**', route => {
     const checkpoint = new URL(route.request().url()).searchParams.get('checkpoint') || '';
     return route.fulfill({

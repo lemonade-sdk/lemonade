@@ -254,17 +254,64 @@ bool has_gguf_metadata(const std::string& repo_id,
     return false;
 }
 
-bool excluded_generation_task(const std::string& task) {
+bool task_in(const std::string& task, std::initializer_list<const char*> tasks) {
+    return std::any_of(tasks.begin(), tasks.end(),
+                       [&task](const char* candidate) { return task == candidate; });
+}
+
+// ModelScope spells some tasks its own way (`text-to-image-synthesis`,
+// `auto-speech-recognition`), so the narrow kinds accept both spellings.
+bool excluded_generation_task(const std::string& task, RegistrySearchKind kind) {
+    if (task.empty()) return false;
     const std::string normalized = lower_copy(task);
-    static const std::vector<std::string> excluded = {
-        "automatic-speech-recognition", "text-to-speech", "audio-text-to-text",
-        "text-to-audio", "audio-to-audio", "voice-activity-detection",
-        "text-to-image", "image-to-image", "image-to-video", "image-to-3d",
-        "image-text-to-image", "image-text-to-video", "unconditional-image-generation",
-        "image-segmentation", "object-detection", "depth-estimation", "mask-generation",
-        "zero-shot-object-detection", "text-to-video", "text-to-3d", "video-to-video",
-    };
-    return std::find(excluded.begin(), excluded.end(), normalized) != excluded.end();
+    switch (kind) {
+    case RegistrySearchKind::Llm:
+        return task_in(normalized, {
+            "automatic-speech-recognition", "text-to-speech", "audio-text-to-text",
+            "text-to-audio", "audio-to-audio", "voice-activity-detection",
+            "text-to-image", "image-to-image", "image-to-video", "image-to-3d",
+            "image-text-to-image", "image-text-to-video", "unconditional-image-generation",
+            "image-segmentation", "object-detection", "depth-estimation", "mask-generation",
+            "zero-shot-object-detection", "text-to-video", "text-to-3d", "video-to-video",
+        });
+    case RegistrySearchKind::Image:
+        return !task_in(normalized, {
+            "text-to-image", "image-to-image", "image-text-to-image",
+            "unconditional-image-generation", "text-to-image-synthesis",
+        });
+    case RegistrySearchKind::Transcription:
+        return !task_in(normalized, {"automatic-speech-recognition", "auto-speech-recognition"});
+    case RegistrySearchKind::Tts:
+        return !task_in(normalized, {"text-to-speech"});
+    case RegistrySearchKind::All:
+        return false;
+    }
+    return false;
+}
+
+// Hugging Face takes a single `pipeline_tag`, so a narrow kind costs the same
+// one request as an unfiltered search.
+const char* huggingface_pipeline_facet(RegistrySearchKind kind) {
+    switch (kind) {
+    case RegistrySearchKind::Image: return "text-to-image";
+    case RegistrySearchKind::Transcription: return "automatic-speech-recognition";
+    case RegistrySearchKind::Tts: return "text-to-speech";
+    case RegistrySearchKind::Llm:
+    case RegistrySearchKind::All: return nullptr;
+    }
+    return nullptr;
+}
+
+int retry_after_seconds(const std::map<std::string, std::string>& headers) {
+    const auto it = headers.find("retry-after");
+    if (it == headers.end()) return 0;
+    try {
+        const long seconds = std::stol(it->second);
+        return seconds > 0 ? static_cast<int>(std::min<long>(seconds, 24 * 60 * 60)) : 0;
+    } catch (const std::exception&) {
+        // An HTTP-date is legal too; the cache then applies its own default.
+        return 0;
+    }
 }
 
 const json* registry_search_items(const json& body) {
@@ -646,7 +693,8 @@ RegistrySearchResult normalize_registry_search_result(
 RegistrySearchResponse normalize_registry_search_response(
     RegistryId source,
     const nlohmann::json& body,
-    std::size_t limit) {
+    std::size_t limit,
+    RegistrySearchKind kind) {
     limit = std::clamp<std::size_t>(limit, 1, 50);
     if (source == models::modelscope_descriptor().id) {
         ensure_modelscope_success(body, "model search");
@@ -663,7 +711,7 @@ RegistrySearchResponse normalize_registry_search_response(
     result.results.reserve(std::min<std::size_t>(items->size(), limit));
     for (const auto& item : *items) {
         RegistrySearchResult normalized = normalize_registry_search_result(source, item);
-        if (normalized.repo_id.empty() || registry_task_is_excluded(normalized.task)) continue;
+        if (normalized.repo_id.empty() || registry_task_is_excluded(normalized.task, kind)) continue;
         // Provider list metadata is only a hint here. The request-specific
         // format filter is applied by search_registry_models below, while
         // /pull/variants remains the authoritative file compatibility check.
@@ -673,8 +721,28 @@ RegistrySearchResponse normalize_registry_search_response(
     return result;
 }
 
-bool registry_task_is_excluded(const std::string& task) {
-    return excluded_generation_task(task);
+bool registry_task_is_excluded(const std::string& task, RegistrySearchKind kind) {
+    return excluded_generation_task(task, kind);
+}
+
+std::optional<RegistrySearchKind> parse_registry_search_kind(const std::string& name) {
+    for (const auto kind : {RegistrySearchKind::Llm, RegistrySearchKind::Image,
+                            RegistrySearchKind::Transcription, RegistrySearchKind::Tts,
+                            RegistrySearchKind::All}) {
+        if (name == registry_search_kind_name(kind)) return kind;
+    }
+    return std::nullopt;
+}
+
+const char* registry_search_kind_name(RegistrySearchKind kind) {
+    switch (kind) {
+    case RegistrySearchKind::Llm: return "llm";
+    case RegistrySearchKind::Image: return "image";
+    case RegistrySearchKind::Transcription: return "transcription";
+    case RegistrySearchKind::Tts: return "tts";
+    case RegistrySearchKind::All: return "all";
+    }
+    return "llm";
 }
 
 bool is_official_huggingface_endpoint(const std::string& endpoint) {
@@ -768,7 +836,8 @@ bool probe_model_registry(RegistryId source, long timeout_seconds,
 RegistrySearchResponse search_registry_models(RegistryId source,
                                               const std::string& query,
                                               std::size_t limit,
-                                              RegistrySearchFormat format) {
+                                              RegistrySearchFormat format,
+                                              RegistrySearchKind kind) {
     if (query.empty()) throw std::invalid_argument("Search query must not be empty");
     limit = std::clamp<std::size_t>(limit, 1, 50);
     const bool gguf_only = format == RegistrySearchFormat::Gguf;
@@ -791,6 +860,9 @@ RegistrySearchResponse search_registry_models(RegistryId source,
                           "&sort=downloads&direction=-1&limit=" + std::to_string(limit);
         if (gguf_only) url += "&filter=gguf";
         if (format == RegistrySearchFormat::Loom) url += "&filter=loom-serve";
+        if (const char* facet = huggingface_pipeline_facet(kind)) {
+            url += "&pipeline_tag=" + percent_encode(facet);
+        }
         requests.push_back({std::move(url), gguf_only, false});
     } else {
         endpoint = trim_trailing_slash(env_string("MODELSCOPE_ENDPOINT"));
@@ -841,13 +913,14 @@ RegistrySearchResponse search_registry_models(RegistryId source,
             if (request.optional && !merged.results.empty()) continue;
             throw RegistrySearchError(
                 response.status_code,
-                registry_search_status_message(source, response.status_code, response.body));
+                registry_search_status_message(source, response.status_code, response.body),
+                retry_after_seconds(response.headers));
         }
 
         RegistrySearchResponse page;
         try {
             page = normalize_registry_search_response(
-                source, JsonUtils::parse(response.body), 50);
+                source, JsonUtils::parse(response.body), 50, kind);
         } catch (...) {
             if (request.optional && !merged.results.empty()) continue;
             throw;

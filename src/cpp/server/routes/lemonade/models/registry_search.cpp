@@ -16,12 +16,14 @@ const RouteError kShortQuery{
     400, "", "`query` (or `q`) is shorter than 3 characters after trimming"};
 const RouteError kInvalidSearchParam{
     400, "",
-    "`source` names an unsupported registry, `limit` is not an integer from 1 to 50, or "
-    "`format` is not `gguf` or `loom`, or `format=loom` names a registry other than Hugging Face"};
+    "`source` names an unsupported registry, `limit` is not an integer from 1 to 50, "
+    "`format` is not `gguf` or `loom`, `format=loom` names a registry other than Hugging Face, "
+    "or `kind` is not `llm`, `image`, `transcription`, `tts` or `all`"};
 const RouteError kRateLimited{
     429, "",
-    "The upstream registry rate-limits the request; `error.upstream_status_code` is its "
-    "status"};
+    "The upstream registry rate-limits the request, now or within its `Retry-After`; "
+    "`error.upstream_status_code` is its status and the `Retry-After` header, when present, "
+    "the seconds to wait"};
 const RouteError kUpstreamError{
     502, "",
     "The upstream registry answers with another error; `error.upstream_status_code` is its "
@@ -41,6 +43,14 @@ const RouteArg kFormat{"format", ArgIn::Query, {{"enum", json::array({"gguf", "l
                        "`gguf` limits a Hugging Face search to GGUF repositories and favors them in a "
                        "ModelScope search. `loom` limits a Hugging Face search to repositories tagged "
                        "`loom-serve`, the bundles the `loom` recipe runs."};
+const RouteArg kKind{"kind", ArgIn::Query,
+                     {{"enum", json::array({"llm", "image", "transcription", "tts", "all"})}},
+                     false, Support::Available,
+                     "Kind of model to search for. `llm` (the default) keeps text and vision "
+                     "language models and the embedding and reranking models llama.cpp serves, "
+                     "and drops image, audio and video pipelines. `image`, `transcription` and "
+                     "`tts` keep only that kind, which Hugging Face filters by its pipeline tag "
+                     "within the same single request. `all` drops nothing."};
 
 class RegistrySearchRoute : public ApiRoute {
 public:
@@ -56,8 +66,11 @@ public:
             "Searches Hugging Face or ModelScope for repositories matching a text query. The "
             "results are candidates chosen from registry metadata, so the desktop app's Model "
             "Manager checks each one with [`GET /v1/pull/variants`](#get-v1pullvariants) and offers a "
-            "download only for repositories whose files pass.";
-        s.args = {kQuery, kSource, kLimit, kFormat};
+            "download only for repositories whose files pass. An identical search is answered "
+            "from memory for five minutes, identical searches in flight share one upstream "
+            "request, and a registry that rate-limited a search is not asked again until its "
+            "`Retry-After` has passed.";
+        s.args = {kQuery, kSource, kLimit, kFormat, kKind};
 
         RouteResponse response;
         response.format = ResponseFormat::Json;
@@ -68,6 +81,7 @@ public:
                 "source": {"enum": ["huggingface", "modelscope"], "description": "The registry searched, by its canonical name."},
                 "query": {"type": "string", "description": "The query, trimmed."},
                 "format": {"enum": ["gguf", "loom"], "description": "Present only when `format` was requested."},
+                "kind": {"enum": ["llm", "image", "transcription", "tts", "all"], "description": "Present only when `kind` was requested."},
                 "total": {"type": "integer", "description": "Matches the registry reports; can exceed the results returned."},
                 "results": {"type": "array", "description": "Up to `limit` repositories.", "items": {
                     "type": "object",
@@ -149,6 +163,19 @@ public:
                 }
             }
 
+            std::string kind_name;
+            RegistrySearchKind kind = RegistrySearchKind::Llm;
+            if (req.has(kKind)) {
+                kind_name = req.arg(kKind).get<std::string>();
+                const auto parsed = parse_registry_search_kind(kind_name);
+                if (!parsed) {
+                    throw std::invalid_argument(
+                        "Unsupported registry search kind '" + kind_name +
+                        "' (expected 'llm', 'image', 'transcription', 'tts' or 'all')");
+                }
+                kind = *parsed;
+            }
+
             if (ctx_.config->offline()) {
                 write_openai_error(res, kLemondOffline,
                                    "Lemond is in offline mode, registry search is unavailable");
@@ -156,7 +183,7 @@ public:
             }
 
             const auto search = ctx_.model_manager->search_registry(
-                remote_registry_source_name(source), query, limit, format);
+                remote_registry_source_name(source), query, limit, format, kind);
             json results = json::array();
             for (const auto& model : search.results) {
                 results.push_back({
@@ -179,10 +206,14 @@ public:
                 {"results", std::move(results)}
             };
             if (!format_name.empty()) response["format"] = format_name;
+            if (!kind_name.empty()) response["kind"] = kind_name;
             res.set_content(response.dump(), "application/json");
         } catch (const RegistrySearchError& e) {
             res.status = e.status_code() == kRateLimited.status ? kRateLimited.status
                                                                 : kUpstreamError.status;
+            if (e.retry_after_seconds() > 0) {
+                res.set_header("Retry-After", std::to_string(e.retry_after_seconds()));
+            }
             res.set_content(json{{"error", {
                 {"message", e.what()},
                 {"type", "registry_error"},

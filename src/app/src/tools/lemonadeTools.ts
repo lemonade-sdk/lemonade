@@ -916,7 +916,7 @@ export async function executeTool(call: ToolCall): Promise<ToolResult> {
         if (checkpoint || source === 'huggingface') {
           const hfCheckpoint = checkpoint || (query.includes('/') ? query : '');
           if (!hfCheckpoint) {
-            const results = await searchHuggingFace(query);
+            const results = await searchHuggingFace(query, undefined, { ggufOnly: true });
             const candidates = results.slice(0, 6).map((item: HFModelResult) => ({ id: item.id || item.modelId, downloads: item.downloads, likes: item.likes, tags: item.tags?.slice(0, 8) }));
             const result = {
               status: 'needs_choice',
@@ -1000,7 +1000,7 @@ export async function executeTool(call: ToolCall): Promise<ToolResult> {
           return toolPayload(call, { error: `No registry model found for ${requested || query}` }, `No registry model found for ${requested || query}`, true);
         }
 
-        const results = await searchHuggingFace(query);
+        const results = await searchHuggingFace(query, undefined, { ggufOnly: true });
         const candidates = results.slice(0, 6).map((item: HFModelResult) => ({ id: item.id || item.modelId, downloads: item.downloads, likes: item.likes, tags: item.tags?.slice(0, 8) }));
         const result = {
           status: 'needs_choice',

@@ -40,11 +40,20 @@ function loadTypeScriptModule(filename) {
 }
 
 assert.match(api, /registrySearch\(\s*source: ModelRegistryProvider/);
-assert.match(api, /format: 'gguf'/);
+assert.match(api, /plannedRegistrySearches\(source, this\.systemInfoData, limit\)/,
+  'registry searches must follow the backends the connected lemond can run');
 assert.match(api, /searchModelScope/);
-assert.match(api, /source: 'modelscope'/);
-assert.match(api, /limit: String\(HUGGING_FACE_SEARCH_LIMIT\)/);
-assert.match(api, /filterHuggingFaceSearchResults\(data\)/);
+assert.match(api, /registrySearchRows\(payload, 'modelscope'\)/);
+assert.match(api, /api\.registrySearch\('huggingface', query, HUGGING_FACE_SEARCH_LIMIT, signal, \{ ggufOnly \}\)/,
+  'Hugging Face search must go through lemond with the GUI2 result cap');
+assert.doesNotMatch(api, /huggingface\.co\/api\/models\?/,
+  'the GUI must not bypass lemond with a direct Hugging Face search');
+assert.match(api, /search\(request\)\.catch\(\(\) => null\)/,
+  'a failed search for another backend must not take the GGUF rows down');
+assert.match(manager, /const REMOTE_SEARCH_MIN_QUERY_LENGTH = 3;/,
+  'remote search must not send queries lemond refuses as too short');
+assert.equal((manager.match(/q\.length < REMOTE_SEARCH_MIN_QUERY_LENGTH/g) || []).length, 2,
+  'both remote providers must wait for a query lemond accepts');
 
 // User models and Omni collections must be server-backed, not only browser
 // localStorage entries. This keeps them visible through /models after restart.
@@ -103,8 +112,10 @@ assert.ok(manager.includes('REMOTE_SEARCH_CACHE'), 'search results must be cache
 assert.ok(manager.includes('REMOTE_VARIANT_CACHE'), 'variant/capability metadata must be cached');
 assert.match(manager, /remoteVariantCheckpoint\(modelId, variantName, recipe, vdata\)/,
   'remote pulls must keep the selected GGUF variant in the registration checkpoint');
-assert.match(manager, /String\(recipe \|\| ''\)\.toLowerCase\(\) !== 'llamacpp' \|\| !variantName/,
+assert.match(manager, /const perFile = String\(recipe \|\| ''\)\.toLowerCase\(\) === 'llamacpp' \|\| FILE_VARIANT_RECIPES\.has\(recipe\);\s*if \(!perFile \|\| !variantName\) return providerScoped;/,
   'existing llama.cpp registrations must retain their variant suffix');
+assert.match(manager, /const FILE_VARIANT_RECIPES = new Set\(\['strata', 'whispercpp', 'sd-cpp'\]\);/,
+  'whisper.cpp and sd.cpp pulls must name the selected file in their checkpoint');
 assert.match(manager, /const fallbackBase = safeOwner \? `\$\{defaultName\}-\$\{safeOwner\}` : defaultName/,
   'colliding remote model names must fall back to the repository owner');
 assert.match(manager, /existingCandidate && !matchesCheckpoint\(existingCandidate\)/,
@@ -236,40 +247,106 @@ assert.match(styles, /input\[type="checkbox"\] \{[^}]*width: 16px;[^}]*height: 1
   'catalog checkboxes must inherit the exact Backends checkbox geometry, now shared by one global rule');
 assert.match(styles, /\.model-nav-rail__provider-option \{[^}]*width:\s*100%;[^}]*min-height:\s*25px;/s,
   'catalog options must remain aligned and occupy the available rail width');
-assert.match(manager, /providerCounts=\{providerCounts\}[\s\S]*searchActive=\{searchActive\}/,
-  'ModelManager must pass the existing search activity signal to the nav rail');
+assert.match(manager, /providerCounts=\{providerCounts\}[\s\S]*searchActive=\{remoteSearchActive\}/,
+  'ModelManager must pass the online search activity signal to the nav rail');
 
 const { remoteCapabilityEvidence } = loadTypeScriptModule(path.join(root, 'src/remoteModelCapabilities.ts'));
 const { capabilityFromModelInfo, modelCapabilityTags } = loadTypeScriptModule(path.join(root, 'src/modelCapabilities.ts'));
 const {
-  filterHuggingFaceSearchResults,
   HUGGING_FACE_SEARCH_LIMIT,
   detectHuggingFaceBackendFromMetadata,
   isCompatibleHuggingFaceRecipe,
   isCompatibleHuggingFaceVariantResult,
+  wantsHuggingFaceBackendDetection,
 } = loadTypeScriptModule(huggingFaceSearchPath);
-
-const rankedHuggingFaceResults = Array.from({ length: 14 }, (_, index) => ({
-  id: `org/model-${index + 1}`,
-  pipeline_tag: index === 3 ? 'image-text-to-image' : 'text-generation',
-}));
-const filteredHuggingFaceResults = filterHuggingFaceSearchResults(rankedHuggingFaceResults);
-assert.equal(HUGGING_FACE_SEARCH_LIMIT, 12, 'GUI2 caps Hugging Face search at its top 12 download-ranked results');
-assert.equal(filteredHuggingFaceResults.length, 11, 'incompatible pipelines within the top 12 must be removed');
-assert.equal(filteredHuggingFaceResults.at(-1).id, 'org/model-12', 'filtering must not refill from lower-ranked results');
-assert.ok(
-  filteredHuggingFaceResults.every(result => result.pipeline_tag !== 'image-text-to-image'),
-  'non-LLM image pipelines must be excluded from model search',
+const {
+  registrySearchRows, recipeMayRunHere, plannedRegistrySearches, mergeRegistrySearches, missingCompanionRoles,
+} = loadTypeScriptModule(
+  path.join(root, 'src/features/models/registrySearch.ts'),
 );
+
+assert.equal(HUGGING_FACE_SEARCH_LIMIT, 12, 'GUI2 caps Hugging Face search at its top 12 download-ranked results');
+const searchRows = registrySearchRows({
+  results: [
+    { repository_id: ' org/vision-GGUF ', source: 'huggingface', task: 'image-text-to-text', tags: ['gguf', 7], downloads: 5, likes: 2 },
+    { repository_id: 'org/vision-GGUF', source: 'huggingface', task: 'text-generation' },
+    { repository_id: 'org/elsewhere', source: 'ms' },
+    { repository_id: '', source: 'huggingface' },
+    { repository_id: 'org/untagged' },
+  ],
+}, 'huggingface');
+assert.deepEqual(searchRows.map(row => row.id), ['org/vision-GGUF', 'org/untagged'],
+  'search rows keep one row per repository of the searched provider');
+assert.deepEqual(
+  { task: searchRows[0].pipeline_tag, tags: searchRows[0].tags, downloads: searchRows[0].downloads, source: searchRows[0].source },
+  { task: 'image-text-to-text', tags: ['gguf'], downloads: 5, source: 'huggingface' },
+  'search rows carry the provider task and counts the capability filters read',
+);
+assert.deepEqual(registrySearchRows({ results: [{ repository_id: 'qwen/x', source: 'ms' }] }, 'modelscope').map(row => row.source),
+  ['modelscope'], 'provider aliases resolve to the canonical provider');
+assert.throws(() => registrySearchRows({ error: { message: 'Hugging Face search returned HTTP 429' } }, 'huggingface'),
+  /HTTP 429/, 'a registry error reaches the search zone');
+assert.throws(() => registrySearchRows({ error: {} }, 'modelscope'), /ModelScope registry search failed/);
+
+const loomInfo = state => ({ recipes: { loom: { backends: { rocm: { state } } } } });
+assert.equal(recipeMayRunHere(null, 'loom'), true, 'unknown system info must not hide Loom bundles');
+assert.equal(recipeMayRunHere(loomInfo('unsupported'), 'loom'), false,
+  'no Loom bundle search where no Loom backend can run');
+assert.equal(recipeMayRunHere(loomInfo('installable'), 'loom'), true, 'an installable Loom backend keeps the bundle search');
+assert.equal(recipeMayRunHere({ recipes: {} }, 'loom'), false, 'a server without the Loom recipe skips the bundle search');
+const tiered = (tier, state) => ({ recipes: { vllm: { backends: { rocm: { tier, state } } } } });
+assert.equal(recipeMayRunHere(tiered('experimental', 'installable'), 'vllm'), false,
+  'an experimental backend counts only once installed, as lemond shows its models');
+assert.equal(recipeMayRunHere(tiered('experimental', 'installed'), 'vllm'), true);
+assert.equal(recipeMayRunHere(tiered('experimental', 'update_available'), 'vllm'), true);
+assert.equal(recipeMayRunHere(tiered('core', 'installable'), 'vllm'), true);
+
+const everything = {
+  recipes: Object.fromEntries(['loom', 'vllm', 'sd-cpp', 'whispercpp'].map(recipe => [recipe,
+    { backends: { any: { tier: 'core', state: 'installed' } } }])),
+};
+assert.deepEqual(plannedRegistrySearches('huggingface', everything, 12), [
+  { format: 'gguf', limit: 12 },
+  { format: 'loom', limit: 6 },
+  { kind: 'llm', limit: 6 },
+  { kind: 'image', limit: 6 },
+  { kind: 'transcription', limit: 6 },
+], 'each backend that runs here adds one capped Hugging Face search');
+assert.deepEqual(plannedRegistrySearches('huggingface', { recipes: {} }, 12), [{ format: 'gguf', limit: 12 }],
+  'no search is spent on a backend that cannot run here');
+assert.deepEqual(plannedRegistrySearches('modelscope', everything, 14), [{ format: 'gguf', limit: 14 }],
+  'ModelScope keeps its single GGUF search');
+assert.deepEqual(
+  mergeRegistrySearches(
+    { source: 'huggingface', results: [{ repository_id: 'a' }, { repository_id: 'b' }] },
+    [null, { results: [{ repository_id: 'b' }, { repository_id: 'c' }] }],
+  ).results.map(result => result.repository_id),
+  ['a', 'b', 'c'],
+  'merged searches keep the GGUF order and add each repository once',
+);
+assert.deepEqual(
+  missingCompanionRoles("Failed to load model 'user.Qwen-Image': sd-server failed to start. The image checkpoint holds only the diffusion model; missing companion checkpoints: text_encoder, vae"),
+  ['text_encoder', 'vae'],
+  'the roles lemond names are read from a failed load',
+);
+assert.deepEqual(missingCompanionRoles('sd-server failed to start'), [], 'other load failures name no roles');
 assert.equal(isCompatibleHuggingFaceVariantResult(null), false, 'failed variant discovery must use repository fallback detection');
 assert.equal(isCompatibleHuggingFaceVariantResult({ recipe: 'llamacpp', variants: [] }), false,
   'repositories without downloadable variants must use repository fallback detection');
 assert.equal(isCompatibleHuggingFaceVariantResult({ recipe: 'llamacpp', variants: [{}] }), true,
   'downloadable llama.cpp repositories must remain visible');
-for (const recipe of ['sd-cpp', 'whispercpp', 'moonshine']) {
-  assert.equal(isCompatibleHuggingFaceVariantResult({ recipe, variants: [{}] }), false,
-    `${recipe} repositories must match GUI2's backend compatibility exclusions`);
+for (const recipe of ['sd-cpp', 'whispercpp', 'vllm']) {
+  assert.equal(isCompatibleHuggingFaceVariantResult({ recipe, variants: [{}] }, () => true), true,
+    `${recipe} repositories classified by /pull/variants are installable where the backend runs`);
+  assert.equal(isCompatibleHuggingFaceVariantResult({ recipe, variants: [{}] }, () => false), false,
+    `${recipe} repositories are hidden where the backend cannot run`);
 }
+assert.equal(wantsHuggingFaceBackendDetection({ id: 'FastFlowLM/model', tags: [] }), true,
+  'FastFlowLM rows may still be recognized from repository metadata');
+assert.equal(wantsHuggingFaceBackendDetection({ id: 'org/model', tags: ['onnx'] }), true,
+  'ONNX rows may still be recognized from repository metadata');
+assert.equal(wantsHuggingFaceBackendDetection({ id: 'org/model', tags: ['gguf', 'text-to-image'] }), false,
+  'no huggingface.co request for a row repository metadata cannot rescue');
 assert.equal(detectHuggingFaceBackendFromMetadata('FastFlowLM/model', { siblings: [] }), 'flm',
   'empty variant discovery must recover supported FastFlowLM repositories');
 assert.equal(detectHuggingFaceBackendFromMetadata('org/model', { siblings: [{ rfilename: 'model.onnx' }] }), 'ryzenai-llm',
@@ -287,8 +364,14 @@ assert.equal(isCompatibleHuggingFaceRecipe('ryzenai-llm'), true, 'supported ONNX
 assert.equal(isCompatibleHuggingFaceRecipe(null), false, 'unknown fallback results must be removed');
 assert.match(manager, /detectHuggingFaceBackend\(candidate\.id, ac\.signal\)/,
   'failed or empty variants must fall through to repository backend detection');
-assert.match(manager, /isCompatibleHuggingFaceVariantResult\(variants\)/,
+assert.match(manager, /isCompatibleHuggingFaceVariantResult\(variants, canRun\)/,
   'Hugging Face results must apply backend compatibility after enrichment');
+assert.match(manager, /if \(!wantsHuggingFaceBackendDetection\(candidate\)\) \{\s*setHfDetectedRecipes\(prev => \(\{ \.\.\.prev, \[key\]: null \}\)\);/,
+  'rows nothing here can install are hidden without a huggingface.co request');
+assert.match(manager, /const candidates = hfResults;/,
+  'every row is checked, since each search caps the rows it adds');
+assert.match(manager, /if \(!openMissingCompanionsEditor\(model, err\)\) showModelError/,
+  'an image model missing companions opens its definition instead of only an error');
 
 const unknownByNameOnly = remoteCapabilityEvidence({
   id: 'org/embedding-chat-reranker-name-only',

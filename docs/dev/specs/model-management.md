@@ -199,9 +199,11 @@ public:
                                                const std::string& checkpoint_type) const;
 
     // Registry search, asked of the source that can answer it; a source that
-    // cannot is an error, not an empty list.
+    // cannot is an error, not an empty list. Answers pass through the
+    // RegistrySearchCache the facade owns.
     RegistrySearchResponse search_registry(const std::string& source, const std::string& query,
-                                           std::size_t limit, bool gguf_only) const;
+                                           std::size_t limit, RegistrySearchFormat format,
+                                           RegistrySearchKind kind = RegistrySearchKind::Llm) const;
 
     // Sync — queue ids are uint64_t and status is json, because that is the wire
     SyncEnqueueResult enqueue_sync(const std::vector<std::string>& targets = {},
@@ -942,8 +944,9 @@ public:
     // The marketplace question, answered by the host that can. Callers ask
     // supports_search() first; the default throws for a source that cannot, so a
     // silent one cannot pretend to have looked.
-    virtual RegistrySearchResponse search(const std::string& query,
-                                          std::size_t limit, bool gguf_only) const;
+    virtual RegistrySearchResponse search(const std::string& query, std::size_t limit,
+                                          RegistrySearchFormat format,
+                                          RegistrySearchKind kind = RegistrySearchKind::Llm) const;
 
 protected:
     FetchableRepository(ArtifactRef, SourcePlacement);
@@ -1504,6 +1507,7 @@ src/cpp/include/lemon/models/     PUBLIC to consumers — exactly four:
   registry_id.h           RegistryId, RegistryDescriptor, descriptor_for()
   registry_descriptors.h  the shipped hosts' descriptors
   registry_types.h        RepoListing-side wire facts
+  registry_search_cache.h RegistrySearchCache — repeated, concurrent and rate-limited searches
   artifact_fetch.h        ArtifactFetchService — the backend-facing fetch seam
 
   — catalogs
