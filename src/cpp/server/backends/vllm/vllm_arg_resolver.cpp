@@ -123,6 +123,7 @@ std::vector<ParsedArg> parse_args(const std::string& arg_string, const std::stri
             }
         }
 
+        arg.flag = normalize_vllm_flag(arg.flag);
         if (protected_flags().count(arg.flag)) {
             throw std::runtime_error("vLLM argument '" + arg.flag + "' in " + source +
                                      " is managed by Lemonade and cannot be overridden");
