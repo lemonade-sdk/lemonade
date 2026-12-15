@@ -585,6 +585,36 @@ _THEROCK_RECIPES = (
 )
 
 
+def ensure_optional_backend(recipe, backend=None):
+    """Make models visible before a suite pulls or registers them."""
+    if not recipe or _config["offline"]:
+        return
+
+    base_url = f"http://localhost:{PORT}/api/v1"
+    headers = _auth_headers()
+    response = requests.get(
+        f"{base_url}/system-info", headers=headers, timeout=TIMEOUT_DEFAULT
+    )
+    response.raise_for_status()
+    info = response.json()["recipes"].get(recipe, {})
+    backend = backend or info.get("default_backend")
+    target = info.get("backends", {}).get(backend, {})
+    if target.get("tier") not in ("experimental", "guest"):
+        return
+    if target.get("state") != "installable":
+        return
+
+    response = requests.post(
+        f"{base_url}/install",
+        json={"recipe": recipe, "backend": backend, "stream": False},
+        headers=headers,
+        timeout=TIMEOUT_ROCM_INSTALL,
+    )
+    response.raise_for_status()
+    if response.json().get("status") != "success":
+        raise RuntimeError(f"Cannot install {recipe}:{backend}: {response.text[:1000]}")
+
+
 def ensure_rocm_runtime():
     """
     Pre-warm the ROCm (TheRock) runtime before running rocm-backend tests.
@@ -672,7 +702,12 @@ class ServerTestBase(unittest.TestCase):
 
         # Pre-warm the ROCm (TheRock) runtime so its cold-cache download does not
         # blow the per-request inference timeout inside the first test.
-        ensure_rocm_runtime()
+        recipe = _config["wrapped_server"]
+        backend = _config["backend"]
+        if backend == "rocm" and recipe in _THEROCK_RECIPES:
+            ensure_rocm_runtime()
+        else:
+            ensure_optional_backend(recipe, backend)
 
         # Build and apply runtime config from CLI args + class-level args
         runtime_config = _build_runtime_config(cls.additional_server_args)

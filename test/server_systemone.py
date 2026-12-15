@@ -16,6 +16,7 @@ import requests
 
 from utils.server_base import (
     ServerTestBase,
+    ensure_optional_backend,
     run_server_tests,
     pull_model_with_retry,
 )
@@ -164,6 +165,7 @@ class SystemOneTests(ServerTestBase):
 
     def test_005_systemone_label_on_onnx_error(self):
         """A `systemone` label on a backend that cannot answer is refused before a load."""
+        ensure_optional_backend("onnxruntime", "cpu")
         name = "user.OnnxLabelledSystemOne"
         response = requests.post(
             f"{self.base_url}/models/register",
