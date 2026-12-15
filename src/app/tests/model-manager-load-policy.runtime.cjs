@@ -49,8 +49,10 @@ require.extensions['.ts'] = (module, file) => {
     };
     const modelName = model => model.model_name;
     const noop = () => {};
+    let current = true;
+    const isCurrentServer = () => current;
     const loadModelRuntime = instantiate('loadModelRuntime', {
-      api, modelName, customLoadOptions,
+      api, modelName, isCurrentServer, customLoadOptions,
       findCurrentModel: name => name === collection.model_name ? collection : custom,
       isRouterModelInfo: () => false,
       ensureServerRouterReady: async () => {},
@@ -88,7 +90,7 @@ require.extensions['.ts'] = (module, file) => {
     assert.equal(Object.hasOwn(loadCalls.at(-1)[1], 'llamacpp_args'), false);
 
     const handleReloadModel = instantiate('handleReloadModel', {
-      api, modelName, allModels: [custom], markBusy: noop, clearBusy: noop, refresh: async () => {},
+      api, modelName, isCurrentServer, allModels: [custom], markBusy: noop, clearBusy: noop, refresh: async () => {},
     });
     await handleReloadModel(custom, { ctx_size: 4096 });
     assert.deepEqual(reloadCalls.at(-1), [custom.model_name, { ctx_size: 4096 }, custom, 'server-config'],
@@ -100,7 +102,7 @@ require.extensions['.ts'] = (module, file) => {
     let pulling = {};
     const selected = [];
     const handlePullAndLoad = instantiate('handlePullAndLoad', {
-      api, modelName, loadModelRuntime,
+      api, modelName, isCurrentServer, loadModelRuntime,
       pulling, activeDownloadForModel: () => false,
       downloadStore: { snapshot: () => ({}), wake: () => ({ percent: 100 }) },
       pullAbortRef: { current: {} }, latestLoadRequestRef: { current: '' },
@@ -116,6 +118,14 @@ require.extensions['.ts'] = (module, file) => {
     'Get and load must preserve the panel policy after the asynchronous download completes');
     assert.deepEqual(selected, [custom.model_name]);
     assert.deepEqual(pulling, {});
+    const before = loadCalls.length;
+    api.pullModel = async (_name, callbacks) => {
+      current = false;
+      await callbacks.onComplete({});
+    };
+    await handlePullAndLoad(custom);
+    assert.equal(loadCalls.length, before);
+    assert.deepEqual(selected, [custom.model_name]);
     console.log('Model manager load policy behavior checks passed.');
   } finally {
     if (oldLoader) require.extensions['.ts'] = oldLoader;

@@ -1167,6 +1167,84 @@ test.describe('Lemonade UI — Feature Parity', () => {
     expect(deleteRequested).toBe(false);
   });
 
+  async function switchModelServer(page: Page) {
+    await page.evaluate(async () => {
+      const api = (window as any).apiClient;
+      api.baseUrl = 'http://127.0.0.1:55443';
+      await api.connect();
+    });
+  }
+
+  test('Models shows a delete refusal and isolates pending work across servers', async ({ page }) => {
+    const model = { id: 'user.X', name: 'user.X', display_name: 'Test Model X', recipe: 'llamacpp',
+      custom: true, labels: ['custom', 'on-demand'], downloaded: false };
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/downloads', route => route.fulfill({ json: [] }));
+    const requests: Route[] = [];
+    await page.route('**/api/v1/delete', route => { requests.push(route); });
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const row = page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.display_name });
+    const remove = page.getByRole('button', { name: 'Delete custom model definition for user.X' });
+    const error = page.locator('.model-detail-panel__error');
+    await row.click();
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(remove).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Download user.X' })).toBeDisabled();
+    await switchModelServer(page);
+    await row.click();
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(2);
+    await requests[0].fulfill({ status: 500, json: { error: 'Old server' } });
+    await expect(remove).toBeDisabled();
+    await requests[1].fulfill({ status: 422, json: { error: { message: 'Remove the folder manually.' } } });
+    await expect(error).toHaveText('Remove the folder manually.');
+    for (const body of ['<html>Forbidden</html>', '{"error":"   "}', '']) {
+      const index = requests.length;
+      await remove.click();
+      await expect.poll(() => requests.length).toBe(index + 1);
+      await requests[index].fulfill({ status: 403, body });
+      await expect(error).toHaveText('Could not delete user.X (HTTP 403). Check the server log.');
+    }
+  });
+
+  test('Models drops active downloads before the next server replies', async ({ page }) => {
+    const model = { id: 'X', name: 'X', display_name: 'Model X', recipe: 'llamacpp', downloaded: true };
+    const active = { id: 'model:X', model_name: 'X', status: 'downloading', running: true, percent: 41 };
+    const pending: Route[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/downloads', route => {
+      if (new URL(route.request().url()).port === '55443') pending.push(route);
+      else return route.fulfill({ json: [active] });
+    });
+    await page.route('**/api/v1/delete', route => route.fulfill({ status: 409, json: { error: 'Delete this cache manually.' } }));
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const row = page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.display_name });
+    const cancel = page.getByRole('button', { name: 'Cancel download of X' });
+    await row.click();
+    await expect(cancel).toBeVisible();
+    await switchModelServer(page);
+    await expect.poll(() => pending.length).toBe(1);
+    await row.click();
+    await expect(cancel).toHaveCount(0);
+    const remove = page.getByRole('button', { name: 'Delete downloaded files for X' });
+    await expect(remove).toBeEnabled();
+    await pending[0].fulfill({ json: [] });
+    let confirmation = '';
+    page.once('dialog', dialog => {
+      confirmation = dialog.message();
+      return dialog.accept();
+    });
+    await remove.click();
+    expect(confirmation).toContain('Delete the downloaded files for "Model X"?');
+    await expect(page.locator('.model-detail-panel__error')).toHaveText('Delete this cache manually.');
+  });
+
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {

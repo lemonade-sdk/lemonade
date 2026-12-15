@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { ModelStateSnapshot } from '../../api';
 
 const EMPTY_MODEL_STATE: ModelStateSnapshot = {
+  serverGeneration: 0,
   status: 'disconnected',
   health: null,
   models: null,

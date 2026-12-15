@@ -82,6 +82,7 @@ global.window = {
 let downloadRequests = 0;
 let serverDownloads = [];
 const apiStub = {
+  onServerChange() {},
   // The download endpoint must still be queried while the broader app
   // connection handshake is settling.
   isConnected: false,

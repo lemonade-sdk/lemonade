@@ -495,6 +495,13 @@ class DownloadStore {
   private started = false;
 
   constructor() {
+    api.onServerChange(() => {
+      this.refreshInFlight = null;
+      this.downloads = [];
+      this.emit();
+      this.emitVisible();
+      if (this.started) queueMicrotask(() => void this.refresh());
+    });
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
         if (event.key === DISMISSED_STORAGE_KEY) this.emitVisible();
@@ -565,32 +572,33 @@ class DownloadStore {
     this.clearWakeTimer();
     this.wakeRefreshQueued = false;
     this.lastRefreshStartedAt = now();
-    this.refreshInFlight = (async () => {
-      try {
-        const serverDownloads = await api.downloads();
-        const normalized = serverDownloads
-          .map(raw => {
-            const previous = this.findExisting(raw);
-            const serverCreatedAt = creationTimeFromRaw(raw);
-            const sameAttempt = !previous
-              || serverCreatedAt == null
-              || Math.abs(serverCreatedAt - previous.createdAt) < 1;
-            return normalizeDownload(raw, sameAttempt ? previous : undefined);
-          })
-          .filter((item): item is DownloadListItem => Boolean(item));
-        this.replaceFromServer(normalized);
-      } catch {
-        // A failed poll is not an empty authoritative snapshot. Keep the last
-        // successful /downloads snapshot and retry only when server-owned work
-        // or a coalesced wake-up asks for another refresh.
-      }
-    })();
+    const request = api.downloads().then(serverDownloads => {
+      if (this.refreshInFlight !== request) return;
+      const normalized = serverDownloads
+        .map(raw => {
+          const previous = this.findExisting(raw);
+          const serverCreatedAt = creationTimeFromRaw(raw);
+          const sameAttempt = !previous
+            || serverCreatedAt == null
+            || Math.abs(serverCreatedAt - previous.createdAt) < 1;
+          return normalizeDownload(raw, sameAttempt ? previous : undefined);
+        })
+        .filter((item): item is DownloadListItem => Boolean(item));
+      this.replaceFromServer(normalized);
+    }).catch(() => {
+      // A failed poll is not an empty authoritative snapshot. Keep the last
+      // successful /downloads snapshot and retry only when server-owned work
+      // or a coalesced wake-up asks for another refresh.
+    });
+    this.refreshInFlight = request;
     try {
-      await this.refreshInFlight;
+      await request;
     } finally {
-      this.refreshInFlight = null;
-      this.syncPolling();
-      this.scheduleWakeRefresh();
+      if (this.refreshInFlight === request) {
+        this.refreshInFlight = null;
+        this.syncPolling();
+        this.scheduleWakeRefresh();
+      }
     }
   }
 

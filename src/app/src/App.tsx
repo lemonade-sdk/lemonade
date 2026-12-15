@@ -419,7 +419,10 @@ const App: React.FC = () => {
   const [downloadManagerOpen, setDownloadManagerOpen] = useState(false);
   const downloadManagerMountedRef = useRef(false);
   if (downloadManagerOpen) downloadManagerMountedRef.current = true;
-  const [modelDetailsRequest, setModelDetailsRequest] = useState<{ modelName: string; nonce: number } | null>(null);
+  const { serverGeneration } = serverModelState;
+  const [modelDetailsRequest, setModelDetailsRequest] = useState<{
+    modelName: string; nonce: number; serverGeneration: number;
+  } | null>(null);
   const [marketplaceApps, setMarketplaceApps] = useState<MarketplaceApp[]>([]);
   const [marketplaceCategories, setMarketplaceCategories] = useState<MarketplaceCategory[]>([]);
   const [marketplaceError, setMarketplaceError] = useState<string | null>(null);
@@ -891,7 +894,7 @@ const App: React.FC = () => {
 
   const selectNavigationDestination = useCallback((destination: GlobalSearchResult) => {
     if (destination.modelName) {
-      setModelDetailsRequest({ modelName: destination.modelName, nonce: Date.now() });
+      setModelDetailsRequest({ modelName: destination.modelName, nonce: Date.now(), serverGeneration });
       setView('models');
     } else if (destination.route) {
       navigateToRoute(destination.route);
@@ -901,7 +904,7 @@ const App: React.FC = () => {
     setNavigationSearch('');
     setNavigationSearchOpen(false);
     setUtilityMenuOpen(false);
-  }, [navigateToRoute, setView]);
+  }, [navigateToRoute, setView, serverGeneration]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -917,9 +920,9 @@ const App: React.FC = () => {
   }, []);
 
   const openModelDetails = useCallback((modelName: string) => {
-    setModelDetailsRequest({ modelName, nonce: Date.now() });
+    setModelDetailsRequest({ modelName, nonce: Date.now(), serverGeneration });
     setView('models');
-  }, [setView]);
+  }, [setView, serverGeneration]);
 
   // Desktop host deep-links use the same canonical routes as browser navigation.
   useEffect(() => {
@@ -1280,9 +1283,9 @@ const App: React.FC = () => {
             <ViewErrorBoundary view={t('Models')}>
               <Suspense fallback={<ViewLoadingFallback label={t('Loading models')} />}>
                 <ModelManager
-                  key={clientDataResetNonce}
+                  key={`${clientDataResetNonce}:${serverGeneration}`}
                   onModelSelect={handleModelSelectFromModels}
-                  openModelRequest={modelDetailsRequest}
+                  openModelRequest={modelDetailsRequest?.serverGeneration === serverGeneration ? modelDetailsRequest : null}
                 />
               </Suspense>
             </ViewErrorBoundary>
