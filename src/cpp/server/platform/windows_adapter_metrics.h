@@ -210,9 +210,10 @@ public:
         return result;
     }
 
-    // An NPU runs neither D3D12 graphics nor compute shaders. A GPU in MCDM
-    // (compute-only) mode still runs compute shaders, so this tells them apart
-    // on Windows builds that predate DXCore's NPU hardware-type attribute.
+    // Windows builds with DXCore hardware types report exactly one per adapter,
+    // and NPUs declare the NPU type with or without compute shader support.
+    // Older builds report none; there, an NPU is told apart from a GPU in MCDM
+    // (compute-only) mode by running neither D3D12 graphics nor compute shaders.
     bool is_npu_like(const LUID& luid) const {
         if (!factory_) return false;
         IDXCoreAdapter* adapter = nullptr;
@@ -225,20 +226,36 @@ public:
             adapter->IsPropertySupported(DXCoreAdapterProperty::IsHardware) &&
             SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::IsHardware,
                                            &hardware));
-        const bool result = known_hardware && hardware &&
-                            !adapter->IsAttributeSupported(kD3d12Graphics) &&
-                            !adapter->IsAttributeSupported(kD3d12CoreCompute);
+        bool result = false;
+        if (known_hardware && hardware) {
+            const bool is_npu = adapter->IsAttributeSupported(kHardwareTypeNpu);
+            const bool typed =
+                is_npu || adapter->IsAttributeSupported(kHardwareTypeGpu) ||
+                adapter->IsAttributeSupported(kHardwareTypeComputeAccelerator) ||
+                adapter->IsAttributeSupported(kHardwareTypeMediaAccelerator);
+            result = typed ? is_npu
+                           : !adapter->IsAttributeSupported(kD3d12Graphics) &&
+                                 !adapter->IsAttributeSupported(kD3d12CoreCompute);
+        }
         adapter->Release();
         return result;
     }
 
 private:
-    // DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS and _D3D12_CORE_COMPUTE, spelled
-    // out because dxcore.dll is loaded at runtime and its GUIDs are not linked.
+    // DXCore attribute GUIDs from dxcore_interface.h, spelled out because
+    // dxcore.dll is loaded at runtime and its GUIDs are not linked.
     static constexpr GUID kD3d12Graphics = {
         0x0c9ece4d, 0x2f6e, 0x4f01, {0x8c, 0x96, 0xe8, 0x9e, 0x33, 0x1b, 0x47, 0xb1}};
     static constexpr GUID kD3d12CoreCompute = {
         0x248e2800, 0xa793, 0x4724, {0xab, 0xaa, 0x23, 0xa6, 0xde, 0x1b, 0xe0, 0x90}};
+    static constexpr GUID kHardwareTypeGpu = {
+        0xb69eb219, 0x3ded, 0x4464, {0x97, 0x9f, 0xa0, 0x0b, 0xd4, 0x68, 0x70, 0x06}};
+    static constexpr GUID kHardwareTypeComputeAccelerator = {
+        0xe0b195da, 0x58ef, 0x4a22, {0x90, 0xf1, 0x1f, 0x28, 0x16, 0x9c, 0xab, 0x8d}};
+    static constexpr GUID kHardwareTypeNpu = {
+        0xd46140c4, 0xadd7, 0x451b, {0x9e, 0x56, 0x06, 0xfe, 0x8c, 0x3b, 0x58, 0xed}};
+    static constexpr GUID kHardwareTypeMediaAccelerator = {
+        0x66bdb96a, 0x050b, 0x44c7, {0xa4, 0xfd, 0xd1, 0x44, 0xce, 0x0a, 0xb4, 0x43}};
 
     using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
     LibraryHandle library_ = nullptr;
