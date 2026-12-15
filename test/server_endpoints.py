@@ -10016,6 +10016,25 @@ class EndpointTests(ServerTestBase):
         )
         self.assertEqual(resp.status_code, 200, f"/internal/set failed: {resp.text}")
 
+    def test_067_unknown_route_with_body_returns_404(self):
+        """A request body sent to an unknown route must not reset the connection.
+
+        On Windows a reset can hit about 1% of these, so the POST is repeated to
+        catch it in one run.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for attempt in range(300):
+            resp = requests.post(url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(resp.status_code, 404, f"POST attempt {attempt}")
+        self.assertEqual(resp.json()["error"]["type"], "not_found")
+
+        for method in ("PUT", "PATCH", "DELETE"):
+            resp = requests.request(
+                method, url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(resp.status_code, 404, method)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", method)
+
 
 if __name__ == "__main__":
     run_server_tests(EndpointTests, "ENDPOINT TESTS")

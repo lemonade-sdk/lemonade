@@ -150,6 +150,19 @@ void RequestMiddleware::install(httplib::Server& server) {
     });
 }
 
+void RequestMiddleware::install_not_found_routes(httplib::Server& server) {
+    // httplib reads a request body only after a route matches. Answering an unmatched
+    // request closes the socket with the body unread, which resets the connection, and
+    // on Windows the client then loses the 404. A matched catch-all reads the body first.
+    auto not_found = [](const httplib::Request&, httplib::Response& res) {
+        res.status = 404;
+    };
+    server.Post(".*", not_found);
+    server.Put(".*", not_found);
+    server.Patch(".*", not_found);
+    server.Delete(".*", not_found);
+}
+
 httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Request& req,
                                                               httplib::Response& res) {
     if (!registry_->is_quiet(req.path)) {

@@ -18,6 +18,8 @@ public:
     RequestMiddleware(RuntimeConfig* config, const RouteRegistry* registry);
 
     void install(httplib::Server& server);
+    // httplib matches routes in registration order, so this must be installed last.
+    void install_not_found_routes(httplib::Server& server);
 
     bool is_admin_request(const httplib::Request& req) const;
 
