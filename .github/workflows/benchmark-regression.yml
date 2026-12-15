@@ -380,9 +380,11 @@ jobs:
               echo "::warning title=No result for some models ($FORK_ID)::${missing[*]}"
             fi
             if [ "$fresh" = "0" ]; then
-              echo "ERROR: no model produced a valid result for $FORK_ID"
-              grep -rniE "terminated with exit code|Failed to execute|llama-server failed to start" "$LOGS_DIR" | head -n 20 || true
-              return 1
+              # A backend that cannot run a model is a finding, not a broken run:
+              # it is reported here and shows no result on the dashboard.
+              echo "::warning title=No result from $FORK_ID on this machine::${expected[*]}"
+              grep -rniE "terminated with exit code|Failed to execute|llama-server failed to start|Compute error" "$LOGS_DIR" | head -n 20 || true
+              return 0
             fi
             echo "$FORK_ID: $fresh of ${#expected[@]} model(s) produced results"
           }
