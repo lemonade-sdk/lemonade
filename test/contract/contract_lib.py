@@ -212,7 +212,6 @@ def find_lemond(default_build_binary=None):
 
 @contextlib.contextmanager
 def launched_lemond(binary, config, extra_args=(), env_overrides=None, drop_env=()):
-    """Start lemond as `lemond <cache> <config> --port P ...`; yield (root, workdir)."""
     workdir = tempfile.mkdtemp(prefix="lemond_contract_")
     cache_dir = os.path.join(workdir, "cache")
     config_dir = os.path.join(workdir, "config")
@@ -237,7 +236,11 @@ def launched_lemond(binary, config, extra_args=(), env_overrides=None, drop_env=
         deadline = time.time() + 90
         while True:
             if proc.poll() is not None or time.time() > deadline:
-                with open(os.path.join(workdir, "stdout.txt"), encoding="utf-8") as f:
+                with open(
+                    os.path.join(workdir, "stdout.txt"),
+                    encoding="utf-8",
+                    errors="replace",
+                ) as f:
                     tail = f.read()[-2000:]
                 raise RuntimeError(f"launched lemond never became live:\n{tail}")
             try:
@@ -248,6 +251,17 @@ def launched_lemond(binary, config, extra_args=(), env_overrides=None, drop_env=
             time.sleep(0.5)
         yield proc, root, workdir
     finally:
+        if proc.poll() is None:
+            key = env.get("LEMONADE_ADMIN_API_KEY") or env.get("LEMONADE_API_KEY")
+            try:
+                requests.post(
+                    f"{root}/internal/shutdown",
+                    headers={"Authorization": f"Bearer {key}"} if key else {},
+                    timeout=5,
+                )
+                proc.wait(timeout=15)
+            except (requests.RequestException, subprocess.TimeoutExpired):
+                pass
         if proc.poll() is None:
             proc.terminate()
             try:

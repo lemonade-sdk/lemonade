@@ -31,7 +31,7 @@ jobs:
               }
             };
             const base = { owner: context.repo.owner, repo: context.repo.repo, ref: pr.base.sha };
-            const head = { owner: pr.head.repo.owner.login, repo: pr.head.repo.name, ref: pr.head.sha };
+            const head = { ...base, ref: pr.head.sha };
             const before = await read(base.owner, base.repo, 'test/contract/contract.json', base.ref);
             const after = await read(head.owner, head.repo, 'test/contract/contract.json', head.ref);
             const index = (c) => Object.fromEntries((c?.rows ?? []).map((r) => [r.id, JSON.stringify(r)]));

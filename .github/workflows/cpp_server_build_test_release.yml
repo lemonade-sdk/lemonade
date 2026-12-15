@@ -2582,9 +2582,6 @@ jobs:
         with:
           artifact-name: server-logs-ubuntu-latest
 
-  # Release gate for downstream apps (test/contract/). The heavy tier adds
-  # embeddings, transcription and image generation on release refs and on PRs
-  # labeled api-contract.
   test-api-contract-linux:
     name: API contract (live)
     runs-on: ubuntu-latest
@@ -2753,7 +2750,7 @@ jobs:
   test-cli-endpoints-windows:
     name: Test CLI/Endpoints (windows-latest)
     runs-on: windows-latest
-    needs: build-lemonade-server-installer
+    needs: [build-lemonade-server-installer, build-lemonade-embeddable-windows]
     timeout-minutes: 60
     env:
       LEMONADE_CI_MODE: "True"
@@ -2859,19 +2856,37 @@ jobs:
           $VENV_PYTHON test/server_streaming_errors.py --cli-binary "$CLI_BINARY"
           $VENV_PYTHON test/test_gpu_hang_retry.py --cli-binary "$CLI_BINARY"
 
+      - name: Unpack embeddable lemond
+        id: embeddable
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: lemonade-embeddable-windows
+          path: embeddable
+
+      - name: Locate embeddable lemond
+        if: ${{ !cancelled() && steps.embeddable.outcome == 'success' }}
+        shell: PowerShell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Get-ChildItem embeddable -Filter *.zip | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath embeddable
+          $lemond = Get-ChildItem embeddable -Recurse -Filter lemond.exe | Select-Object -First 1
+          echo "LEMOND_BINARY=$($lemond.FullName)" >> $Env:GITHUB_ENV
+
       - name: Contract rows
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
           $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest api-contract"
-          $VENV_PYTHON test/contract/server_contract.py --lemond-binary "$LEMONADE_INSTALL_PATH/bin/lemond.exe"
+          $VENV_PYTHON test/contract/server_contract.py --lemond-binary "$LEMOND_BINARY"
 
       - name: Golden-app flows
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
           $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest api-contract flows"
-          $VENV_PYTHON test/contract/consumer_flows.py --lemond-binary "$LEMONADE_INSTALL_PATH/bin/lemond.exe"
+          $VENV_PYTHON test/contract/consumer_flows.py --lemond-binary "$LEMOND_BINARY"
 
       # Must run last: its tearDown stops lemond via /internal/shutdown to
       # launch its own instance, and nothing after it can rely on the server.

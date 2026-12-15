@@ -38,7 +38,6 @@ LOCKED_LISTS = ("protected_labels", "flm_passthrough_labels", "stable_recipes")
 
 
 def _route_specs():
-    """{(METHOD, path, prefix_set)} declared by RouteSpec in route sources."""
     specs = set()
     for path in glob.glob(os.path.join(ROUTES_SRC, "**", "*.cpp"), recursive=True):
         with open(path, "r", encoding="utf-8", errors="ignore") as handle:
@@ -125,7 +124,6 @@ def update_lock():
 
 
 def lock_violations(lock, contract):
-    """Removals or retypes of anything recorded in the lock."""
     rows = rows_by_id(contract)
     problems = []
     for row_id, locked in lock["rows"].items():
@@ -233,8 +231,6 @@ class ContractLockTest(unittest.TestCase):
 
 
 class SourceAgreementTest(unittest.TestCase):
-    """The checked-in server sources still provide what the contract names."""
-
     @classmethod
     def setUpClass(cls):
         cls.contract = load_contract()
