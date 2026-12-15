@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lemon/utils/long_path.h"
+
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -18,13 +20,17 @@ namespace lemon::backends {
     inline std::string find_executable_in_dir(const std::string& dir,
                                               const std::string& binary_name) {
         namespace fs = std::filesystem;
-        if (!fs::exists(dir)) {
+        // The extended form is what a deep extract needs; the result is
+        // re-joined onto the caller's spelling, which is what gets launched.
+        const fs::path root = utils::long_path(dir);
+        std::error_code ec;
+        if (!fs::exists(root, ec)) {
             return "";
         }
 #ifdef _WIN32
         const std::string binary_name_exe = binary_name + ".exe";
 #endif
-        for (const fs::directory_entry& dir_entry : fs::recursive_directory_iterator(dir)) {
+        for (const fs::directory_entry& dir_entry : fs::recursive_directory_iterator(root)) {
             if (dir_entry.is_regular_file()) {
                 const auto& fname = dir_entry.path().filename();
                 if (fname == binary_name
@@ -32,7 +38,7 @@ namespace lemon::backends {
                     || fname == binary_name_exe
 #endif
                 ) {
-                    return dir_entry.path().string();
+                    return (fs::path(dir) / dir_entry.path().lexically_relative(root)).string();
                 }
             }
         }
@@ -73,20 +79,20 @@ namespace lemon::backends {
         std::string staged_exe = find_executable_in_dir(staging_dir, binary_name);
         if (staged_exe.empty()) {
             std::error_code ec;
-            fs::remove_all(staging_dir, ec);  // drop the bad staging tree; keep install_dir
+            utils::remove_all_long(staging_dir, ec);  // drop the bad staging tree; keep install_dir
             return "";
         }
 
         const std::string backup_dir = install_dir + ".old";
         std::error_code ec;
-        fs::remove_all(backup_dir, ec);  // clear any stale backup from a prior aborted swap
+        utils::remove_all_long(backup_dir, ec);  // clear any stale backup from a prior aborted swap
 
         // Move the existing install aside (if any) so it survives a failed
         // promotion. We never remove it outright — it is renamed to .old and
         // only deleted once the new tree is verified in place.
-        const bool had_install = fs::exists(install_dir);
+        const bool had_install = fs::exists(utils::long_path(install_dir), ec);
         if (had_install) {
-            fs::rename(install_dir, backup_dir, ec);
+            fs::rename(utils::long_path(install_dir), utils::long_path(backup_dir), ec);
             if (ec) {
                 // Could not move the existing install aside; leave it untouched.
                 throw std::runtime_error(
@@ -96,13 +102,13 @@ namespace lemon::backends {
         }
 
         // Promote the staged tree into place.
-        fs::rename(staging_dir, install_dir, ec);
+        fs::rename(utils::long_path(staging_dir), utils::long_path(install_dir), ec);
         if (ec) {
             // Promotion failed. Roll the backup back so the previously-working
             // install is restored rather than lost.
             if (had_install) {
                 std::error_code rollback_ec;
-                fs::rename(backup_dir, install_dir, rollback_ec);
+                fs::rename(utils::long_path(backup_dir), utils::long_path(install_dir), rollback_ec);
             }
             throw std::runtime_error(
                 "backend install swap failed: could not promote staged install to "
@@ -110,7 +116,7 @@ namespace lemon::backends {
         }
 
         // New install is in place; drop the backup.
-        fs::remove_all(backup_dir, ec);
+        utils::remove_all_long(backup_dir, ec);
 
         return find_executable_in_dir(install_dir, binary_name);
     }

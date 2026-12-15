@@ -1,6 +1,9 @@
 #include "lemon_cli/lemonade_client.h"
 #include "lemon/backends/backend_descriptor_registry.h"
+#include "lemon/utils/http_client.h"
 #include "lemon/utils/url_utils.h"
+#include <curl/curl.h>
+#include <exception>
 #include <httplib.h>
 #include <iostream>
 #include <algorithm>
@@ -126,6 +129,16 @@ static httplib::Client make_client(const std::string& host, int port, const std:
     return cli;
 }
 
+static void assert_http_status(int status, const std::string& body) {
+    if (status == 401) {
+        throw std::runtime_error(
+            "Unauthorized (401): the server requires a valid API key.\n"
+            "Use --api-key KEY or LEMONADE_API_KEY.");
+    }
+    if (status != 200)
+        throw HttpError(status, body, "Request failed: " + std::to_string(status));
+}
+
 static void assert_http_ok(const httplib::Result& res, const std::string& url) {
     if (!res) {
         const std::string detail = " (" + httplib::to_string(res.error()) + ")";
@@ -138,15 +151,8 @@ static void assert_http_ok(const httplib::Result& res, const std::string& url) {
         throw std::runtime_error(
             "Could not connect to Lemonade server at " + url + detail + ".\n"
             "Make sure the server is running and try again.");
-    } else if (res->status == 401) {
-        throw std::runtime_error(
-            "Unauthorized (401): the server requires a valid API key.\n"
-            "Use --api-key KEY or LEMONADE_API_KEY.");
-    } else if (res->status != 200) {
-        throw HttpError(res->status, res->body,
-                        "Request failed: " + std::to_string(res->status));
     }
-
+    assert_http_status(res->status, res->body);
 }
 
 std::string extract_server_error_message(const HttpError& error) {
@@ -209,90 +215,136 @@ std::string LemonadeClient::make_request(const std::string& path, const std::str
 
 }
 
-// Helper function to handle SSE streaming response. If `should_abort` is
-// non-null and returns true, the content receiver returns `false`, which makes
-// httplib close the connection and return immediately — used to stop streaming
-// responses on Ctrl-C without waiting for the next chunk.
-static httplib::Result handle_sse_stream(httplib::Client& cli, const std::string& path, const std::string& body, const std::string& content_type,
-                              std::function<void(const std::string& event_type, const std::string& event_data)> callback,
-                              std::function<bool()> should_abort = nullptr) {
-    std::string buffer;
-    std::string raw_response_body;
-    bool saw_sse_event = false;
+bool LemonadeClient::post_event_stream(const std::string& path, const std::string& body,
+                                       const std::string& content_type, TimedStreamCallback callback,
+                                       time_t connection_timeout_ms, time_t read_timeout_ms,
+                                       std::function<bool()> should_abort, time_t total_timeout_ms) const {
+    const auto host = normalize_host(host_);
+    const auto url = server_url(host, port_, is_ssl_);
 
-    auto res = cli.Post(path, httplib::Headers(), body, content_type,
-        [&](const char* data, size_t len) {
-            if (should_abort && should_abort()) {
-                return false;
+    std::string line, event_type, event_data, error_body;
+    bool skip_lf = false;
+    bool has_data = false;
+    bool aborted = false;
+    bool timed_out = false;
+    int status = 0;
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto timeout = std::chrono::milliseconds(total_timeout_ms);
+    auto receive = [&](const char* data, size_t length) {
+        const auto received = std::chrono::steady_clock::now();
+        if (total_timeout_ms > 0 && received - start >= timeout) {
+            timed_out = true;
+            return false;
+        }
+        if (status != 200) {
+            error_body.append(data, length);
+            return true;
+        }
+        if (should_abort && should_abort()) {
+            aborted = true;
+            return false;
+        }
+        for (size_t i = 0; i < length; ++i) {
+            const char ch = data[i];
+            if (skip_lf) {
+                skip_lf = false;
+                if (ch == '\n') continue;
             }
-            raw_response_body.append(data, len);
-            buffer.append(data, len);
-
-            size_t pos;
-            while ((pos = buffer.find("\n\n")) != std::string::npos) {
-                std::string message = buffer.substr(0, pos);
-                buffer.erase(0, pos + 2);
-
-                std::string event_type;
-                std::string event_data;
-
-                std::istringstream stream(message);
-                std::string line;
-                while (std::getline(stream, line)) {
-                    if (line.substr(0, 6) == "event:") {
-                        event_type = line.substr(7);
-                        while (!event_type.empty() && event_type[0] == ' ') {
-                            event_type.erase(0, 1);
-                        }
-                    } else if (line.substr(0, 5) == "data:") {
-                        event_data = line.substr(6);
-                        while (!event_data.empty() && event_data[0] == ' ') {
-                            event_data.erase(0, 1);
-                        }
-                    }
-                }
-
-                if (!event_data.empty()) {
-                    saw_sse_event = true;
-                    callback(event_type, event_data);
+            if (ch != '\r' && ch != '\n') {
+                line += ch;
+                continue;
+            }
+            skip_lf = ch == '\r';
+            if (line.empty()) {
+                if (has_data) {
+                    callback(event_type, event_data, received);
                     if (should_abort && should_abort()) {
+                        aborted = true;
                         return false;
                     }
                 }
+                event_type.clear();
+                event_data.clear();
+                has_data = false;
+            } else {
+                const auto colon = line.find(':');
+                const auto field = line.substr(0, colon);
+                auto start = colon == std::string::npos ? line.size() : colon + 1;
+                if (start < line.size() && line[start] == ' ') ++start;
+                if (field == "data") {
+                    if (has_data) event_data += '\n';
+                    event_data.append(line, start, std::string::npos);
+                    has_data = true;
+                } else if (field == "event") {
+                    event_type.assign(line, start, std::string::npos);
+                }
             }
-
-            return true;
-        });
-
-    if (res && !saw_sse_event && !raw_response_body.empty()) {
-        res->body = raw_response_body;
-    }
-
-    return res;
-}
-
-// Overloaded make_request for streaming SSE responses (timeouts in milliseconds)
-bool LemonadeClient::make_request(const std::string& path, const std::string& method,
-                                   const std::string& body, const std::string& content_type,
-                                   std::function<void(const std::string& event_type, const std::string& event_data)> callback,
-                                   time_t connection_timeout_ms, time_t read_timeout_ms,
-                                   std::function<bool()> should_abort) const {
-    std::string normalized_host = normalize_host(host_);
-    httplib::Client cli = make_client(normalized_host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
-
-    if (method == "POST") {
-        auto res = handle_sse_stream(cli, path, body, content_type, callback, should_abort);
-        // If we deliberately aborted, suppress the "connection closed"-style
-        // error that httplib reports — the caller asked for this.
-        if (should_abort && should_abort()) {
-            return false;
+            line.clear();
         }
-        assert_http_ok(res, server_url(normalized_host, port_, is_ssl_));
-
+        return true;
+    };
+    if (total_timeout_ms > 0) {
+        using namespace lemon::utils;
+        std::map<std::string, std::string> headers{{"Content-Type", content_type}};
+        if (!api_key_.empty()) headers["Authorization"] = "Bearer " + api_key_;
+        std::exception_ptr callback_failure;
+        const auto res = HttpClient::post_stream(
+            url + path, body,
+            [&](const char* data, size_t length) {
+                try {
+                    return receive(data, length);
+                } catch (...) {
+                    callback_failure = std::current_exception();
+                    return false;
+                }
+            },
+            headers, std::chrono::ceil<std::chrono::seconds>(
+                std::chrono::milliseconds(read_timeout_ms)).count(),
+            [&](int response_status) { status = response_status; },
+            is_ssl_ ? HttpSecurityPolicy::ExternalHttpsOnly : HttpSecurityPolicy::AllowInsecureHttp,
+            nullptr, nullptr,
+            {static_cast<long>(total_timeout_ms), static_cast<long>(connection_timeout_ms), true});
+        if (callback_failure) std::rethrow_exception(callback_failure);
+        if (aborted) return false;
+        if (timed_out || res.curl_code == CURLE_OPERATION_TIMEDOUT ||
+            std::chrono::steady_clock::now() - start >= timeout)
+            throw std::runtime_error("Event stream exceeded its request timeout");
+        if (res.curl_code != CURLE_OK)
+            throw std::runtime_error("Event stream failed: " + res.curl_error);
+        assert_http_status(res.status_code, error_body);
         return true;
     }
 
-    throw std::runtime_error("Streaming only supports POST method");
+    auto cli = make_client(host, port_, api_key_, is_ssl_, connection_timeout_ms, read_timeout_ms);
+    httplib::Request request;
+    request.method = "POST";
+    request.path = path;
+    request.set_header("Content-Type", content_type);
+    request.body = body;
+    request.response_handler = [&](const httplib::Response& response) {
+        status = response.status;
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        return receive(data, length);
+    };
+    auto res = cli.send(request);
+    if (aborted || (should_abort && should_abort())) return false;
+    if (res && status != 200) res->body = std::move(error_body);
+    assert_http_ok(res, url);
+    return true;
+}
+
+bool LemonadeClient::make_request(const std::string& path, const std::string& method,
+                                  const std::string& body, const std::string& content_type,
+                                  std::function<void(const std::string&, const std::string&)> callback,
+                                  time_t connection_timeout_ms, time_t read_timeout_ms,
+                                  std::function<bool()> should_abort) const {
+    if (method != "POST") throw std::runtime_error("Streaming only supports POST method");
+    return post_event_stream(path, body, content_type,
+        [&](const std::string& event, const std::string& data, auto) { callback(event, data); },
+        connection_timeout_ms, read_timeout_ms, std::move(should_abort));
 }
 
 int LemonadeClient::check_model_updates() const {

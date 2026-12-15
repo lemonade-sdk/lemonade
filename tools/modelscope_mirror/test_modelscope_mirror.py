@@ -52,6 +52,18 @@ class PinsTest(unittest.TestCase):
         )
         self.assertEqual(pins, {})
 
+    def test_amd_vllm_bundle_of_each_rocm_channel_is_not_mirrored(self):
+        versions = {
+            "vllm": {
+                "comment": "c",
+                "rocm-stable": "vllm-portable-rocm-device-all-v1.rocm102-py314-x64",
+                "rocm-nightly": "vllm-portable-rocm-device-all-v1.rocm103-py314-x64",
+            }
+        }
+        with mock.patch.object(m, "warn_once") as warn:
+            self.assertEqual(m.pinned_releases(versions, None, True), {})
+        warn.assert_not_called()
+
     def test_unknown_backend_is_skipped_not_fatal(self):
         versions = {"newbackend": {"cpu": "v1"}, "onnxruntime": {"cpu": "0.4.0"}}
         self.assertEqual(
@@ -182,6 +194,15 @@ class PinsTest(unittest.TestCase):
         versions = {"aim": {"rocm": "2026.11.0@sha256:" + "0" * 64}}
         self.assertEqual(m.pinned_releases(versions, None, True), {})
 
+    def test_strata_variants_share_one_release(self):
+        versions = {
+            "strata": {"cuda": "v0.2.13", "rocm": "v0.2.13", "metal": "v0.2.13"}
+        }
+        self.assertEqual(
+            m.pinned_releases(versions, None, True),
+            {("Niko1221/Strata", "v0.2.13"): "strata"},
+        )
+
     def test_describe_drift(self):
         want = {"github": {"r": {"t": {"a": "1", "b": "2"}, "new": {"x": "4"}}}}
         have = {"github": {"r": {"t": {"a": "9", "c": "3"}, "old": {"y": "5"}}}}
@@ -191,7 +212,7 @@ class PinsTest(unittest.TestCase):
                 (True, "  missing  checksums.github.r.new"),
                 (False, "  stale    checksums.github.r.old"),
                 (True, "  differs  checksums.github.r.t.a: pinned 9, upstream 1"),
-                (False, "  missing  checksums.github.r.t.b"),
+                (True, "  missing  checksums.github.r.t.b"),
                 (False, "  stale    checksums.github.r.t.c"),
             ],
         )

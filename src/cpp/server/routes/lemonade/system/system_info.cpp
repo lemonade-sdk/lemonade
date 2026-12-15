@@ -182,7 +182,7 @@ ordered_json system_info_schema() {
                     "cpu": {"type": "object", "description": "CPU information (name, cores, threads)"},
                     "amd_gpu": {"type": "array", "description": "Usable AMD GPUs, both integrated and discrete, integrated first; empty when there are none. Each entry may carry `hip_index`, the number HIP gives the GPU (`ROCm<hip_index>` is what the `*_device` options select), which need not follow this list's order; `pci_bus_id`, such as `0000:c3:00.0`; and, on Linux, `uuid`, the ROCr agent UUID. Each is absent when it could not be determined."},
                     "nvidia_gpu": {"type": "array", "description": "NVIDIA GPUs. When none is found, it holds one entry whose `available` is `false` and whose `error` says why."},
-                    "amd_npu": {"type": "object", "description": "The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why."}
+                    "amd_npu": {"type": "object", "description": "The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why. `error` may also be set while `available` is `true` when the NPU is present but cannot be opened (e.g. permission denied)."}
                 }
             },
             "recipes": {
@@ -200,6 +200,8 @@ ordered_json system_info_schema() {
                         "web_display_name": {"type": "string", "description": "The recipe's name on the Lemonade website."},
                         "modality": {"type": "string", "description": "The kind of model the recipe mainly serves, such as `Text generation`."},
                         "supported_modes": {"type": "array", "items": {"type": "string"}, "description": "Deployment modes the recipe serves (such as `chat` or `image`), distinct from model capability labels like `edit` and `upscaling`."},
+                        "required_checkpoints": {"type": "array", "items": {"type": "string"}, "description": "Checkpoint roles unconditionally required by the recipe."},
+                        "optional_checkpoints": {"type": "array", "items": {"type": "string"}, "description": "Additional checkpoint roles accepted by the recipe, including conditionally required files. Role support does not guarantee model compatibility."},
                         "selectable_backend": {"type": "boolean", "description": "Whether a `<recipe>_backend` option chooses the recipe's backend."},
                         "uses_ctx_size": {"type": "boolean", "description": "Whether the recipe accepts the shared `ctx_size` option."},
                         "slot_policy": {"enum": ["standard", "exclusive_npu", "coexist_by_type", "exclusive_host", "unmetered"], "description": "How the recipe's models count against loaded-model limits: `standard`, `exclusive_npu` (loading one evicts every NPU model), `coexist_by_type` (one per model type), `exclusive_host` (shares the machine with no other local model) or `unmetered` (never counted or evicted)."},

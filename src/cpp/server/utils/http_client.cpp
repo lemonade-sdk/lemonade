@@ -18,7 +18,7 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-#include <mbedtls/md.h>
+#include <openssl/evp.h>
 
 namespace fs = std::filesystem;
 
@@ -148,48 +148,31 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const std::string& git_blob_prefix) {
     HashCheckResult result;
 
-    const mbedtls_md_type_t md_type =
-        (expected.algorithm == "sha256") ? MBEDTLS_MD_SHA256 :
-        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? MBEDTLS_MD_SHA1 :
-        MBEDTLS_MD_NONE;
+    const EVP_MD* md =
+        (expected.algorithm == "sha256") ? EVP_sha256() :
+        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? EVP_sha1() :
+        nullptr;
 
-    if (md_type == MBEDTLS_MD_NONE) {
+    if (!md) {
         result.error = "unsupported hash algorithm: " + expected.algorithm;
         return result;
     }
 
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(md_type);
-    if (!md_info) {
-        result.error = "mbedTLS digest algorithm is unavailable: " + expected.algorithm;
-        return result;
-    }
-
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    auto cleanup = [&ctx]() {
-        mbedtls_md_free(&ctx);
-    };
-
-    if (mbedtls_md_setup(&ctx, md_info, 0) != 0 ||
-        mbedtls_md_starts(&ctx) != 0) {
-        cleanup();
-        result.error = "failed to initialize mbedTLS digest context";
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(
+        EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1) {
+        result.error = "failed to initialize OpenSSL digest context";
         return result;
     }
 
     if (!git_blob_prefix.empty() &&
-        mbedtls_md_update(&ctx,
-                          reinterpret_cast<const unsigned char*>(git_blob_prefix.data()),
-                          git_blob_prefix.size()) != 0) {
-        cleanup();
-        result.error = "failed to hash Git blob prefix with mbedTLS";
+        EVP_DigestUpdate(ctx.get(), git_blob_prefix.data(), git_blob_prefix.size()) != 1) {
+        result.error = "failed to hash Git blob prefix with OpenSSL";
         return result;
     }
 
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
-        cleanup();
         result.error = "failed to open file for hash verification";
         return result;
     }
@@ -200,29 +183,24 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
-            mbedtls_md_update(&ctx, buffer.data(), static_cast<size_t>(count)) != 0) {
-            cleanup();
-            result.error = "failed while hashing file with mbedTLS";
+            EVP_DigestUpdate(ctx.get(), buffer.data(), static_cast<size_t>(count)) != 1) {
+            result.error = "failed while hashing file with OpenSSL";
             return result;
         }
     }
     if (file.bad()) {
-        cleanup();
         result.error = "failed while reading file for hash verification";
         return result;
     }
 
-    unsigned char digest[MBEDTLS_MD_MAX_SIZE] = {};
-    if (mbedtls_md_finish(&ctx, digest) != 0) {
-        cleanup();
-        result.error = "failed to finalize mbedTLS digest";
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
+    unsigned int digest_len = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &digest_len) != 1) {
+        result.error = "failed to finalize OpenSSL digest";
         return result;
     }
 
-    const size_t digest_len = static_cast<size_t>(mbedtls_md_get_size(md_info));
-    cleanup();
-
-    result.actual = bytes_to_hex(digest, digest_len);
+    result.actual = bytes_to_hex(digest, static_cast<size_t>(digest_len));
     result.ok = (lower_copy(result.actual) == expected.value);
     return result;
 }
@@ -944,6 +922,7 @@ struct StreamCallbackData {
     CURL* curl = nullptr;
     std::function<void(int)>* on_status = nullptr;
     bool status_reported = false;
+    bool callback_stopped = false;
 };
 
 // Static C-style callback function
@@ -965,6 +944,7 @@ static size_t stream_write_callback(char* ptr, size_t size, size_t nmemb, void* 
         }
 
         if (!(*(data->callback))(ptr, total_size)) {
+            data->callback_stopped = true;
             return 0; // Signal error to stop transfer
         }
 
@@ -986,7 +966,8 @@ HttpResponse HttpClient::post_stream(const std::string& url,
                                      std::function<void(int)> on_status,
                                      HttpSecurityPolicy policy,
                                      std::function<bool()> should_cancel,
-                                     std::map<std::string, std::string>* out_response_headers) {
+                                     std::map<std::string, std::string>* out_response_headers,
+                                     const StreamRequestOptions& options) {
     CURL* curl = curl_easy_init();
     if (!curl) {
         throw std::runtime_error("Failed to initialize CURL");
@@ -1014,11 +995,14 @@ HttpResponse HttpClient::post_stream(const std::string& url,
         curl_easy_cleanup(curl);
         throw std::runtime_error("Failed to apply HTTP security policy");
     }
-    // A total timeout would kill a long but healthy generation, so the timeout
-    // bounds upstream silence instead of duration.
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, effective_timeout(timeout_seconds));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    if (options.total_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.total_timeout_ms);
+    if (options.connection_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connection_timeout_ms);
+    if (options.direct_connection) curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
 
     if (should_cancel) {
@@ -1061,6 +1045,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     // to classify. CURLE_ABORTED_BY_CALLBACK is the expected result when the
     // downstream cancellation predicate fires before the backend emits data.
     if (res != CURLE_OK &&
+        !(res == CURLE_OPERATION_TIMEDOUT && options.total_timeout_ms > 0) &&
         res != CURLE_PARTIAL_FILE &&
         res != CURLE_RECV_ERROR &&
         res != CURLE_WRITE_ERROR &&
@@ -1074,7 +1059,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
 
     // Log if we got a non-OK CURL code but continue so the stream layer can make
     // the protocol-aware decision.
-    if (res != CURLE_OK) {
+    if (res != CURLE_OK && !(options.total_timeout_ms > 0 && callback_data.callback_stopped)) {
         LOG(WARNING, "HttpClient") << "Stream ended with: " << response.curl_error
                   << " (response code: " << response_code << ")" << std::endl;
     }

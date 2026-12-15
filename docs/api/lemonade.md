@@ -266,6 +266,7 @@ Requires `LEMONADE_API_KEY` when it is set.
     "downloaded": false,
     "update_available": false,
     "suggested": true,
+    "user_registered": true,
     "labels": ["chat", "custom"],
     "components": [],
     "checkpoints": {"main": "unsloth/Phi-4-mini-instruct-GGUF:Q3_K_M"},
@@ -291,6 +292,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `owned_by` - Always `"lemonade"`.
   - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+  - `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
   - `size` - Size in GB; omitted when unknown.
   - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -299,6 +301,7 @@ Requires `LEMONADE_API_KEY` when it is set.
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
   - `suggested` - Whether the model is recommended for general use.
+  - `user_registered` - Whether the model is a user registration, even when its public ID has no `user.` prefix.
   - `labels` - The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels).
   - `components` - The names of a collection's component models, in order; empty for other models.
   - `models` - Omni collections only: each component's full model object, in the order of `components`, so an exported collection can be imported elsewhere through [`/v1/pull`](./lemonade.md#post-v1pull).
@@ -1114,7 +1117,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `save_options` | No | If `true`, saves the options sent in this request as the model's `recipe_options.json` entry, replacing the stored one, so an option the request omits is no longer saved; one sent as `null` keeps its stored value. To save options without loading, or to change one option without resending the rest, use [`POST /v1/models/{id}/options`](openai.md#post-v1modelsidoptions). Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Context size: a positive whole number, or `-1` to size it automatically even when the server-wide `ctx_size` is a specific number. Only recipes that take a context size use it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `llamacpp_backend` | No | `llamacpp`: the llama.cpp backend: `auto`, `vulkan`, `rocm`, `cuda`, `metal`, `cpu`, `nathanw`, `halobox`, or `system` for a `llama-server` already installed where supported. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
-| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `llamacpp_args` | No | `llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, `--model-draft`, `--embeddings`, `--reranking` and `--metrics`. `--no-mmproj` is allowed: it loads a vision model without its projector, saving the projector's memory; load again without it to enable image input. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_backend` | No | `whispercpp`: the whisper.cpp backend, such as `cpu`, `npu`, `vulkan`, `rocm` or `metal`. [`/v1/system-info`](#get-v1system-info) lists the ones this system supports. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `whispercpp_args` | No | `whispercpp`: extra arguments for `whisper-server`, such as `--convert`. `-m`, `--model` and `--port` are rejected. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `steps` | No | `sd-cpp`: inference steps per image. Defaults to the model's own, else `20`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1123,6 +1126,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `height` | No | `sd-cpp`: image height in pixels. Defaults to the model's own, else `512`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `merge_args` | No | If `true`, server-wide `*_args` still apply when the request sends `*_args`. If `false`, the request's `*_args` are the only arguments passed: server-wide, saved and architecture `*_args` are dropped, as are the arguments Lemonade adds to `llama-server` by default, such as `--parallel 1`. Defaults to `true`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `backend_source` | No | Where to download the model's backend from if this load installs it, `github` or `modelscope`, for this load only. Defaults to the server's `backend_source`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `parallel_requests` | No | Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` is shared among the requests. Takes effect on load. See `parallel` in [`GET /v1/health`](#get-v1health). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 Loading a collection (`recipe: "collection.omni"`) loads each component in turn with the component's own saved options; options in the request are not forwarded. A `collection.router` model loads nothing until a request routes to a candidate.
 
@@ -1672,6 +1676,10 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `frame_count` - Frames in the clip, present once completed.
 - `fps` - The clip's frame rate, present once completed.
 - `duration` - The clip's length in seconds, `frame_count` over `fps`, present once completed.
+- `progress` - How far a running video has got, present when its backend reports it. On stable-diffusion.cpp each sampling pass counts from zero, so a two-stage model such as Wan2.2 A14B counts its steps twice.
+  - `stage` - The backend's name for the current stage, such as `sampling`.
+  - `completed` - Units done in the current stage, or `null` when the stage is not counted.
+  - `total` - Units in the current stage, or `null` when the stage is not counted.
 
 ### Errors
 
@@ -1915,7 +1923,7 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.51.0~1892.baf2515c",
+  "version": "2026.52.0~1949.0c167ad4",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
   "models_generation": 4,
@@ -1924,32 +1932,32 @@ This endpoint does not take any parameters.
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 1066013033,
+      "last_use": 53265925,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7928,
+      "pid": 7900,
       "launch_command": [
         "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
         "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
+        "--parallel",
+        "1",
         "--port",
         "8002",
         "--jinja",
         "--metrics",
         "-lv",
         "4",
-        "--embeddings",
-        "--parallel",
-        "1"
+        "--embeddings"
       ],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": "--parallel 1"},
+      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
       "residency_class": "standard",
       "slot_pool": "standard/embedding",
       "status": "ready",
@@ -2011,6 +2019,13 @@ This endpoint does not take any parameters.
   - `watchdog_reset` - Always `false` for a listed model, since a model whose backend the watchdog reset is left out.
   - `watchdog_reset_reason` - Why the watchdog reset the backend; present after a reset.
   - `max_context_window` - Largest context the model supports, when known.
+  - `parallel` - How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (`llamacpp`, `gufo`, `loom`, `vllm`). See `parallel_requests` in [`POST /v1/load`](#post-v1load).
+    - `requests` - Requests that compute at once. Further requests wait for a free one. Absent when unknown.
+    - `context_tokens` - Context each request may use, in tokens.
+    - `kv` - `per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache.
+    - `on_overflow` - For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown.
+    - `verified` - `true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments.
+  - `reasoning_effort_levels` - Native reasoning effort values available for this loaded model, when known.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.
@@ -2416,7 +2431,7 @@ The same backend can carry different labels on different operating systems. Each
   - `cpu` - CPU information (name, cores, threads)
   - `amd_gpu` - Usable AMD GPUs, both integrated and discrete, integrated first; empty when there are none. Each entry may carry `hip_index`, the number HIP gives the GPU (`ROCm<hip_index>` is what the `*_device` options select), which need not follow this list's order; `pci_bus_id`, such as `0000:c3:00.0`; and, on Linux, `uuid`, the ROCr agent UUID. Each is absent when it could not be determined.
   - `nvidia_gpu` - NVIDIA GPUs. When none is found, it holds one entry whose `available` is `false` and whose `error` says why.
-  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why.
+  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why. `error` may also be set while `available` is `true` when the NPU is present but cannot be opened (e.g. permission denied).
 - `recipes` - Software recipes and their backend support status
   - One entry per recipe, such as `llamacpp` or `flm`.
     - `default_backend` - Preferred backend for this system: the one set in `config.json`, else the first in preference order that this system's devices can run, favoring an installed one. Absent when none is set and none can run here.
@@ -2426,6 +2441,8 @@ The same backend can carry different labels on different operating systems. Each
     - `web_display_name` - The recipe's name on the Lemonade website.
     - `modality` - The kind of model the recipe mainly serves, such as `Text generation`.
     - `supported_modes` - Deployment modes the recipe serves (such as `chat` or `image`), distinct from model capability labels like `edit` and `upscaling`.
+    - `required_checkpoints` - Checkpoint roles unconditionally required by the recipe.
+    - `optional_checkpoints` - Additional checkpoint roles accepted by the recipe, including conditionally required files. Role support does not guarantee model compatibility.
     - `selectable_backend` - Whether a `<recipe>_backend` option chooses the recipe's backend.
     - `uses_ctx_size` - Whether the recipe accepts the shared `ctx_size` option.
     - `slot_policy` - How the recipe's models count against loaded-model limits: `standard`, `exclusive_npu` (loading one evicts every NPU model), `coexist_by_type` (one per model type), `exclusive_host` (shares the machine with no other local model) or `unmetered` (never counted or evicted).

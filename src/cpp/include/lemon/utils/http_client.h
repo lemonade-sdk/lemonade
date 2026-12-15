@@ -77,6 +77,12 @@ using RequestCancelToken = CancelToken;
 using ProgressCallback = std::function<bool(size_t downloaded, size_t total)>;
 using StreamCallback = std::function<bool(const char* data, size_t length)>;
 
+struct StreamRequestOptions {
+    long total_timeout_ms = 0;
+    long connection_timeout_ms = 0;
+    bool direct_connection = false;
+};
+
 // Download configuration options
 struct DownloadOptions {
     int max_retries = 5;              // Maximum retry attempts
@@ -165,9 +171,8 @@ public:
     // (names lowercased) before on_status fires, so a caller deciding what to
     // send downstream can see them without waiting for the transfer to finish.
     //
-    // timeout_seconds bounds upstream silence, not total duration: a total
-    // timeout would cut off a long but healthy generation. 0 uses
-    // default_timeout_seconds_, as in get().
+    // timeout_seconds bounds upstream silence. A total deadline is opt-in
+    // through options.total_timeout_ms. Zero silence timeout uses the default.
     static HttpResponse post_stream(
         const std::string& url,
         const std::string& body,
@@ -177,7 +182,8 @@ public:
         std::function<void(int status_code)> on_status = nullptr,
         HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
         std::function<bool()> should_cancel = nullptr,
-        std::map<std::string, std::string>* out_response_headers = nullptr);
+        std::map<std::string, std::string>* out_response_headers = nullptr,
+        const StreamRequestOptions& options = {});
 
     // Download file to disk with automatic retry and resume support
     // Verifies a file against an expected digest using the same algorithm

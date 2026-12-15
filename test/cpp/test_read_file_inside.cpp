@@ -1,6 +1,7 @@
 // read_file_inside() is handed the path to open with no earlier check, so a path
 // that leaves the root through a symlink stands in for one swapped after a check.
 
+#include <lemon/utils/long_path.h>
 #include <lemon/utils/safe_fs.h>
 
 #include "support/test_state_isolation.h"

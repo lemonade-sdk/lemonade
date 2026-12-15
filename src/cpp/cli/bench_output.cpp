@@ -32,7 +32,7 @@ std::string fmt_vram(double val) {
     return fmt_double(val, 1);
 }
 
-static std::string fmt_pp_tps(double val) {
+static std::string fmt_rate(double val) {
     if (val <= 0) return "-";
     return fmt_double(val, 1);
 }
@@ -131,14 +131,19 @@ static void print_scenario_row(const BenchScenarioResult& scenario, bool use_per
                   << std::setw(widths.vram) << "-"
                   << std::endl;
     } else {
+        const auto rate = [](double value, const std::string& method) {
+            return value > 0 && method != "backend" ? "~" + fmt_rate(value) : fmt_rate(value);
+        };
+        const auto pp_method = scenario.metric_method(&BenchRunResult::pp_tps, &BenchRunResult::pp_tps_method);
+        const auto decode_method = scenario.metric_method(&BenchRunResult::tps, &BenchRunResult::tps_method);
         std::cout << std::left << std::setw(widths.scenario_name) << name
-                  << std::setw(widths.ttft) << fmt_double(scenario.ttft_mean_ms())
-                  << " " << std::setw(widths.ttft) << fmt_double(ttft_1)
-                  << " " << std::setw(widths.ttft) << fmt_double(ttft_2)
-                  << " " << std::setw(widths.pp_tps) << fmt_pp_tps(scenario.pp_tps_mean())
-                  << " " << std::setw(widths.tps) << fmt_double(scenario.tps_mean())
-                  << " " << std::setw(widths.tps) << fmt_double(tps_1)
-                  << " " << std::setw(widths.tps) << fmt_double(tps_2)
+                  << std::setw(widths.ttft) << fmt_rate(scenario.ttft_mean_ms())
+                  << " " << std::setw(widths.ttft) << fmt_rate(ttft_1)
+                  << " " << std::setw(widths.ttft) << fmt_rate(ttft_2)
+                  << " " << std::setw(widths.pp_tps) << rate(scenario.pp_tps_mean(), pp_method)
+                  << " " << std::setw(widths.tps) << rate(scenario.tps_mean(), decode_method)
+                  << " " << std::setw(widths.tps) << rate(tps_1, decode_method)
+                  << " " << std::setw(widths.tps) << rate(tps_2, decode_method)
                   << " " << std::setw(widths.vram) << fmt_vram(scenario.vram_peak_gb())
                   << std::endl;
     }
@@ -185,6 +190,7 @@ json to_json(const std::vector<BenchBackendResult>& results,
              const json& model_info) {
     json output;
     output["model"] = model;
+    output["metrics_version"] = kBenchMetricsVersion;
     output["timestamp"] = timestamp;
 
     if (model_info.contains("checkpoints") && model_info["checkpoints"].is_object() &&
@@ -216,23 +222,25 @@ json to_json(const std::vector<BenchBackendResult>& results,
             if (scenario.runs.empty()) {
                 s_json["all_runs_failed"] = true;
             } else {
-                json ttft_stats;
-                ttft_stats["mean"] = scenario.ttft_mean_ms();
-                ttft_stats["min"] = scenario.ttft_min_ms();
-                ttft_stats["max"] = scenario.ttft_max_ms();
-                ttft_stats["p50"] = scenario.ttft_p50_ms();
-                ttft_stats["p95"] = scenario.ttft_p95_ms();
-                s_json["ttft_ms"] = ttft_stats;
-
-                if (scenario.pp_tps_max() > 0) {
-                    json pp_tps_stats;
-                    pp_tps_stats["mean"] = scenario.pp_tps_mean();
-                    pp_tps_stats["min"] = scenario.pp_tps_min();
-                    pp_tps_stats["max"] = scenario.pp_tps_max();
-                    pp_tps_stats["p50"] = scenario.pp_tps_p50();
-                    pp_tps_stats["p95"] = scenario.pp_tps_p95();
-                    s_json["pp_tps"] = pp_tps_stats;
-                }
+                const auto add_metric = [&](const char* key, double BenchRunResult::*value,
+                                            std::string BenchRunResult::*method,
+                                            double mean, double min, double max, double p50, double p95) {
+                    const auto samples = scenario.metric_samples(value);
+                    if (samples > 0) {
+                        s_json[key] = {{"mean", mean}, {"min", min}, {"max", max},
+                                       {"p50", p50}, {"p95", p95}, {"samples", samples},
+                                       {"method", scenario.metric_method(value, method)}};
+                    }
+                };
+                add_metric("ttft_ms", &BenchRunResult::ttft_ms, &BenchRunResult::ttft_method,
+                           scenario.ttft_mean_ms(), scenario.ttft_min_ms(), scenario.ttft_max_ms(),
+                           scenario.ttft_p50_ms(), scenario.ttft_p95_ms());
+                add_metric("pp_tps", &BenchRunResult::pp_tps, &BenchRunResult::pp_tps_method,
+                           scenario.pp_tps_mean(), scenario.pp_tps_min(), scenario.pp_tps_max(),
+                           scenario.pp_tps_p50(), scenario.pp_tps_p95());
+                add_metric("tps", &BenchRunResult::tps, &BenchRunResult::tps_method,
+                           scenario.tps_mean(), scenario.tps_min(), scenario.tps_max(),
+                           scenario.tps_p50(), scenario.tps_p95());
 
                 std::vector<double> duration_vals;
                 duration_vals.reserve(scenario.runs.size());
@@ -252,14 +260,6 @@ json to_json(const std::vector<BenchBackendResult>& results,
                 duration_stats["p50"] = percentile(duration_vals, 50.0);
                 duration_stats["p95"] = percentile(duration_vals, 95.0);
                 s_json["duration_ms"] = duration_stats;
-
-                json tps_stats;
-                tps_stats["mean"] = scenario.tps_mean();
-                tps_stats["min"] = scenario.tps_min();
-                tps_stats["max"] = scenario.tps_max();
-                tps_stats["p50"] = scenario.tps_p50();
-                tps_stats["p95"] = scenario.tps_p95();
-                s_json["tps"] = tps_stats;
 
                 double vram_peak = scenario.vram_peak_gb();
                 if (vram_peak >= 0) s_json["vram_peak_gb"] = vram_peak;
