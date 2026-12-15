@@ -9512,6 +9512,26 @@ class EndpointTests(ServerTestBase):
             except Exception:
                 pass
 
+    def _check_updates_for_test_model(self, attempts=3):
+        # The scan queries the registry for every downloaded model, including
+        # ones earlier tests left behind, so only the test model's own result
+        # is asserted; a registry error on it is retried.
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(5)
+            response = requests.post(
+                f"{self.base_url}/models/check-updates",
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            if ENDPOINT_TEST_MODEL not in result.get("failed_models", {}):
+                return result
+        self.fail(
+            f"/models/check-updates kept failing for {ENDPOINT_TEST_MODEL}: "
+            f"{result['failed_models'][ENDPOINT_TEST_MODEL]}"
+        )
+
     def test_037_model_update_check_lifecycle(self):
         """A staged stale provenance snapshot must not flag a false update.
 
@@ -9522,9 +9542,9 @@ class EndpointTests(ServerTestBase):
         never that recorded sha, so staging only it as stale must not report an
         "Update available". Regression for the false-positive cycle on restart.
         """
-        pull_response = requests.post(
+        pull_response = post_pull_with_registry_retry(
             f"{self.base_url}/pull",
-            json={"model_name": ENDPOINT_TEST_MODEL, "stream": False},
+            {"model_name": ENDPOINT_TEST_MODEL, "stream": False},
             timeout=TIMEOUT_MODEL_OPERATION,
         )
         self.assertEqual(pull_response.status_code, 200, pull_response.text)
@@ -9579,13 +9599,7 @@ class EndpointTests(ServerTestBase):
                 json.dump(staged_provenance, provenance_file, indent=2)
                 provenance_file.write("\n")
 
-            stale_response = requests.post(
-                f"{self.base_url}/models/check-updates",
-                timeout=TIMEOUT_MODEL_OPERATION,
-            )
-            self.assertEqual(stale_response.status_code, 200, stale_response.text)
-            stale_result = stale_response.json()
-            self.assertEqual(stale_result.get("status"), "success")
+            stale_result = self._check_updates_for_test_model()
             self.assertNotIn(
                 ENDPOINT_TEST_MODEL,
                 stale_result.get("models", []),
@@ -9593,20 +9607,14 @@ class EndpointTests(ServerTestBase):
                 "while the on-disk snapshot is unchanged",
             )
 
-            repull_response = requests.post(
+            repull_response = post_pull_with_registry_retry(
                 f"{self.base_url}/pull",
-                json={"model_name": ENDPOINT_TEST_MODEL, "stream": False},
+                {"model_name": ENDPOINT_TEST_MODEL, "stream": False},
                 timeout=TIMEOUT_MODEL_OPERATION,
             )
             self.assertEqual(repull_response.status_code, 200, repull_response.text)
 
-            fresh_response = requests.post(
-                f"{self.base_url}/models/check-updates",
-                timeout=TIMEOUT_MODEL_OPERATION,
-            )
-            self.assertEqual(fresh_response.status_code, 200, fresh_response.text)
-            fresh_result = fresh_response.json()
-            self.assertEqual(fresh_result.get("status"), "success")
+            fresh_result = self._check_updates_for_test_model()
             self.assertNotIn(
                 ENDPOINT_TEST_MODEL,
                 fresh_result.get("models", []),

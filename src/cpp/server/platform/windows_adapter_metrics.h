@@ -78,24 +78,13 @@ public:
     // DXGI description (vendor, device, memory), so only the kernel adapter
     // type tells it apart. Unknown types count as GPUs to keep the adapter.
     bool runs_gpu_work(const LUID& luid) const {
-        if (!open_ || !query_ || !close_) return true;
-        D3DKMT_OPENADAPTERFROMLUID open{};
-        open.AdapterLuid = luid;
-        if (!NT_SUCCESS(open_(&open))) return true;
-
         D3DKMT_ADAPTERTYPE type{};
-        D3DKMT_QUERYADAPTERINFO info{};
-        info.hAdapter = open.hAdapter;
-        info.Type = KMTQAITYPE_ADAPTERTYPE;
-        info.pPrivateDriverData = &type;
-        info.PrivateDriverDataSize = sizeof(type);
-        const bool known = NT_SUCCESS(query_(&info));
+        return !query_adapter(luid, KMTQAITYPE_ADAPTERTYPE, type) ||
+               type.RenderSupported || type.ComputeOnly;
+    }
 
-        D3DKMT_CLOSEADAPTER close{};
-        close.hAdapter = open.hAdapter;
-        close_(&close);
-
-        return !known || type.RenderSupported || type.ComputeOnly;
+    bool adapter_address(const LUID& luid, D3DKMT_ADAPTERADDRESS& address) const {
+        return query_adapter(luid, KMTQAITYPE_ADAPTERADDRESS, address);
     }
 
     // NPUs are MCDM compute-only adapters, which neither DXGI nor
@@ -140,6 +129,27 @@ public:
     }
 
 private:
+    template <typename T>
+    bool query_adapter(const LUID& luid, KMTQUERYADAPTERINFOTYPE kind, T& data) const {
+        if (!open_ || !query_ || !close_) return false;
+        D3DKMT_OPENADAPTERFROMLUID open{};
+        open.AdapterLuid = luid;
+        if (!NT_SUCCESS(open_(&open))) return false;
+
+        D3DKMT_QUERYADAPTERINFO info{};
+        info.hAdapter = open.hAdapter;
+        info.Type = kind;
+        info.pPrivateDriverData = &data;
+        info.PrivateDriverDataSize = sizeof(data);
+        const bool known = NT_SUCCESS(query_(&info));
+
+        D3DKMT_CLOSEADAPTER close{};
+        close.hAdapter = open.hAdapter;
+        close_(&close);
+
+        return known;
+    }
+
     using OpenFromLuidFn = NTSTATUS(APIENTRY*)(D3DKMT_OPENADAPTERFROMLUID*);
     using QueryInfoFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYADAPTERINFO*);
     using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
