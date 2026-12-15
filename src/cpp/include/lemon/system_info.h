@@ -119,7 +119,7 @@ public:
     // Why the models of `recipe` stay hidden, or "" when they show. A recipe
     // with only experimental or guest backends on this host keeps its models hidden
     // until one of those backends is installed.
-    static std::string check_optional_backend_installed(const std::string& recipe,
+    static std::string check_guest_backend_installed(const std::string& recipe,
                                                      const json& system_info);
 
     // Get all recipes with their backend state info

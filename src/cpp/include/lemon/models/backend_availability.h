@@ -11,7 +11,7 @@ struct RecipeAvailability {
     // Empty when the recipe's backend can run here.
     std::string unsupported_reason;
     // Empty when a supported core backend exists or an optional backend is installed.
-    std::string optional_backend_missing_reason;
+    std::string guest_backend_missing_reason;
 // The backend reads from disk, so only the resident working set must fit.
     bool streams_model_from_storage = false;
 };
