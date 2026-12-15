@@ -597,7 +597,8 @@ def ensure_optional_backend(recipe, backend=None):
     )
     response.raise_for_status()
     info = response.json()["recipes"].get(recipe, {})
-    backend = backend or info.get("default_backend")
+    if not backend or backend == "auto":
+        backend = info.get("default_backend")
     target = info.get("backends", {}).get(backend, {})
     if target.get("tier") not in ("experimental", "guest"):
         return
