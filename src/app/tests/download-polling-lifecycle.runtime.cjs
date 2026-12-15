@@ -81,8 +81,9 @@ global.window = {
 
 let downloadRequests = 0;
 let serverDownloads = [];
+let switchServer;
 const apiStub = {
-  onServerChange() {},
+  onServerChange(listener) { switchServer = listener; },
   // The download endpoint must still be queried while the broader app
   // connection handshake is settling.
   isConnected: false,
@@ -276,6 +277,43 @@ async function waitFor(predicate, timeoutMs = 1500) {
       requestsBeforeFocus + 1,
       'focus may refresh idle state once but must not restart perpetual polling',
     );
+
+    const pending = [];
+    apiStub.downloads = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const nextPoll = async () => {
+      await waitFor(() => pending.length > 0, 2000);
+      return pending.shift();
+    };
+    const active = name => [{ id: 'model:' + name, model_name: name, status: 'downloading', running: true }];
+    const seed = downloadStore.refresh();
+    (await nextPoll()).resolve(active('A'));
+    await seed;
+    assert.equal(downloadStore.snapshot()[0].modelName, 'A');
+
+    const requestA = downloadStore.refresh();
+    const staleA = await nextPoll();
+    switchServer();
+    assert.deepEqual(downloadStore.snapshot(), []);
+    (await nextPoll()).reject(new Error('B temporarily unavailable'));
+    (await nextPoll()).resolve(active('B'));
+    await waitFor(() => downloadStore.snapshot()[0]?.modelName === 'B');
+
+    const releaseB = downloadStore.watchForModelLoad();
+    const staleB = await nextPoll();
+    switchServer();
+    (await nextPoll()).reject(new Error('A temporarily unavailable'));
+    staleB.resolve([]);
+
+    staleA.resolve(active('old A'));
+    await requestA;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(downloadStore.snapshot(), [], 'the old A request cannot settle discovery on the new A');
+    (await nextPoll()).resolve([]);
+    await new Promise(resolve => setImmediate(resolve));
+    releaseB();
+    await sleep(1150);
+    assert.deepEqual(downloadStore.snapshot(), []);
+    assert.equal(pending.length, 0, 'an empty result settles discovery and an old load cannot wake it');
 
     unsubscribe();
     console.log('Download polling lifecycle checks passed.');

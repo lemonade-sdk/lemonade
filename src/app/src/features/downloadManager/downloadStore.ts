@@ -493,14 +493,29 @@ class DownloadStore {
   private lastRefreshStartedAt = 0;
   private modelLoadsInFlight = 0;
   private started = false;
+  private serverGeneration = 0;
+  private discoveryFailures: number | null = 0; // null after the first successful snapshot
 
   constructor() {
     api.onServerChange(() => {
+      this.serverGeneration += 1;
+      this.discoveryFailures = 0;
       this.refreshInFlight = null;
+      this.clearPollTimer();
+      this.clearWakeTimer();
+      this.wakeRefreshQueued = false;
+      this.modelLoadsInFlight = 0;
       this.downloads = [];
       this.emit();
       this.emitVisible();
-      if (this.started) queueMicrotask(() => void this.refresh());
+      const generation = this.serverGeneration;
+      if (this.started) {
+        queueMicrotask(() => {
+          if (this.started && this.serverGeneration === generation) {
+            void this.refresh();
+          }
+        });
+      }
     });
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
@@ -547,6 +562,7 @@ class DownloadStore {
   // A server-side /load can auto-install a backend without any /install SSE
   // event. Poll only while that request is pending to discover its download job.
   watchForModelLoad(): () => void {
+    const generation = this.serverGeneration;
     this.modelLoadsInFlight++;
     const wasStarted = this.started;
     this.start();
@@ -554,7 +570,7 @@ class DownloadStore {
     this.syncPolling();
     let released = false;
     return () => {
-      if (released) return;
+      if (released || this.serverGeneration !== generation) return;
       released = true;
       this.modelLoadsInFlight--;
       void this.refresh(); // Observe completion/errors even if no active job remains.
@@ -584,11 +600,12 @@ class DownloadStore {
           return normalizeDownload(raw, sameAttempt ? previous : undefined);
         })
         .filter((item): item is DownloadListItem => Boolean(item));
+      this.discoveryFailures = null;
       this.replaceFromServer(normalized);
     }).catch(() => {
-      // A failed poll is not an empty authoritative snapshot. Keep the last
-      // successful /downloads snapshot and retry only when server-owned work
-      // or a coalesced wake-up asks for another refresh.
+      if (this.refreshInFlight === request && this.discoveryFailures !== null) {
+        this.discoveryFailures++;
+      }
     });
     this.refreshInFlight = request;
     try {
@@ -680,7 +697,7 @@ class DownloadStore {
   }
 
   private hasActiveDownloads(): boolean {
-    return this.modelLoadsInFlight > 0 || this.downloads.some(isDownloadActive);
+    return this.discoveryFailures !== null || this.modelLoadsInFlight > 0 || this.downloads.some(isDownloadActive);
   }
 
   private clearWakeTimer(): void {
@@ -713,18 +730,18 @@ class DownloadStore {
   }
 
   private syncPolling(): void {
-    // Idle is one-shot. During an in-flight /load, continue polling until a
-    // backend auto-install appears; otherwise only poll active download jobs.
     if (!this.started || !this.hasActiveDownloads()) {
       this.clearPollTimer();
       return;
     }
     if (this.refreshInFlight || this.pollTimer) return;
 
+    const failures = this.modelLoadsInFlight ? 0 : (this.discoveryFailures ?? 0);
+    const delay = Math.min(30000, POLL_MS * 2 ** Math.max(0, failures - 1));
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       void this.refresh();
-    }, POLL_MS);
+    }, delay);
   }
 }
 export const downloadStore = new DownloadStore();
