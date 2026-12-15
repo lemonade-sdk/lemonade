@@ -142,6 +142,39 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
     assert.equal(modelSyncStore.snapshot().result, null);
     assert.equal(modelSyncStore.snapshot().error, null);
 
+    failHealth = false;
+    await api.connect();
+    const starts = [];
+    const polls = [];
+    api.startModelSync = () => new Promise((resolve, reject) => starts.push({ resolve, reject }));
+    api.getModelSyncStatus = () => new Promise((resolve, reject) => polls.push({ resolve, reject }));
+    const switchServer = async port => {
+      api.baseUrl = `http://localhost:${port}`;
+      await api.connect();
+    };
+    const previous = modelSyncStore.startSync();
+    await switchServer(55441);
+    const current = modelSyncStore.startSync();
+    starts[0].reject(new Error('old server'));
+    await previous;
+    assert.equal(modelSyncStore.snapshot().error, null, 'old failure stays on its server');
+    assert.equal(modelSyncStore.snapshot().submitting, true, 'old cleanup cannot release a newer submission');
+    starts[1].resolve({ status: 'in_progress', sync_id: 8 });
+    await current;
+    assert.equal(polls.length, 1);
+
+    healthSync = { status: 'in_progress', sync_id: 2, completed_sync_id: 1 };
+    await switchServer(55442);
+    assert.equal(polls.length, 2, 'new server can poll while the previous poll is pending');
+    polls[0].resolve({ status: 'success', sync_id: 8, completed_sync_id: 8 });
+    await new Promise(resolve => setImmediate(resolve));
+    await api.health();
+    assert.equal(modelSyncStore.snapshot().result, null, 'a stale result cannot surface on the next server');
+    assert.equal(polls.length, 2, 'stale cleanup cannot release the current poll');
+    healthSync = { status: 'success', sync_id: 2, completed_sync_id: 2 };
+    polls[1].resolve(healthSync);
+    await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 2, 'new server finishes');
+
     unsubscribe();
     console.log('Model sync store checks passed.');
   } finally {

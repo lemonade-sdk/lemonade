@@ -38,7 +38,8 @@ class ModelSyncStore {
   private listeners = new Set<Listener>();
   private started = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private pollInFlight: Promise<void> | null = null;
+  private connection = 0;
+  private polling = false;
   // completed_sync_id already accounted for on this connection. Results at or
   // below it finished before this client looked, so they are not news.
   private baseline: number | null = null;
@@ -55,18 +56,30 @@ class ModelSyncStore {
     return () => { this.listeners.delete(listener); };
   }
 
+  private async observe(
+    request: Promise<ModelSyncStatus>,
+    apply: (outcome: { status: ModelSyncStatus } | { error: string }) => void,
+  ): Promise<void> {
+    const connection = this.connection;
+    const outcome = await request.then(
+      status => ({ status }),
+      error => ({ error: friendlyErrorMessage(error) }),
+    );
+    if (connection === this.connection) apply(outcome);
+  }
+
   async startSync(models?: string[]): Promise<void> {
     if (isModelSyncRunning(this.state)) return;
     this.set({ submitting: true, error: null, result: null });
-    try {
-      const status = await api.startModelSync(models);
-      this.set({ active: status.status === 'in_progress' ? status : this.state.active });
-      void this.poll();
-    } catch (error) {
-      this.set({ error: friendlyErrorMessage(error) });
-    } finally {
-      this.set({ submitting: false });
-    }
+    await this.observe(api.startModelSync(models), outcome => {
+      if ('error' in outcome) {
+        this.set({ submitting: false, error: outcome.error });
+        return;
+      }
+      const { status } = outcome;
+      this.set({ submitting: false, active: status.status === 'in_progress' ? status : this.state.active });
+      this.poll();
+    });
   }
 
   dismissResult(): void {
@@ -93,45 +106,41 @@ class ModelSyncStore {
       // First look on this connection, or the server restarted and its ids began again.
       this.baseline = sync.completed_sync_id;
     }
-    if (sync.status === 'in_progress' || sync.completed_sync_id > (this.baseline ?? sync.completed_sync_id)) void this.poll();
+    if (sync.status === 'in_progress' || sync.completed_sync_id > (this.baseline ?? sync.completed_sync_id)) this.poll();
   }
 
-  private poll(): Promise<void> {
-    if (this.pollInFlight) return this.pollInFlight;
+  private poll(): void {
+    if (this.polling) return;
+    this.polling = true;
     this.clearTimer();
-    this.pollInFlight = (async () => {
-      let next: number | null = null;
-      try {
-        const status = await api.getModelSyncStatus();
-        if (status.status === 'in_progress') {
-          this.set({ active: status, error: null });
-          next = POLL_MS;
-          return;
-        }
-        const completed = status.completed_sync_id ?? status.sync_id;
-        if (this.baseline !== null && completed < this.baseline) this.baseline = completed;
-        const isNews = this.baseline === null || completed > this.baseline || this.state.active !== null;
-        this.baseline = Math.max(this.baseline ?? 0, completed);
-        this.set({
-          active: null,
-          error: null,
-          result: isNews && TERMINAL.has(status.status) ? status : this.state.result,
-        });
-        void api.refresh();
-      } catch (error) {
-        if (api.isConnected) {
-          this.set({ error: friendlyErrorMessage(error) });
-          next = RETRY_MS;
-        }
-      } finally {
-        this.pollInFlight = null;
-        if (next !== null) this.timer = setTimeout(() => { this.timer = null; void this.poll(); }, next);
+    void this.observe(api.getModelSyncStatus(), outcome => {
+      this.polling = false;
+      if ('error' in outcome) {
+        this.timer = setTimeout(() => this.poll(), RETRY_MS);
+        this.set({ error: outcome.error });
+        return;
       }
-    })();
-    return this.pollInFlight;
+      const { status } = outcome;
+      if (status.status === 'in_progress') {
+        this.timer = setTimeout(() => this.poll(), POLL_MS);
+        this.set({ active: status, error: null });
+        return;
+      }
+      const completed = status.completed_sync_id ?? status.sync_id;
+      const isNews = this.baseline === null || completed > this.baseline || this.state.active !== null;
+      this.baseline = completed;
+      this.set({
+        active: null,
+        error: null,
+        result: isNews && TERMINAL.has(status.status) ? status : this.state.result,
+      });
+      void api.refresh();
+    });
   }
 
   private reset(): void {
+    this.connection++;
+    this.polling = false;
     this.clearTimer();
     this.baseline = null;
     this.lastHealthSync = undefined;
