@@ -1,19 +1,6 @@
 {
-  "generated_at": "2026-12-14T06:25:58.541985+00:00",
+  "generated_at": "2026-12-15T01:21:32.548321+00:00",
   "regressions": [
-    {
-      "severity": "CRITICAL",
-      "fork_id": "halo-box-strix",
-      "model": "Qwen3.8-27B-GGUF",
-      "scenario": "context-32k",
-      "metric": "tps",
-      "delta_pct": -40.91,
-      "prev": 23.42,
-      "curr": 13.84,
-      "timestamp": "2026-11-13T12:27:35.685384+00:00",
-      "run_id": "43388677952",
-      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/43388677952"
-    },
     {
       "severity": "WARN",
       "fork_id": "llamacpp-hrx",
@@ -2600,6 +2587,19 @@
       "timestamp": "2026-12-14T06:25:58.541985+00:00",
       "run_id": "49196634877",
       "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49196634877"
+    },
+    {
+      "severity": "CRITICAL",
+      "fork_id": "hrx-loom",
+      "model": "Qwen3.8-27B-Loom",
+      "scenario": "context-4k",
+      "metric": "tps",
+      "delta_pct": -16.86,
+      "prev": 41.16,
+      "curr": 34.22,
+      "timestamp": "2026-12-15T01:21:32.548321+00:00",
+      "run_id": "49433557291",
+      "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49433557291"
     }
   ]
 }
