@@ -80,9 +80,11 @@ struct FakeHost {
     bool root = false;
     std::set<std::string> images;  // references `image inspect` finds
     lemon::utils::CommandResult rmi = {0, ""};
+    lemon::utils::CommandResult inspect = {0, ""};  // `inspect --type container`
     // How many commands the manager has run on the host.
     mutable int commands = 0;
     mutable std::vector<std::vector<std::string>> runs;
+    mutable std::vector<int> timeouts;
 
     ContainerHost host() const {
         ContainerHost h;
@@ -99,9 +101,11 @@ struct FakeHost {
             const auto it = files.find(path);
             return it == files.end() ? std::string() : it->second;
         };
-        h.run = [this](const std::vector<std::string>& argv, int, bool capture_stderr) {
+        h.run = [this](const std::vector<std::string>& argv, int timeout_seconds,
+                       bool capture_stderr) {
             ++commands;
             runs.push_back(argv);
+            timeouts.push_back(timeout_seconds);
             lemon::utils::CommandResult result;
             if (argv.size() > 1 && (argv[0] == "podman" || argv[0] == "podman-remote") &&
                 argv[1] == "info") {
@@ -111,6 +115,8 @@ struct FakeHost {
                 result.exit_code = 0;
             } else if (argv.size() > 1 && argv[1] == "rmi") {
                 result = rmi;
+            } else if (argv.size() > 1 && argv[1] == "inspect") {
+                result = inspect;
             } else if (argv.size() > 2 && argv[1] == "image" && argv[2] == "inspect") {
                 result.exit_code = images.count(argv.back()) ? 0 : 1;
             } else if (argv.front() == "getsubids") {
@@ -967,6 +973,57 @@ void test_remove_image() {
     AixLog::Log::init();
 }
 
+// Readiness diagnostics run between health probes, so they take a short
+// timeout of their own.
+void test_diagnostic_lookups() {
+    FakeHost host;
+    host.tools = {"docker"};
+    host.stderr_noise = "";
+    const ContainerManager manager(host.host());
+
+    host.inspect = {0, "172.18.0.2\n"};
+    check("address answers the container's address",
+          manager.address("c") == "172.18.0.2" && host.timeouts.back() == 60);
+    check("describe_address answers the address within its own timeout",
+          manager.describe_address("c", 5) == "172.18.0.2" && host.timeouts.back() == 5 &&
+              join(host.runs.back()) ==
+                  "docker inspect --type container --format "
+                  "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}} c");
+    host.inspect = {0, "\n"};
+    check("describe_address of a container without an address says none",
+          manager.describe_address("c", 5) == "none");
+    host.inspect = {-1, ""};
+    check("describe_address of an inspect that timed out does not say none",
+          manager.describe_address("c", 5) ==
+              "inspect did not finish within 5 s or was killed");
+    host.inspect = {1, ""};
+    check("describe_address of a failed inspect gives its exit code",
+          manager.describe_address("c", 5) == "inspect exited with 1");
+
+    host.inspect = {0, "State={\"Status\":\"running\"} Networks={}\n"};
+    check("describe prints the container's state and networks",
+          manager.describe("c", 5) == "State={\"Status\":\"running\"} Networks={}" &&
+              host.timeouts.back() == 5 &&
+              join(host.runs.back()) ==
+                  "docker inspect --type container --format State={{json .State}} "
+                  "Networks={{json .NetworkSettings.Networks}} c");
+
+    host.inspect = {1, "Error response from daemon: No such container: c\n"};
+    check("describe of a missing container gives the tool's error",
+          manager.describe("c", 5) ==
+              "inspect exited with 1: Error response from daemon: No such container: c");
+    host.inspect = {-1, ""};
+    check("describe of an inspect that timed out says so",
+          manager.describe("c", 5) == "inspect did not finish within 5 s or was killed");
+
+    FakeHost none;
+    const ContainerManager without_tool(none.host());
+    check("describe without a container tool says so",
+          without_tool.describe("c", 5) == "neither podman nor docker is on PATH" &&
+              without_tool.describe_address("c", 5) == "neither podman nor docker is on PATH" &&
+              none.commands == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -990,6 +1047,7 @@ int main() {
     test_descriptors_and_pins();
     test_installed_images();
     test_remove_image();
+    test_diagnostic_lookups();
 
     if (failures == 0) {
         std::printf("\nAll container manager checks passed.\n");

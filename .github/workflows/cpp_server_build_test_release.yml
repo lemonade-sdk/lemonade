@@ -1743,9 +1743,11 @@ jobs:
             d ps -a --no-trunc
             echo "=== docker network ls ==="
             d network ls
-            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}')
+            # lemond names its containers lemonade-<its port>-..., and other
+            # jobs on this runner host can share the container daemon.
+            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}' | grep "^lemonade-${LEMONADE_PORT}-")
             if [ -z "$names" ]; then
-              echo "No containers labelled ai.lemonade"
+              echo "No containers of the lemond on port ${LEMONADE_PORT:-<unset: lemond never answered /live>}"
             fi
             for name in $names; do
               echo "=== $name: State (includes Health) ==="
