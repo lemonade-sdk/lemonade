@@ -2653,7 +2653,7 @@ jobs:
     name: Test CLI/Endpoints (windows-latest)
     runs-on: windows-latest
     needs: build-lemonade-server-installer
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       LEMONADE_CI_MODE: "True"
       HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
@@ -2750,6 +2750,20 @@ jobs:
           $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest streaming-errors"
           $VENV_PYTHON test/server_streaming_errors.py --cli-binary "$CLI_BINARY"
           $VENV_PYTHON test/test_gpu_hang_retry.py --cli-binary "$CLI_BINARY"
+
+      - name: Contract rows
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest api-contract"
+          $VENV_PYTHON test/contract/server_contract.py --lemond-binary "$LEMONADE_INSTALL_PATH/bin/lemond.exe"
+
+      - name: Golden-app flows
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          $VENV_PYTHON -m test.utils.reset_server_state --best-effort --label "windows-latest api-contract flows"
+          $VENV_PYTHON test/contract/consumer_flows.py --lemond-binary "$LEMONADE_INSTALL_PATH/bin/lemond.exe"
 
       # Must run last: its tearDown stops lemond via /internal/shutdown to
       # launch its own instance, and nothing after it can rely on the server.
