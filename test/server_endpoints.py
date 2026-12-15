@@ -799,10 +799,16 @@ class EndpointTests(ServerTestBase):
             self.assertGreaterEqual(npu, 0.0)
             self.assertLessEqual(npu, 100.0)
 
-        # Windows reads NPU load from the always-present PDH GPU counters, so an
-        # NPU advertised in system-info must be measurable. Linux can legitimately
-        # be null (an old amdxdna driver, or no access to /dev/accel).
-        if platform.system() == "Windows":
+        # On Windows, AMD GPU load and NPU load come from the same PDH GPU Engine
+        # counter, so an AMD GPU reading proves the counter works; with that, an
+        # NPU advertised in system-info must be measurable. Without it, null is
+        # the documented result. Linux can legitimately be null (an old amdxdna
+        # driver, or no access to /dev/accel).
+        engine_counter_works = any(
+            gpu.get("vendor") == "amd" and gpu.get("gpu_percent") is not None
+            for gpu in data.get("gpus", [])
+        )
+        if platform.system() == "Windows" and engine_counter_works:
             info = requests.get(
                 f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
             ).json()
@@ -810,7 +816,8 @@ class EndpointTests(ServerTestBase):
             if npu_info.get("available"):
                 self.assertIsNotNone(
                     npu,
-                    "AMD NPU advertised in system-info but npu_percent is null",
+                    "AMD NPU advertised in system-info and the PDH GPU Engine "
+                    "counter works, but npu_percent is null",
                 )
         print(f"[OK] /system-stats npu_percent={npu}")
 

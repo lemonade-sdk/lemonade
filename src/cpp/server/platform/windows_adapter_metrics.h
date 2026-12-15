@@ -281,17 +281,17 @@ public:
     AdapterLiveMetrics sample() {
         AdapterLiveMetrics out;
         if (!ready_ || collect_(query_) != ERROR_SUCCESS) return out;
-        out.utilization_ok = util_counter_ != nullptr;
 
         // GPU Engine instances are per-process-per-engine. Sum each engine's
         // load across processes, then take the busiest engine, so concurrent
         // processes on one engine are not undercounted.
         std::map<std::string, double> per_engine;  // "luid|eng" -> summed %
-        for_each_item(util_counter_, [&](const std::string& name, double v) {
-            const std::string luid = extract_luid(name);
-            if (luid.empty()) return;
-            per_engine[luid + "|" + extract_engine(name)] += v;
-        });
+        out.utilization_ok = for_each_item(
+            util_counter_, [&](const std::string& name, double v) {
+                const std::string luid = extract_luid(name);
+                if (luid.empty()) return;
+                per_engine[luid + "|" + extract_engine(name)] += v;
+            });
         for (const auto& [key, load] : per_engine) {
             const std::string luid = key.substr(0, key.find('|'));
             const double clamped = load > 100.0 ? 100.0 : load;
@@ -345,21 +345,23 @@ private:
         });
     }
 
+    // Returns whether the counter's values could be read, so a caller can tell
+    // a read that found no instances apart from one that failed.
     template <typename Fn>
-    void for_each_item(PDH_HCOUNTER counter, Fn&& fn) {
-        if (!counter) return;
+    bool for_each_item(PDH_HCOUNTER counter, Fn&& fn) {
+        if (!counter) return false;
         DWORD buffer_size = 0;
         DWORD item_count = 0;
-        if (format_array_(counter, PDH_FMT_DOUBLE, &buffer_size, &item_count,
-                          nullptr) != PDH_MORE_DATA || buffer_size == 0) {
-            return;
-        }
+        const PDH_STATUS sized = format_array_(counter, PDH_FMT_DOUBLE,
+                                               &buffer_size, &item_count, nullptr);
+        if (sized == ERROR_SUCCESS && item_count == 0) return true;
+        if (sized != PDH_MORE_DATA || buffer_size == 0) return false;
         std::vector<unsigned char> buffer(buffer_size);
         auto* items =
             reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_A*>(buffer.data());
         if (format_array_(counter, PDH_FMT_DOUBLE, &buffer_size, &item_count,
                           items) != ERROR_SUCCESS) {
-            return;
+            return false;
         }
         for (DWORD i = 0; i < item_count; ++i) {
             const auto& item = items[i];
@@ -370,6 +372,7 @@ private:
             if (item.szName && item.FmtValue.doubleValue >= 0.0)
                 fn(std::string(item.szName), item.FmtValue.doubleValue);
         }
+        return true;
     }
 
     LibraryHandle library_ = nullptr;
