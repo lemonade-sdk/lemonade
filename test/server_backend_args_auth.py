@@ -672,19 +672,6 @@ class BackendArgsAuthorizationTests(unittest.TestCase):
                 self.assertTrue(json.loads(text)["result"]["isError"], text[:1000])
                 self.assertEqual(server.saved_state(), before)
 
-            with self.subTest(registry_name="still allowed"):
-                status, text = server.request(
-                    "POST",
-                    "/v1/pull",
-                    {
-                        "model_name": "user.WrappedRepository",
-                        "recipe": "llamacpp",
-                        "checkpoint": "hf://lemonade-sdk/no-such-repository:Q4_0",
-                    },
-                    REGULAR_KEY,
-                )
-                self.assertNotEqual(status, 403, text[:1000])
-
             with self.subTest(key="admin"):
                 status, text = server.request(
                     "POST",
@@ -697,6 +684,30 @@ class BackendArgsAuthorizationTests(unittest.TestCase):
                     ADMIN_KEY,
                 )
                 self.assertEqual(status, 200, text[:1000])
+
+            with self.subTest(registry_name="still allowed"):
+                # Offline mode refuses the download after both checks and registration,
+                # so no registry lookup runs.
+                status, text = server.request(
+                    "POST", "/internal/set", {"offline": True}, ADMIN_KEY
+                )
+                self.assertEqual(status, 200, text[:1000])
+                status, text = server.request(
+                    "POST",
+                    "/v1/pull",
+                    {
+                        "model_name": "user.WrappedRepository",
+                        "recipe": "llamacpp",
+                        "checkpoint": "hf://lemonade-sdk/no-such-repository:Q4_0",
+                    },
+                    REGULAR_KEY,
+                )
+                self.assertEqual(status, 400, text[:1000])
+                self.assertEqual(
+                    json.loads(text)["code"], "lemond_offline", text[:1000]
+                )
+                registered = json.loads(server.saved_state()["user_models.json"])
+                self.assertIn("WrappedRepository", registered)
 
     def test_admin_key_can_name_local_checkpoints(self):
         with isolated_server() as server, tempfile.TemporaryDirectory() as files:
