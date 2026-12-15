@@ -600,7 +600,7 @@ def ensure_optional_backend(recipe, backend=None):
     if not backend or backend == "auto":
         backend = info.get("default_backend")
     target = info.get("backends", {}).get(backend, {})
-    if target.get("tier") not in ("experimental", "guest"):
+    if target.get("tier") != "experimental":
         return
     if target.get("state") != "installable":
         return
