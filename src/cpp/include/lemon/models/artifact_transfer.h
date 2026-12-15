@@ -17,6 +17,8 @@
 namespace lemon {
 namespace models {
 
+std::string path_from_file_url(const std::string& url);
+
 struct DownloadFile {
     std::string name;
     std::string url;
