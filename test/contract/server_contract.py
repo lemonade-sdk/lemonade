@@ -89,6 +89,8 @@ def structure(value):
         return {key: structure(item) for key, item in value.items()}
     if isinstance(value, list):
         return [structure(value[0])] if value else []
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return "number"
     return type(value).__name__
 
 
@@ -259,7 +261,7 @@ class CoreContract(ContractCase):
             events = self.sse(response)
         errors = [json.loads(d) for n, d in events if n == "error"]
         self.assertTrue(errors, f"expected an error event, got {events[:3]}")
-        self.assertIsNotNone(error_text(errors[0]) or errors[0].get("message"))
+        self.assertIsNotNone(error_text(errors[0]))
 
     def test_c04_closing_pull_stream_cancels_download(self):
         storage = call("GET", "system-info").json()["model_storage"]["path"]
@@ -301,13 +303,13 @@ class CoreContract(ContractCase):
 
             deadline = time.time() + 30
             last, stable = -1, 0
-            while time.time() < deadline and stable < 3:
+            while time.time() < deadline and stable < 5:
                 time.sleep(1)
                 size = partial_size()
                 stable = stable + 1 if size == last else 0
                 last = size
             self.assertGreaterEqual(
-                stable, 3, "download kept growing after the stream closed"
+                stable, 5, "download kept growing after the stream closed"
             )
             row = model_row(name)
             self.assertFalse(row and row["downloaded"], "cancelled pull completed")
