@@ -13,6 +13,8 @@
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/server_capabilities.h"
 #include "lemon/streaming_proxy.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/error_types.h"
 #include "lemon/model_types.h"
 #include "lemon/recipe_options.h"
@@ -117,14 +119,16 @@ void observe_stream_content(LiveThroughput::Request& live, const json& event) {
     }
 }
 
-// sd-server serves both images and videos, so the IImageServer cast alone lets
-// a video model through. Returns an error to send back, or null to go ahead.
-json reject_video_model(const WrappedServer* server) {
-    if (server->get_model_type() != ModelType::VIDEO) {
+// Backends can serve images, videos and meshes, so the IImageServer cast alone
+// is not sufficient. Returns an error to send back, or null to go ahead.
+json reject_video_or_mesh_model(const WrappedServer* server) {
+    const auto type = server->get_model_type();
+    if (type != ModelType::VIDEO && type != ModelType::MESH) {
         return nullptr;
     }
     return ErrorResponse::from_exception(InvalidRequestException(
-        "model '" + server->get_model_name() + "' is a video model, not an image model"));
+        "model '" + server->get_model_name() + "' is a " + model_type_to_string(type) +
+        " model, not an image model"));
 }
 
 } // namespace
@@ -327,6 +331,19 @@ static bool is_unmetered_recipe(const std::string& recipe) {
     return slot_policy_for_recipe(recipe) == SlotPolicy::Unmetered;
 }
 
+// Non-streaming responses report counts and speed in backend-specific places: llama.cpp in a
+// "timings" block, FLM and OpenAI-style backends inside "usage".
+static nlohmann::json usage_and_speed(const json& response, telemetry::InferenceSpan& span) {
+    auto perf = StreamingProxy::extract_telemetry(response);
+    if (perf.time_to_first_token > 0) {
+        span.set_attribute("llm.performance.time_to_first_token", perf.time_to_first_token);
+    }
+    if (perf.tokens_per_second > 0) {
+        span.set_attribute("llm.performance.tokens_per_second", perf.tokens_per_second);
+    }
+    return StreamingProxy::usage_payload(perf);
+}
+
 int Router::count_servers_in_pool(ModelType type,
                                   ResidencyClass residency_class,
                                   const std::string& model_name) const {
@@ -408,6 +425,12 @@ void Router::transition_server_residency_locked(
         return;
     }
 
+    if (requested_residency_class == ResidencyClass::RoutingHelper &&
+        server->get_residency_class() == ResidencyClass::Standard &&
+        active_policy_helper_models_.count(server->get_model_name()) == 0) {
+        return;
+    }
+
     if (!is_unmetered_recipe(server->get_recipe_options().get_recipe())) {
         // Admit into the destination pool before changing the live role. Standard
         // admission remains type-wide; helper admission is keyed by model name.
@@ -443,12 +466,27 @@ bool Router::ensure_loaded_model_residency_canonical(
         residency_class_for_load_purpose(load_purpose);
 
     std::unique_lock<std::mutex> lock(load_mutex_);
+    WrappedServer* reusable = nullptr;
     const bool ready = wait_unless_canceled(load_cv_, lock, [&] {
-        return !is_loading_ &&
-               (!exclusive_active_ ||
-                exclusive_owner_ == std::this_thread::get_id());
+        if (exclusive_active_ && exclusive_owner_ != std::this_thread::get_id()) {
+            return false;
+        }
+        if (!is_loading_) return true;
+
+        auto* existing = find_server_by_model_name(canonical_model_name);
+        if (existing && existing->is_backend_alive() &&
+            existing->get_residency_class() == requested_residency_class) {
+            reusable = existing;
+            return true;
+        }
+        return false;
     }, cancel);
     if (!ready) throw std::runtime_error("load cancelled");
+
+    if (reusable) {
+        reusable->update_access_time();
+        return true;
+    }
 
     prune_unavailable_servers_locked();
 
@@ -456,22 +494,6 @@ bool Router::ensure_loaded_model_residency_canonical(
         find_server_by_model_name(canonical_model_name);
     if (!existing || !existing->is_backend_alive()) {
         return false;
-    }
-
-    // Refuse to durably promote an already-loaded Standard model into a routing
-    // helper for a policy that no longer needs it. An in-flight request can carry
-    // a copy of a policy that was edited or deleted after it started; without this
-    // guard that stale copy would flip a user-facing Standard model to
-    // RoutingHelper, bypassing every stale-helper check in load_model() and
-    // stranding it since reconcile ignored it while it was still Standard. Checking
-    // the needed-set directly (not pinning) keeps a pin from letting an obsolete
-    // policy override the current role. The backend stays resident and still serves
-    // the old request as Standard.
-    if (requested_residency_class == ResidencyClass::RoutingHelper &&
-        existing->get_residency_class() != ResidencyClass::RoutingHelper &&
-        !is_needed_helper_locked(canonical_model_name)) {
-        existing->update_access_time();
-        return true;
     }
 
     transition_server_residency_locked(
@@ -489,6 +511,123 @@ void Router::reconcile_routing_helpers(const std::set<std::string>& needed_helpe
         needed.insert(resolve_model_name(model));
     }
     apply_routing_helper_reconcile(std::move(needed), generation);
+}
+
+Router::RoutingHelperLease::RoutingHelperLease(
+    Router* router, std::set<std::string> model_names)
+    : router_(router), model_names_(std::move(model_names)) {}
+
+Router::RoutingHelperLease::~RoutingHelperLease() {
+    reset();
+}
+
+Router::RoutingHelperLease::RoutingHelperLease(
+    RoutingHelperLease&& other) noexcept
+    : router_(other.router_), model_names_(std::move(other.model_names_)) {
+    other.router_ = nullptr;
+}
+
+Router::RoutingHelperLease& Router::RoutingHelperLease::operator=(
+    RoutingHelperLease&& other) noexcept {
+    if (this != &other) {
+        reset();
+        router_ = other.router_;
+        model_names_ = std::move(other.model_names_);
+        other.router_ = nullptr;
+    }
+    return *this;
+}
+
+void Router::RoutingHelperLease::reset() noexcept {
+    if (router_) {
+        router_->release_transient_routing_helpers(model_names_);
+        router_ = nullptr;
+        model_names_.clear();
+    }
+}
+
+Router::RoutingHelperLease Router::lease_transient_routing_helpers(
+    const std::vector<std::string>& model_names) {
+    std::set<std::string> canonical_models;
+    for (const auto& model : model_names) {
+        canonical_models.insert(resolve_model_name(model));
+    }
+
+    return lease_transient_routing_helpers_canonical(std::move(canonical_models));
+}
+
+Router::RoutingHelperLease Router::lease_transient_routing_helpers_canonical(
+    std::set<std::string> canonical_models) {
+    if (canonical_models.empty()) {
+        return {};
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(load_mutex_);
+        for (const auto& model : canonical_models) {
+            ++transient_helper_refcounts_[model];
+            WrappedServer* server = find_server_by_model_name(model);
+            if (server && server->get_residency_class() == ResidencyClass::RoutingHelper) {
+                server->clear_pending_stale();
+            }
+        }
+        rebuild_needed_helper_models_locked();
+    }
+
+    return RoutingHelperLease(this, std::move(canonical_models));
+}
+
+void Router::release_transient_routing_helpers(
+    const std::set<std::string>& model_names) noexcept {
+    try {
+        std::vector<std::string> no_longer_needed;
+        std::shared_ptr<RoutingHelperReclaimExecutor> executor;
+        {
+            std::unique_lock<std::mutex> lock(load_mutex_);
+            for (const auto& model : model_names) {
+                auto it = transient_helper_refcounts_.find(model);
+                if (it == transient_helper_refcounts_.end()) {
+                    continue;
+                }
+                if (--it->second == 0) {
+                    transient_helper_refcounts_.erase(it);
+                    if (active_policy_helper_models_.count(model) == 0) {
+                        no_longer_needed.push_back(model);
+                    }
+                }
+            }
+            rebuild_needed_helper_models_locked();
+
+            if (!is_loading_ &&
+                (!exclusive_active_ || exclusive_owner_ == std::this_thread::get_id())) {
+                prune_stale_routing_helpers_locked();
+            } else {
+                executor = reclaim_executor_;
+            }
+        }
+
+        if (executor) {
+            for (const auto& model : no_longer_needed) {
+                executor->post(model);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG(ERROR, "Router") << "Failed to release transient routing helpers: "
+                              << e.what() << std::endl;
+    } catch (...) {
+        LOG(ERROR, "Router") << "Failed to release transient routing helpers"
+                              << std::endl;
+    }
+}
+
+void Router::rebuild_needed_helper_models_locked() {
+    // Reconciliation and active transient leases share one authoritative needed set.
+    needed_helper_models_ = active_policy_helper_models_;
+    for (const auto& [model, refcount] : transient_helper_refcounts_) {
+        if (refcount > 0) {
+            needed_helper_models_.insert(model);
+        }
+    }
 }
 
 void Router::apply_routing_helper_reconcile(std::set<std::string> needed, uint64_t generation) {
@@ -510,7 +649,8 @@ void Router::apply_routing_helper_reconcile(std::set<std::string> needed, uint64
     // (see load_model) — closing the load-versus-policy-change race without a
     // timer. Deferring the publish behind the wait below would let that load
     // commit an already-obsolete helper.
-    needed_helper_models_ = std::move(needed);
+    active_policy_helper_models_ = std::move(needed);
+    rebuild_needed_helper_models_locked();
 
     // Only the eviction pass must wait for a quiet slot: evict_server mutates
     // loaded_servers_ and blocks on request drain, neither of which is safe to
@@ -538,7 +678,8 @@ void Router::prune_stale_routing_helpers_locked() {
 
     for (auto* server : stale) {
         LOG(INFO, "Router") << "Routing helper " << server->get_model_name()
-                            << " referenced by no active policy, evicting" << std::endl;
+                            << " referenced by no policy or validation request, evicting"
+                            << std::endl;
         evict_server(server);
     }
 }
@@ -596,7 +737,7 @@ void Router::reclaim_stale_helper_if_idle(const std::string& model_name) {
         if (server->try_evict_if_idle()) {
             server->clear_pending_stale();
             LOG(INFO, "Router") << "Routing helper " << model_name
-                                << " released and referenced by no active policy, evicting"
+                                << " released and referenced by no policy or validation request, evicting"
                                 << std::endl;
             evict_server(server);
             return;
@@ -636,6 +777,18 @@ bool Router::routing_helper_no_longer_needed(const std::string& canonical_model_
         return false;
     }
     return !is_needed_helper_locked(canonical_model_name);
+}
+
+bool Router::should_skip_nuclear_retry_for_transient_helper_locked(
+    const std::string& canonical_model_name,
+    ResidencyClass requested_residency_class) const {
+    if (requested_residency_class != ResidencyClass::RoutingHelper) {
+        return false;
+    }
+
+    auto transient = transient_helper_refcounts_.find(canonical_model_name);
+    return active_policy_helper_models_.count(canonical_model_name) == 0 &&
+           transient != transient_helper_refcounts_.end() && transient->second > 0;
 }
 
 bool Router::has_npu_server() const {
@@ -939,15 +1092,16 @@ void Router::load_model(const std::string& model_name,
         // reconcile). Cheap and non-blocking; runs before every load path.
         prune_stale_routing_helpers_locked();
 
-        // If this load is itself for a routing helper the active policies no
-        // longer reference, abandon it now — before any destructive side effect
+        // If no policy or request lease needs this helper, abandon the load
+        // before any destructive side effect
         // (NPU/FLM eviction, capacity making room, or the nuclear retry below).
         // Committing it would only be undone at load-completion anyway.
         if (routing_helper_no_longer_needed(canonical_model_name,
                                             requested_residency_class, final_pinned)) {
             LOG(INFO, "Router") << "Skipping load of routing helper "
                                 << canonical_model_name
-                                << "; referenced by no active policy" << std::endl;
+                                << "; referenced by no policy or validation request"
+                                << std::endl;
             is_loading_ = false;
             load_cv_.notify_all();
             return;
@@ -963,22 +1117,8 @@ void Router::load_model(const std::string& model_name,
             existing = nullptr;
         }
         if (existing) {
-            // Compare resolved rather than stored sets: a request that spells
-            // out an option the running process left to its default (e.g. a
-            // replayed `effective` from /v1/models/{id}/options) is the same
-            // load, not an option change.
-            json existing_opts = existing->get_recipe_options().to_resolved_json();
-            json requested_opts = effective_options.to_resolved_json();
-            existing_opts.erase("pinned");
-            requested_opts.erase("pinned");
-            // An auto-sized process holds the number auto-tune picked, which no
-            // request can spell. Asking for auto again asks for what is running.
-            if (existing->ctx_size_is_auto() &&
-                requested_opts.value("ctx_size", json(nullptr)) == -1) {
-                existing_opts.erase("ctx_size");
-                requested_opts.erase("ctx_size");
-            }
-            if (allow_reload_on_option_change && existing_opts != requested_opts) {
+            if (allow_reload_on_option_change &&
+                should_reload_for_option_change(*existing, effective_options, model_info.recipe)) {
                 LOG(INFO, "Router") << "Options changed, reloading model: " << canonical_model_name << std::endl;
                 evict_server(existing);
                 // Fall through to create and load with new options
@@ -1121,10 +1261,13 @@ void Router::load_model(const std::string& model_name,
 
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
-        int64_t auto_ctx = resolve_auto_ctx_size(effective_options, model_info);
+        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info,
+                                                     /*allow_cuda_install=*/true);
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
+        }
+        if (auto_ctx > 0 || auto_ctx == -1) {
             effective_options.set_option("ctx_size", auto_ctx);
         }
 
@@ -1202,12 +1345,12 @@ void Router::load_model(const std::string& model_name,
             // A policy change may have dropped this helper while its backend was
             // starting (the load ran with load_mutex_ released). Now that we hold
             // the lock again, validate against the authoritative needed set so a
-            // helper no active policy references is never committed.
+            // helper no policy or request lease needs is never committed.
             if (routing_helper_no_longer_needed(canonical_model_name,
                                                 requested_residency_class,
                                                 new_server->is_pinned())) {
                 LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                          << " no longer referenced by any active policy; "
+                          << " no longer needed by any policy or request lease; "
                           << "discarding freshly loaded backend" << std::endl;
                 new_server->unload();
                 is_loading_ = false;
@@ -1265,10 +1408,19 @@ void Router::load_model(const std::string& model_name,
             if (routing_helper_no_longer_needed(canonical_model_name,
                                                 requested_residency_class, final_pinned)) {
                 LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                          << " no longer referenced by any active policy; "
+                          << " no longer needed by any policy or request lease; "
                           << "abandoning nuclear retry" << std::endl;
                 load_cv_.notify_all();
                 return;
+            }
+
+            if (should_skip_nuclear_retry_for_transient_helper_locked(
+                    canonical_model_name, requested_residency_class)) {
+                LOG(ERROR, "Router") << "Transient routing helper "
+                                      << canonical_model_name
+                                      << " failed to load; preserving resident models"
+                                      << std::endl;
+                throw std::runtime_error(error_message);
             }
 
             // Nuclear option: evict all models and retry
@@ -1280,7 +1432,7 @@ void Router::load_model(const std::string& model_name,
             // The eviction freed memory the first auto-tune could not count.
             if (ctx_size_auto) {
                 effective_options.set_option("ctx_size", -1);
-                const int64_t retry_ctx = resolve_auto_ctx_size(effective_options, model_info);
+                const int64_t retry_ctx = per_request_auto_ctx_size(effective_options, model_info);
                 if (retry_ctx > 0) {
                     LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << retry_ctx
                                         << " for the retry" << std::endl;
@@ -1320,7 +1472,7 @@ void Router::load_model(const std::string& model_name,
                                                     requested_residency_class,
                                                     retry_server->is_pinned())) {
                     LOG(INFO, "Router") << "Routing helper " << canonical_model_name
-                              << " no longer referenced by any active policy; "
+                              << " no longer needed by any policy or request lease; "
                               << "discarding freshly loaded backend" << std::endl;
                     retry_server->unload();
                     is_loading_ = false;
@@ -1360,6 +1512,69 @@ void Router::load_model(const std::string& model_name,
     }
 }
 
+bool Router::should_reload_for_option_change(const WrappedServer& existing,
+                                             const RecipeOptions& requested_options,
+                                             const std::string& recipe) {
+    return should_reload_for_option_change(
+        existing,
+        existing.get_recipe_options().to_resolved_json(),
+        requested_options,
+        requested_options.to_resolved_json(),
+        recipe);
+}
+
+bool Router::should_reload_for_option_change(const WrappedServer& existing,
+                                             json existing_opts,
+                                             const RecipeOptions& requested_options,
+                                             json requested_opts,
+                                             const std::string& recipe) {
+    // Compare resolved rather than stored sets: a request that spells
+    // out an option the running process left to its default (e.g. a
+    // replayed `effective` from /v1/models/{id}/options) is the same
+    // load, not an option change.
+    const RecipeOptions existing_stored = existing.get_recipe_options();
+    existing_opts.erase("pinned");
+    requested_opts.erase("pinned");
+    // An auto-sized process holds the number auto-tune picked, which no
+    // request can spell. Asking for auto again asks for what is running.
+    if (existing.ctx_size_is_auto() &&
+        requested_opts.value("ctx_size", json(nullptr)) == -1) {
+        existing_opts.erase("ctx_size");
+        requested_opts.erase("ctx_size");
+    }
+    const std::string backend_option = recipe + "_backend";
+    const std::string active_backend = existing.get_active_backend();
+    if (!active_backend.empty()) {
+        const bool existing_explicit_backend = existing_stored.has_option(backend_option);
+        const bool requested_explicit_backend = requested_options.has_option(backend_option);
+        if (!requested_explicit_backend && !existing_explicit_backend) {
+            const std::string requested_default =
+                requested_opts.contains(backend_option) &&
+                        requested_opts[backend_option].is_string()
+                    ? requested_opts[backend_option].get<std::string>()
+                    : std::string();
+            // Auto selection can fall back from "system" to a managed backend
+            // (e.g. loom:hrx), so reuse the live process when auto still
+            // prefers system or already resolves to the active backend.
+            if (active_backend == requested_default || requested_default == "system") {
+                existing_opts.erase(backend_option);
+                requested_opts.erase(backend_option);
+            } else {
+                existing_opts[backend_option] = active_backend;
+            }
+        } else if (!requested_explicit_backend && existing_explicit_backend &&
+                   active_backend == "system") {
+            // Explicit system selection bypasses automatic SDK compatibility
+            // checks; switching back to auto must reload so automatic policy runs.
+            existing_opts[backend_option] = active_backend;
+            requested_opts[backend_option] = "auto";
+        } else {
+            existing_opts[backend_option] = active_backend;
+        }
+    }
+    return existing_opts != requested_opts;
+}
+
 void Router::unload_model(const std::string& model_name) {
     std::unique_lock<std::mutex> lock(load_mutex_);
     wait_for_slot_clearance(lock);
@@ -1376,6 +1591,40 @@ void Router::unload_model(const std::string& model_name) {
         if (!server) {
             throw std::runtime_error("Model not loaded: " + model_name);
         }
+        evict_server(server);
+    }
+}
+
+void Router::unload_models_for_backend(const std::string& recipe, const std::string& backend) {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    wait_for_slot_clearance(lock);
+
+    std::vector<WrappedServer*> victims;
+    const std::string backend_option_key = recipe + "_backend";
+    for (const auto& server : loaded_servers_) {
+        if (!server->is_backend_alive()) {
+            continue;
+        }
+        const RecipeOptions opts = server->get_recipe_options();
+        if (opts.get_recipe() != recipe) {
+            continue;
+        }
+        std::string model_backend = server->get_active_backend();
+        if (model_backend.empty()) {
+            const json stored_opts = opts.to_json();
+            if (stored_opts.contains(backend_option_key)) {
+                model_backend = stored_opts.value(backend_option_key, "");
+            }
+        }
+        if (!model_backend.empty() && model_backend != backend) {
+            continue;
+        }
+        victims.push_back(server.get());
+    }
+
+    for (auto* server : victims) {
+        LOG(INFO, "Router") << "Unloading model " << server->get_model_name()
+                            << " before uninstalling " << recipe << ":" << backend << std::endl;
         evict_server(server);
     }
 }
@@ -1495,8 +1744,13 @@ json Router::get_all_loaded_models() const {
         RecipeOptions recipe_options =  server->get_recipe_options();
         model_info["recipe"] = recipe_options.get_recipe();
         model_info["recipe_options"] = recipe_options.to_json();
+        const auto reasoning_efforts = server->get_reasoning_effort_levels();
+        if (!reasoning_efforts.empty()) model_info["reasoning_effort_levels"] = reasoning_efforts;
         model_info["is_busy"] = server->is_busy();
         model_info["is_streaming"] = server->is_streaming();
+        if (const json parallel = server->parallel_report(); !parallel.empty()) {
+            model_info["parallel"] = parallel;
+        }
 
         // Static metadata from the registry entry. Cloud models carry the
         // provider-reported context window + per-million-token cost (recorded
@@ -1914,11 +2168,14 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
     }
 
     try {
-        WrappedServer* active_server = nullptr;
+        // The server can be unloaded once execute_inference releases it.
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -1928,7 +2185,12 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 if (request.contains("max_tokens")) span->set_attribute("llm.config.max_tokens", request["max_tokens"]);
                 if (request.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request["max_completion_tokens"]);
             }
-            return server->chat_completion(request);
+            json body = request;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), false);
+            auto result = server->chat_completion(body);
+            context.observe(result);
+            context.attach(result);
+            return result;
         });
 
         if (span) {
@@ -1937,45 +2199,18 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                 if (response["error"].contains("message") && response["error"]["message"].is_string()) {
                     error_msg = response["error"]["message"].get<std::string>();
                 }
-                span->end_with_error(error_msg);
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
+                }
             } else {
-                nlohmann::json usage_payload = nlohmann::json::object();
+                nlohmann::json usage_payload = usage_and_speed(response, *span);
                 std::string text_output = "";
-                if (response.contains("usage") && response["usage"].is_object()) {
-                    auto usage = response["usage"];
-                    if (usage.contains("prompt_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["prompt_tokens"].get<int>();
-                    } else if (usage.contains("input_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["input_tokens"].get<int>();
-                    }
-                    if (usage.contains("completion_tokens")) {
-                        usage_payload["completion_tokens"] = usage["completion_tokens"].get<int>();
-                    } else if (usage.contains("output_tokens")) {
-                        usage_payload["completion_tokens"] = usage["output_tokens"].get<int>();
-                    }
-                }
-                if (response.contains("timings")) {
-                    auto timings = response["timings"];
-                    if (timings.contains("prompt_n")) usage_payload["prompt_tokens"] = timings["prompt_n"].get<int>();
-                    if (timings.contains("predicted_n")) usage_payload["completion_tokens"] = timings["predicted_n"].get<int>();
-
-                    if (timings.contains("prompt_ms") && timings.contains("prompt_n")) {
-                        double prompt_ms = timings["prompt_ms"].get<double>();
-                        if (prompt_ms > 0) {
-                            span->set_attribute("llm.performance.time_to_first_token", prompt_ms / 1000.0);
-                        }
-                    }
-                    if (timings.contains("predicted_ms") && timings.contains("predicted_n")) {
-                        double predicted_ms = timings["predicted_ms"].get<double>();
-                        int predicted_n = timings["predicted_n"].get<int>();
-                        if (predicted_ms > 0 && predicted_n > 0) {
-                            span->set_attribute("llm.performance.tokens_per_second", (predicted_n / (predicted_ms / 1000.0)));
-                        }
-                    }
-                }
 
                 std::vector<telemetry::ToolCall> tool_calls;
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     std::string reasoning_output = "";
                     if (choice.contains("message")) {
@@ -2012,13 +2247,7 @@ json Router::chat_completion(const json& request, std::atomic<bool>* cancel) {
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output, tool_calls);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output, tool_calls);
             }
         }
         return response;
@@ -2034,11 +2263,13 @@ json Router::completion(const json& request) {
     if (span) telemetry::apply_route_attributes(*span);
 
     try {
-        WrappedServer* active_server = nullptr;
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
         json response = execute_inference(request, [&](WrappedServer* server) {
-            active_server = server;
             ModelTelemetryIdentity identity = get_telemetry_identity(server);
             if (span) {
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
                 span->set_attribute("llm.backend", identity.recipe);
                 span->set_attribute("llm.device_type", identity.device);
                 span->set_attribute("llm.checkpoint", identity.checkpoint);
@@ -2056,38 +2287,24 @@ json Router::completion(const json& request) {
                 if (response["error"].contains("message") && response["error"]["message"].is_string()) {
                     error_msg = response["error"]["message"].get<std::string>();
                 }
-                span->end_with_error(error_msg);
-            } else {
-                nlohmann::json usage_payload = nlohmann::json::object();
-                std::string text_output = "";
-                if (response.contains("usage") && response["usage"].is_object()) {
-                    auto usage = response["usage"];
-                    if (usage.contains("prompt_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["prompt_tokens"].get<int>();
-                    } else if (usage.contains("input_tokens")) {
-                        usage_payload["prompt_tokens"] = usage["input_tokens"].get<int>();
-                    }
-                    if (usage.contains("completion_tokens")) {
-                        usage_payload["completion_tokens"] = usage["completion_tokens"].get<int>();
-                    } else if (usage.contains("output_tokens")) {
-                        usage_payload["completion_tokens"] = usage["output_tokens"].get<int>();
-                    }
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
                 }
+            } else {
+                nlohmann::json usage_payload = usage_and_speed(response, *span);
+                std::string text_output = "";
 
-                if (response.contains("choices") && response["choices"].is_array() && !response["choices"].empty()) {
+                if (span->wants_content() && response.contains("choices") && response["choices"].is_array() &&
+                    !response["choices"].empty()) {
                     auto choice = response["choices"][0];
                     if (choice.contains("text") && choice["text"].is_string()) {
                         text_output = choice["text"].get<std::string>();
                     }
                 }
 
-                std::string url;
-                std::function<std::map<std::string, nlohmann::json>(const std::string&)> parser;
-                if (active_server) {
-                    url = active_server->get_additional_telemetry_url();
-                    parser = active_server->get_additional_telemetry_parser();
-                }
-                telemetry::end_llm_span_async(span, url, parser, usage_payload, text_output);
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, usage_payload, text_output);
             }
         }
         return response;
@@ -2393,10 +2610,74 @@ json Router::tokenize(const json& request_body) {
     }
 }
 
+static std::string responses_output_text(const json& response) {
+    std::string text;
+    if (!response.contains("output") || !response["output"].is_array()) return text;
+    for (const auto& item : response["output"]) {
+        if (!item.is_object() || !item.contains("content") || !item["content"].is_array()) continue;
+        for (const auto& part : item["content"]) {
+            if (part.is_object() && part.contains("type") && part["type"] == "output_text" &&
+                part.contains("text") && part["text"].is_string()) {
+                text += part["text"].get<std::string>();
+            }
+        }
+    }
+    return text;
+}
+
 json Router::responses(const json& request) {
-    return execute_inference(request, [&](WrappedServer* server) {
-        return server->responses(request);
-    });
+    std::string requested_model = request.value("model", "");
+    std::shared_ptr<telemetry::InferenceSpan> span = telemetry::TelemetryTracker::start_span("LLM", "responses", requested_model, request);
+
+    try {
+        std::string metrics_url;
+        std::function<std::map<std::string, nlohmann::json>(const std::string&)> metrics_parser;
+        json response = execute_inference(request, [&](WrappedServer* server) {
+            ModelTelemetryIdentity identity = get_telemetry_identity(server);
+            if (span) {
+                span->set_attribute("llm.backend", identity.recipe);
+                span->set_attribute("llm.device_type", identity.device);
+                span->set_attribute("llm.checkpoint", identity.checkpoint);
+                span->set_attribute("llm.recipe", identity.recipe);
+                if (request.contains("temperature")) span->set_attribute("llm.config.temperature", request["temperature"]);
+                if (request.contains("top_p")) span->set_attribute("llm.config.top_p", request["top_p"]);
+                if (request.contains("max_output_tokens")) span->set_attribute("llm.config.max_output_tokens", request["max_output_tokens"]);
+                metrics_url = server->get_additional_telemetry_url();
+                metrics_parser = server->get_additional_telemetry_parser();
+            }
+            return server->responses(request);
+        });
+
+        if (span) {
+            if (response.contains("error") && !response["error"].is_null()) {
+                std::string error_msg = "Request failed";
+                if (response["error"].is_object() && response["error"].contains("message") &&
+                    response["error"]["message"].is_string()) {
+                    error_msg = response["error"]["message"].get<std::string>();
+                }
+                if (WrappedServer::current_request_cancel_context().cancelled()) {
+                    span->end_aborted();
+                } else {
+                    span->end_with_error(error_msg);
+                }
+            } else {
+                auto perf = StreamingProxy::extract_telemetry(response);
+                if (perf.time_to_first_token > 0) {
+                    span->set_attribute("llm.performance.time_to_first_token", perf.time_to_first_token);
+                }
+                if (perf.tokens_per_second > 0) {
+                    span->set_attribute("llm.performance.tokens_per_second", perf.tokens_per_second);
+                }
+
+                telemetry::end_llm_span_async(span, metrics_url, metrics_parser, StreamingProxy::usage_payload(perf),
+                                              span->wants_content() ? responses_output_text(response) : "");
+            }
+        }
+        return response;
+    } catch (const std::exception& e) {
+        if (span) span->end_with_error(e.what());
+        throw;
+    }
 }
 
 json Router::audio_transcriptions(const json& request) {
@@ -2458,7 +2739,7 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2472,7 +2753,8 @@ json Router::image_generations(const json& request, std::atomic<bool>* cancel) {
     });
 }
 
-json Router::video_generations(const json& request, std::atomic<bool>* cancel) {
+json Router::video_generations(const json& request, std::atomic<bool>* cancel,
+                               const IVideoServer::ProgressFn& progress) {
     return execute_inference(request, [&](WrappedServer* server) {
         if (server->get_model_type() != ModelType::VIDEO) {
             return ErrorResponse::from_exception(InvalidRequestException(
@@ -2484,7 +2766,7 @@ json Router::video_generations(const json& request, std::atomic<bool>* cancel) {
                 UnsupportedOperationException("Video generation", device_type_to_string(server->get_device_type()))
             );
         }
-        return video_server->video_generations(request, cancel);
+        return video_server->video_generations(request, cancel, progress);
     });
 }
 
@@ -2494,7 +2776,7 @@ json Router::image_edits(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2514,7 +2796,7 @@ json Router::image_variations(const json& request, std::atomic<bool>* cancel) {
         cancel_scope.emplace(utils::RequestCancelToken{cancel});
     }
     return execute_inference(request, [&](WrappedServer* server) {
-        json rejected = reject_video_model(server);
+        json rejected = reject_video_or_mesh_model(server);
         if (!rejected.is_null()) {
             return rejected;
         }
@@ -2766,11 +3048,11 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
-    bool hide_thinking = false;
+    bool hide_outputs = !span || !span->wants_content();
+    bool hide_thinking = hide_outputs;
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
-        hide_thinking = config->telemetry_hide_thinking();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
+        hide_thinking = hide_thinking || config->telemetry_hide_thinking();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -2865,11 +3147,36 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                 if (request_json.contains("max_completion_tokens")) span->set_attribute("llm.config.max_completion_tokens", request_json["max_completion_tokens"]);
             }
 
-            server->forward_streaming_request("/v1/chat/completions", request_body, telemetry_sink, true, 0,
+            // The context belongs to this backend attempt, never to the model's
+            // global latest-request telemetry or to a subsequently reused slot.
+            json body = request_json;
+            chat_context::Response context(body, identity.recipe, server->chat_context_capacity(), true);
+            chat_context::Stream stream(context, [&](const char* data, std::size_t length) {
+                return telemetry_sink.write(data, length);
+            });
+            httplib::DataSink context_sink;
+            context_sink.write = [&](const char* data, std::size_t length) {
+                return stream.write(data, length);
+            };
+            context_sink.is_writable = telemetry_sink.is_writable;
+            context_sink.done = [&]() {
+                stream.finish();
+                telemetry_sink.done();
+            };
+            context_sink.done_with_trailer = [&](const httplib::Headers& trailer) {
+                stream.finish();
+                telemetry_sink.done_with_trailer(trailer);
+            };
+            const std::string forwarded = context.hides_usage() || context.hides_verbose()
+                ? body.dump() : request_body;
+            server->forward_streaming_request("/v1/chat/completions", forwarded,
+                context.enabled() ? context_sink : telemetry_sink, true, 0,
                 [this, identity, span, accumulated_text, accumulated_reasoning, accumulated_tool_calls, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -2877,10 +3184,7 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
                         std::string final_output = *accumulated_text;
@@ -2923,9 +3227,9 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -2996,7 +3300,9 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -3004,10 +3310,7 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
 
@@ -3041,9 +3344,9 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
     if (span) telemetry::apply_route_attributes(*span);
     auto live_request = live_throughput_.start();
 
-    bool hide_outputs = false;
+    bool hide_outputs = !span || !span->wants_content();
     if (auto* config = RuntimeConfig::global()) {
-        hide_outputs = config->telemetry_hide_outputs();
+        hide_outputs = hide_outputs || config->telemetry_hide_outputs();
     }
 
     auto accumulated_text = std::make_shared<std::string>();
@@ -3109,7 +3412,9 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
-                        if (span) {
+                        if (span && telemetry.client_disconnected) {
+                            span->end_aborted(telemetry.output_chunks);
+                        } else if (span) {
                             span->end_with_error(telemetry.error_message);
                         }
                         return;
@@ -3117,10 +3422,7 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
                     record_request_telemetry_for_model(identity, telemetry);
 
                     if (span) {
-                        nlohmann::json usage_payload = {
-                            {"prompt_tokens", telemetry.input_tokens},
-                            {"completion_tokens", telemetry.output_tokens}
-                        };
+                        nlohmann::json usage_payload = StreamingProxy::usage_payload(telemetry);
                         span->set_attribute("llm.performance.time_to_first_token", telemetry.time_to_first_token);
                         span->set_attribute("llm.performance.tokens_per_second", telemetry.tokens_per_second);
 

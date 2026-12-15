@@ -44,6 +44,8 @@ std::string find_flm_executable();
 // The user-facing reason a `flm validate --json` result is not ready, or ""
 // when it is.
 std::string flm_validation_error(const nlohmann::json& validation);
+bool flm_build_matches(const std::filesystem::path& install_dir, const std::string& asset);
+bool flm_runtime_matches();
 
 // Run `flm validate` and report readiness; error_message on failure.
 bool run_flm_validate(const std::string& flm_path, std::string& error_message);

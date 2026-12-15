@@ -147,7 +147,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
   </thead>
   <tbody>
     <tr>
-      <td rowspan="18"><strong>Text generation</strong></td>
+      <td rowspan="24"><strong>Text generation</strong></td>
       <td rowspan="8"><code>llamacpp</code></td>
       <td><code>system</code></td>
       <td><code>x86_64</code>/ARM64 CPU, GPU</td>
@@ -195,10 +195,41 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
       <td>Linux</td>
     </tr>
     <tr>
-      <td rowspan="1"><code>loom</code></td>
+      <td rowspan="2"><code>loom</code></td>
+      <td><code>system</code>†</td>
+      <td>AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
       <td><code>hrx</code>†</td>
       <td>AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)</td>
       <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td rowspan="5"><code>strata</code></td>
+      <td><code>cuda</code>†</td>
+      <td>NVIDIA Turing and newer</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td><code>rocm</code>†</td>
+      <td>AMD RX 6000/7000/9000, AI PRO R9700, Strix Halo</td>
+      <td>Windows, Linux</td>
+    </tr>
+    <tr>
+      <td><code>sycl</code>†</td>
+      <td>Intel Arc A/B</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td><code>cuda</code>†</td>
+      <td>NVIDIA GB10</td>
+      <td>Linux</td>
+    </tr>
+    <tr>
+      <td><code>metal</code>†</td>
+      <td>Apple Silicon</td>
+      <td>macOS</td>
     </tr>
     <tr>
       <td rowspan="1"><code>flm</code></td>
@@ -221,7 +252,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td rowspan="1"><code>vllm</code></td>
       <td><code>rocm</code>†</td>
-      <td>Strix Halo iGPU (gfx1151)</td>
+      <td>AMD ROCm iGPU/dGPU and Instinct (gfx1150, gfx1151, gfx110X, gfx120X, gfx942, gfx950)</td>
       <td>Linux</td>
     </tr>
     <tr>
@@ -373,7 +404,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td><code>cuda</code>†</td>
       <td>NVIDIA GPUs</td>
-      <td>Linux</td>
+      <td>Windows, Linux</td>
     </tr>
     <tr>
       <td rowspan="4"><strong>3D generation</strong></td>

@@ -1333,35 +1333,37 @@
           {
             "backend_alive": true,
             "backend_health": "ready",
-            "backend_url": "http://127.0.0.1:8005/v1",
+            "backend_url": "http://127.0.0.1:8002/v1",
             "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
             "device": "gpu",
             "is_busy": false,
             "is_streaming": false,
-            "last_use": 74815978,
+            "last_use": 53265925,
             "launch_command": [
-              "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
+              "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
               "-m",
-              "~/.cache/huggingface/hub/models--nomic-ai--nomic-embed-text-v1-GGUF/snapshots/90c80ac5c2a0d13de9a36cf1dec39f34acee54a8/nomic-embed-text-v1.Q4_K_S.gguf",
+              "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
               "--ctx-size",
               "8192",
+              "--parallel",
+              "1",
               "--port",
-              "8005",
+              "8002",
               "--jinja",
               "--metrics",
-              "--embeddings",
-              "--parallel",
-              "1"
+              "-lv",
+              "4",
+              "--embeddings"
             ],
             "loaded": true,
             "max_context_window": 2048,
             "model_name": "nomic-embed-text-v1-GGUF",
-            "pid": 1283552,
+            "pid": 7900,
             "pinned": false,
             "recipe": "llamacpp",
             "recipe_options": {
               "ctx_size": 8192,
-              "llamacpp_args": "--parallel 1"
+              "llamacpp_args": ""
             },
             "residency_class": "standard",
             "slot_pool": "standard/embedding",
@@ -1372,22 +1374,26 @@
           {
             "backend_alive": true,
             "backend_health": "ready",
-            "backend_url": "http://127.0.0.1:8007/v1",
+            "backend_url": "http://127.0.0.1:8001/v1",
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
             "device": "gpu",
             "is_busy": false,
             "is_streaming": false,
-            "last_use": 74834150,
+            "last_use": 53272115,
             "launch_command": [
-              "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
+              "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
               "-m",
-              "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
+              "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
               "--ctx-size",
               "40960",
+              "--parallel",
+              "1",
               "--port",
-              "8007",
+              "8001",
               "--jinja",
               "--metrics",
+              "-lv",
+              "4",
               "--temp",
               "0.6",
               "--top-p",
@@ -1397,19 +1403,23 @@
               "--min-p",
               "0.0",
               "--repeat-penalty",
-              "1.0",
-              "--parallel",
-              "1"
+              "1.0"
             ],
             "loaded": true,
             "max_context_window": 40960,
             "model_name": "Qwen3-0.6B-GGUF",
-            "pid": 1284130,
+            "parallel": {
+              "context_tokens": 40960,
+              "kv": "per_request",
+              "requests": 1,
+              "verified": true
+            },
+            "pid": 8972,
             "pinned": false,
             "recipe": "llamacpp",
             "recipe_options": {
               "ctx_size": 40960,
-              "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0 --parallel 1"
+              "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0"
             },
             "residency_class": "standard",
             "slot_pool": "standard/llm",
@@ -1433,7 +1443,7 @@
           "status": "idle",
           "sync_id": 0
         },
-        "models_generation": 5,
+        "models_generation": 4,
         "pinned_helper_models": {
           "classification": 0,
           "embedding": 0,
@@ -1454,11 +1464,14 @@
         },
         "status": "ok",
         "telemetry": {
-          "enabled": false
+          "enabled": false,
+          "usage_log": {
+            "enabled": false
+          }
         },
         "update_check_done": true,
-        "version": "2026.47.0~1769.72f32ebd",
-        "websocket_port": 9001
+        "version": "2026.52.0~1949.0c167ad4",
+        "websocket_port": 9000
       }
     }
   },
@@ -1978,7 +1991,8 @@
           "registry_source": "huggingface",
           "source": "huggingface",
           "suggested": true,
-          "update_available": false
+          "update_available": false,
+          "user_registered": true
         },
         "model_name": "Phi-4-Mini-GGUF",
         "status": "success"
@@ -7458,18 +7472,18 @@
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"content\\\": \\\"null\\\", \\\"role\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"content\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
         "{\"data\": {\"choices\": [\"{\\\"delta\\\": {\\\"reasoning_content\\\": \\\"string\\\"}, \\\"finish_reason\\\": \\\"null\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\"}, \"event\": null}",
-        "{\"data\": {\"choices\": [\"{\\\"delta\\\": {}, \\\"finish_reason\\\": \\\"string\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\", \"timings\": {\"cache_n\": \"number\", \"predicted_ms\": \"number\", \"predicted_n\": \"number\", \"predicted_per_second\": \"number\", \"predicted_per_token_ms\": \"number\", \"prompt_ms\": \"number\", \"prompt_n\": \"number\", \"prompt_per_second\": \"number\", \"prompt_per_token_ms\": \"number\"}}, \"event\": null}"
+        "{\"data\": {\"choices\": [\"{\\\"delta\\\": {}, \\\"finish_reason\\\": \\\"string\\\", \\\"index\\\": \\\"number\\\"}\"], \"created\": \"number\", \"id\": \"string\", \"model\": \"string\", \"object\": \"string\", \"system_fingerprint\": \"string\", \"x_lemonade_context\": {\"cached_prompt_tokens\": \"number\", \"capacity_tokens\": \"number\", \"evaluated_prompt_tokens\": \"number\", \"last_prompt_tokens\": \"number\", \"retained_context_tokens\": \"number\", \"slot_id\": \"number\", \"uncached_prompt_tokens\": \"number\"}}, \"event\": null}"
       ],
       "head": [
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}",
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\"Okay\"}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}",
-        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\",\"}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\"}"
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}",
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\"Okay\"}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}",
+        "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"reasoning_content\":\",\"}}],\"created\":1797182243,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b13171-88405c1af\",\"object\":\"chat.completion.chunk\"}"
       ],
       "tail": [
-        "data: {\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"delta\":{}}],\"created\":1795449067,\"id\":\"chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"system_fingerprint\":\"b12633-9c10c94e1\",\"object\":\"chat.completion.chunk\",\"timings\":{\"cache_n\":14,\"prompt_n\":1,\"prompt_ms\":3.862,\"prompt_per_token_ms\":3.862,\"prompt_per_second\":258.9331952356292,\"predicted_n\":220,\"predicted_ms\":607.302,\"predicted_per_token_ms\":2.773068493150685,\"predicted_per_second\":360.6113597518204}}",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1797182244,\"id\":\"chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ\",\"model\":\"~\\\\.cache\\\\huggingface\\\\hub/models--unsloth--Qwen3-0.6B-GGUF\\\\snapshots\\\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\\\Qwen3-0.6B-Q4_0.gguf\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":\"b13171-88405c1af\",\"x_lemonade_context\":{\"cached_prompt_tokens\":14,\"capacity_tokens\":40960,\"evaluated_prompt_tokens\":1,\"last_prompt_tokens\":15,\"retained_context_tokens\":250,\"slot_id\":0,\"uncached_prompt_tokens\":1}}",
         "data: [DONE]"
       ],
-      "count": 218
+      "count": 234
     }
   },
   "f403a5c1aa4f51bfa025cc5b27b0c2e150ac0f5f244ee9e89eb3bff6dbbb962b": {
@@ -7564,35 +7578,44 @@
             "finish_reason": "stop",
             "index": 0,
             "message": {
-              "content": "The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France.",
-              "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)",
+              "content": "The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports.",
+              "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n",
               "role": "assistant"
             }
           }
         ],
-        "created": 1793827645,
-        "id": "chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u",
+        "created": 1797182243,
+        "id": "chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA",
         "model": "Qwen3-0.6B-GGUF",
         "object": "chat.completion",
-        "system_fingerprint": "b12109-13ec8f614",
+        "system_fingerprint": "b13171-88405c1af",
         "timings": {
           "cache_n": 0,
-          "predicted_ms": 3151.928,
-          "predicted_n": 364,
-          "predicted_per_second": 115.16760535139127,
-          "predicted_per_token_ms": 8.682997245179063,
-          "prompt_ms": 220.395,
+          "predicted_ms": 654.259,
+          "predicted_n": 201,
+          "predicted_per_second": 305.68933709738803,
+          "predicted_per_token_ms": 3.2712950000000003,
+          "prompt_ms": 528.956,
           "prompt_n": 15,
-          "prompt_per_second": 68.05962022731913,
-          "prompt_per_token_ms": 14.693000000000001
+          "prompt_per_second": 28.357746201952523,
+          "prompt_per_token_ms": 35.263733333333334
         },
         "usage": {
-          "completion_tokens": 364,
+          "completion_tokens": 201,
           "prompt_tokens": 15,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 379
+          "total_tokens": 216
+        },
+        "x_lemonade_context": {
+          "cached_prompt_tokens": 0,
+          "capacity_tokens": 40960,
+          "evaluated_prompt_tokens": 15,
+          "last_prompt_tokens": 15,
+          "retained_context_tokens": 215,
+          "slot_id": 0,
+          "uncached_prompt_tokens": 15
         }
       }
     }
@@ -7637,35 +7660,44 @@
             "finish_reason": "stop",
             "index": 0,
             "message": {
-              "content": "This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side.",
-              "reasoning_content": "The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)",
+              "content": "Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter).",
+              "reasoning_content": "The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)",
               "role": "assistant"
             }
           }
         ],
-        "created": 1793827657,
-        "id": "chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi",
+        "created": 1797182265,
+        "id": "chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I",
         "model": "Qwen3.5-0.8B-GGUF",
         "object": "chat.completion",
-        "system_fingerprint": "b12109-13ec8f614",
+        "system_fingerprint": "b13171-88405c1af",
         "timings": {
           "cache_n": 0,
-          "predicted_ms": 1989.104,
-          "predicted_n": 405,
-          "predicted_per_second": 203.10652434462952,
-          "predicted_per_token_ms": 4.923524752475248,
-          "prompt_ms": 465.51,
+          "predicted_ms": 4867.6,
+          "predicted_n": 540,
+          "predicted_per_second": 110.7321883474402,
+          "predicted_per_token_ms": 9.030797773654918,
+          "prompt_ms": 8649.348,
           "prompt_n": 82,
-          "prompt_per_second": 176.15088827307684,
-          "prompt_per_token_ms": 5.676951219512195
+          "prompt_per_second": 9.480483384412327,
+          "prompt_per_token_ms": 105.47985365853658
         },
         "usage": {
-          "completion_tokens": 405,
+          "completion_tokens": 540,
           "prompt_tokens": 82,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 487
+          "total_tokens": 622
+        },
+        "x_lemonade_context": {
+          "cached_prompt_tokens": 0,
+          "capacity_tokens": 262144,
+          "evaluated_prompt_tokens": 82,
+          "last_prompt_tokens": 82,
+          "retained_context_tokens": 621,
+          "slot_id": 0,
+          "uncached_prompt_tokens": 82
         }
       }
     }
@@ -9608,7 +9640,8 @@
             "size": 0.25,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
@@ -9642,7 +9675,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_0.gguf",
@@ -9676,7 +9710,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "amd/realesrgan-x4plus:RealESRGAN_x4plus.pth",
@@ -9707,7 +9742,8 @@
             "size": 0.062,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "stabilityai/sd-turbo:sd_turbo.safetensors",
@@ -9744,7 +9780,8 @@
             "size": 4.86,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/trellis2-gguf",
@@ -9774,7 +9811,8 @@
             "size": 30.7,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/thinksound-gguf",
@@ -9804,7 +9842,8 @@
             "size": 6.4,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ggerganov/whisper.cpp:ggml-tiny.bin",
@@ -9843,7 +9882,8 @@
             "size": 0.072,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mradermacher/jina-reranker-v1-tiny-en-GGUF:Q8_0",
@@ -9875,7 +9915,8 @@
             "size": 0.034,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mikkoph/kokoro-onnx",
@@ -9905,7 +9946,8 @@
             "registry_source": "huggingface",
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
@@ -9937,7 +9979,8 @@
             "size": 0.073,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           }
         ],
         "object": "list"
@@ -9990,7 +10033,8 @@
         "size": 0.356,
         "source": "huggingface",
         "suggested": true,
-        "update_available": false
+        "update_available": false,
+        "user_registered": false
       }
     }
   },

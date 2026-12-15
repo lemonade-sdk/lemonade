@@ -1,4 +1,6 @@
 import { test, expect, Page, type Route } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const realServerRequired = /@real-server\b/;
 
@@ -801,6 +803,192 @@ test.describe('Lemonade UI — Feature Parity', () => {
       await expect(page.getByRole('dialog', { name: workspace.dialog })).toHaveCount(0);
       await expect(trigger).toBeFocused();
     }
+  });
+
+  test('13c1 — built-in and custom image engine variants stay independently selectable', async ({ page }) => {
+    const catalog: Record<string, { recipe: string; recipe_options: Record<string, unknown> }> =
+      JSON.parse(readFileSync(resolve(__dirname, '../../cpp/resources/server_models.json'), 'utf8'));
+    const names = [
+      'Z-Image-Turbo', 'Z-Image-Turbo-TheNoise',
+      'Flux-2-Klein-4B', 'Flux-2-Klein-4B-TheNoise',
+      'Flux-2-Klein-9B-GGUF', 'Flux-2-Klein-9B-TheNoise',
+    ];
+    const models = names.map(name => ({
+      ...catalog[name], id: name, name, source: 'huggingface', registry_source: 'huggingface', downloaded: true,
+      user_registered: false,
+    }));
+    // Two matching built-ins are not a parent for either custom registration.
+    const customSd = { ...models[0], id: 'Z-Image-Turbo-SD', name: 'Z-Image-Turbo-SD', user_registered: true, labels: ['custom', 'image'] };
+    const customNoise = { ...models[1], id: 'Z-Image-Turbo-CustomNoise', name: 'Z-Image-Turbo-CustomNoise', user_registered: true, labels: ['custom', 'image'] };
+    const krea = { ...catalog['Krea-2-Turbo'], id: 'Krea-2-Turbo', name: 'Krea-2-Turbo',
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: false };
+    const kreaVariant = { ...krea, id: 'Krea-2-Turbo-variant', name: 'Krea-2-Turbo-variant',
+      recipe: 'sd-cpp', user_registered: true, labels: ['custom', 'edit', 'image'] };
+    models.push(customSd, customNoise, krea, kreaVariant);
+    const loads: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: Object.fromEntries(['sd-cpp', 'thenoise'].map(recipe => [recipe, {
+        default_backend: 'cpu', modality: 'Image', uses_ctx_size: false,
+        backends: { cpu: { state: 'installed', version: 'test' } },
+        options: [{ name: 'steps', type_name: 'SIZE', default: 4, cli_flag: '--steps' }],
+      }])) },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: models } });
+      const match = pathname.match(/\/api\/v1\/models\/([^/]+)\/options$/);
+      const model = match && models.find(item => item.id === decodeURIComponent(match[1]));
+      if (model) return route.fulfill({ json: {
+        model_name: model.id, recipe: model.recipe,
+        saved: {}, effective: model.recipe_options, defaults: model.recipe_options,
+        resolved_ctx_size: 0, load_command: '',
+      } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/load', route => {
+      loads.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { status: 'ok' } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    const rows = page.locator('.model-list-panel__list .workspace-list-row');
+    const row = (id: string) => page.locator(`.model-list-panel__list [data-model-id="${id}"]`);
+    await expect(rows).toHaveCount(models.length);
+    for (const id of names) {
+      await expect(row(id)).toHaveCount(1);
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'false');
+    }
+    for (const id of [customSd.id, customNoise.id, krea.id, kreaVariant.id]) {
+      await expect(row(id)).toHaveAttribute('data-engine-variant', 'true');
+    }
+    await expect(page.locator('.model-list-panel__engine-group-heading')).toHaveCount(2);
+
+    await row(krea.id).click();
+    const kreaEngines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(kreaEngines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await kreaEngines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(kreaVariant.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: `Load ${kreaVariant.id}`, exact: true })).toBeVisible();
+
+    for (const id of names) {
+      const model = models.find(m => m.id === id)!;
+      await row(id).click();
+      await expect(row(id)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('.model-list-panel__list [data-model-id][aria-selected="true"]')).toHaveCount(1);
+      await expect(page.getByRole('button', { name: `Load ${id}`, exact: true })).toBeVisible();
+      await expect(page.locator(`#config-${id}-steps`)).toHaveValue(String(model.recipe_options.steps));
+    }
+
+    // The creation action is separate from the primary model actions and only
+    // available in Configuration, for both grouped and standalone models.
+    const addVariant = page.getByRole('button', { name: 'Add engine variant', exact: true });
+    await expect(page.locator('.workspace-detail-panel__header').getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    const loadSettings = page.locator('#detail-panel-config').getByRole('region', { name: 'Load settings', exact: true });
+    await expect(loadSettings.locator('.detail-configuration__section-head').getByRole('button', { name: 'Add engine variant', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await expect(addVariant).toHaveCount(0);
+
+    // Grouped rows are individual model selections, not representative rows.
+    await row(customNoise.id).hover();
+    await expect(row(customNoise.id).locator('.workspace-list-row__anchor')).toBeVisible();
+    await row(customNoise.id).click();
+    const engines = page.getByRole('group', { name: 'Inference Engine', exact: true });
+    await expect(addVariant).toBeVisible();
+    await expect(engines.getByRole('button', { name: 'Add engine variant', exact: true })).toHaveCount(0);
+    await expect(engines.getByRole('button', { name: 'TheNoise', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('tab', { name: 'Files', exact: true }).click();
+    await engines.getByRole('button', { name: 'SD.cpp', exact: true }).click();
+    await expect(row(customSd.id)).toHaveAttribute('aria-selected', 'true');
+    await expect(row(customNoise.id)).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('button', { name: `Load ${customSd.id}`, exact: true })).toBeVisible();
+    await row('Flux-2-Klein-4B-TheNoise').click();
+    expect(loads).toHaveLength(0);
+    await page.getByRole('button', { name: 'Load Flux-2-Klein-4B-TheNoise', exact: true }).click();
+    await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
+  });
+
+  test('13c2 — engine variants preserve declared companion checkpoints', async ({ page }) => {
+    const main = 'org/Qwen4-GGUF:UD-Q4_K_XL';
+    const mmproj = 'org/Qwen4-GGUF:mmproj-BF16.gguf';
+    const draft = 'org/Qwen4-Draft-GGUF:Q4_K_M';
+    const model = {
+      id: 'user.Qwen4-Vision', name: 'user.Qwen4-Vision', recipe: 'llamacpp',
+      checkpoint: main, mmproj, checkpoints: { main, mmproj, draft }, labels: ['chat', 'vision'],
+      source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: true,
+    };
+    const registrations: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({
+      json: { status: 'ok', version: 'test', all_models_loaded: [] },
+    }));
+    const roles = (optional_checkpoints: string[]) => ({ required_checkpoints: ['main'], optional_checkpoints });
+    const chatRecipe = (optional: string[]) => ({
+      default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
+      supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
+      options: [], ...roles(optional),
+    });
+    await page.route('**/api/v1/system-info**', route => route.fulfill({
+      json: { recipes: {
+        llamacpp: { ...llamacppRecipe(), ...roles(['mmproj', 'draft', 'lora']) },
+        gufo: chatRecipe(['mmproj', 'draft']),
+        rocmfpx: chatRecipe(['mmproj', 'draft']),
+        vllm: chatRecipe([]),
+      } },
+    }));
+    await page.route('**/api/v1/models**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/v1/models') return route.fulfill({ json: { data: [model] } });
+      if (pathname.endsWith('/files')) return route.fulfill({ json: { files: [] } });
+      return route.fallback();
+    });
+    await page.route('**/api/v1/models/register', route => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      registrations.push(body);
+      return route.fulfill({ json: { model_name: body.model_name } });
+    });
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator(`.model-list-panel__list [data-model-id="${model.id}"]`).click();
+    await page.getByRole('tab', { name: 'Configuration', exact: true }).click();
+    await page.getByRole('button', { name: 'Add engine variant', exact: true }).click();
+    const form = page.locator('#custom-model-editor-form');
+    const projector = form.locator('[data-checkpoint-role="mmproj"] input');
+    const drafter = form.locator('[data-checkpoint-role="draft"] input');
+    const recipe = form.getByLabel('Recipe/backend');
+    const save = page.locator('button[form="custom-model-editor-form"]');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    const lora = form.locator('[data-checkpoint-role="lora"] input');
+    await lora.fill('org/Qwen4-Adapter:adapter.gguf');
+    await recipe.selectOption('gufo');
+    await expect(lora).toHaveValue('org/Qwen4-Adapter:adapter.gguf');
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('lora');
+    expect(registrations).toHaveLength(0);
+    await lora.clear();
+    await expect(lora).toHaveCount(0);
+    await recipe.selectOption('vllm');
+    await expect(projector).toHaveValue(mmproj);
+    await expect(drafter).toHaveValue(draft);
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('Selected recipe does not support checkpoint roles:');
+    expect(registrations).toHaveLength(0);
+    for (const target of ['rocmfpx', 'gufo']) {
+      await recipe.selectOption(target);
+      await expect(projector).toHaveValue(mmproj);
+      await expect(drafter).toHaveValue(draft);
+      await expect(projector).toHaveAttribute('aria-invalid', 'false');
+    }
+    await save.click();
+    await expect.poll(() => registrations[0]).toMatchObject({
+      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj, draft },
+      labels: expect.arrayContaining(['vision']), vision: true,
+    });
   });
 
   test('13c — Configuration tab shows runtime controls for a downloaded model', async ({ page }) => {

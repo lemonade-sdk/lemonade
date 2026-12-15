@@ -34,10 +34,8 @@ const RouteArg kCfgScale{"cfg_scale", ArgIn::JsonBody, {{"type", "number"}}, fal
                          "Image models only: classifier-free guidance scale. Defaults to the model's own."};
 const RouteArg kSeed{"seed", ArgIn::JsonBody, {{"type", "integer"}}, false, Support::Available,
                      "Random seed for reproducible output."};
-const RouteArg kSystem{"system", ArgIn::JsonBody, {{"type", "string"}}, false, Support::NotAvailable,
-                       "System prompt. Ignored."};
-const RouteArg kFormat{"format", ArgIn::JsonBody, {{"type", json::array({"string", "object"})}}, false,
-                       Support::NotAvailable, "Output format constraint. Ignored."};
+const RouteArg kSystem{"system", ArgIn::JsonBody, {{"type", "string"}}, false, Support::Available,
+                       "System prompt. Not used by image models."};
 
 const RouteError kNotGenerateModel{400, "",
                                    "`model` is any model other than an LLM or an image generation "
@@ -50,26 +48,27 @@ const RouteArg kImages{"images", ArgIn::JsonBody, {{"type", "array"}, {"items", 
                        "with `images` runs as a one-message chat, as in Ollama, so the model's chat "
                        "template applies."};
 
-// Ollama runs a prompt as a user message with its media attached; a text completion has
-// nowhere to put the media.
-json convert_ollama_to_openai_media_chat(ServerContext& ctx, const RouteRequest& req) {
+// A text completion has nowhere to put media or a system prompt, and llama-server only
+// constrains chat replies through response_format, so those requests run as a chat, as in
+// Ollama.
+bool runs_as_chat(const RouteRequest& req) {
+    return (req.has(kImages) && !req.arg(kImages).empty()) ||
+           !req.value(kSystem, std::string()).empty() ||
+           !ollama_response_format(req.arg(ollama::kFormat)).is_null();
+}
+
+json convert_ollama_to_openai_chat(ServerContext& ctx, const RouteRequest& req) {
     json openai_req;
     openai_req[model_loading::kModel.name] = canonical_model_name(ctx, req.value(gateway::kModel, ""));
-
-    json content = json::array();
-    std::string prompt = req.value(kPrompt, "");
-    if (!prompt.empty()) {
-        content.push_back({{"type", "text"}, {"text", prompt}});
-    }
-    for (const auto& media : req.arg(kImages)) {
-        content.push_back({
-            {"type", "image_url"},
-            {"image_url", {{"url", "data:image/png;base64," + media.get<std::string>()}}}
-        });
-    }
-    openai_req[openai::chat::kMessages.name] = json::array({{{"role", "user"}, {"content", content}}});
+    openai_req[openai::chat::kMessages.name] = ollama_generate_messages(
+        req.value(kSystem, std::string()), req.value(kPrompt, std::string()), req.arg(kImages));
 
     map_ollama_options(req.arg(kOptions), req.body, openai_req);
+
+    json response_format = ollama_response_format(req.arg(ollama::kFormat));
+    if (!response_format.is_null()) {
+        openai_req[openai::chat::kResponseFormat.name] = response_format;
+    }
 
     openai_req[common::kStream.name] = false;
 
@@ -227,10 +226,12 @@ public:
             "instead.";
         s.notes = {
             "Image generation never streams.",
+            "A request with `system` or `format` runs as a chat, as in Ollama, so the model's chat "
+            "template applies.",
         };
         s.args = {
             gateway::kModel, kPrompt, kImages, ollama::kStream, kOptions, kWidth, kHeight, kSteps, kCfgScale,
-            kSeed, ollama::kKeepAlive, model_loading::kCtxSize, kSystem, kFormat
+            kSeed, ollama::kKeepAlive, model_loading::kCtxSize, kSystem, ollama::kFormat
         };
 
         RouteResponse full;
@@ -312,10 +313,10 @@ public:
             }
 
             bool stream = req.value(ollama::kStream, true);
-            bool has_media = req.has(kImages) && !req.arg(kImages).empty();
+            bool as_chat = runs_as_chat(req);
 
-            auto openai_req = has_media ? convert_ollama_to_openai_media_chat(ctx_, req)
-                                        : convert_ollama_to_openai_completion(ctx_, req);
+            auto openai_req = as_chat ? convert_ollama_to_openai_chat(ctx_, req)
+                                      : convert_ollama_to_openai_completion(ctx_, req);
 
             if (stream) {
                 LOG(INFO, "OllamaApi") << "POST /api/generate - Streaming (model: " << model << ")" << std::endl;
@@ -323,7 +324,7 @@ public:
                 openai_req[common::kStream.name] = true;
                 req.body = openai_req;
                 Router* router = ctx_.router;
-                stream_response(req, res, [router, model, has_media](const std::string& body, httplib::DataSink& sink) {
+                stream_response(req, res, [router, model, as_chat](const std::string& body, httplib::DataSink& sink) {
                     stream_sse_to_ndjson(body, sink,
                         [&model](const json& openai_chunk) -> json {
                             return ollama_generate_chunk(openai_chunk, model);
@@ -338,8 +339,8 @@ public:
                                 {"eval_count", eval_count}, {"eval_duration", 0}
                             };
                         },
-                        [router, has_media](const std::string& openai_body, httplib::DataSink& s) {
-                            if (has_media) {
+                        [router, as_chat](const std::string& openai_body, httplib::DataSink& s) {
+                            if (as_chat) {
                                 router->chat_completion_stream(openai_body, s);
                             } else {
                                 router->completion_stream(openai_body, s);
@@ -349,8 +350,8 @@ public:
             } else {
                 LOG(INFO, "OllamaApi") << "POST /api/generate - Non-streaming (model: " << model << ")" << std::endl;
 
-                auto openai_response = has_media ? ctx_.router->chat_completion(openai_req)
-                                                 : ctx_.router->completion(openai_req);
+                auto openai_response = as_chat ? ctx_.router->chat_completion(openai_req)
+                                               : ctx_.router->completion(openai_req);
 
                 if (write_ollama_backend_error(openai_response, res)) return;
 

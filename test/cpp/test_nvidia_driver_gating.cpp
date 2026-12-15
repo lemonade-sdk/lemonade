@@ -47,11 +47,11 @@ public:
 };
 
 #ifdef _WIN32
-const char* kOldDriver = "516.94";
-const char* kCurrentDriver = "560.94";
+const char* kOldDriver = "576.02";
+const char* kCurrentDriver = "580.88";
 #else
-const char* kOldDriver = "515.105.01";
-const char* kCurrentDriver = "550.163.01";
+const char* kOldDriver = "575.51.03";
+const char* kCurrentDriver = "580.65.06";
 #endif
 
 std::string cpu_family() {

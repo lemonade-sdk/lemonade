@@ -151,6 +151,51 @@ static void test_reservation_of_deleted_job_is_released() {
     check("orphan: the clip of a deleted job is removed", !fs::exists(store::dir() / clip));
 }
 
+static void test_staged_images() {
+    using nlohmann::json;
+    // Large images survive staging, publication and resume without making
+    // persisted job parameters large.
+    const std::string encoded(7 * 1024 * 1024, 'A');
+    std::string file;
+    json params;
+    {
+        store::StagedImages staged;
+        file = staged.stage(encoded);
+        sweep({});
+        check("input: staging survives a sweep before the job exists", fs::exists(store::dir() / file));
+        params = {{"image_file", file}};
+        check("input: job parameters stay small", params.dump().size() < 128);
+        std::string clip;
+        check("input: image names cannot be read as clips", !store::read(file, clip));
+    }
+    sweep({file}, {"job-image"});
+    check("input: published image survives cleanup", fs::exists(store::dir() / file));
+    auto request = params;
+    check("input: restores the exact image for execution or resume",
+          store::restore_image(request).empty() && !request.contains("image_file") &&
+              request.value("image", std::string()) == encoded);
+    check("input: persisted params are still compact", params.dump().size() < 128);
+
+    for (const json& bad : {json{{"image_file", "../secret"}}, json{{"image_file", 1}},
+                            json{{"image_file", store::new_file_name()}},
+                            json{{"image_file", file}, {"image", "AAAA"}}}) {
+        auto copy = bad;
+        check("input: rejects invalid or conflicting references", !store::restore_image(copy).empty());
+    }
+    sweep({});
+    check("input: unreferenced image is removed", !fs::exists(store::dir() / file));
+    check("input: missing image fails rather than becoming text-to-video",
+          !store::restore_image(params).empty());
+
+    std::string abandoned;
+    {
+        store::StagedImages staged;
+        abandoned = staged.stage("AAAA");
+    }
+    sweep({});
+    check("input: abandoned staging is cleaned up", !fs::exists(store::dir() / abandoned));
+}
+
 static void test_normalize_request() {
     using nlohmann::json;
     json request = {{"video_frames", 9.0}, {"fps", 8.0}, {"steps", 20}, {"seed", -1.0}, {"duration", 1.5}};
@@ -187,6 +232,23 @@ static void test_normalize_request() {
 
     json absent = {{"prompt", "a cat"}, {"video_frames", nullptr}};
     check("numbers: absent and null fields are left alone", store::normalize_request(absent).empty());
+
+    json image = {{"image", "aW1hZ2U="}};
+    check("image: valid base64 accepted", store::normalize_request(image).empty());
+    check("image: image-only gets a non-empty prompt", image["prompt"] == "Animate the image.");
+    json image_prompt = {{"image", "AAAA"}, {"prompt", "a cat walking"}};
+    check("image: explicit prompt is preserved",
+          store::normalize_request(image_prompt).empty() && image_prompt["prompt"] == "a cat walking");
+    json data_url = {{"image", "data:image/png;base64,AAAA"}};
+    check("image: data URL error is explicit",
+          store::normalize_request(data_url).find("data URLs are not accepted") != std::string::npos);
+    for (const json& bad : {json(""), json("invalid!"), json("a==="), json("AAAA=AAA"),
+                            json("../secret"), json(12),
+                            json(std::string(store::kMaxImageBase64Bytes + 4, 'A'))}) {
+        json request_with_image = {{"image", bad}};
+        check("image: invalid or oversized input rejected",
+              !store::normalize_request(request_with_image).empty());
+    }
 }
 
 static void test_is_video_job() {
@@ -223,6 +285,21 @@ static void test_video_status() {
           store::video_status(paused("pending")) == "paused");
 }
 
+static void test_progress() {
+    check("progress: none before a backend reports", store::progress("job-p").is_null());
+    store::set_progress("job-p", {{"stage", "sampling"}, {"completed", 3}, {"total", 8}});
+    store::set_progress("job-q", {{"stage", "conditioning"}, {"completed", nullptr}, {"total", nullptr}});
+    store::set_progress("job-p", {{"stage", "sampling"}, {"completed", 4}, {"total", 8}});
+    check("progress: the latest report is kept",
+          store::progress("job-p") == nlohmann::json({{"stage", "sampling"}, {"completed", 4}, {"total", 8}}));
+    check("progress: each job keeps its own", store::progress("job-q").value("stage", "") == "conditioning");
+    store::clear_progress("job-p");
+    check("progress: cleared once the job stops", store::progress("job-p").is_null() && !store::progress("job-q").is_null());
+    store::set_progress("", {{"stage", "sampling"}});
+    check("progress: a job without an id is not recorded", store::progress("").is_null());
+    store::clear_progress("job-q");
+}
+
 int main() {
     test_file_names();
     test_write_read();
@@ -230,9 +307,11 @@ int main() {
     test_reservations();
     test_stale_snapshot_cannot_delete();
     test_reservation_of_deleted_job_is_released();
+    test_staged_images();
     test_normalize_request();
     test_is_video_job();
     test_video_status();
+    test_progress();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;

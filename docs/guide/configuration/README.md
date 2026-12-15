@@ -64,7 +64,8 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
   "global_timeout": 600,
   "gufo": {
@@ -98,7 +99,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "log_max_files": 5,
   "loom": {
     "args": "",
-    "hrx_bin": "builtin"
+    "backend": "auto",
+    "hrx_bin": "builtin",
+    "prefer_system": true
   },
   "max_loaded_models": 1,
   "model_catalogs": [],
@@ -148,6 +151,15 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "strata": {
+    "args": "",
+    "backend": "auto",
+    "cuda_bin": "builtin",
+    "metal_bin": "builtin",
+    "parallel": 1,
+    "rocm_bin": "builtin",
+    "sycl_bin": "builtin"
+  },
   "telemetry": {
     "enabled": false,
     "hide_inputs": false,
@@ -173,7 +185,14 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
         "id": []
       }
     },
-    "trust_incoming_trace_context": false
+    "trust_incoming_trace_context": false,
+    "usage_log": {
+      "content": "none",
+      "enabled": false,
+      "max_days": 90,
+      "max_size_mb": 100,
+      "path": ""
+    }
   },
   "thenoise": {
     "backend": "auto",
@@ -225,7 +244,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `log_file` | string | "auto" | File logging mode: "auto" (console-only for direct server runs, lemonade-server.log for embedded tray app), "disabled", "enabled", or custom target file path |
 | `log_max_file_size_mb` | int | 10 | Max active log file size in MB before triggering rotation (steady-state footprint bounded to ~`log_max_file_size_mb * (log_max_files + 1)`) |
 | `log_max_files` | int | 5 | Max number of rotated log backup files to retain (.1 through .N); legacy oversized files are rotated into .1 and pruned over cycles |
-| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks |
+| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks. sd-cpp image generation, edit, and variation requests are exempt; connection timeouts and client disconnections can still stop them. |
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
@@ -243,7 +262,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `disable_model_filtering` | bool | false | Show all models regardless of hardware capabilities |
 | `inhibit_suspend` | bool | true | Prevent the OS from suspending while inference is active. Linux only (uses systemd-logind); no-op on Windows/macOS/non-systemd environments. |
 | `enable_dgpu_gtt` | bool | false | Include GTT for hardware-based model filtering |
-| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". See [llama.cpp Backend](./llamacpp.md) for details |
+| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". It applies to `llamacpp:rocm` and `vllm:rocm`. See [llama.cpp Backend](./llamacpp.md#rocm-channel-configuration) and [vLLM Backend](./vllm.md#rocm-channels) for details |
 | `rocm_install_method` | string | "auto" | How to install the bundled ROCm runtime: "auto" (pip wheels, tarball fallback), "wheel" (wheels only), or "tarball" (no Python/pip). See [llama.cpp Backend](./llamacpp.md#choosing-the-rocm-install-method) for details |
 
 Run `lemonade config set default_model_source=auto` to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with `auto` active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.
@@ -264,10 +283,11 @@ lemonade config set default_model_source=modelscope
 - Each file must match the SHA-256 pinned for it in `checksums.modelscope`; a file without one is refused. GitHub downloads do not use these hashes.
 - Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
 - `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
+- `vllm` is published by AMD rather than on GitHub, so on either ROCm channel it always downloads from AMD's servers, still checked against its pinned SHA-256.
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 
-When a pin changes on `main`, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to `checksums.modelscope`. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.
+A PR that changes a pin must add the new release's GitHub digests to `checksums.modelscope` (`python tools/modelscope_mirror/modelscope_mirror.py --write-checksums`); the `ModelScope checksums` check fails without them. Once it merges, a workflow uploads the new release to the mirror.
 
 Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 
@@ -276,6 +296,7 @@ Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POS
 Backend-specific settings are nested under their backend name:
 
 **llamacpp** — LLM inference via llama.cpp:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -286,6 +307,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **whispercpp** — Audio transcription:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -294,6 +316,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **sdcpp** — Image generation:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -306,17 +329,23 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **flm** — FastFlowLM NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
 | `prefer_system` | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
+| `runtime` | "xrt" | Managed binary build: "xrt" or "hrx". A different installed build requires an update. |
+
+Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `server_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **kokoro** — Text-to-speech:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cpu_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
@@ -373,6 +402,16 @@ Set the value with `POST /internal/set` — the model set rebuilds and every con
 | `send_batch_size` | int | 100 | Target maximum number of spans to group in a single batched OTLP request. Must be `>= 1`. |
 | `batch_timeout_s` | double | 1.0 | Maximum time to wait in seconds before exporting a partially filled batch of spans. Must be `> 0`. |
 
+**telemetry.usage_log** — Local token usage log (see [Telemetry Guide](../telemetry.md#local-usage-log)):
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | false | Append one JSON line per LLM request to a local file. Independent of `telemetry.enabled`. |
+| `path` | string | "" | Directory for the files. Empty means `<config dir>/usage/`. |
+| `content` | string | "none" | `"none"` logs counts only. `"full"` also logs prompts and responses. Prompts longer than `telemetry.max_attribute_length` bytes are truncated. |
+| `max_size_mb` | int | 100 | Total disk cap. Oldest days are deleted first. `-1` for unlimited. |
+| `max_days` | int | 90 | Days older than this are deleted. `-1` for unlimited. |
+
 #### Telemetry and Tracing Details
 
 Lemonade uses a unified telemetry subsystem to trace requests and capture critical execution spans. The following technical behaviors apply:
@@ -389,7 +428,7 @@ Lemonade uses a unified telemetry subsystem to trace requests and capture critic
   - For **OpenInference**: Token count is prefixed with `llm.token_count` across all span kinds (`llm.token_count.prompt`, `llm.token_count.completion`, `llm.token_count.total`) alongside legacy keys like `llm.usage.prompt_tokens`.
   - For **OpenTelemetry GenAI**: Token count uses standard fields like `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
 - **Calculated Performance Metrics**: In streaming mode, the server automatically computes and records throughput (`llm.performance.tokens_per_second` / `gen_ai.usage.tokens_per_second` depending on semantic conventions) and prefill latency (`llm.performance.time_to_first_token` / `gen_ai.performance.time_to_first_token`) if not natively returned by the backend (e.g., for vLLM and Cloud models).
-- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`, `llm.vllm.num_requests_swapped`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, `llm.vllm.cpu_cache_usage_factor`) directly to the trace spans.
+- **vLLM Engine Telemetry**: For the vLLM backend, the server queries the local `/metrics` endpoint on completion to attach scheduler queue metrics (`llm.vllm.num_requests_waiting`, `llm.vllm.num_requests_running`) and KV cache utilization (`llm.vllm.gpu_cache_usage_factor`, from `vllm:kv_cache_usage_perc`) directly to the trace spans.
 - **Reasoning Model Support**: For reasoning models (e.g., DeepSeek models), the server extracts and records `reasoning_content` from the assistant's generation. Any variant thought-termination tags (e.g., `</think|>`) are automatically standardized to the canonical `</think>` tag.
 - **Exporter Retry Backoff**: When retries are enabled (i.e., `max_retries > 0`), the exporter uses an exponential backoff strategy combined with randomized jitter for failed posts. The base retry interval starts at `retry_backoff_base_s` seconds (defaulting to 5), doubling on each subsequent failure (e.g., 5s, 10s, 20s, 40s), up to a maximum cap of 60 seconds. A randomized jitter factor between `0.5` and `1.5` is applied to each calculated delay to prevent a "thundering herd" when the collector recovers. Permanent client errors (`4xx` HTTP status codes, excluding `429 Too Many Requests`) are classified as non-retryable and cause the batch to be dropped immediately to save resources.
 - **OTLP Trace Batching**: Spans are aggregated in an in-memory queue buffer and exported in batches to minimize network overhead and maximize compression efficiency. Batching operates on a dual-trigger system: a batch is immediately serialized and dispatched if it reaches `send_batch_size` (default: `100`), or if `batch_timeout_s` (default: `1.0` second) has elapsed since the oldest span in the batch arrived. All remaining traces are flushed cleanly to the OTel collector upon server shutdown. Users can also trigger a manual flush at any time via the [`POST /internal/telemetry/flush`](../../api/internal.md#post-internaltelemetryflush) endpoint.

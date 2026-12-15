@@ -2,6 +2,9 @@
 #include "lemon/backends/llamacpp/llamacpp.h"
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -24,6 +27,7 @@
 #include <utility>
 #include "lemon/auto_tune.h"
 #include "lemon/backend_manager.h"
+#include "lemon/cuda_device_selection.h"
 #include "lemon/runtime_config.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
@@ -155,10 +159,6 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
         defaults.push_back({"--spec-type draft-mtp", "--spec-type"});
     }
 
-    // An auto slot count also enables the unified KV buffer, which advertises the
-    // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets.
-    defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -233,15 +233,14 @@ InstallParams LlamaCppServer::get_install_params(const std::string& backend, con
 #endif
     } else if (resolved_backend == "cuda") {
         params.repo = "lemonade-sdk/llama.cpp";
-        std::string target_arch = SystemInfo::get_cuda_arch();
+        std::string target_arch = SystemInfo::get_llamacpp_cuda_arch(version);
         if (target_arch.empty()) {
             throw std::runtime_error(
                 SystemInfo::get_unsupported_backend_error("llamacpp", "cuda")
             );
         }
-        // lemonade-sdk/llama.cpp releases publish per-Compute-Capability binaries
-        // and embed the build tag in the asset filename, e.g.
-        // llama-b1011-ubuntu-cuda-sm_120-x64.tar.xz.
+        // Single-SM hosts keep the smaller architecture-specific archive.
+        // Mixed supported SMs use the universal sm_all build when available.
 #ifdef _WIN32
         params.filename = "llama-" + version + "-windows-cuda-" + target_arch + "-x64.7z";
 #elif defined(__linux__)
@@ -299,11 +298,13 @@ void LlamaCppServer::load(const std::string& model_name,
                          const ModelInfo& model_info,
                          const RecipeOptions& options,
                          bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     LOG(INFO, "LlamaCpp") << "Loading model: " << model_name << std::endl;
 
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
 
     int ctx_size = options.get_option("ctx_size");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
     // "auto" is kept by the option layers so it can override an inherited device;
@@ -334,6 +335,30 @@ void LlamaCppServer::load(const std::string& model_name,
 
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
+
+    // The Router sized an auto context before this install. The split depends on
+    // the installed build (for CUDA, its SM set) and on current free memory, so
+    // resolve it again from a fresh baseline whenever a split is known.
+    if (llamacpp_gpu_api(llamacpp_backend) != LlamacppGpuApi::None && ctx_size_is_auto()) {
+        RecipeOptions auto_options = options;
+        auto_options.set_option("ctx_size", -1);
+        const auto fresh = resolve_auto_ctx_size_detailed(auto_options, model_info);
+        // A deferred first CUDA load must pass the minimum even if no split materialized.
+        const bool refresh = fresh.split.has_value() || ctx_size == -1;
+        const int64_t target = refresh
+            ? parallel::per_request_auto_context(fresh.value(), parallel_requests)
+            : fresh.value();
+        if (refresh && target > 0 && target != ctx_size) {
+            ctx_size = static_cast<int>((std::min)(target,
+                static_cast<int64_t>((std::numeric_limits<int>::max)())));
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                recipe_options_.set_option("ctx_size", ctx_size);
+            }
+            LOG(INFO, "LlamaCpp") << "Auto-tune ctx_size re-resolved to " << ctx_size
+                                 << " after backend installation" << std::endl;
+        }
+    }
 
     // Use pre-resolved GGUF path. Skipped for hf_load models because llama-server
     // sources the weights itself via -hf; those models may not have local files.
@@ -432,9 +457,59 @@ void LlamaCppServer::load(const std::string& model_name,
     } else {
         push_arg(args, reserved_flags, "-m", gguf_path, std::vector<std::string>{"--model"});
     }
-    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
+    push_arg(args, reserved_flags, "--ctx-size",
+             std::to_string(parallel::total_llama_context(ctx_size, parallel_requests)),
+             std::vector<std::string>{"-c"});
+    if (parallel_requests >= 1) {
+        // An explicit count is applied even when it is one, so a custom -np in
+        // llamacpp_args cannot silently replace it and the slot check below can
+        // verify what actually started. Zero keeps llama-server's own default.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
+                 std::vector<std::string>{"-np"});
+    } else {
+        const json merge_args_value = options.get_option("merge_args");
+        const bool merge_args =
+            merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
+        if (merge_args && !custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
+            !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
+            // Keep the generated default out of editable llamacpp_args.
+            push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
+        }
+    }
+    if (parallel_requests > 1) {
+        if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
+            decision_model_ || encoder_decision_model) {
+            throw std::invalid_argument(std::string(parallel::kOption) +
+                                        " is only available for chat models");
+        }
+        // A separate KV cache per slot gives every request the whole ctx_size.
+        // In a unified buffer, requests that together outgrow it all fail.
+        push_arg(args, reserved_flags, "--no-kv-unified",
+                 std::vector<std::string>{"-no-kvu", "--kv-unified", "-kvu"});
+        push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
+    }
 
-    if (!llamacpp_device.empty()) {
+    std::optional<CudaUuidSelection> cuda_uuid_selection;
+    if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
+        const auto gpus = create_system_info()->get_nvidia_gpu_devices();
+        cuda_uuid_selection = resolve_cuda_uuid_selection(llamacpp_device, gpus);
+
+        // A failed/offline upgrade can leave an older single-SM archive installed.
+        // Never start that binary on an explicitly selected incompatible GPU.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        if (!installed_arch.empty()) {
+            const auto compatible = SystemInfo::get_cuda_device_indices_for_arch(installed_arch);
+            for (const auto pos : cuda_uuid_selection->positions) {
+                const auto& gpu = gpus[pos];
+                const int index = gpu.index >= 0 ? gpu.index : static_cast<int>(pos);
+                if (std::find(compatible.begin(), compatible.end(), index) == compatible.end()) {
+                    throw std::invalid_argument("Selected GPU " + gpu.uuid +
+                        " is incompatible with the installed llama.cpp CUDA asset " + installed_arch);
+                }
+            }
+        }
+        push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
+    } else if (!llamacpp_device.empty()) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -458,16 +533,25 @@ void LlamaCppServer::load(const std::string& model_name,
     LOG(DEBUG, "LlamaCpp") << "Using backend: " << llamacpp_backend << "\n"
             << "[LlamaCpp] Use GPU: " << (use_gpu ? "true" : "false") << std::endl;
 
+    // --no-mmproj is the one projector flag users may pass: it loads a vision
+    // model text-only so the projector's memory is not spent.
+    const bool disable_mmproj =
+        custom_args_has_flag(parse_custom_args(llamacpp_args), "--no-mmproj");
+
     // Add mmproj file if present (for vision models). Skip when hf_load is set —
     // llama-server resolves the mmproj companion itself from the HF repo.
-    if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
+    if (disable_mmproj) {
+        if (!mmproj_path.empty()) {
+            LOG(INFO, "LlamaCpp") << "--no-mmproj requested, loading without the vision projector" << std::endl;
+        }
+    } else if (!mmproj_path.empty() && !model_info.extra<bool>("hf_load", false)) {
         push_arg(args, reserved_flags, "--mmproj", mmproj_path);
         if (!use_gpu) {
             LOG(DEBUG, "LlamaCpp") << "Skipping mmproj argument since GPU mode is not enabled" << std::endl;
             push_arg(args, reserved_flags, "--no-mmproj-offload");
         }
     }
-    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--no-mmproj", "--mmproj-auto", "--no-mmproj-auto"});
+    push_reserved(reserved_flags, "--mmproj", std::vector<std::string>{"-mm", "-mmu", "--mmproj-url", "--mmproj-auto", "--no-mmproj-auto"});
 
     const bool has_dflash_label =
         std::find(model_info.labels.begin(), model_info.labels.end(), "dflash") != model_info.labels.end();
@@ -569,12 +653,25 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        if (!supports_embeddings && !supports_reranking && !decision_model_) {
+            chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+            report_parallel_requests(parallel_requests, ctx_size);
+        }
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
 
     // For ROCm on Linux, set LD_LIBRARY_PATH to include the ROCm library directory
     std::vector<std::pair<std::string, std::string>> env_vars;
+    if (cuda_uuid_selection) {
+        env_vars.emplace_back("CUDA_VISIBLE_DEVICES", cuda_uuid_selection->visible_devices);
+        LOG(INFO, "LlamaCpp") << "Selecting " << llamacpp_device
+            << " via CUDA_VISIBLE_DEVICES=" << cuda_uuid_selection->visible_devices
+            << " --device " << cuda_uuid_selection->llama_devices << std::endl;
+    }
 #ifndef _WIN32
     if (is_llamacpp_rocm_backend(llamacpp_backend)) {
         // Get the directory containing the executable (where ROCm .so files are)
@@ -690,7 +787,11 @@ void LlamaCppServer::load(const std::string& model_name,
                 << std::endl;
             skip_visible_devices = true;
         }
-        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices);
+        // Use the archive that was actually installed, not the desired target:
+        // an offline/failed upgrade may have kept a working older single-SM binary.
+        const auto installed_arch = BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+        BackendUtils::apply_cuda_env_vars(env_vars, "LlamaCpp", skip_visible_devices,
+                                          installed_arch);
     }
 
 #ifdef __APPLE__
@@ -746,6 +847,35 @@ void LlamaCppServer::load(const std::string& model_name,
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    if (!supports_embeddings && !supports_reranking && !decision_model_) {
+        chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+        report_parallel_requests(parallel_requests, ctx_size);
+    }
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+    }
+}
+
+void LlamaCppServer::report_parallel_requests(int requests, int ctx_size) {
+    const json slots = read_context_metadata("/slots");
+    if (requests >= 1) {
+        const std::string problem = parallel::llama_slots_problem(slots, requests, ctx_size);
+        if (!problem.empty()) {
+            stop_server();
+            const std::string message =
+                "llama.cpp did not start " + std::to_string(requests) + " parallel requests of " +
+                std::to_string(ctx_size) + " tokens each: " + problem +
+                ". Check the llama.cpp backend version, llamacpp_args and memory.";
+            // A wrong slot count repeats on every attempt, so it must not evict
+            // other models. Slots that are too small may be short of memory.
+            if (!slots.is_array() || slots.size() != static_cast<std::size_t>(requests)) {
+                throw ConfigurationException(message);
+            }
+            throw std::runtime_error(message);
+        }
+    }
+    parallel_report_ =
+        parallel::llama_report(slots, get_launch_command(), chat_context_capacity_).to_json();
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -1202,8 +1332,14 @@ public:
         const bool merge_args =
             merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
         const json custom_args_value = options.get_option("llamacpp_args");
-        const std::string custom_args =
+        std::string custom_args =
             custom_args_value.is_string() ? custom_args_value.get<std::string>() : "";
+        // Covers loads and the settings the app shows, so a saved legacy pin
+        // neither blocks an explicit count nor stays on display.
+        const json parallel_value = options.get_option(parallel::kOption);
+        if (parallel_value.is_number_integer() && parallel_value.get<std::int64_t>() >= 1) {
+            custom_args = parallel::drop_legacy_parallel_pin(custom_args);
+        }
         const json backend_value = options.get_option("llamacpp_backend");
         const std::string backend =
             backend_value.is_string() ? backend_value.get<std::string>() : "";
@@ -1279,6 +1415,11 @@ public:
     }
 
     std::string validate_load(const ModelInfo& info) const override {
+        if (is_dflash_draft_checkpoint(info.checkpoint("draft")) &&
+            !has_label(info.labels, "dflash")) {
+            return "model '" + info.model_name + "' has a DFlash draft checkpoint but no "
+                   "'dflash' label. Add the label or remove the draft checkpoint.";
+        }
         if (is_rule_head_router_model(info) &&
             (info.type != ModelType::CLASSIFICATION || has_label(info.labels, "systemone"))) {
             return "model '" + info.model_name + "' has a 'rulehead' checkpoint, which lemond "

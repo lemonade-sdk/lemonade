@@ -175,7 +175,7 @@ public:
         })");
         s.examples = {example};
         s.errors = join_errors({{kFormNotMultipart, kArgMissing, kArgInvalid,
-                                 kImageBackendError},
+                                 kImageBackendError, kImageBackendOverloaded},
                                 attach_form_image_errors(/*allow_multiple=*/true),
                                 image_route_exception_errors(), ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;
@@ -227,6 +227,7 @@ protected:
     }
 
     void run(RouteRequest& req, httplib::Response& res) override {
+        auto cancel = cancel_on_disconnect(req);
         auto response = ctx_.router->image_edits(req.body);
         write_image_backend_response(response, res);
     }

@@ -12,6 +12,8 @@ import unittest
 
 import requests
 
+from utils.server_base import post_pull_with_registry_retry
+
 PORT = 13401
 HOST = "127.0.0.1"
 BASE = f"http://{HOST}:{PORT}/api/v1"
@@ -261,9 +263,9 @@ class JobEngineTests(unittest.TestCase):
         if _TEST_MODEL_PREPARED:
             return
 
-        r = requests.post(
+        r = post_pull_with_registry_retry(
             f"{BASE}/pull",
-            json={
+            {
                 "model_name": TEST_MODEL_CANONICAL,
                 "checkpoint": TEST_MODEL_CHECKPOINT,
                 "recipe": "llamacpp",

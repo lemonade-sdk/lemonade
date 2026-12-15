@@ -20,6 +20,7 @@ const RECIPE_PRIORITY = [
   'ryzenai-llm',
   'ryzenai-llm-medusa',
   'sd-cpp',
+  'strata',
   'thenoise',
   'thinksound',
   'trellis',

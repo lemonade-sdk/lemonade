@@ -16,6 +16,18 @@
 
 namespace lemon {
 
+json WrappedServer::read_reasoning_metadata(const std::string& path) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + path, {}, 2, utils::HttpSecurityPolicy::TrustedLoopback,
+            2 * 1024 * 1024, {}, false);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception& error) {
+        LOG(DEBUG, "WrappedServer") << "Reasoning metadata unavailable: " << error.what() << std::endl;
+    }
+    return json();
+}
+
 static thread_local utils::RequestCancelToken t_request_cancel_ctx{};
 
 WrappedServer::RequestCancelScope::RequestCancelScope(const utils::RequestCancelToken& token)
@@ -438,7 +450,13 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
 }
 
 void WrappedServer::stop_server() {
+    // Concurrent recovery callers must wait for both the watchdog join and
+    // process termination, not merely for the process handle to be moved out.
+    std::lock_guard<std::mutex> stop_lock(stop_server_mutex_);
     stop_backend_watchdog();
+    // The watchdog may itself need process_stop_mutex_. Only acquire it after
+    // joining, and keep it until the detached process is fully stopped.
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     if (auto process = take_process()) {
         process->stop();
     }
@@ -454,6 +472,8 @@ void WrappedServer::request_backend_reset_from_watchdog(const std::string& reaso
         watchdog_reset_reason_ = reason;
     }
 
+    // Also serialize resets initiated by request threads with stop_server().
+    std::lock_guard<std::mutex> process_stop_lock(process_stop_mutex_);
     // take_process() moves the process out under process_mutex_, so a
     // concurrent unload() cannot stop it a second time, and /health stops
     // reporting its PID and port before the stop below finishes.
@@ -625,6 +645,17 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
     LOG(ERROR, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
     return false;
+}
+
+json WrappedServer::read_context_metadata(const std::string& endpoint) const {
+    try {
+        const auto response = utils::HttpClient::get(
+            get_base_url() + endpoint, {}, 5, utils::HttpSecurityPolicy::TrustedLoopback);
+        if (response.status_code == 200) return json::parse(response.body, nullptr, false);
+    } catch (const std::exception&) {
+        LOG(DEBUG, "WrappedServer") << "Optional context metadata unavailable" << std::endl;
+    }
+    return json();
 }
 
 json WrappedServer::forward_get_request(const std::string& endpoint, long timeout_seconds) {

@@ -6,7 +6,7 @@
     name="AMD.LemonadeServer"
     type="win32"
   />
-  <description>lemond.exe</description>
+  <description>@LEMONADE_MANIFEST_EXE@</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges>

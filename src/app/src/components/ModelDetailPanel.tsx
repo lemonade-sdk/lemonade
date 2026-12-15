@@ -10,6 +10,7 @@ import DOMPurify from 'dompurify';
 import type { ModelInfo, LoadedModel, ModelFileInfo, HFModelResult, ModelRegistryProvider, PullVariantsResult, CloudProviderRow, ModelOptions } from '../api';
 import api, { friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
+import { isStrataGguf } from '../features/models/huggingFaceSearch';
 import {
   recipeBackendOptionName,
   recipeConfigurableOptionNames,
@@ -29,6 +30,7 @@ import {
 } from '../modelConfiguration';
 import { Icon, CapabilityIcon } from './Icon';
 import { modelIsCustom } from './ModelListPanel';
+import { backendCompactLabel } from '../modelPresentation';
 import {
   WorkspaceActionButton,
   WorkspaceActionGroup,
@@ -113,10 +115,12 @@ function recipeDisplayLabel(recipe: string): string {
   const n = String(recipe || '').toLowerCase();
   switch (n) {
     case 'llamacpp': return 'llama.cpp';
+    case 'strata': return 'Strata';
     case 'vllm': return 'vLLM';
     case 'flm': return 'FastFlowLM';
     case 'ryzenai-llm': return 'RyzenAI';
     case 'sd-cpp': return 'Stable Diffusion';
+    case 'thenoise': return 'TheNoise';
     case 'whispercpp': return 'Whisper';
     case 'moonshine': return 'Moonshine';
     case 'kokoro': return 'Kokoro TTS';
@@ -279,6 +283,10 @@ function draftFieldsEqual(
 
 const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Context size',
+  parallel_requests: 'Parallel requests',
+  strata_backend: 'Backend',
+  strata_parallel: 'Parallel slots',
+  strata_args: 'Additional backend CLI arguments',
   llamacpp_backend: 'Backend',
   llamacpp_device: 'Device',
   llamacpp_args: 'Additional backend CLI arguments',
@@ -307,6 +315,7 @@ const TUNING_FIELD_LABELS: Partial<Record<keyof RecipeOptions, string>> = {
 
 const TUNING_FIELD_HINTS: Partial<Record<keyof RecipeOptions, string>> = {
   ctx_size: 'Runtime context window for this exact model.',
+  strata_args: 'Native Strata engine flags, applied on Load/Reload. Model paths, context and serving mode are managed by Lemonade.',
   llamacpp_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
   vllm_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
   whispercpp_backend: 'Backend for this model recipe. Switching back restores the last draft args for that backend in this browser session.',
@@ -387,6 +396,7 @@ function backendOptionsForKey(key: keyof RecipeOptions, current: string | undefi
   const recipe = activeRecipeForModel(model);
   const fromServer = Object.entries(backendMapForRecipe(info, recipe) || {})
     .filter(([backend, backendInfo]) => backendIsSelectable(recipe, backend, backendInfo) && backendMatchesDetectedHardware(backend, info))
+    .filter(([backend]) => !model.supported_backends || model.supported_backends.includes(backend))
     .map(([backend]) => backend);
   const normalizedCurrent = optionalDisplayValue(current);
   const base = fromServer.length ? ['auto', ...fromServer] : [normalizedCurrent || 'auto'];
@@ -953,27 +963,45 @@ const HfReadmeTab: React.FC<{ hfId: string; isActive: boolean }> = ({ hfId, isAc
 const HfOverviewTab: React.FC<{
   hfModel: HFModelResult;
   hfVariants?: PullVariantsResult;
+  recipeDraft: string;
+  onRecipeChange: (recipe: string) => void;
   onHfPull?: (hfId: string, variantName: string, recipe: string) => void;
   isPulling: boolean;
   isActive: boolean;
-}> = ({ hfModel, hfVariants, onHfPull, isPulling, isActive }) => {
+}> = ({ hfModel, hfVariants, recipeDraft, onRecipeChange, onHfPull, isPulling, isActive }) => {
   const { t } = useI18n();
   const [selectedVariantName, setSelectedVariantName] = useState('');
-  const selectedVariant = hfVariants?.variants.find(v => v.name === selectedVariantName)
-    ?? hfVariants?.variants[0];
+  const strataBackends = Object.entries(backendMapForRecipe(api.systemInfoData, 'strata') || {})
+    .filter(([, backend]) => backend.state !== 'unsupported').map(([backend]) => backend);
+  const strataVariants = hfVariants?.recipe === 'llamacpp'
+    ? hfVariants.variants.filter(v => !v.sharded && isStrataGguf(v.primary_file, api.allModels, strataBackends))
+    : [];
+  const canUseStrata = strataVariants.length > 0;
+  const recipe = recipeDraft === 'strata' && canUseStrata ? 'strata' : hfVariants?.recipe || '';
+  const variants = recipe === 'strata' ? strataVariants : hfVariants?.variants || [];
+  const selectedVariant = variants.find(v => v.name === selectedVariantName) ?? variants[0];
 
   if (!isActive) return null;
   return (
     <div className="detail-tab-content hf-detail__overview">
       {hfVariants ? (
         <>
-          {hfVariants.mmproj_files.length > 0 && (
+          {canUseStrata && (
+            <label className="hf-detail__overview-section">
+              <span className="hf-detail__overview-label">{t('Backend')}</span>
+              <select value={recipe} disabled={isPulling} onChange={event => onRecipeChange(event.target.value)}>
+                <option value="llamacpp">llama.cpp</option>
+                <option value="strata">Strata</option>
+              </select>
+            </label>
+          )}
+          {recipe !== 'strata' && hfVariants.mmproj_files.length > 0 && (
             <div className="hf-detail__overview-section">
               <span className="hf-detail__overview-label">{t('Included components')}</span>
               <div className="hf-detail__overview-value">{t('Vision projector (MMProj)')}</div>
             </div>
           )}
-          {hfVariants.variants.length > 0 ? (
+          {variants.length > 0 ? (
             <div className="hf-detail__overview-section">
               <span className="hf-detail__overview-label">{t('Variants (select one)')}</span>
               {selectedVariant && (
@@ -982,7 +1010,7 @@ const HfOverviewTab: React.FC<{
                     appearance="primary"
                     icon="download"
                     disabled={isPulling}
-                    onClick={() => onHfPull?.(hfModel.id, selectedVariant.name, hfVariants.recipe)}
+                    onClick={() => onHfPull?.(hfModel.id, selectedVariant.name, recipe)}
                     aria-label={t('Download {name} from {repo}', { name: selectedVariant.name, repo: hfModel.id })}
                   >
                     {t('Download {name}', { name: selectedVariant.name })}
@@ -990,7 +1018,7 @@ const HfOverviewTab: React.FC<{
                 </div>
               )}
               <div className="hf-detail__gguf-list" role="radiogroup" aria-label={`Variants for ${hfModel.id}`}>
-                {hfVariants.variants.map(v => {
+                {variants.map(v => {
                   const isSelected = selectedVariant?.name === v.name;
                   return (
                     <button
@@ -1063,6 +1091,7 @@ const HfDetailView: React.FC<{
 }> = ({ hfModel, provider, hfVariants, onFetchHfVariants, onHfPull, pullingHf, onCancelHfPull, onBack, onClose }) => {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<HfDetailTab>('overview');
+  const [recipeDraft, setRecipeDraft] = useState('');
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelHeadingRef = useRef<HTMLHeadingElement>(null);
 
@@ -1078,6 +1107,7 @@ const HfDetailView: React.FC<{
 
   useEffect(() => {
     setActiveTab('overview');
+    setRecipeDraft('');
     panelHeadingRef.current?.focus();
   }, [repoName]);
 
@@ -1116,7 +1146,7 @@ const HfDetailView: React.FC<{
             <WorkspaceMetadataChip emphasis="medium" tone="accent" className="model-detail-panel__badge--pipeline">{pipelineTag}</WorkspaceMetadataChip>
           )}
           {hfVariants?.recipe && (
-            <WorkspaceMetadataChip emphasis="medium">{recipeDisplayLabel(hfVariants.recipe)}</WorkspaceMetadataChip>
+            <WorkspaceMetadataChip emphasis="medium">{recipeDisplayLabel(recipeDraft || hfVariants.recipe)}</WorkspaceMetadataChip>
           )}
           <WorkspaceMetadataChip emphasis="low">{fmtDownloads(hfModel.downloads)} downloads</WorkspaceMetadataChip>
           <WorkspaceMetadataChip emphasis="low">{fmtDownloads(hfModel.likes)} likes</WorkspaceMetadataChip>
@@ -1199,6 +1229,8 @@ const HfDetailView: React.FC<{
             <HfOverviewTab
               hfModel={hfModel}
               hfVariants={hfVariants}
+              recipeDraft={recipeDraft}
+              onRecipeChange={setRecipeDraft}
               onHfPull={onHfPull}
               isPulling={isPulling}
               isActive={activeTab === 'overview'}
@@ -1383,13 +1415,14 @@ interface BackendArgsFieldProps {
   specs: ArgFieldSpec[];
   /** What lemond applies when the args key is sent unset. */
   fallbackArgs: string;
+  exampleArgs?: string;
   onChange: (next: string) => void;
 }
 
 /** The args a model loads with, as a field per sampler plus whatever is left.
     Both halves compose back into one string, which is what actually gets sent. */
 const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
-  fieldId, label, value, specs, fallbackArgs, onChange,
+  fieldId, label, value, specs, fallbackArgs, exampleArgs, onChange,
 }) => {
   const { t } = useI18n();
   const split = useMemo(() => splitSamplerArgs(specs, value), [specs, value]);
@@ -1484,7 +1517,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
             }}
           >
             <Icon name="chevron-right" size={12} className="detail-configuration__sampler-caret" aria-hidden="true" />
-            <span className="detail-configuration__sampler-toggle-label">{t('Detailed sampling parameters')}</span>
+            <span className="detail-configuration__sampler-toggle-label">{specs.some(spec => spec.kind === 'boolean') ? t('Engine parameters') : t('Detailed sampling parameters')}</span>
             {!detailsOpen && (
               <span className="detail-configuration__sampler-folded">
                 {foldedFlags || 'All on default'}
@@ -1496,6 +1529,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
               const samplerId = `${fieldId}-${spec.id}`;
               const owned = split.claimedByRest.has(spec.flag);
               const isText = spec.kind === 'text';
+              const isBoolean = spec.kind === 'boolean';
               return (
                 <div
                   key={spec.flag}
@@ -1506,21 +1540,22 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
                     <input
                       id={samplerId}
                       className={isText ? 'input' : 'input detail-configuration__number-input'}
-                      type={isText ? 'text' : 'number'}
+                      type={isBoolean ? 'checkbox' : isText ? 'text' : 'number'}
                       min={spec.min}
                       max={spec.max}
                       step={spec.step}
                       value={split.fields[spec.flag] ?? ''}
+                      checked={isBoolean ? split.fields[spec.flag] === 'true' : undefined}
                       disabled={owned}
                       placeholder={owned ? 'set below' : 'default'}
                       aria-labelledby={`${samplerId}-label`}
-                      onChange={e => setSampler(spec.flag, e.target.value)}
+                      onChange={e => setSampler(spec.flag, isBoolean ? (e.target.checked ? 'true' : '') : e.target.value)}
                       onBlur={() => {
                         const fallback = flagDefaults[spec.flag];
                         if (fallback && !(split.fields[spec.flag] || '').trim()) setSampler(spec.flag, fallback);
                       }}
                     />
-                    {!isText && (
+                    {!isText && !isBoolean && (
                       <span className="detail-configuration__context-stepper">
                         <button
                           type="button"
@@ -1554,7 +1589,7 @@ const BackendArgsField: React.FC<BackendArgsFieldProps> = ({
           id={fieldId}
           className="detail-tuning__args"
           value={freeformDraft}
-          placeholder={t('Example: --threads 4')}
+          placeholder={exampleArgs ? t('Example: {args}', { args: exampleArgs }) : t('Example: --threads 4')}
           /* A wrapping label names the field from its text content, which for a
              textarea includes whatever has been typed into it. */
           aria-label={label}
@@ -1579,12 +1614,13 @@ const ModelConfigurationTab: React.FC<{
   isActive: boolean;
   serverDefaultCtxSize: number;
   isLoadingThis?: boolean;
+  onAddEngineVariant?: () => void;
   onReloadModel?: (model: LoadedModel, recipeOptions?: Record<string, unknown>) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   /** Filled with a getter for the load settings as shown, so the panel's Load
       action can apply them without saving them. */
   loadOptionsRef?: React.MutableRefObject<(() => Record<string, unknown>) | null>;
-}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onReloadModel, onDirtyChange, loadOptionsRef }) => {
+}> = ({ model, loadedModel, isActive, serverDefaultCtxSize, isLoadingThis, onAddEngineVariant, onReloadModel, onDirtyChange, loadOptionsRef }) => {
   const { t } = useI18n();
   const name = mdName(model);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1623,7 +1659,7 @@ const ModelConfigurationTab: React.FC<{
     () => modelBaseTuningForModel(model, serverDefaultCtxSize),
     [model, serverDefaultCtxSize],
   );
-  const supportsContextSize = modelSupportsContextSize(model);
+  const supportsContextSize = modelSupportsContextSize(model, systemInfo);
   const activeRecipe = activeRecipeForModel(model);
   const recipeKeys = useMemo(() => tuningKeysForModel(model, systemInfo), [model, systemInfo]);
   // A selector labels its own resolved value, and voice keeps a custom entry
@@ -1637,7 +1673,10 @@ const ModelConfigurationTab: React.FC<{
   const [serverSavedRecipeOptions, setServerSavedRecipeOptions] = useState<RecipeOptions>({});
   const [serverEffectiveRecipeOptions, setServerEffectiveRecipeOptions] = useState<RecipeOptions>({});
   const [serverDefaultRecipeOptions, setServerDefaultRecipeOptions] = useState<RecipeOptions>({});
-  const [serverOptionsLoaded, setServerOptionsLoaded] = useState(false);
+  // Never publish the previous variant's settings under a newly selected ID,
+  // including the render before the normal options-fetch effect runs.
+  const [optionsLoadedFor, setOptionsLoadedFor] = useState<string | null>(null);
+  const serverOptionsLoaded = optionsLoadedFor === name;
   const [ctxSizeDraft, setCtxSizeDraft] = useState('-1');
   const [recipeDraft, setRecipeDraft] = useState<Record<string, string>>({});
   const [customVoiceMode, setCustomVoiceMode] = useState(false);
@@ -1678,7 +1717,7 @@ const ModelConfigurationTab: React.FC<{
     setServerEffectiveRecipeOptions({});
     setServerDefaultRecipeOptions({});
     setResolvedCtxSize(null);
-    setServerOptionsLoaded(false);
+    setOptionsLoadedFor(null);
     // The tab is mounted once for the whole panel, so the previous model's draft
     // has to go with its server state — otherwise it stays on screen, and in the
     // load body, until this fetch resolves.
@@ -1689,7 +1728,7 @@ const ModelConfigurationTab: React.FC<{
       .then(result => {
         if (cancelled) return;
         applyServerOptionsRef.current(result, true);
-        setServerOptionsLoaded(true);
+        setOptionsLoadedFor(name);
       })
       .catch(error => {
         if (cancelled) return;
@@ -1699,7 +1738,7 @@ const ModelConfigurationTab: React.FC<{
   }, [name, systemInfoSettled, serverUrl]);
 
   useEffect(() => api.onServerChange(() => {
-    setServerOptionsLoaded(false);
+    setOptionsLoadedFor(null);
     setRecipeDraft({});
     setSystemInfo(null);
     setSystemInfoSettled(false);
@@ -1710,12 +1749,12 @@ const ModelConfigurationTab: React.FC<{
     () => draftFromResolvedOptions(recipeKeys, serverSavedRecipeOptions, serverEffectiveRecipeOptions, offersResolvedValue),
     [offersResolvedValue, recipeKeys, serverEffectiveRecipeOptions, serverSavedRecipeOptions],
   );
-  const hasLoadSettingChanges = ctxSizeDraft !== savedLoadSettings.ctxSize
+  const hasLoadSettingChanges = (supportsContextSize && ctxSizeDraft !== savedLoadSettings.ctxSize)
     || !draftFieldsEqual(recipeKeys, recipeDraft, savedLoadSettings.recipe);
 
   useEffect(() => {
-    onDirtyChange?.(hasLoadSettingChanges);
-  }, [hasLoadSettingChanges, onDirtyChange]);
+    onDirtyChange?.(serverOptionsLoaded && hasLoadSettingChanges);
+  }, [serverOptionsLoaded, hasLoadSettingChanges, onDirtyChange]);
 
   useEffect(() => {
     if (hasLoadSettingChanges && notice === t('Saved for future loads')) setNotice(null);
@@ -1774,7 +1813,7 @@ const ModelConfigurationTab: React.FC<{
   // Only the options this panel manages count: a reset here cannot claim to
   // clear a saved key it never shows.
   const hasSavedOptions = Object.keys(serverSavedRecipeOptions)
-    .some(key => key === 'ctx_size' || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
+    .some(key => (supportsContextSize && key === 'ctx_size') || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
 
   // Both sides of the comparison drop "auto" and the empty string, and an args
   // string is compared by what it sets rather than by how it was typed.
@@ -2063,8 +2102,9 @@ const ModelConfigurationTab: React.FC<{
           fieldId={fieldId}
           label={label}
           value={draftValue}
-          specs={samplerFieldsForRecipe(activeRecipeForModel(model))}
+          specs={samplerFieldsForRecipe(activeRecipeForModel(model), optionalDisplayValue(model.checkpoint))}
           fallbackArgs={optionalDisplayValue(serverDefaultRecipeOptions[key])}
+          exampleArgs={key === 'strata_args' ? '--pool-workers 4' : undefined}
           onChange={next => setRecipeDraft(prev => ({ ...prev, [draftKey]: next }))}
         />
       );
@@ -2107,6 +2147,8 @@ const ModelConfigurationTab: React.FC<{
               id={fieldId}
               className="input detail-configuration__number-input"
               type="number"
+              min={key === 'strata_parallel' ? 1 : key === 'parallel_requests' ? 0 : undefined}
+              max={key === 'strata_parallel' || key === 'parallel_requests' ? 8 : undefined}
               value={draftValue}
               placeholder={optionalDisplayValue(baseValue) || ''}
               aria-labelledby={`${fieldId}-label`}
@@ -2152,6 +2194,11 @@ const ModelConfigurationTab: React.FC<{
               {t('Settings used when this model loads or reloads.')}
             </p>
           </div>
+          {onAddEngineVariant && (
+            <WorkspaceActionButton size="small" appearance="quiet" icon="plus" onClick={onAddEngineVariant}>
+              {t('Add engine variant')}
+            </WorkspaceActionButton>
+          )}
         </div>
 
         <div className="detail-configuration__load-controls">
@@ -2303,12 +2350,53 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
+const FilePath: React.FC<{ path: string; fileName: string }> = ({ path, fileName }) => {
+  const { t } = useI18n();
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+  const handleClick = async () => {
+    setCopyState('idle');
+    try {
+      await copyTextToClipboard(path);
+      setCopyState('copied');
+      window.setTimeout(() => setCopyState(state => (state === 'copied' ? 'idle' : state)), 1200);
+    } catch {
+      setCopyState('failed');
+    }
+  };
+
+  const label = copyState === 'copied'
+    ? t('Copied path for {name}', { name: fileName })
+    : t('Copy path for {name}', { name: fileName });
+  return (
+    <div className="detail-files__path">
+      <Icon name="hard-drive" size={14} aria-hidden="true" />
+      <div className="detail-files__path-body">
+        <span className="detail-files__path-text">{path}</span>
+        <span className="detail-files__copy-error" role="status">
+          {copyState === 'failed' ? t('Could not copy the path. Select it above and copy it manually.') : ''}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={`detail-files__copy-path${copyState === 'copied' ? ' detail-files__copy-path--copied' : ''}${copyState === 'failed' ? ' detail-files__copy-path--failed' : ''}`}
+        onClick={handleClick}
+        title={label}
+        aria-label={label}
+      >
+        <Icon name={copyState === 'copied' ? 'check' : copyState === 'failed' ? 'alert' : 'copy'} size={14} aria-hidden="true" />
+      </button>
+    </div>
+  );
+};
+
 const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: boolean }> = ({ model, isActive }) => {
   const { t } = useI18n();
   const modelId = model ? String(model.id || '') : '';
   const [files, setFiles] = useState<ModelFileInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());
 
   useEffect(() => {
     if (!isActive) return;
@@ -2317,6 +2405,7 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     let cancelled = false;
     setLoading(true);
     setError(false);
+    setCollapsed(new Set());
     api.getModelFiles(modelId)
       .then(resp => {
         if (cancelled) return;
@@ -2356,44 +2445,98 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     );
   }
 
+  const pathIndexes = files.flatMap((file, idx) => (file.path ? [idx] : []));
+  const hasPaths = pathIndexes.length > 0;
+  const allCollapsed = hasPaths && pathIndexes.every(idx => collapsed.has(idx));
+  const toggleAll = () => setCollapsed(allCollapsed ? new Set() : new Set(pathIndexes));
+  const toggleOne = (idx: number) => setCollapsed(prev => {
+    const next = new Set(prev);
+    if (next.has(idx)) next.delete(idx); else next.add(idx);
+    return next;
+  });
+  const pathRowId = (idx: number) => `detail-files-path-${idx}`;
+
   return (
     <div className="detail-tab-content detail-files">
+      <div className="detail-files__toolbar">
+        <span className="detail-files__count">
+          {files.length === 1 ? t('1 file') : t('{count} files', { count: files.length })}
+          {hasPaths && <span className="detail-files__count-note"> · {t('Server paths')}</span>}
+        </span>
+        {hasPaths && (
+          <button
+            type="button"
+            className="btn btn--ghost detail-files__toggle-all"
+            onClick={toggleAll}
+            aria-expanded={!allCollapsed}
+          >
+            <Icon name={allCollapsed ? 'chevron-down' : 'chevron-up'} size={12} aria-hidden="true" />
+            <span>{allCollapsed ? t('Expand all') : t('Collapse all')}</span>
+          </button>
+        )}
+      </div>
       <table className="detail-files__table">
         <caption className="sr-only">Files backing {mdName(model) || modelId}</caption>
         <thead>
           <tr>
             <th scope="col">{t('File')}</th>
-                <th scope="col">{t('Role')}</th>
+                <th scope="col" className="detail-files__col-role">{t('Role')}</th>
                 <th scope="col" className="detail-files__col-size">{t('Size')}</th>
-                <th scope="col">{t('Status')}</th>
+                <th scope="col" className="detail-files__col-status">{t('Status')}</th>
           </tr>
         </thead>
         <tbody>
-          {files.map((file, idx) => (
-            <tr key={`${file.name}-${idx}`}>
-              <td className="detail-files__name">
-                <Icon name="file" size={14} aria-hidden="true" />
-                <span title={file.name}>{file.name}</span>
-              </td>
-              <td>
-                <span className="detail-files__role-badge">{roleLabel(file.role)}</span>
-              </td>
-              <td className="detail-files__col-size">{fmtBytes(file.size_bytes)}</td>
-              <td>
-                {file.exists ? (
-                  <span className="detail-files__status detail-files__status--present">
-                    <Icon name="check" size={14} aria-hidden="true" />
-                    <span>{t('Downloaded')}</span>
-                  </span>
-                ) : (
-                  <span className="detail-files__status detail-files__status--missing">
-                    <Icon name="download" size={14} aria-hidden="true" />
-                    <span>{t('Not downloaded')}</span>
-                  </span>
+          {files.map((file, idx) => {
+            const expanded = Boolean(file.path) && !collapsed.has(idx);
+            return (
+              <React.Fragment key={`${file.name}-${idx}`}>
+                <tr className={`detail-files__row${expanded ? ' detail-files__row--expanded' : ''}`}>
+                  <td className="detail-files__name">
+                    <div className="detail-files__name-inner">
+                      {file.path ? (
+                        <button
+                          type="button"
+                          className="detail-files__toggle"
+                          onClick={() => toggleOne(idx)}
+                          aria-expanded={expanded}
+                          aria-controls={expanded ? pathRowId(idx) : undefined}
+                          aria-label={expanded ? t('Hide path for {name}', { name: file.name }) : t('Show path for {name}', { name: file.name })}
+                        >
+                          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      <Icon name="file" size={14} aria-hidden="true" />
+                      <span title={file.name}>{file.name}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span className="detail-files__role-badge">{roleLabel(file.role)}</span>
+                  </td>
+                  <td className="detail-files__col-size">{fmtBytes(file.size_bytes)}</td>
+                  <td>
+                    {file.exists ? (
+                      <span className="detail-files__status detail-files__status--present">
+                        <Icon name="check" size={14} aria-hidden="true" />
+                        <span>{t('Downloaded')}</span>
+                      </span>
+                    ) : (
+                      <span className="detail-files__status detail-files__status--missing">
+                        <Icon name="download" size={14} aria-hidden="true" />
+                        <span>{t('Not downloaded')}</span>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+                {expanded && file.path && (
+                  <tr id={pathRowId(idx)} className="detail-files__path-row">
+                    <td colSpan={4}>
+                      <FilePath path={file.path} fileName={file.name} />
+                    </td>
+                  </tr>
                 )}
-              </td>
-            </tr>
-          ))}
+              </React.Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -2704,6 +2847,9 @@ export interface ModelDetailPanelProps {
   onToggleFavorite?: (name: string) => void;
   /** Open the persistent settings editor for a saved custom Omni collection. */
   onEditCustomCollection?: (model: ModelInfo) => void;
+  engineVariants?: readonly ModelInfo[];
+  onSelectEngineVariant?: (id: string) => void;
+  onAddEngineVariant?: (model: ModelInfo) => void;
   /** Called when the "Back to models" button is clicked (narrow viewports). */
   onBack?: () => void;
   /** Called when the close button is clicked to dismiss the detail panel. */
@@ -2765,6 +2911,9 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   isFavorite = false,
   onToggleFavorite,
   onEditCustomCollection,
+  engineVariants,
+  onSelectEngineVariant,
+  onAddEngineVariant,
   onBack,
   onClose,
   noModelsAvailable = false,
@@ -3056,6 +3205,24 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
   const modelError = loadErrors.get(name);
   const detailHeaderExtras = (
     <>
+      {engineVariants && engineVariants.length > 1 && onSelectEngineVariant && (
+        <WorkspaceActionGroup label={t('Inference Engine')}>
+          <span>{t('Inference Engine')}</span>
+          {engineVariants.map(variant => {
+            const id = mdName(variant);
+            const engine = String(variant.recipe || '');
+            const label = backendCompactLabel(engine);
+            const ambiguous = engineVariants.some(other => mdName(other) !== id && other.recipe === variant.recipe);
+            return (
+              <WorkspaceActionButton key={id} size="small" appearance={id === name ? 'secondary' : 'quiet'}
+                aria-pressed={id === name} title={id}
+                onClick={() => { if (id !== name && confirmDiscardLoadSettings()) onSelectEngineVariant(id); }}>
+                {label}{ambiguous ? ` — ${id}` : ''}
+              </WorkspaceActionButton>
+            );
+          })}
+        </WorkspaceActionGroup>
+      )}
       {modelError && (
         <div className="model-detail-panel__error" role="alert">
           <Icon name="alert" size={13} /> {modelError.message}
@@ -3134,6 +3301,9 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
                         isActive={activeTab === 'config'}
                         serverDefaultCtxSize={serverDefaultCtxSize}
                         isLoadingThis={isLoadingThis}
+                        onAddEngineVariant={onAddEngineVariant ? () => {
+                          if (confirmDiscardLoadSettings()) onAddEngineVariant(model);
+                        } : undefined}
                         onReloadModel={onReloadModel}
                         onDirtyChange={setConfigHasUnsavedChanges}
                         loadOptionsRef={configLoadOptionsRef}

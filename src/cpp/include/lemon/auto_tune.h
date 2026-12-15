@@ -4,21 +4,28 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iomanip>
 #include <optional>
+#include <sstream>
 #include <system_error>
 #include <lemon/auto_context_budget.h>
 #include <lemon/backends/backend_descriptor_registry.h>
 #include <lemon/backends/backend_ops.h>
 #include <lemon/backends/backend_registry.h>
+#include <lemon/backends/backend_utils.h>
 #include <lemon/backends/llamacpp/llamacpp_rulehead.h>
+#include <lemon/backends/vllm/vllm_arg_resolver.h>
 #include <lemon/gguf_reader.h>
 #include <lemon/gpu_memory_selection.h>
+#include <lemon/llamacpp_multi_gpu.h>
 #include <lemon/models/model_info.h>
+#include <lemon/parallel_requests.h>
 #include <lemon/swa_cache_profile.h>
 #include <lemon/system_info.h>
 #include <lemon/system_metrics_platform.h>
 #include <lemon/utils/aixlog.hpp>
+#include <lemon/utils/json_utils.h>
 #include <lemon/utils/path_utils.h>
 
 namespace lemon {
@@ -97,12 +104,15 @@ static double get_used_memory_gb(DeviceType device_type) {
 inline double get_available_memory_gb(DeviceType device_type,
                                       GpuMemoryVendor gpu_vendor = GpuMemoryVendor::Any,
                                       const std::string& gpu_device = "",
+                                      const std::string& gpu_backend = "",
                                       bool* unified_gpu_out = nullptr,
                                       bool* memory_known_out = nullptr,
-                                      double* physical_free_gb_out = nullptr) {
+                                      double* physical_free_gb_out = nullptr,
+                                      double* carveout_free_gb_out = nullptr) {
     if (unified_gpu_out) *unified_gpu_out = false;
     if (memory_known_out) *memory_known_out = false;
     if (physical_free_gb_out) *physical_free_gb_out = -1.0;
+    if (carveout_free_gb_out) *carveout_free_gb_out = 0.0;
     auto si = create_system_info();
 
     // GPU recipes: use VRAM
@@ -138,9 +148,31 @@ inline double get_available_memory_gb(DeviceType device_type,
                 auto metrics = create_metrics_platform();
                 physical_total_gb = metrics ? metrics->get_memory_total_gb() : 0.0;
             }
-            const auto available_gpu_gb = auto_context_available_gpu_gib(
-                pool.total_gb, gpu_used_gb, pool.unified,
-                physical_total_gb, ram_used_gb);
+            std::optional<double> available_gpu_gb;
+            if (pool.unified && pool.vendor == GpuMemoryVendor::Amd &&
+                gpu_memory_spans_amd_heaps(gpu_backend, gpu_device, nvidia_gpus)) {
+                const auto split = auto_context_available_split_gpu_gib(
+                    pool.dedicated_gb, pool.dedicated_used_gb,
+                    pool.total_gb - pool.dedicated_gb, pool.shared_used_gb,
+                    physical_total_gb, ram_used_gb);
+                if (split) {
+                    available_gpu_gb = split->available_gib;
+                    if (carveout_free_gb_out) *carveout_free_gb_out = split->carveout_gib;
+                    LOG(DEBUG, "AutoTune") << "get_available_memory_gb: AMD iGPU dedicated="
+                                           << std::fixed << std::setprecision(2)
+                                           << pool.dedicated_gb << " GB (used="
+                                           << pool.dedicated_used_gb << "), shared="
+                                           << (pool.total_gb - pool.dedicated_gb)
+                                           << " GB (used=" << pool.shared_used_gb
+                                           << "), RAM total=" << physical_total_gb
+                                           << " GB used=" << ram_used_gb << " GB ";
+                }
+            }
+            if (!available_gpu_gb) {
+                available_gpu_gb = auto_context_available_gpu_gib(
+                    pool.total_gb, gpu_used_gb, pool.unified,
+                    physical_total_gb, ram_used_gb);
+            }
             if (!available_gpu_gb) {
                 LOG(DEBUG, "AutoTune")
                     << "get_available_memory_gb: no reliable GPU/RAM usage; using context fallback";
@@ -198,6 +230,14 @@ inline double get_available_memory_gb(DeviceType device_type,
         if (physical_total_gb > 0 && ram_used_gb > 0) {
             if (memory_known_out) *memory_known_out = true;
             double available = (std::max)(0.0, physical_total_gb - ram_used_gb);
+#ifdef __linux__
+            if (const auto cgroup_free_gb = auto_context_cgroup_free_gib()) {
+                LOG(DEBUG, "AutoTune") << "get_available_memory_gb: cgroup free="
+                                       << std::fixed << std::setprecision(2)
+                                       << *cgroup_free_gb << " GB ";
+                available = (std::min)(available, *cgroup_free_gb);
+            }
+#endif
             LOG(DEBUG, "AutoTune") << "get_available_memory_gb: CPU/NPU (physical RAM) total="
                                    << std::fixed << std::setprecision(2) << physical_total_gb
                                    << " GB, used=" << ram_used_gb
@@ -242,8 +282,10 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
                                           bool unified_gpu,
                                           double physical_free_gb,
                                           bool bounded_swa,
-                                          double kv_bytes_ratio) {
-    const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :
+                                          double kv_bytes_ratio,
+                                          const AutoContextGpuSplit* gpu_split = nullptr) {
+    // A split must earn its context from the budget. Only the single pool may fall back.
+    const int64_t fallback = gpu_split ? 0 : is_embedding ? EMBEDDING_CTX_SIZE :
         (model_info.max_context_window > 0
              ? (std::min)(model_info.max_context_window, AUTO_CTX_FALLBACK)
              : AUTO_CTX_FALLBACK);
@@ -384,7 +426,7 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
     const auto budget = estimate_auto_context_budget(
         available_memory_gb, model_weight_gb,
         kv_bytes_per_token, (model_info.device & DEVICE_GPU) != 0,
-        speculative, unified_gpu, physical_free_gb);
+        speculative, unified_gpu, physical_free_gb, gpu_split);
     const double full_slope = swa_profile
         ? (std::max)(0.0, kv_bytes_per_token - swa_bytes_per_cell) : kv_bytes_per_token;
     double extra_workspace_gib = 0.0;
@@ -396,6 +438,10 @@ inline int64_t compute_auto_context_size(const ModelInfo& model_info,
         extra_workspace_gib = (std::max)(0.0,
             policy.compute_workspace.estimate(model_weight_gb + max_swa_gib) -
             policy.compute_workspace.estimate(model_weight_gb));
+        // Every device of a split holds compute buffers for its share of SWA cells.
+        if ((model_info.device & DEVICE_GPU) && !unified_gpu && gpu_split &&
+            gpu_split->device_free_gib.size() > 1)
+            extra_workspace_gib *= static_cast<double>(gpu_split->device_free_gib.size());
     }
     // Backends such as DS4 may stream weights: their ops owns the resident
     // working-set estimate. Do not charge the full checkpoint twice.
@@ -466,12 +512,32 @@ inline bool is_rule_head_router_model(const ModelInfo& model_info) {
     return !model_info.checkpoint("rulehead").empty();
 }
 
-/// Auto-resolve ctx_size if it is -1 in the effective options.
-/// Returns the resolved context size, or -2 if no auto-resolution is needed
-/// (i.e. ctx_size was already set to an explicit non-negative value).
-/// The caller should check the return value and update RecipeOptions accordingly.
-inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
-                                      const ModelInfo& model_info) {
+/// llama-server reads LLAMA_ARG_DEVICE when it is started without --device.
+inline std::string auto_context_llamacpp_device(
+    const std::string& recipe, const std::string& device,
+    const char* device_env = std::getenv("LLAMA_ARG_DEVICE")) {
+    const bool unset = device.empty() || device == "auto";
+    return recipe == "llamacpp" && unset && device_env ? device_env : device;
+}
+
+/// The registry device is per recipe, so it stays GPU when llama.cpp runs on
+/// the CPU. Context must then be sized from system RAM.
+inline DeviceType auto_context_device(const ModelInfo& model_info,
+                                      const std::string& recipe,
+                                      const std::string& backend,
+                                      const std::string& device) {
+    if (recipe == "llamacpp" && (gpu_memory_ascii_lower(backend) == "cpu" ||
+                                 gpu_memory_ascii_lower(device) == "none")) {
+        return DEVICE_CPU;
+    }
+    return model_info.device;
+}
+
+namespace auto_tune_detail {
+
+inline int64_t resolve_auto_ctx_size_for(const RecipeOptions& effective_options,
+                                         const ModelInfo& model_info,
+                                         const AutoContextGpuSplit* gpu_split) {
     const std::string recipe = effective_options.get_recipe().empty()
         ? model_info.recipe
         : effective_options.get_recipe();
@@ -502,17 +568,33 @@ inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
     const json device_json = effective_options.get_option(recipe + "_device");
     if (backend_json.is_string()) backend = backend_json.get<std::string>();
     if (device_json.is_string()) device = device_json.get<std::string>();
+    device = auto_context_llamacpp_device(recipe, device);
     const json llama_args = effective_options.get_option("llamacpp_args");
     const std::string llama_args_str = llama_args.is_string()
         ? llama_args.get<std::string>() : "";
     bool ctx_unified_gpu = false;
     bool memory_known = false;
     double physical_free_gb = -1.0;
-    double available_gb = get_available_memory_gb(
-        model_info.device, gpu_memory_vendor_for_target(backend, device), device,
-        &ctx_unified_gpu, &memory_known, &physical_free_gb);
+    double carveout_free_gb = 0.0;
+    ModelInfo sized_info = model_info;
+    sized_info.device = auto_context_device(model_info, recipe, backend, device);
+    double available_gb = 0.0;
+    if (gpu_split) {
+        for (double free_gib : gpu_split->device_free_gib) available_gb += free_gib;
+    } else {
+        available_gb = get_available_memory_gb(
+            sized_info.device, gpu_memory_vendor_for_target(backend, device), device,
+            backend, &ctx_unified_gpu, &memory_known, &physical_free_gb, &carveout_free_gb);
+    }
+    // The OS-visible RAM excludes the carve-out, but a full offload can use it.
+    if (physical_free_gb >= 0.0 &&
+        auto_context_llamacpp_full_offload(recipe, llama_args_str,
+                                           model_info.gguf.block_count)) {
+        physical_free_gb += carveout_free_gb;
+    }
 
     if (available_gb <= 0) {
+        if (gpu_split) return 0;
         const int64_t fallback = is_embedding ? EMBEDDING_CTX_SIZE :
             (model_info.max_context_window > 0
                 ? (std::min)(model_info.max_context_window, AUTO_CTX_FALLBACK)
@@ -530,12 +612,288 @@ inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
         hrx_args.is_string() ? hrx_args.get<std::string>() : "", backend);
     const double kv_bytes_ratio = auto_context_llamacpp_kv_bytes_ratio(
         recipe, llama_args_str);
-    int64_t result = compute_auto_context_size(model_info, available_gb,
+    int64_t result = compute_auto_context_size(sized_info, available_gb,
                                                is_embedding, ctx_unified_gpu,
-                                               physical_free_gb, bounded_swa, kv_bytes_ratio);
+                                               physical_free_gb, bounded_swa, kv_bytes_ratio,
+                                               gpu_split);
     LOG(DEBUG, "AutoTune") << "resolve_auto_ctx_size: " << model_info.model_name
+                           << (gpu_split ? " (layer split)" : "")
                            << " → ctx_size=" << result;
     return result;
+}
+
+} // namespace auto_tune_detail
+
+/// The devices a managed llama.cpp GPU build will split this model over, with
+/// their free memory, or nullopt when the split cannot be known exactly (then
+/// the single-pool estimate stays authoritative). Reads the installed CUDA
+/// archive; never installs or probes a backend, so option previews may call it.
+inline std::optional<LlamacppSplitMemory> auto_context_llamacpp_split(
+        const RecipeOptions& options, const ModelInfo& model_info,
+        bool* pending_cuda_install = nullptr) {
+    const std::string recipe = options.get_recipe().empty()
+        ? model_info.recipe : options.get_recipe();
+    if (recipe != "llamacpp" || model_info.type != ModelType::LLM ||
+        !(model_info.device & DEVICE_GPU) || model_info.gguf.block_count < 2 ||
+        is_encoder_decision_model(model_info) || is_rule_head_router_model(model_info))
+        return std::nullopt;
+    const json ctx = options.get_option("ctx_size");
+    if (ctx.is_number() && ctx.get<int64_t>() != -1) return std::nullopt;
+    const json backend_json = options.get_option("llamacpp_backend");
+    const LlamacppGpuApi api = llamacpp_gpu_api(
+        backend_json.is_string() ? backend_json.get<std::string>() : "");
+    if (api == LlamacppGpuApi::None || api == LlamacppGpuApi::Metal) return std::nullopt;
+
+    const json args = options.get_option("llamacpp_args");
+    const std::string custom_args = args.is_string() ? args.get<std::string>() : "";
+    const auto fit = llamacpp_layer_split_fit_mode(custom_args);
+    if (!fit || !auto_context_llamacpp_full_offload(recipe, custom_args,
+                                                    model_info.gguf.block_count))
+        return std::nullopt;
+
+    const json device_json = options.get_option("llamacpp_device");
+    std::string device = device_json.is_string() ? device_json.get<std::string>() : "";
+    if (device == "auto") device.clear();
+    bool inherited_device = false;
+    if (device.empty()) {
+        if (const char* inherited = std::getenv("LLAMA_ARG_DEVICE"); inherited && *inherited) {
+            device = inherited;
+            inherited_device = true;
+        }
+    }
+    // The launcher translates only an explicit Lemonade CUDA UUID selection.
+    if (inherited_device && has_cuda_uuid_selection(device)) return std::nullopt;
+
+    try {
+        // CUDA checks for external binaries when reading its managed asset marker.
+        if ((api == LlamacppGpuApi::Rocm || api == LlamacppGpuApi::Vulkan) &&
+            !backends::BackendUtils::find_external_backend_binary(
+                recipe, llamacpp_multi_gpu_lower(backend_json.get<std::string>())).empty())
+            return std::nullopt;
+        auto si = create_system_info();
+        LlamacppGpuInventory inventory;
+        inventory.nvidia = si->get_nvidia_gpu_devices();
+        inventory.amd_igpu = si->get_amd_igpu_device();
+        inventory.amd_dgpus = si->get_amd_dgpu_devices();
+#ifdef _WIN32
+        inventory.hip_ordinals_are_visible = true;
+#endif
+        if (api == LlamacppGpuApi::Vulkan) {
+#ifdef __linux__
+            std::vector<std::string> dirs = {"/etc/vulkan/icd.d"};
+            const char* home = std::getenv("HOME");
+            const auto add_home = [&](const char* name, const char* suffix) {
+                if (const char* root = std::getenv(name); root && *root)
+                    dirs.push_back(std::string(root) + "/vulkan/icd.d");
+                else if (home && *home)
+                    dirs.push_back(std::string(home) + suffix + "/vulkan/icd.d");
+            };
+            const auto add_dirs = [&](const char* name, const char* defaults) {
+                const char* paths = std::getenv(name);
+                std::istringstream roots(paths && *paths ? paths : defaults);
+                for (std::string root; std::getline(roots, root, ':'); )
+                    if (!root.empty()) dirs.push_back(root + "/vulkan/icd.d");
+            };
+            add_home("XDG_CONFIG_HOME", "/.config");
+            add_dirs("XDG_CONFIG_DIRS", "/etc/xdg");
+            add_home("XDG_DATA_HOME", "/.local/share");
+            add_dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+            const auto env_value = [](const char* name) -> std::optional<std::string> {
+                const char* value = std::getenv(name);
+                return value ? std::optional<std::string>(value) : std::nullopt;
+            };
+            auto override_files = env_value("VK_DRIVER_FILES");
+            if (!override_files) override_files = env_value("VK_ICD_FILENAMES");
+            const auto drivers = llamacpp_vulkan_drivers(
+                dirs, override_files, env_value("VK_ADD_DRIVER_FILES"),
+                std::getenv("VK_LOADER_DRIVERS_SELECT"), std::getenv("VK_LOADER_DRIVERS_DISABLE"));
+            inventory.vulkan_nvidia = drivers.nvidia;
+            inventory.vulkan_amd = drivers.amd;
+#endif
+            const json info = SystemInfoCache::get_system_info_with_cache();
+            if (info.contains("devices") && info["devices"].contains("intel_gpu") &&
+                info["devices"]["intel_gpu"].is_array())
+                inventory.other_discrete = info["devices"]["intel_gpu"].size();
+#ifndef __linux__
+            // Intel discrete GPUs are only detected on Linux.
+            inventory.other_discrete = (std::max)(inventory.other_discrete, std::size_t{1});
+#endif
+        }
+        LlamacppGpuEnv env = LlamacppGpuEnv::from_process();
+        LlamacppGpuFilter compatible;
+        if (api == LlamacppGpuApi::Cuda) {
+            const auto arch = backends::BackendUtils::get_installed_llamacpp_cuda_asset_arch();
+            if (arch.empty()) {
+                // A first install can reveal the SM set. Never size from unverified devices.
+                if (pending_cuda_install && inventory.nvidia.size() >= 2 &&
+                    backends::BackendUtils::find_external_backend_binary(recipe, "cuda").empty()) {
+                    const auto candidate = select_llamacpp_split_memory(api, inventory, device, env);
+                    *pending_cuda_install = candidate &&
+                        candidate->device_count() <= static_cast<std::size_t>(model_info.gguf.block_count);
+                }
+                return std::nullopt;
+            }
+            const auto indices = SystemInfo::get_cuda_device_indices_for_arch(arch);
+            if (indices.size() < 2) return std::nullopt;
+            // Same rule as BackendUtils::apply_cuda_env_vars at native launch.
+            if (!env.cuda_visible_devices && device.empty()) {
+                const auto mask = SystemInfo::get_cuda_visible_devices_for_arch(arch, true);
+                if (!mask.empty()) env.cuda_visible_devices = mask;
+            }
+            compatible = [indices](const GPUInfo& gpu) {
+                return std::find(indices.begin(), indices.end(), gpu.index) != indices.end();
+            };
+        } else if (api == LlamacppGpuApi::Rocm) {
+            // The ROCm archive / TheRock runtime is built for one gfx family.
+            const std::string family = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
+            if (family.empty()) return std::nullopt;
+            compatible = [family](const GPUInfo& gpu) {
+                const std::string arch = identify_rocm_arch_from_name(gpu.name);
+                return !arch.empty() && SystemInfo::rocm_asset_family(arch) == family;
+            };
+        }
+        auto split = select_llamacpp_split_memory(api, inventory, device, env, compatible);
+        if (!split || split->device_count() > static_cast<std::size_t>(model_info.gguf.block_count))
+            return std::nullopt;
+        split->fit = *fit;
+        split->layer_count = model_info.gguf.block_count;
+        return split;
+    } catch (const std::exception&) {
+        // A missing asset or device inventory must not change loading.
+        return std::nullopt;
+    }
+}
+
+/// vLLM with tensor parallelism shards one model over several GPUs.
+inline std::optional<LlamacppSplitMemory> auto_context_vllm_split(
+        const RecipeOptions& options, const ModelInfo& model_info) {
+    const std::string recipe = options.get_recipe().empty()
+        ? model_info.recipe : options.get_recipe();
+    if (recipe != "vllm" || model_info.type != ModelType::LLM ||
+        !(model_info.device & DEVICE_GPU))
+        return std::nullopt;
+    const json ctx = options.get_option("ctx_size");
+    if (ctx.is_number() && ctx.get<int64_t>() != -1) return std::nullopt;
+    const json backend_json = options.get_option("vllm_backend");
+    if (!backend_json.is_string() || backend_json.get<std::string>() != "rocm")
+        return std::nullopt;
+    const json args = options.get_option("vllm_args");
+    try {
+        // Match the launcher's family/model/user argument precedence without modifying
+        // the config file during auto-context preview.
+        const auto config_path = utils::get_resource_path("resources/vllm_model_config.json");
+        json config = json::object();
+        try {
+            if (std::filesystem::exists(utils::path_from_utf8(config_path))) {
+                config = utils::JsonUtils::load_from_file(config_path);
+                // The launcher validates the file independently of user arguments.
+                (void)backends::resolve_vllm_args(model_info.model_name, model_info.checkpoint(),
+                                                  config, "");
+            }
+        } catch (const std::exception&) {
+            config = json::object();
+        }
+        const auto resolved = backends::resolve_vllm_args(
+            model_info.model_name, model_info.checkpoint(), config,
+            args.is_string() ? args.get<std::string>() : "");
+        if (resolved.has_memory_budget_arg) return std::nullopt;
+        const auto world = vllm_parallel_world_size_from_args(resolved.args);
+        if (!world || *world < 2) return std::nullopt;
+
+        // Only native vLLM budgeting uses the default utilization limit.
+        if (backends::device_class_launch_policy(SystemInfo::get_rocm_arch(), false).cap_kv_cache)
+            return std::nullopt;
+        auto si = create_system_info();
+        LlamacppGpuInventory inventory;
+        inventory.amd_igpu = si->get_amd_igpu_device();
+        inventory.amd_dgpus = si->get_amd_dgpu_devices();
+#ifdef _WIN32
+        inventory.hip_ordinals_are_visible = true;
+#endif
+        const LlamacppGpuFilter compatible = [](const GPUInfo& gpu) {
+            const std::string arch = identify_rocm_arch_from_name(gpu.name);
+            return !arch.empty() && SystemInfo::backend_supports_arch("vllm", "rocm", arch);
+        };
+        return select_vllm_split_memory(inventory, *world, LlamacppGpuEnv::from_process(),
+                                        compatible);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+inline std::optional<LlamacppSplitMemory> auto_context_multi_gpu_split(
+        const RecipeOptions& options, const ModelInfo& model_info) {
+    if (auto split = auto_context_llamacpp_split(options, model_info)) return split;
+    return auto_context_vllm_split(options, model_info);
+}
+
+/// Context estimate for a multi-GPU split, or nullopt when no split is known.
+inline std::optional<int64_t> auto_context_multi_gpu_estimate(
+        const RecipeOptions& options, const ModelInfo& model_info) {
+    const auto split = auto_context_multi_gpu_split(options, model_info);
+    if (!split) return std::nullopt;
+    const AutoContextGpuSplit budget = split->budget_split();
+    const int64_t ctx = auto_tune_detail::resolve_auto_ctx_size_for(options, model_info, &budget);
+    if (ctx <= 0) return std::nullopt;
+    LOG(DEBUG, "AutoTune") << llamacpp_gpu_api_name(split->api) << " split over "
+                           << split->device_count() << " GPUs (" << std::fixed
+                           << std::setprecision(2) << split->total_free_gib()
+                           << " GiB free, fit " << (split->fit ? "on" : "off")
+                           << "): ctx " << ctx;
+    return ctx;
+}
+
+struct AutoCtxResolution {
+    int64_t single = -2;           // single GPU/host pool; -2: ctx_size is explicit
+    std::optional<int64_t> split;  // multi-GPU estimate, when the split is known
+
+    // The split never lowers a context: an unknown layout keeps today's behavior.
+    int64_t value() const { return split && *split > single ? *split : single; }
+};
+
+inline AutoCtxResolution resolve_auto_ctx_size_detailed(const RecipeOptions& effective_options,
+                                                        const ModelInfo& model_info) {
+    AutoCtxResolution result;
+    result.single = auto_tune_detail::resolve_auto_ctx_size_for(
+        effective_options, model_info, nullptr);
+    if (result.single != -2)
+        result.split = auto_context_multi_gpu_estimate(effective_options, model_info);
+    return result;
+}
+
+/// Auto-resolve ctx_size if it is -1 in the effective options.
+/// Returns the resolved context size, or -2 if no auto-resolution is needed
+/// (i.e. ctx_size was already set to an explicit non-negative value).
+/// The caller should check the return value and update RecipeOptions accordingly.
+/// A llama.cpp layer split (CUDA, ROCm, Vulkan) or a vLLM tensor-parallel group is sized
+/// from all of its GPUs.
+inline int64_t resolve_auto_ctx_size(const RecipeOptions& effective_options,
+                                      const ModelInfo& model_info) {
+    return resolve_auto_ctx_size_detailed(effective_options, model_info).value();
+}
+
+/// resolve_auto_ctx_size for one request: with parallel_requests on llama.cpp or
+/// gufo, every request reserves its own context, so each gets an equal share of
+/// the budget. Throws std::invalid_argument when a share would be too small.
+inline int64_t per_request_auto_ctx_size(const RecipeOptions& effective_options,
+                                         const ModelInfo& model_info,
+                                         bool allow_cuda_install = false) {
+    const int64_t total = resolve_auto_ctx_size(effective_options, model_info);
+    const std::string recipe = effective_options.get_recipe().empty()
+        ? model_info.recipe
+        : effective_options.get_recipe();
+    if (recipe != "llamacpp" && recipe != "gufo") return total;
+    const int requests = parallel::requested(effective_options.get_option(parallel::kOption));
+    try {
+        return parallel::per_request_auto_context(total, requests);
+    } catch (const std::invalid_argument&) {
+        if (allow_cuda_install && recipe == "llamacpp") {
+            bool pending = false;
+            auto_context_llamacpp_split(effective_options, model_info, &pending);
+            if (pending) return -1;  // Keep auto sizing until install_backend completes.
+        }
+        throw;
+    }
 }
 
 } // namespace lemon
