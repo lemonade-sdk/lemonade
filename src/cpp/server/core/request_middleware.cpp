@@ -153,14 +153,22 @@ void RequestMiddleware::install(httplib::Server& server) {
 void RequestMiddleware::install_not_found_routes(httplib::Server& server) {
     // httplib reads a request body only after a route matches. Answering an unmatched
     // request closes the socket with the body unread, which resets the connection, and
-    // on Windows the client then loses the 404. A matched catch-all reads the body first.
-    auto not_found = [](const httplib::Request&, httplib::Response& res) {
+    // on Windows the client then loses the 404. These catch-alls drop the body as it is
+    // read, so it is never held in memory. httplib tries content-reader routes before all
+    // other routes, so each pattern leaves out the paths that a route serves.
+    auto not_found = [](const httplib::Request& req, httplib::Response& res,
+                        const httplib::ContentReader& content_reader) {
+        // httplib parses a multipart body while reading it and holds everything before the
+        // first boundary, so such a body is left unread.
+        if (!req.is_multipart_form_data()) {
+            content_reader([](const char*, size_t) { return true; });
+        }
         res.status = 404;
     };
-    server.Post(".*", not_found);
-    server.Put(".*", not_found);
-    server.Patch(".*", not_found);
-    server.Delete(".*", not_found);
+    server.Post(registry_->unrouted_pattern("POST"), not_found);
+    server.Put(registry_->unrouted_pattern("PUT"), not_found);
+    server.Patch(registry_->unrouted_pattern("PATCH"), not_found);
+    server.Delete(registry_->unrouted_pattern("DELETE"), not_found);
 }
 
 httplib::Server::HandlerResponse RequestMiddleware::pre_route(const httplib::Request& req,
