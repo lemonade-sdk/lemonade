@@ -168,12 +168,13 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
     assert.equal(polls.length, 2, 'new server can poll while the previous poll is pending');
     polls[0].resolve({ status: 'success', sync_id: 8, completed_sync_id: 8 });
     await new Promise(resolve => setImmediate(resolve));
+    healthSync = { ...healthSync, sync_id: 3, completed_sync_id: 2 };
     await api.health();
     assert.equal(modelSyncStore.snapshot().result, null, 'a stale result cannot surface on the next server');
     assert.equal(polls.length, 2, 'stale cleanup cannot release the current poll');
-    healthSync = { status: 'success', sync_id: 2, completed_sync_id: 2 };
+    healthSync = { status: 'success', sync_id: 3, completed_sync_id: 3 };
     polls[1].resolve(healthSync);
-    await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 2, 'new server finishes');
+    await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 3, 'new server finishes');
 
     unsubscribe();
     console.log('Model sync store checks passed.');

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -113,6 +114,7 @@ public:
     explicit ArtifactTransfer(std::vector<std::unique_ptr<FileTransfer>> transfers);
 
     static ArtifactTransfer with_default_transfers();
+    static bool is_resumable_partial(const std::filesystem::directory_entry& entry);
 
     // Per call, never on the plan, so credentials cannot be logged with it.
     // The token and a progress callback returning false both cancel, before each

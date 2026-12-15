@@ -199,6 +199,12 @@ ArtifactTransfer ArtifactTransfer::with_default_transfers() {
     return ArtifactTransfer(std::move(transfers));
 }
 
+bool ArtifactTransfer::is_resumable_partial(const fs::directory_entry& entry) {
+    std::error_code ec;
+    return entry.path().extension() == ".partial" && fs::is_regular_file(entry.symlink_status()) &&
+           fs::hard_link_count(entry.path(), ec) == 1 && !ec;
+}
+
 void ArtifactTransfer::execute(const DownloadPlan& plan,
                                const std::map<std::string, std::string>& headers,
                                DownloadProgressCallback progress,

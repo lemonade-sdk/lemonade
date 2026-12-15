@@ -1318,6 +1318,33 @@ void check_bundle_update() {
     const auto revision = fetch.repository_for(request)->list(request.repo_id).revision.id;
     const auto incoming = cache / "snapshots" / revision;
     check("Rejected snapshots stay outside the fallback search", !fs::exists(incoming));
+    const auto staging = cache / ".lemonade-loom-update";
+    const auto stage = staging / "work";
+    const auto pending = staging / "pending" / revision;
+    FixtureHub::write(pending, revision);
+    fs::copy(old, incoming, fs::copy_options::recursive);
+    fs::last_write_time(incoming, fs::last_write_time(old) + std::chrono::seconds(5));
+    check("Fallback ignores a complete snapshot until its ref commits", FixtureHub::resolved() == old);
+    pull();
+    check("Retry commits a complete pending revision", !fs::exists(pending) && ref() == revision);
+    FixtureHub::write(main, "preview");
+    fs::remove_all(incoming);
+    size_t previous_bytes = 0;
+    const auto pause = [&] {
+        loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {
+            if (progress.file != "program/llm.loom" || !progress.bytes_downloaded) return true;
+            previous_bytes = progress.bytes_previously_downloaded;
+            return false;
+        }, context);
+    };
+    const auto saved = stage / revision / "program/llm.loom.partial";
+    check("A paused pull keeps its partial outside snapshots",
+          throws_exception(pause) && fs::exists(saved) && FixtureHub::resolved() == old);
+    check("A retry sees the bytes saved for this revision", throws_exception(pause) && previous_bytes == 1);
+    fs::remove(saved);
+    fs::create_hard_link(old / weight, saved);
+    check("A resumed transfer cannot write through a link to an installed weight",
+          throws_exception(pause) && previous_bytes == 0 && fs::file_size(old / weight) == 5);
 #ifndef _WIN32
     fs::create_directory_symlink(remote, incoming);
     check("An incoming revision link cannot redirect writes",
@@ -1336,8 +1363,8 @@ void check_bundle_update() {
 #else
     fs::create_symlink(outside, main);
 #endif
-    const auto stage = cache / ".lemonade-loom-update" / "work";
-    const auto partial = stage / "bundle" / "old.partial";
+
+    const auto partial = stage / "obsolete" / "old.partial";
     FixtureHub::write(partial, "interrupted");
     bool checked_owner = false;
     loom::ops()->download_model(FixtureHub::model(), false, [&](const auto&) {
@@ -1345,7 +1372,7 @@ void check_bundle_update() {
             checked_owner = true;
             check("A retry reclaims abandoned bytes before transfer", !fs::exists(partial));
             check("Another pull cannot reclaim a live stage",
-                  fs::exists(stage / "bundle" / "model.json") && rejected());
+                  fs::exists(stage / revision / "model.json") && rejected());
         }
         return true;
     }, context);
@@ -1367,6 +1394,17 @@ void check_bundle_update() {
     }
     FixtureHub::write(main, revision);
     const auto stamp = fs::last_write_time(main);
+    FixtureHub::write(partial, "interrupted");
+    pull();
+    check("A current pull reclaims abandoned work", !fs::exists(stage));
+    auto invalid_lock = lock;
+    invalid_lock["files"][0]["sha256"] =
+        "f3c16f525a1b7c204fc953d6d7db7168d84ebf4902f83c3a37d113b18c28981f";
+    FixtureHub::write(incoming / weight, "bogus");
+    FixtureHub::write(incoming / "model.json.lock", invalid_lock.dump());
+    check("A matching digest cannot make an invalid GGUF reusable", rejected());
+    FixtureHub::write(incoming / weight, "GGUFa");
+    FixtureHub::write(incoming / "model.json.lock", lock.dump());
 #ifndef _WIN32
     fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
 #endif

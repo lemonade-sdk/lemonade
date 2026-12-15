@@ -8,6 +8,7 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/chat_context.h"
 #include "lemon/error_types.h"
+#include "lemon/gguf_reader.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_resolver.h"
@@ -198,11 +199,23 @@ bool snapshot_ready(const fs::path& dir, bool may_materialize) {
     }
 }
 
+fs::path update_dir(const fs::path& cache) {
+    return cache / ".lemonade-loom-update";
+}
+
+fs::path pending_ref(const fs::path& cache, const fs::path& snapshot) {
+    return update_dir(cache) / "pending" / snapshot.filename();
+}
+
 // refs/main's snapshot when it is ready, else the newest ready one: `hf` points
 // refs/main at whatever revision it last resolved, a card-only fetch included.
 fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
+    const auto ready = [&](const fs::path& dir) {
+        std::error_code ec;
+        return !fs::exists(pending_ref(cache, dir), ec) && !ec && snapshot_ready(dir, may_materialize);
+    };
     const fs::path active = hf_cache::active_snapshot_path(cache);
-    if (!active.empty() && snapshot_ready(active, may_materialize)) return active;
+    if (!active.empty() && ready(active)) return active;
     std::vector<std::pair<fs::file_time_type, fs::path>> snapshots;
     std::error_code ec;
     for (fs::directory_iterator it(cache / "snapshots", hf_cache::dir_options(), ec), end;
@@ -214,7 +227,7 @@ fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
     std::sort(snapshots.begin(), snapshots.end(),
               [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& snapshot : snapshots) {
-        if (snapshot_ready(snapshot.second, may_materialize)) return snapshot.second;
+        if (ready(snapshot.second)) return snapshot.second;
     }
     return {};
 }
@@ -353,20 +366,24 @@ private:
 #endif
 };
 
-struct BundleStage {
-    StageLock lock;
-    const fs::path path;
-
-    explicit BundleStage(const fs::path& dir) : lock(dir), path(dir / "work") {
-        fs::remove_all(path);
-        fs::create_directory(path);
+// Keep only private partials from this revision. A finished file may be a
+// hard link to an installed weight, or metadata with no published digest.
+void prepare_download(const fs::path& work, const fs::path& staged) {
+    if (!fs::is_directory(fs::symlink_status(work))) fs::remove(work);
+    fs::create_directory(work);
+    for (const auto& entry : fs::directory_iterator(work)) {
+        if (entry.path() != staged || !fs::is_directory(entry.symlink_status())) {
+            fs::remove_all(entry.path());
+        }
     }
-
-    ~BundleStage() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
+    fs::create_directory(staged);
+    for (const auto& entry : fs::recursive_directory_iterator(staged)) {
+        if (!fs::is_directory(entry.symlink_status()) &&
+            !models::ArtifactTransfer::is_resumable_partial(entry)) {
+            fs::remove(entry.path());
+        }
     }
-};
+}
 
 // Pulls a bundle repository into its Hugging Face snapshot, with the origin
 // files its lock pins beside the card, reusing any copy the cache already holds.
@@ -419,6 +436,23 @@ private:
                            [&](const auto& file) { return file.path == path; });
     }
 
+    void check_target(const fs::path& dir, const models::RepoListing& listing) const {
+        if (target_.empty()) return;
+        const bool listed = std::any_of(listing.files.begin(), listing.files.end(),
+            [](const RegistryFile& file) { return !file.directory && file.path == loom::kInfoFile; });
+        if (listed && !loom::bundle_supports_target(read_json_file(dir / loom::kInfoFile), target_)) {
+            throw std::runtime_error(repo_id_ + " is not supported on this GPU (" + target_ + ")");
+        }
+    }
+
+    bool verified(const fs::path& path, std::uint64_t size, const std::string& algorithm,
+                  const std::string& hash) const {
+        const auto name = utils::path_to_utf8(path);
+        return (!gguf_reader_detail::ends_with_ignore_case(name, ".gguf") ||
+                gguf_reader_detail::has_gguf_magic(name)) &&
+               file_matches(path, size, algorithm, hash, cancel_);
+    }
+
     void verify_existing_snapshot(const fs::path& dir, const models::RepoListing& listing) const {
         const auto invalid = [&] {
             throw ConfigurationException("Cannot reuse the existing Loom snapshot. Move it aside "
@@ -430,12 +464,13 @@ private:
         for (const auto& file : listing.files) {
             if (file.directory || file.path == ".gitattributes" || is_origin(plan, file.path)) continue;
             if (!loom::is_contained_relative_path(file.path) ||
-                !file_matches(dir / utils::path_from_utf8(file.path), file.size,
-                              file.hash_algorithm, file.hash, cancel_)) invalid();
+                !verified(dir / utils::path_from_utf8(file.path), file.size,
+                          file.hash_algorithm, file.hash)) invalid();
         }
+        check_target(dir, listing);
         const auto verify = [&](const auto& file) {
-            if (!file_matches(dir / utils::path_from_utf8(file.path), file.size,
-                              "sha256", file.sha256, cancel_)) invalid();
+            if (!verified(dir / utils::path_from_utf8(file.path), file.size,
+                          "sha256", file.sha256)) invalid();
         };
         for (const auto& file : plan.locked_files) verify(file);
         for (const auto& file : plan.origin_files) verify(file);
@@ -447,41 +482,65 @@ private:
         const auto& cache = location.cache;
         const auto refs = cache / "refs";
         const auto snapshots = cache / "snapshots";
-        const auto staging = cache / ".lemonade-loom-update";
-        for (const auto& dir : {cache, snapshots, refs, staging}) {
+        const auto staging = update_dir(cache);
+        for (const auto& dir : {cache, snapshots, refs, staging, staging / "pending"}) {
             const auto status = fs::symlink_status(dir);
             if (fs::exists(status) && (!fs::is_directory(status) || !utils::path_inside(dir, cache))) {
                 throw ConfigurationException("Expected a directory in the Loom cache: " +
                                              utils::path_to_utf8(dir));
             }
         }
+        const auto work = staging / "work";
+        const auto pending = pending_ref(cache, destination);
+        const auto current = [&] {
+            return hf_cache::active_snapshot_path(cache) == destination && !fs::exists(pending);
+        };
+        if (!fs::exists(fs::symlink_status(work)) && current()) {
+            return verify_existing_snapshot(destination, listing);
+        }
+
+        StageLock lock(staging);
         const bool existing = fs::exists(fs::symlink_status(destination));
         if (existing) {
+            fs::remove_all(work);
             verify_existing_snapshot(destination, listing);
-            if (hf_cache::active_snapshot_path(cache) == destination) return;
+            if (current()) return;
         }
-        BundleStage stage(staging);
         fs::create_directories(refs);
         for (const auto& dir : {snapshots, refs}) {
             if (auto ec = utils::probe_directory_writable(dir)) {
                 throw fs::filesystem_error("Cannot update Loom bundle", dir, ec);
             }
         }
-        const auto staged = stage.path / "bundle";
-        const auto next = stage.path / "main";
-        if (!existing) download(listing, staged, location.snapshot);
+        const auto staged = work / destination.filename();
+        if (!existing) {
+            prepare_download(work, staged);
+            download(listing, staged, location.snapshot);
+        }
+
+        // The pending ref hides a newly installed snapshot from fallback lookup
+        // until the rename to refs/main commits, even across a process exit.
+        const auto next = staging / "next";
+        fs::remove(next);
         std::ofstream out(next, std::ios::binary);
         out << destination.filename().string();
         out.close();
         if (!out) throw ConfigurationException("Cannot write " + utils::path_to_utf8(next));
         check_cancelled();
+        if (existing && !fs::exists(pending)) {
+            return fs::rename(next, refs / "main");
+        }
+        fs::create_directory(pending.parent_path());
+        fs::rename(next, pending);
         if (!existing) fs::rename(staged, destination);
         try {
-            fs::rename(next, refs / "main");
+            fs::rename(pending, refs / "main");
         } catch (...) {
             if (!existing) fs::rename(destination, staged);
             throw;
         }
+        std::error_code ec;
+        fs::remove(work, ec);
     }
 
     void download(const models::RepoListing& listing, const fs::path& dir,
@@ -513,10 +572,7 @@ private:
             card_plan.files.push_back(bundle_download(*info_file, listing.revision));
         }
         execute(card_plan, nullptr);
-        if (!target_.empty() && info_file != bundle_files.end() &&
-            !loom::bundle_supports_target(read_json_file(dir_ / loom::kInfoFile), target_)) {
-            throw std::runtime_error(repo_id_ + " is not supported on this GPU (" + target_ + ")");
-        }
+        check_target(dir_, listing);
         const loom::BundlePlan bundle =
             loom::plan_bundle(read_json_file(dir_ / loom::kCardFile),
                               read_json_file(dir_ / loom::kLockFile));
@@ -528,7 +584,7 @@ private:
         for (const auto& file : bundle.origin_files) {
             const auto path = utils::path_from_utf8(file.path);
             const bool reused = !previous.empty() && previous != dir_ &&
-                file_matches(previous / path, file.size, "sha256", file.sha256, cancel_) &&
+                verified(previous / path, file.size, "sha256", file.sha256) &&
                 link_or_copy(fs::canonical(previous / path), dir_ / path);
             if (!reused) plan.files.push_back(origin_download(file));
         }
