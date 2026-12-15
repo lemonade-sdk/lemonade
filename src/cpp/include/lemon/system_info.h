@@ -117,9 +117,9 @@ public:
     static bool refresh_container_setup(nlohmann::json& recipes);
 
     // Why the models of `recipe` stay hidden, or "" when they show. A recipe
-    // whose only backends on this host are guest backends keeps its models hidden
+    // with only experimental or guest backends on this host keeps its models hidden
     // until one of those backends is installed.
-    static std::string check_guest_backend_installed(const std::string& recipe,
+    static std::string check_optional_backend_installed(const std::string& recipe,
                                                      const json& system_info);
 
     // Get all recipes with their backend state info

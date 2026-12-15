@@ -103,9 +103,9 @@ FilterResult filter_hardware(const std::map<std::string, ModelInfo>& models,
                             "Detected operating system: " + availability.os_version + ".";
         }
 
-        if (!filter_out && !recipe_availability.guest_backend_missing_reason.empty()) {
+        if (!filter_out && !recipe_availability.optional_backend_missing_reason.empty()) {
             filter_out = true;
-            filter_reason = recipe_availability.guest_backend_missing_reason;
+            filter_reason = recipe_availability.optional_backend_missing_reason;
         }
         if (!filter_out && availability.model_unsupported_reasons.count(name)) {
             filter_out = true;
