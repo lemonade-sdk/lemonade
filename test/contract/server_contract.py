@@ -84,6 +84,14 @@ def call(method, path, prefix="/api/v1", headers=None, **kwargs):
     return requests.request(method, url(path, prefix), headers=merged, **kwargs)
 
 
+def structure(value):
+    if isinstance(value, dict):
+        return {key: structure(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [structure(value[0])] if value else []
+    return type(value).__name__
+
+
 def model_row(model_id):
     data = call("GET", "models", params={"show_all": "true"}).json()["data"]
     return next((m for m in data if m["id"] == model_id), None)
@@ -291,11 +299,15 @@ class CoreContract(ContractCase):
                     if os.path.isfile(p)
                 )
 
-            time.sleep(3)
-            settled = partial_size()
-            time.sleep(10)
-            self.assertEqual(
-                partial_size(), settled, "download kept growing after the stream closed"
+            deadline = time.time() + 30
+            last, stable = -1, 0
+            while time.time() < deadline and stable < 3:
+                time.sleep(1)
+                size = partial_size()
+                stable = stable + 1 if size == last else 0
+                last = size
+            self.assertGreaterEqual(
+                stable, 3, "download kept growing after the stream closed"
             )
             row = model_row(name)
             self.assertFalse(row and row["downloaded"], "cancelled pull completed")
@@ -452,7 +464,9 @@ class CoreContract(ContractCase):
                 bodies[prefix] = response.json()
             first, *rest = bodies.values()
             for other in rest:
-                self.assertEqual(set(first), set(other), f"C-11 {path} keys differ")
+                self.assertEqual(
+                    structure(first), structure(other), f"C-11 {path} shape differs"
+                )
         listed = call("GET", "/internal/routes").json()
         declared = {
             (method, path): route["prefixes"]

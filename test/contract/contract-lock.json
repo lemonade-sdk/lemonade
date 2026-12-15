@@ -12,7 +12,8 @@
         "ok:all_models_loaded[].recipe": "string",
         "ok:all_models_loaded[].recipe_options.ctx_size": "integer",
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-02": {
       "control": "gated",
@@ -26,7 +27,8 @@
         "list:data[].max_context_window?": "integer",
         "list:data[].recipe": "string",
         "list:data[].size?": "number"
-      }
+      },
+      "status": "active"
     },
     "C-03": {
       "control": "gated",
@@ -34,7 +36,8 @@
         "ok:backend": "string",
         "ok:recipe": "string",
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-04": {
       "control": "gated",
@@ -46,28 +49,32 @@
         "progress:file_index": "integer",
         "progress:percent": "number",
         "progress:total_files": "integer"
-      }
+      },
+      "status": "active"
     },
     "C-05": {
       "control": "gated",
       "fields": {
         "ok:model_name": "string",
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-06": {
       "control": "gated",
       "fields": {
         "ok:message": "string",
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-07": {
       "control": "gated",
       "fields": {
         "ok:message": "string",
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-08": {
       "control": "gated",
@@ -88,19 +95,23 @@
         "usage:usage.completion_tokens": "integer",
         "usage:usage.prompt_tokens": "integer",
         "usage:usage.total_tokens": "integer"
-      }
+      },
+      "status": "active"
     },
     "C-09": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-10": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-11": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-12": {
       "control": "gated",
@@ -109,23 +120,28 @@
         "config:log_level": "string",
         "set_ok:status": "string",
         "set_ok:updated": "object"
-      }
+      },
+      "status": "active"
     },
     "C-13": {
       "control": "tested",
-      "fields": {}
+      "fields": {},
+      "status": "pending"
     },
     "C-14": {
       "control": "tested",
-      "fields": {}
+      "fields": {},
+      "status": "pending"
     },
     "C-15": {
       "control": "tested",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-16": {
       "control": "tested",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-17": {
       "control": "gated",
@@ -138,7 +154,8 @@
         "ok:id": "string",
         "ok:labels": "array",
         "ok:max_context_window?": "integer"
-      }
+      },
+      "status": "active"
     },
     "C-18": {
       "control": "gated",
@@ -152,7 +169,8 @@
         "ok:devices.nvidia_gpu?[].vram_gb?": "number",
         "ok:recipes": "object",
         "ok:recipes{}.backends{}.state": "string"
-      }
+      },
+      "status": "active"
     },
     "C-19": {
       "control": "gated",
@@ -164,7 +182,8 @@
         "ok:variants": "array",
         "ok:variants[].name": "string",
         "ok:variants[].size_bytes?": "integer"
-      }
+      },
+      "status": "active"
     },
     "C-20": {
       "control": "gated",
@@ -172,13 +191,15 @@
         "ok:data": "array",
         "ok:data[].embedding": "array",
         "ok:data[].embedding[]": "number"
-      }
+      },
+      "status": "active"
     },
     "C-21": {
       "control": "gated",
       "fields": {
         "ok:text": "string"
-      }
+      },
+      "status": "active"
     },
     "C-22": {
       "control": "gated",
@@ -186,29 +207,58 @@
         "ok:data": "array",
         "ok:data[].b64_json?": "string",
         "ok:data[].url?": "string"
-      }
+      },
+      "status": "active"
     },
     "C-23": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "lists": {
+        "flm_passthrough_labels": [
+          "decision",
+          "single-turn"
+        ],
+        "protected_labels": [
+          "chat",
+          "embeddings",
+          "image",
+          "mtp",
+          "reasoning",
+          "reranking",
+          "tool-calling",
+          "transcription",
+          "vision"
+        ]
+      },
+      "status": "active"
     },
     "C-24": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "lists": {
+        "stable_recipes": [
+          "flm",
+          "llamacpp"
+        ]
+      },
+      "status": "active"
     },
     "C-25": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-26": {
       "control": "gated",
-      "fields": {}
+      "fields": {},
+      "status": "active"
     },
     "C-27": {
       "control": "gated",
       "fields": {
         "ok:status": "string"
-      }
+      },
+      "status": "active"
     },
     "C-28": {
       "control": "gated",
@@ -218,7 +268,8 @@
         "ok:effective.ctx_size": "integer",
         "ok:model_name": "string",
         "ok:recipe": "string"
-      }
+      },
+      "status": "active"
     }
   }
 }

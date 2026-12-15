@@ -34,6 +34,7 @@ RESOURCES = os.path.join(REPO_ROOT, "src", "cpp", "resources")
 SERVER_SRC = os.path.join(REPO_ROOT, "src", "cpp", "server")
 ROUTES_SRC = os.path.join(SERVER_SRC, "routes")
 ID_RE = re.compile(r"^C-\d{2}$")
+LOCKED_LISTS = ("protected_labels", "flm_passthrough_labels", "stable_recipes")
 
 
 def _route_specs():
@@ -83,14 +84,23 @@ def _test_method_ids():
     return ids
 
 
+def _lock_row(row):
+    locked = {
+        "control": row["control"],
+        "status": row.get("status", "active"),
+        "fields": flatten_fields(row),
+    }
+    lists = {key: sorted(row[key]) for key in LOCKED_LISTS if key in row}
+    if lists:
+        locked["lists"] = lists
+    return locked
+
+
 def build_lock(contract):
     return {
         "major": contract["major"],
         "released": False,
-        "rows": {
-            row["id"]: {"control": row["control"], "fields": flatten_fields(row)}
-            for row in contract["rows"]
-        },
+        "rows": {row["id"]: _lock_row(row) for row in contract["rows"]},
     }
 
 
@@ -125,6 +135,15 @@ def lock_violations(lock, contract):
         current = flatten_fields(rows[row_id])
         if locked["control"] == "gated" and rows[row_id]["control"] != "gated":
             problems.append(f"{row_id} was downgraded from gated")
+        if (
+            locked["control"] == "gated"
+            and locked.get("status", "active") == "active"
+            and rows[row_id].get("status", "active") != "active"
+        ):
+            problems.append(f"{row_id} was moved from active to pending")
+        for key, values in locked.get("lists", {}).items():
+            for value in sorted(set(values) - set(rows[row_id].get(key, []))):
+                problems.append(f"{row_id} {key} lost {value}")
         for field, typespec in locked["fields"].items():
             if field not in current:
                 problems.append(f"{row_id} {field} was removed")

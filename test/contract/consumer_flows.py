@@ -93,6 +93,7 @@ class AnythingLLMFlows(ContractCase):
             ):
                 return False
         response = self.post("load", json={"model_name": model, "ctx_size": ctx_size})
+        self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertEqual(body.get("status"), "success", anythingllm_error(body))
         return True
@@ -278,6 +279,7 @@ class AnythingLLMFlows(ContractCase):
                     "labels": ["custom"],
                 },
             )
+            self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json().get("status"), "success", response.text)
             self.ensure_loaded("ContractDesktop", 1024)
         finally:

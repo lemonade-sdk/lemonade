@@ -164,16 +164,18 @@ def check_shape(body, fields):
 
 
 def error_text(body):
-    """The error text a consumer would surface, per C-10's fallback order."""
+    """First non-empty of error.message, message, error (AnythingLLM's order)."""
     if not isinstance(body, dict):
         return None
     err = body.get("error")
-    if isinstance(err, dict) and isinstance(err.get("message"), str):
-        return err["message"]
-    if isinstance(err, str):
-        return err
-    if isinstance(body.get("message"), str):
-        return body["message"]
+    candidates = (
+        err.get("message") if isinstance(err, dict) else None,
+        body.get("message"),
+        err,
+    )
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate:
+            return candidate
     return None
 
 
