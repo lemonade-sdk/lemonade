@@ -44,10 +44,10 @@ RUN apt update && apt install -y \
             'index($3, ppa) { sub(/^ +/, "", $1); print $1 "=" $2 }' /tmp/madison | \
             sort -u | grep -Fxf - /tmp/installed | sort -u > /tmp/from-ppa && \
         xargs -r apt-get download < /tmp/from-ppa && \
-        cut -d= -f1 /tmp/from-ppa | sort -u > /tmp/expected && \
-        for deb in *.deb; do dpkg-deb -f "$deb" Package; done | sort -u > /tmp/saved && \
+        cut -d= -f1 /tmp/from-ppa | xargs -r dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort -u > /tmp/expected && \
+        for deb in *.deb; do dpkg-deb --show --showformat='${Package}:${Architecture}=${Version}\n' "$deb"; done | sort -u > /tmp/saved && \
         if [ ! -s /tmp/expected ] || ! diff /tmp/expected /tmp/saved; then \
-            echo "ERROR: /opt/lemonade-ppa-debs does not hold exactly the packages installed from $UBUNTU_PPA on $(dpkg --print-architecture) (< installed from the PPA, > saved)" >&2; \
+            echo "ERROR: /opt/lemonade-ppa-debs does not hold exactly the package versions and architectures installed from $UBUNTU_PPA on $(dpkg --print-architecture) (< installed from the PPA, > saved)" >&2; \
             exit 1; \
         fi && \
         rm -f /tmp/installed /tmp/madison /tmp/from-ppa /tmp/expected /tmp/saved; \
