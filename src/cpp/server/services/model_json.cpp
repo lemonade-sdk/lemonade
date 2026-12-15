@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "lemon/model_manager.h"
+#include "lemon/backends/backend_registry.h"
 #include "lemon/models/registry_types.h"
 #include "lemon/router.h"
 #include "lemon/routing_classifier_services.h"
@@ -72,6 +73,7 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         {"downloaded", info.downloaded},
         {"update_available", info.update_available},
         {"suggested", info.suggested},
+        {"user_registered", info.user_registered},
         {"source", public_source(info)},
         {"registry_source", remote_registry_source_name(
             parse_remote_registry_source(info.registry_source))},
@@ -79,6 +81,10 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         {"components", public_components},
         {"recipe_options", info.recipe_options.to_json()},
     };
+
+    if (const auto supported = backends::ops_for(info.recipe)->model_backends(info)) {
+        model_json["supported_backends"] = *supported;
+    }
 
     json checkpoint_status = json::array();
     for (const auto& status : model_manager_->checkpoint_status(info)) {
@@ -190,7 +196,7 @@ nlohmann::ordered_json ModelJson::schema() {
         "type": "object",
         "required": ["id", "object", "created", "owned_by", "checkpoint", "checkpoints", "recipe",
                      "downloaded", "update_available", "suggested", "source", "registry_source",
-                     "labels", "components", "recipe_options"],
+                     "labels", "components", "recipe_options", "user_registered"],
         "properties": {
             "id": {"type": "string", "description": "Model identifier for loading and inference requests."},
             "created": {"type": "integer", "description": "Always `1234567890`, for OpenAI compatibility."},
@@ -198,6 +204,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "owned_by": {"const": "lemonade", "description": "Always `\"lemonade\"`."},
             "checkpoint": {"type": "string", "description": "The main checkpoint in the model's registry; see `registry_source`."},
             "recipe": {"type": "string", "description": "Recipe used to load the model, e.g. `llamacpp` or `flm`."},
+            "supported_backends": {"type": "array", "items": {"type": "string"}, "description": "Allowed backends for this model; omitted when the recipe has no per-model backend restriction."},
             "size": {"type": "number", "description": "Size in GB; omitted when unknown."},
             "max_context_window": {"type": "integer", "description": "Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models."},
             "context_length": {"type": "integer", "description": "Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known."},
@@ -206,6 +213,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},
             "update_available": {"type": "boolean", "description": "Whether the model's registry has a newer commit; `false` except for downloaded registry models."},
             "suggested": {"type": "boolean", "description": "Whether the model is recommended for general use."},
+            "user_registered": {"type": "boolean", "description": "Whether the model is a user registration, even when its public ID has no `user.` prefix."},
             "labels": {"type": "array", "items": {"type": "string"}, "description": "The model's capabilities and characteristics; see [Model Labels](./openai.md#model-labels)."},
             "components": {"type": "array", "items": {"type": "string"}, "description": "The names of a collection's component models, in order; empty for other models."},
             "models": {"type": "array", "items": {"type": "object"},

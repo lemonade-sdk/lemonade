@@ -91,6 +91,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"chat"},           // every mode you serve, most-default first
     /*required_checkpoints*/ {"main"},      // unconditional files; conditional ones checked in load()
+    /*optional_checkpoints*/ {},            // additional accepted roles, including conditional files
     /*default_capabilities*/ {},            // non-mode labels stamped on a bare model
 };
 
@@ -104,6 +105,8 @@ Each `support` row names its backend's tier (`BackendTier::Core`, `BackendTier::
 `about` tells users what each backend is and where it comes from; `lemonade backends info` and the app's backend cards show it. The `author` wrote the engine or fork, and the `publisher` builds the artifact Lemonade installs. They differ when, for example, lemonade-sdk builds ggml-org's llama.cpp for ROCm, or Donato Capitella (kyuz0) packages a community fork as a container image. Leave `license` empty only when the upstream project declares none. For a backend that runs a binary Lemonade did not install, such as `llamacpp:system`, describe the upstream project and set `publisher` to who supplies the binary (for example, "Your system"). `BackendContractsTest` fails when a backend in `support` has no `about` entry, or an entry is missing its description, author, publisher or an `https://` project URL.
 
 `supported_modes` is the backend's contract with the model registry. A model whose labels name no mode is stamped with `supported_modes[0]`; a model whose labels name a mode absent from the list is refused by `POST /pull` with a 400 rather than failing later at inference time. `BackendModeContractTest` fails the build if this list disagrees with the capability interfaces your server class implements.
+
+Declare accepted companion checkpoint roles in `optional_checkpoints` and keep only unconditional requirements in `required_checkpoints`. Both lists are exposed in `/system-info` for custom-model authoring and engine variants. Conditional requirements and actual artifact compatibility still belong in the backend's validation/load logic. Do not list a role merely because another engine supports it.
 
 An `options` entry is a user knob unless it sets `user_configurable = false`, marking a value that is not supposed to be changed by the user. The option still resolves at load time and stays settable through the API and `config.json`.
 

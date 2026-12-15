@@ -50,6 +50,7 @@ jobs:
     # Label a PR `ci:upgrades` to opt it back in.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:upgrades')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       base_release: ${{ steps.release.outputs.base_release }}
       base_short_release: ${{ steps.release.outputs.base_short_release }}
@@ -197,6 +198,7 @@ jobs:
     # Label a PR `ci:upgrades` to opt it back in.
     if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:upgrades')) && always() && !failure() && !cancelled()
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Kill orphaned Lemonade processes holding file locks
         if: runner.os == 'Windows'
@@ -265,7 +267,7 @@ jobs:
   validate:
     name: Validate ${{ matrix.label }}
     needs: [discover-release, build]
-    if: always() && needs.build.result == 'success'
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 420
     strategy:
@@ -325,6 +327,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Run validation with lemond
         shell: PowerShell
@@ -510,6 +513,7 @@ jobs:
     needs: [discover-release, validate]
     if: always() && needs.discover-release.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -861,6 +865,9 @@ jobs:
           python3 .github/scripts/update_sdcpp_versions.py \
             --path "$WORKTREE/src/cpp/resources/backend_versions.json" \
             --release "$CUDA_RELEASE" --backends "$SDCPP_CUDA_UPDATE_BACKENDS"
+          # backend_source=modelscope refuses any pinned file without a hash here.
+          (cd "$WORKTREE" && python3 "$GITHUB_WORKSPACE/tools/modelscope_mirror/modelscope_mirror.py" \
+            --write-checksums --workdir "$RUNNER_TEMP/checksums")
           git -C "$WORKTREE" add -- src/cpp/resources/backend_versions.json
           if [[ "$VALIDATED" == true ]]; then
             # Replay only verified changes, preserving branch-only documentation.
@@ -920,8 +927,9 @@ jobs:
   gpu-offload-gate:
     name: GPU offload gate
     needs: validate
-    if: always() && needs.validate.result == 'success'
+    if: ${{ !cancelled() && needs.validate.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -942,6 +950,7 @@ jobs:
     needs: [discover-release, build, validate, verify-cuda-assets, gpu-offload-gate]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check gated jobs
         env:

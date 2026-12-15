@@ -584,6 +584,102 @@ assert.throws(
   /Embedded models are not editable/,
   'server detail loading must not bypass the embedded-model round-trip guard',
 );
+{
+  const serverDetail = {
+    ...implicitAllPayload,
+    id: implicitAllPayload.model_name,
+    models: [{ object: 'model', id: 'user.fast', recipe: 'llamacpp', checkpoint: 'org/fast:Q4_K_M' }],
+  };
+  const draft = router.routerDraftFromModelInfo(serverDetail);
+  assert.equal(draft.name, 'implicit-all', 'a registered router must open in the editor (#4424)');
+  assert.deepEqual(draft.candidates, ['user.fast']);
+  assert.equal(draft.defaultModel, 'user.fast');
+  assert.equal(draft.rules.length, 1);
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...serverDetail,
+      models: [...serverDetail.models, { object: 'model', id: 'unregistered.helper' }],
+    }),
+    /Embedded models are not editable/,
+    'embedded models beyond the declared components must still fail closed',
+  );
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...serverDetail,
+      models: [{ model_name: 'user.fast', recipe: 'llamacpp', checkpoint: 'org/fast:Q4_K_M' }],
+    }),
+    /Embedded models are not editable/,
+    'a manifest definition that only shares a component name must not be discarded',
+  );
+  assert.throws(
+    () => router.parseRouterPayload({ ...implicitAllPayload, models: serverDetail.models }),
+    /Embedded models are not editable/,
+    'file imports keep the lossy-save guard even for server-shaped entries',
+  );
+}
+{
+  const deletedComponentDetail = {
+    version: '1',
+    id: 'user.Edge-Prefix-Router',
+    model_name: 'user.Edge-Prefix-Router',
+    recipe: 'collection.router',
+    components: ['user.Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+    models: [{ object: 'model', id: 'Qwen3-0.6B-GGUF' }],
+    routing: {
+      candidates: ['Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+      default_model: 'Qwen3-0.6B-GGUF',
+      rules: [{ id: 'tiny', match: { keywords_any: ['tiny'] }, route_to: 'Edge-Tiny' }],
+    },
+  };
+  const draft = router.routerDraftFromModelInfo(deletedComponentDetail);
+  assert.deepEqual(
+    draft.candidates,
+    ['Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+    'a router whose user component was deleted must still open so it can be repaired',
+  );
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...deletedComponentDetail,
+      components: ['user.Other-Model', 'Qwen3-0.6B-GGUF'],
+    }),
+    /extra: user\.Other-Model; missing: Edge-Tiny/,
+    'only the user. prefix is ignored; a different component must still mismatch',
+  );
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...deletedComponentDetail,
+      models: [...deletedComponentDetail.models, { object: 'model', id: 'user.Edge-Tiny' }],
+    }),
+    /extra: user\.Edge-Tiny; missing: Edge-Tiny/,
+    'a registered user.X component is never renamed to X',
+  );
+  assert.throws(
+    () => router.routerDraftFromModelInfo({
+      ...deletedComponentDetail,
+      components: ['user.Edge-Tiny', 'Edge-Tiny', 'Qwen3-0.6B-GGUF'],
+    }),
+    /extra: user\.Edge-Tiny/,
+    'user.X and X declared together stay distinct (built-in/custom name collision)',
+  );
+  const { id, models, ...importedFile } = deletedComponentDetail;
+  assert.throws(
+    () => router.parseRouterPayload(importedFile),
+    /extra: user\.Edge-Tiny; missing: Edge-Tiny/,
+    'file imports require exact component names',
+  );
+}
+{
+  const withPullFlag = { ...implicitAllPayload, do_not_upgrade: true };
+  assert.deepEqual(
+    router.parseRouterPayload(withPullFlag).candidates,
+    ['user.fast'],
+    'router JSON written for /pull may carry do_not_upgrade',
+  );
+  assert.throws(
+    () => router.parseRouterPayload({ ...implicitAllPayload, do_not_upgrade: 'yes' }),
+    /do_not_upgrade must be a boolean/,
+  );
+}
 assert.throws(
   () => router.parseRouterPayload({ ...implicitAllPayload, components: ['user.fast', 'unused.helper'] }),
   /components do not match editable routing dependencies/,

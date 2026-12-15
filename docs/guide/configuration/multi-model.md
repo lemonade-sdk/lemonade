@@ -140,6 +140,24 @@ To prevent frequently used models from being auto-evicted by the LRU policy, you
 - **Pre-emptive Warnings:** The CLI checks `/api/v1/health` before loading a new model. If all slots for that model type are occupied by pinned models, the CLI will output a pre-emptive warning alerting you that loading will fail.
 - **Capacity Failures:** If every model in the target `(residency class, model type)` pool is pinned and another model needs that pool, the load request fails with a `409 Conflict` HTTP status containing a `slots_pinned_error` code. You must unpin or unload a model from that pool to free its slot.
 
+## Parallel Requests
+
+A loaded chat model computes one request at a time by default; further requests wait. Agents that hand work to helpers on the same model, and other clients that send requests side by side, can raise that with the `parallel_requests` per-model setting: the total number of requests that run at the same time, 1 to 8 (`0` leaves it to the backend, usually one), for example `lemonade load MODEL --parallel-requests 4` or `"parallel_requests": 4` in [`/api/v1/load`](../../api/lemonade.md#post-v1load). It takes effect when the model loads.
+
+Each request gets the whole `ctx_size`, so memory for the context grows with the number of requests. An automatic `ctx_size` is the memory budget shared equally among them.
+
+| Recipe | What Lemonade starts |
+|---|---|
+| `llamacpp` (every backend, including the `nathanw` and `halobox` containers) | `llama-server --parallel N --no-kv-unified` with a context of N × `ctx_size`, so every slot has its own KV cache. Lemonade reads `/slots` after the start and refuses the load unless N slots of at least `ctx_size` each are there. |
+| `gufo` | `gufo serve llm --sessions N`. gufo's `--context` is already per request. Lemonade checks the session count in `/props`. |
+| `loom` | A deployment of the bundle's card with N rows on an elastic KV pool (Loom SDK 0.2 or later). The bundle's context limit holds per session, but the pool may not hold every session at full length at once. |
+
+Lemonade sets `--parallel` itself when `parallel_requests` is 1 or more. A `--parallel 1` that earlier versions saved into a model's `llamacpp_args` gives way to it; any other `--parallel` or `-np` there is refused.
+
+vLLM batches requests on its own and does not take the setting; its `--max-num-seqs` in `vllm_args` bounds the batch.
+
+[`/api/v1/health`](../../api/lemonade.md#get-v1health) reports, per loaded chat model, `parallel`: how many requests compute at once (`requests`), the context each may use (`context_tokens`), whether each has its own context (`kv`: `per_request`, `shared` or `paged`), what a full shared pool does (`on_overflow`: `queue` or `error`), and whether `requests` and `context_tokens` were read back from the running backend (`verified`; `kv` and `on_overflow` always follow from the launch arguments). A client can send that many requests side by side when `kv` is `per_request` or `on_overflow` is `queue`.
+
 ## Per-Model Settings
 
 Each model can be loaded with custom settings (context size, llamacpp backend, llamacpp args) via the `/api/v1/load` endpoint. These per-model settings override the default values set via CLI arguments or environment variables. See the [`/api/v1/load` endpoint documentation](../../api/lemonade.md#post-v1load) for details.

@@ -51,7 +51,7 @@ inline const BackendDescriptor descriptor = {
     /*support*/ {
         {"rocm", BackendTier::Core, BackendFormat::Python, {"linux", "windows"}, {{"amd_gpu", {"gfx103X", "gfx110X", "gfx120X", "gfx1150", "gfx1151", "gfx1152"}}}, "Supported AMD ROCm families"},
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
-        {"cuda", BackendTier::Experimental, BackendFormat::Python, {"linux"}, {{"nvidia_gpu", {}}}, "NVIDIA GPUs"},
+        {"cuda", BackendTier::Experimental, BackendFormat::Python, {"linux", "windows"}, {{"nvidia_gpu", {}}}, "NVIDIA GPUs"},
 #endif
     },
     /*about*/ {
@@ -64,6 +64,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"image", "video", "3d"},
     /*required_checkpoints*/ {"main"},  // Additional checkpoints depend on the deployment mode.
+    /*optional_checkpoints*/ {"text_encoder", "vae", "dit_low", "audio_vae", "spatial_upscaler", "text_projection"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "thenoise",
     /*rocm_channels*/   {},  // single rocm artifact, no stable/nightly channels
