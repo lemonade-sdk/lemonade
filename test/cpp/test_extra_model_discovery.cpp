@@ -461,6 +461,10 @@ static void test_loom_bundle_payload_is_not_a_model() {
     fs::path dir = make_temp_dir();
     const fs::path bundle = dir / "models--loom-fun--acme-Loom" / "snapshots" /
                             "1111111111111111111111111111111111111111";
+    const auto cache = bundle.parent_path().parent_path();
+    touch(cache / ".lemonade-loom-update/work/next/staged.gguf");
+    touch(cache / ".lemonade-loom-update/pending/next");
+    touch(cache / "snapshots/next/pending.gguf");
     touch(bundle / "model.json");
     touch(bundle / "model.json.lock");
     touch(bundle / "parameter" / "weights-Q4_K_M.gguf");

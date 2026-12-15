@@ -3,6 +3,7 @@
 #include <lemon/models/download_progress.h>
 #include <lemon/models/registry_id.h>
 #include <lemon/utils/cancel_token.h>
+#include <lemon/utils/http_security_policy.h>
 
 #include <memory>
 
@@ -35,6 +36,11 @@ class ArtifactFetchService {
     // The resolver's repository for a ref, for a backend that lays out a repository's
     // files itself. Never null; throws when the ref's registry has no repository.
     virtual std::unique_ptr<FetchableRepository> repository_for(const ArtifactRef& ref) const = 0;
+
+    // Transport security boundary used by self-managed backend fetches.
+    virtual utils::HttpSecurityPolicy http_security_policy() const {
+        return utils::HttpSecurityPolicy::ExternalHttpsOnly;
+    }
 };
 
 }  // namespace models

@@ -27,6 +27,7 @@ struct DownloadFile {
     std::string expected_hash_algorithm;
     std::string expected_hash;
     std::string download_path;  // Empty uses the plan's target directory.
+    bool private_partial = false;
 };
 
 struct DownloadPlan {
@@ -42,10 +43,13 @@ DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest);
 // that can stop a plan.
 class TransferError : public std::runtime_error {
 public:
-    explicit TransferError(const std::string& message, bool cancelled = false)
-        : std::runtime_error(message), cancelled(cancelled) {}
+    explicit TransferError(const std::string& message, bool cancelled = false,
+                           bool filesystem_error = false)
+        : std::runtime_error(message), cancelled(cancelled),
+          filesystem_error(filesystem_error) {}
 
     bool cancelled;
+    bool filesystem_error;
 };
 
 // Reports bytes. Returning false — the listener's client is gone — aborts the
@@ -113,8 +117,10 @@ class ArtifactTransfer {
 public:
     explicit ArtifactTransfer(std::vector<std::unique_ptr<FileTransfer>> transfers);
 
-    static ArtifactTransfer with_default_transfers();
+    static ArtifactTransfer with_default_transfers(
+        utils::HttpSecurityPolicy policy = utils::HttpSecurityPolicy::ExternalHttpsOnly);
     static bool is_resumable_partial(const std::filesystem::directory_entry& entry);
+    static std::filesystem::path partial_path(std::filesystem::path path);
 
     // Per call, never on the plan, so credentials cannot be logged with it.
     // The token and a progress callback returning false both cancel, before each

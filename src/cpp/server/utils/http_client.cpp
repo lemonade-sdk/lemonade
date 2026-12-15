@@ -20,6 +20,18 @@
 #include <vector>
 #include <openssl/evp.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace lemon {
@@ -1122,6 +1134,55 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     return response;
 }
 
+// A completed weight can share an inode with an installed snapshot. Check the
+// handle that will receive the bytes before allowing any append or truncation.
+FILE* open_download_file(const fs::path& path, std::uint64_t offset, bool private_partial) {
+    if (!private_partial) {
+#ifdef _WIN32
+        return _wfopen(path.c_str(), offset ? L"ab" : L"wb");
+#else
+        return std::fopen(path.c_str(), offset ? "ab" : "wb");
+#endif
+    }
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                offset ? OPEN_EXISTING : OPEN_ALWAYS,
+                                FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return nullptr;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        GetFileType(handle) != FILE_TYPE_DISK || info.nNumberOfLinks != 1 ||
+        (offset && ((std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow) != offset) ||
+        (!offset && !SetEndOfFile(handle))) {
+        CloseHandle(handle);
+        return nullptr;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle),
+                                   _O_BINARY | _O_WRONLY | (offset ? _O_APPEND : 0));
+    if (fd < 0) {
+        CloseHandle(handle);
+        return nullptr;
+    }
+    FILE* file = _fdopen(fd, offset ? "ab" : "wb");
+    if (!file) _close(fd);
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
+                          (offset ? O_APPEND : O_CREAT), 0666);
+    if (fd < 0) return nullptr;
+    struct stat st {};
+    if (::fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        (offset ? std::uint64_t(st.st_size) != offset : ::ftruncate(fd, 0) != 0)) {
+        ::close(fd);
+        return nullptr;
+    }
+    FILE* file = ::fdopen(fd, offset ? "ab" : "wb");
+    if (!file) ::close(fd);
+#endif
+    return file;
+}
+
+
 DownloadResult HttpClient::download_attempt(const std::string& url,
                                             const std::string& output_path,
                                             size_t resume_from,
@@ -1139,15 +1200,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         return result;
     }
 
-    const char* mode = (resume_from > 0) ? "ab" : "wb";
-    fs::path output_path_fs = path_from_utf8(output_path);
-#ifdef _WIN32
-    std::wstring wide_mode = (resume_from > 0) ? L"ab" : L"wb";
-    FILE* fp = _wfopen(output_path_fs.c_str(), wide_mode.c_str());
-#else
-    FILE* fp = fopen(output_path.c_str(), mode);
-#endif
+    const fs::path output_path_fs = path_from_utf8(output_path);
+    FILE* fp = open_download_file(output_path_fs, resume_from, options.private_partial);
     if (!fp) {
+        result.permanent = options.private_partial;
+        result.filesystem_error = true;
         result.error_message = "Failed to open file for writing: " + output_path;
         curl_easy_cleanup(curl);
         return result;
@@ -1289,7 +1346,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.bytes_downloaded = static_cast<size_t>(downloaded);
     result.total_bytes = (total > 0) ? static_cast<size_t>(total) : 0;
 
-    fclose(fp);
+    const bool write_error = ferror(fp) != 0;
+    const int close_status = fclose(fp);
     curl_slist_free_all(header_list);
     curl_slist_free_all(range_list);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_code);
@@ -1298,6 +1356,13 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.curl_error = curl_easy_strerror(res);
 
     curl_easy_cleanup(curl);
+
+    if ((close_status != 0 || write_error) && !was_cancelled && !was_stalled) {
+        result.permanent = true;
+        result.filesystem_error = true;
+        result.error_message = "Failed to write file: " + output_path;
+        return result;
+    }
 
     if (was_stalled) {
         size_t current_file_size = 0;
@@ -1457,8 +1522,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                     curl_slist_free_all(head_headers);
                     curl_easy_cleanup(head_curl);
 
-                    if (remote_size > 0 && static_cast<size_t>(remote_size) <= resume_from) {
-                        // Local file is >= remote size, file is complete
+                    if (remote_size > 0 && static_cast<size_t>(remote_size) == resume_from) {
+                        // Local file matches remote size, file is complete
                         LOG(INFO, "Download") << " File verified complete (local: "
                                   << (resume_from / (1024.0 * 1024.0)) << " MB, remote: "
                                   << (remote_size / (1024.0 * 1024.0)) << " MB)" << std::endl;
@@ -1561,7 +1626,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
     if (expected_hash.present() && fs::exists(output_path_fs) && fs::exists(partial_path_fs)) {
-        auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+        auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
         if (hash_result.ok) {
             std::error_code remove_partial_ec;
             fs::remove(partial_path_fs, remove_partial_ec);
@@ -1587,7 +1652,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // matches; otherwise remove it and force a fresh download.
     if (fs::exists(output_path_fs) && !fs::exists(partial_path_fs)) {
         if (expected_hash.present()) {
-            auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+            auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
             if (hash_result.ok) {
                 final_result.success = true;
                 final_result.bytes_downloaded = 0;
@@ -1696,7 +1761,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
         if (final_result.success) {
             if (expected_hash.present()) {
-                auto hash_result = verify_file_hash(partial_path_fs, expected_hash);
+                auto hash_result = verify_file_hash(partial_path_fs, expected_hash, cancel);
                 if (!hash_result.ok) {
                     final_result.success = false;
                     final_result.can_resume = false;
@@ -1720,8 +1785,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
             // Download complete - rename .partial to final path
             std::error_code ec;
             fs::rename(partial_path_fs, output_path_fs, ec);
-            if (ec) {
-                // Rename failed - try copy and delete
+            if (ec && !options.private_partial) {
                 fs::copy_file(partial_path_fs, output_path_fs, fs::copy_options::overwrite_existing, ec);
                 if (!ec) {
                     fs::remove(partial_path_fs, ec);
@@ -1729,7 +1793,9 @@ DownloadResult HttpClient::download_file(const std::string& url,
             }
             if (ec) {
                 final_result.success = false;
-                final_result.error_message = "Download succeeded but failed to rename file: " + ec.message();
+                final_result.filesystem_error = true;
+                final_result.error_message = "Download succeeded but failed to rename file: " +
+                                             output_path + " (" + ec.message() + ")";
             }
             return final_result;
         }

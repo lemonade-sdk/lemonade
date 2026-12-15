@@ -231,9 +231,28 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
 
     // Recursively find all .gguf files
     try {
-        for (const auto& entry : fs::recursive_directory_iterator(
-                 search_path, fs::directory_options::skip_permission_denied)) {
+        for (fs::recursive_directory_iterator it(
+                 search_path, fs::directory_options::skip_permission_denied),
+             end;
+             it != end; ++it) {
+            const auto& entry = *it;
             std::error_code entry_ec;
+            if (entry.is_directory(entry_ec)) {
+                const fs::path& dir_path = entry.path();
+                if (dir_path.filename() == backends::loom::kUpdateDir) {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (dir_path.parent_path().filename() == "snapshots") {
+                    const auto marker = backends::loom::pending_marker(dir_path);
+                    const auto state = fs::symlink_status(marker, entry_ec);
+                    if (state.type() != fs::file_type::not_found) {
+                        it.disable_recursion_pending();
+                        continue;
+                    }
+                }
+                continue;
+            }
             if (!entry.is_regular_file(entry_ec)) continue;
 
             std::string filename = entry.path().filename().string();

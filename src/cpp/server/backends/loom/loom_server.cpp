@@ -32,9 +32,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -100,87 +104,136 @@ json read_json_file(const fs::path& path) {
     return json::parse(stream);
 }
 
-bool file_matches(const fs::path& path, std::uint64_t size, const std::string& algorithm,
-                  const std::string& hash, const utils::CancelToken& cancel = {}) {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) != size || ec) return false;
-    std::string error;
-    return hash.empty() ||
-           utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error, cancel);
+std::optional<std::uint64_t> listing_size(std::uint64_t size) {
+    return size > 0 ? std::optional<std::uint64_t>(size) : std::nullopt;
 }
 
-// An origin file in its own repository's cache, where `hf`, loom-fetch and the
-// other recipes leave it. The pinned revision and the content-addressed blob name
-// their bytes, so size is enough; an active snapshot holds another revision's
-// file under the same name, so `verify` hashes that one before it is used.
-fs::path cached_origin_copy(const loom::OriginFile& file, bool verify) {
-    struct Candidate {
-        fs::path path;
-        bool needs_digest;  // Hashed when the caller materializes the file.
-    };
-    std::vector<Candidate> candidates;
-    // Both roots: an origin repository an operator moved to extra_models_dir is a
-    // copy to reuse, not weights to download again.
-    const std::vector<fs::path> roots = cache_roots();
+bool file_matches(const fs::path& path, std::optional<std::uint64_t> size,
+                  const std::string& algorithm, const std::string& hash,
+                  const utils::CancelToken& cancel = {}) {
+    if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) return false;
+    if (size.has_value()) {
+        const auto actual = fs::file_size(path, ec);
+        if (ec || actual != *size) return false;
+    }
+    if (hash.empty()) return true;
+    std::string error;
+    return utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error,
+                                                 cancel);
+}
+
+bool files_byte_equal(const fs::path& a, const fs::path& b, const utils::CancelToken& cancel) {
+    if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
+    std::error_code ec;
+    const auto sa = fs::file_size(a, ec);
+    if (ec) return false;
+    const auto sb = fs::file_size(b, ec);
+    if (ec || sa != sb) return false;
+    std::ifstream fa(a, std::ios::binary);
+    std::ifstream fb(b, std::ios::binary);
+    if (!fa || !fb) return false;
+    char ba[8192];
+    char bb[8192];
+    while (fa && fb) {
+        if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
+        fa.read(ba, sizeof(ba));
+        fb.read(bb, sizeof(bb));
+        const auto ca = fa.gcount();
+        const auto cb = fb.gcount();
+        if (ca != cb) return false;
+        if (ca > 0 && std::memcmp(ba, bb, static_cast<std::size_t>(ca)) != 0) return false;
+    }
+    return !fa.bad() && !fb.bad();
+}
+
+bool verified_file(const fs::path& path, std::optional<std::uint64_t> size,
+                   const std::string& algorithm, const std::string& hash,
+                   const utils::CancelToken& cancel = {}) {
+    if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
+    const auto name = utils::path_to_utf8(path);
+    if (gguf_reader_detail::ends_with_ignore_case(name, ".gguf") &&
+        !gguf_reader_detail::has_gguf_magic(name)) {
+        return false;
+    }
+    return file_matches(path, size, algorithm, hash, cancel);
+}
+
+fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
+                            const std::vector<fs::path>& roots,
+                            const utils::CancelToken& cancel = {}) {
+    std::vector<fs::path> candidates;
     for (std::size_t index = 0; index < roots.size(); ++index) {
         const bool managed = index == 0;
         const fs::path cache = repo_cache_in(roots[index], file.repository);
         if (utils::is_safe_path_component(file.revision)) {
-            candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file),
-                                  false});
+            candidates.push_back(cache / "snapshots" / file.revision / utils::path_from_utf8(file.file));
         }
-        candidates.push_back({cache / "blobs" / file.sha256, false});
+        candidates.push_back(cache / "blobs" / file.sha256);
         const fs::path active = hf_cache::active_snapshot_path(cache);
         if (active.empty()) continue;
-        // An active snapshot names no bytes: only a placement hashes it, and a
-        // moved repository's is not even considered for a listing, which must
-        // never digest a weight file tens of gigabytes large.
         if (!managed && !verify) continue;
-        candidates.push_back({active / utils::path_from_utf8(file.file), true});
+        candidates.push_back(active / utils::path_from_utf8(file.file));
     }
 
     for (const auto& candidate : candidates) {
+        if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
         std::error_code ec;
-        const fs::path resolved = fs::canonical(candidate.path, ec);
+        const fs::path resolved = fs::canonical(candidate, ec);
         if (ec) continue;
-        const bool hash = verify && candidate.needs_digest;
-        if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "")) return resolved;
+        if (verify) {
+            if (verified_file(resolved, file.size, "sha256", file.sha256, cancel)) return resolved;
+        } else {
+            if (file_matches(resolved, file.size, "sha256", "")) return resolved;
+        }
     }
     return {};
 }
 
-// loom-serve reads every file relative to the card, so an origin file cached in
-// its own repository is linked beside it.
-bool link_or_copy(const fs::path& source, const fs::path& target) {
+bool link_or_copy(const fs::path& source, const fs::path& target, bool* hard_linked = nullptr) {
     fs::remove(target);
     fs::create_directories(target.parent_path());
     std::error_code ec;
     fs::create_hard_link(source, target, ec);
-    if (ec && !fs::copy_file(source, target, ec)) return false;
+    if (!ec) {
+        if (hard_linked != nullptr) *hard_linked = true;
+        LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << std::endl;
+        return true;
+    }
+    ec.clear();
+    if (!fs::copy_file(source, target, fs::copy_options::none, ec)) return false;
+    if (hard_linked != nullptr) *hard_linked = false;
     LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << std::endl;
     return true;
 }
 
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
+bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
+                       const std::vector<fs::path>& roots,
+                       const utils::CancelToken& cancel = {}) {
     const auto target = dir / utils::path_from_utf8(file.path);
-    if (file_matches(target, file.size, "sha256", "")) return true;
-    const auto source = cached_origin_copy(file, true);
-    return !source.empty() && link_or_copy(source, target);
+    if (file_matches(target, file.size, "sha256", "", cancel)) return true;
+    const auto source = cached_origin_copy(file, true, roots, cancel);
+    if (source.empty()) return false;
+    bool linked = false;
+    if (!link_or_copy(source, target, &linked)) return false;
+    if (!linked && !verified_file(target, file.size, "sha256", file.sha256, cancel)) {
+        std::error_code ec;
+        fs::remove(target, ec);
+        return false;
+    }
+    return true;
 }
 
-// `may_materialize` is true for the cache Lemonade fills: an origin file the cache
-// holds elsewhere is linked beside the card there. A bundle under extra_models_dir
-// is read where its owner put it, so it is ready only with its own origin files —
-// anything missing is fetched into the managed cache instead.
-bool snapshot_ready(const fs::path& dir, bool may_materialize) {
+bool snapshot_ready(const fs::path& dir, bool may_materialize, const std::vector<fs::path>& roots) {
     std::error_code ec;
     try {
-        if (!fs::is_regular_file(dir / loom::kCardFile, ec)) return false;
+        if (!fs::is_regular_file(dir / loom::kCardFile, ec) || ec) return false;
         const json card = read_json_file(dir / loom::kCardFile);
         if (!loom::supports_card(card)) return false;
         const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
         for (const auto& path : loom::program_files(card)) {
-            if (!fs::is_regular_file(dir / utils::path_from_utf8(path), ec)) return false;
+            if (!fs::is_regular_file(dir / utils::path_from_utf8(path), ec) || ec) return false;
         }
         for (const auto& file : plan.locked_files) {
             if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "")) {
@@ -191,7 +244,7 @@ bool snapshot_ready(const fs::path& dir, bool may_materialize) {
             if (file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "")) {
                 continue;
             }
-            if (!may_materialize || cached_origin_copy(file, false).empty()) return false;
+            if (!may_materialize || cached_origin_copy(file, false, roots).empty()) return false;
         }
         return true;
     } catch (const std::exception&) {
@@ -199,35 +252,27 @@ bool snapshot_ready(const fs::path& dir, bool may_materialize) {
     }
 }
 
-fs::path update_dir(const fs::path& cache) {
-    return cache / ".lemonade-loom-update";
-}
-
-fs::path pending_ref(const fs::path& cache, const fs::path& snapshot) {
-    return update_dir(cache) / "pending" / snapshot.filename();
-}
-
-// refs/main's snapshot when it is ready, else the newest ready one: `hf` points
-// refs/main at whatever revision it last resolved, a card-only fetch included.
-fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
-    const auto ready = [&](const fs::path& dir) {
-        std::error_code ec;
-        return !fs::exists(pending_ref(cache, dir), ec) && !ec && snapshot_ready(dir, may_materialize);
+// Test the marker last. A writer may have started installing during the readiness check.
+fs::path ready_snapshot(const fs::path& cache, bool managed, const std::vector<fs::path>& roots) {
+    const auto usable = [&](const fs::path& dir) {
+        return snapshot_ready(dir, managed, roots) &&
+               !fs::exists(fs::symlink_status(loom::pending_marker(dir)));
     };
-    const fs::path active = hf_cache::active_snapshot_path(cache);
-    if (!active.empty() && ready(active)) return active;
+    const auto active = hf_cache::active_snapshot_path(cache);
+    if (!active.empty() && usable(active)) return active;
     std::vector<std::pair<fs::file_time_type, fs::path>> snapshots;
     std::error_code ec;
-    for (fs::directory_iterator it(cache / "snapshots", hf_cache::dir_options(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        std::error_code entry_ec;
-        if (it->path() == active || !it->is_directory(entry_ec)) continue;
-        snapshots.emplace_back(it->last_write_time(entry_ec), it->path());
+    for (fs::directory_iterator it(cache / "snapshots", ec), end; it != end; ++it) {
+        if (it->path() != active && it->is_directory()) {
+            snapshots.emplace_back(it->last_write_time(), it->path());
+        }
     }
-    std::sort(snapshots.begin(), snapshots.end(),
-              [](const auto& a, const auto& b) { return a.first > b.first; });
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        throw fs::filesystem_error("Cannot inspect Loom snapshots", cache / "snapshots", ec);
+    }
+    std::sort(snapshots.rbegin(), snapshots.rend());
     for (const auto& snapshot : snapshots) {
-        if (ready(snapshot.second)) return snapshot.second;
+        if (usable(snapshot.second)) return snapshot.second;
     }
     return {};
 }
@@ -238,20 +283,25 @@ struct BundleLocation {
     bool managed;
 };
 
-BundleLocation locate_bundle(const std::string& checkpoint) {
-    const auto repo_id = bundle_repo_id(checkpoint);
-    const auto roots = cache_roots();
-    for (const auto& root : roots) {
-        const auto cache = repo_cache_in(root, repo_id);
-        const bool managed = root == roots.front();
-        const auto snapshot = ready_snapshot(cache, managed);
-        if (!snapshot.empty()) return {cache, snapshot, managed};
+BundleLocation locate_bundle_in(const std::vector<fs::path>& roots, const std::string& repo_id,
+                                const std::string& revision = {}) {
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto cache = repo_cache_in(roots[index], repo_id);
+        const auto snapshot = ready_snapshot(cache, index == 0, roots);
+        if (!snapshot.empty()) return {cache, snapshot, index == 0};
+        if (index != 0 && !revision.empty() && fs::exists(fs::symlink_status(
+                loom::pending_marker(cache / "snapshots" / revision)))) {
+            return {cache, {}, false};
+        }
     }
     return {repo_cache_in(roots.front(), repo_id), {}, true};
 }
 
-fs::path bundle_dir(const std::string& checkpoint) {
-    return locate_bundle(checkpoint).snapshot;
+fs::path bundle_dir(const std::string& checkpoint) try {
+    return locate_bundle_in(cache_roots(), bundle_repo_id(checkpoint)).snapshot;
+} catch (const fs::filesystem_error& error) {
+    LOG(WARNING, "Loom") << error.what() << std::endl;
+    return {};
 }
 
 bool bundle_complete(const std::string& checkpoint) {
@@ -260,13 +310,6 @@ bool bundle_complete(const std::string& checkpoint) {
 
 json read_info_file(const fs::path& dir) {
     return fs::exists(dir / loom::kInfoFile) ? read_json_file(dir / loom::kInfoFile) : json();
-}
-
-// The download re-hashes a file it finds in place, but takes one the listing
-// gives no hash for as complete whatever its size.
-void drop_if_resized(const fs::path& path, std::uint64_t size) {
-    std::error_code ec;
-    if (fs::is_regular_file(path, ec) && fs::file_size(path, ec) != size) fs::remove(path, ec);
 }
 
 models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::RegistryId& source) {
@@ -281,12 +324,14 @@ models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::Regi
 }
 
 bool listing_card_supported(const models::FetchableRepository& repository,
-                            const models::RepoListing& listing) {
+                            const models::RepoListing& listing,
+                            utils::HttpSecurityPolicy policy =
+                                utils::HttpSecurityPolicy::ExternalHttpsOnly) {
     const auto url = repository.file_url({listing.repo_id, listing.revision, loom::kCardFile});
     if (models::LocalCopyFileTransfer().handles(url)) {
         return loom::supports_card(read_json_file(utils::path_from_utf8(models::path_from_file_url(url))));
     }
-    const auto response = utils::HttpClient::get(url, repository.auth_headers());
+    const auto response = utils::HttpClient::get(url, repository.auth_headers(), 0, policy);
     if (response.status_code != 200) {
         throw std::runtime_error(listing.repo_id + " has no readable " + loom::kCardFile + " (HTTP " +
                                  std::to_string(response.status_code) + ")");
@@ -294,22 +339,22 @@ bool listing_card_supported(const models::FetchableRepository& repository,
     return loom::supports_card(json::parse(response.body, nullptr, false));
 }
 
-// The default branch, unless its card is newer than this Lemonade reads: then
-// the newest SDK tag whose card it does.
 models::RepoListing supported_listing(const models::FetchableRepository& repository,
-                                      const std::string& repo_id) {
+                                      const std::string& repo_id,
+                                      utils::HttpSecurityPolicy policy =
+                                          utils::HttpSecurityPolicy::ExternalHttpsOnly) {
     models::RepoListing listing = repository.list(repo_id);
-    if (listing_card_supported(repository, listing)) return listing;
+    if (listing_card_supported(repository, listing, policy)) return listing;
 
     std::string endpoint = utils::get_environment_variable_utf8("HF_ENDPOINT");
     if (endpoint.empty()) endpoint = models::huggingface_descriptor().endpoint_default;
     const auto refs = utils::HttpClient::get(
         huggingface_repository_api_url(endpoint, repo_id, "") + "/refs",
-        repository.auth_headers());
+        repository.auth_headers(), 0, policy);
     if (refs.status_code == 200) {
         for (const auto& tag : loom::sdk_tags_newest_first(json::parse(refs.body, nullptr, false))) {
             listing = repository.list(repo_id, tag);
-            if (listing_card_supported(repository, listing)) {
+            if (listing_card_supported(repository, listing, policy)) {
                 LOG(INFO, "Loom") << repo_id << "'s default branch has a newer card format than "
                                   << "Lemonade reads; using its " << tag << " tag" << std::endl;
                 return listing;
@@ -321,8 +366,6 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
                              " and no SDK tag has a supported card");
 }
 
-// Keep the lock file in place. Unlinking it could let two writers lock different
-// inodes. The OS releases ownership even when lemond exits without cleanup.
 class StageLock {
 public:
     explicit StageLock(const fs::path& dir) {
@@ -335,16 +378,21 @@ public:
         handle_ = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                               FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (handle_ != INVALID_HANDLE_VALUE) return;
-        const bool busy = GetLastError() == ERROR_SHARING_VIOLATION;
+        const DWORD err = GetLastError();
+        const bool busy = err == ERROR_SHARING_VIOLATION;
+        const std::string detail = std::system_category().message(static_cast<int>(err));
 #else
         fd_ = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
         if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
-        const bool busy = fd_ >= 0 && errno == EWOULDBLOCK;
+        const int err = errno;
+        const bool busy = fd_ >= 0 && err == EWOULDBLOCK;
         if (fd_ >= 0) ::close(fd_);
+        const std::string detail = std::strerror(err);
 #endif
-        throw ConfigurationException(std::string(busy ? "Loom update already in progress: "
-                                                      : "Cannot lock Loom update directory: ") +
-                                     utils::path_to_utf8(dir));
+        throw ConfigurationException(
+            std::string(busy ? "Loom update already in progress: "
+                             : "Cannot lock Loom update directory: ") +
+            utils::path_to_utf8(dir) + (busy ? "" : " (" + detail + ")"));
     }
 
     StageLock(const StageLock&) = delete;
@@ -366,55 +414,202 @@ private:
 #endif
 };
 
-// Keep only private partials from this revision. A finished file may be a
-// hard link to an installed weight, or metadata with no published digest.
-void prepare_download(const fs::path& work, const fs::path& staged) {
-    if (!fs::is_directory(fs::symlink_status(work))) fs::remove(work);
-    fs::create_directory(work);
-    for (const auto& entry : fs::directory_iterator(work)) {
-        if (entry.path() != staged || !fs::is_directory(entry.symlink_status())) {
-            fs::remove_all(entry.path());
+void require_directory(const fs::path& dir) {
+    const auto status = fs::symlink_status(dir);
+    if (fs::exists(status) && !fs::is_directory(status)) {
+        throw ConfigurationException("Expected a directory in the Loom cache: " +
+                                     utils::path_to_utf8(dir));
+    }
+}
+
+void check_parents(const fs::path& root, const fs::path& relative) {
+    auto parent = root;
+    for (const auto& part : relative.parent_path()) {
+        parent /= part;
+        require_directory(parent);
+    }
+}
+
+void require_writable(const fs::path& dir) {
+    fs::create_directories(dir);
+    if (auto ec = utils::probe_directory_writable(dir)) {
+        throw fs::filesystem_error("Cannot update Loom bundle", dir, ec);
+    }
+}
+
+// A concurrent cache writer may fill the same path after inspection.
+void install_missing(const fs::path& source, const fs::path& target) {
+    fs::create_directories(target.parent_path());
+#ifdef _WIN32
+    if (MoveFileExW(source.c_str(), target.c_str(), 0)) return;
+    const std::error_code ec(GetLastError(), std::system_category());
+#elif defined(__linux__)
+    if (::renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0) return;
+    const std::error_code ec(errno, std::generic_category());
+#elif defined(__APPLE__)
+    if (::renamex_np(source.c_str(), target.c_str(), RENAME_EXCL) == 0) return;
+    const std::error_code ec(errno, std::generic_category());
+#else
+    std::error_code ec;
+    fs::create_hard_link(source, target, ec);
+    if (!ec) return;
+#endif
+    throw fs::filesystem_error("Cannot install Loom file", source, target, ec);
+}
+
+struct UpdatePaths {
+    fs::path cache;
+    std::string revision;
+    fs::path stage = cache / loom::kUpdateDir;
+    fs::path work = stage / loom::kWorkDir;
+    fs::path staged = work / revision;
+    fs::path destination = cache / "snapshots" / revision;
+    fs::path pending = loom::pending_marker(destination);
+    fs::path main = cache / "refs" / "main";
+
+    bool clean_current() const {
+        return hf_cache::active_snapshot_path(cache) == destination &&
+               !fs::exists(fs::symlink_status(work)) && !fs::exists(fs::symlink_status(pending));
+    }
+
+    void prepare() const {
+        require_directory(work);
+        fs::create_directory(work);
+        for (const auto& entry : fs::directory_iterator(work)) {
+            if (entry.path() != staged || !fs::is_directory(entry.symlink_status())) {
+                fs::remove_all(entry.path());
+            }
+        }
+        require_writable(staged);
+    }
+};
+
+std::string existing_write_blocker(const fs::path& cache) {
+    for (const auto& dir : {cache, cache / "snapshots", cache / "refs"}) {
+        const auto status = fs::symlink_status(dir);
+        if (!fs::exists(status)) continue;
+        if (!fs::is_directory(status)) {
+            return utils::path_to_utf8(dir) + " (not a directory inside cache)";
+        }
+#ifndef _WIN32
+        if (::access(dir.c_str(), W_OK | X_OK) != 0) {
+            return utils::path_to_utf8(dir) + " (" + std::strerror(errno) + ")";
+        }
+#endif
+    }
+    return "";
+}
+
+fs::path write_ref_temp(const fs::path& staging, const std::string& revision) {
+    const fs::path next = staging / "next";
+    fs::remove(next);
+    std::ofstream out(next, std::ios::binary | std::ios::trunc);
+    out << revision;
+    out.close();
+    if (!out) throw ConfigurationException("Cannot write " + utils::path_to_utf8(next));
+    return next;
+}
+
+struct PlannedEntry {
+    const RegistryFile* listed = nullptr;
+    const loom::OriginFile* origin = nullptr;
+    const loom::LockedFile* locked = nullptr;
+
+    std::optional<std::uint64_t> size() const {
+        if (origin) return origin->size;
+        if (locked) return locked->size;
+        return listed ? listing_size(listed->size) : std::nullopt;
+    }
+
+    std::string digest() const {
+        if (origin) return origin->sha256;
+        if (locked) return locked->sha256;
+        return listed ? listed->hash : "";
+    }
+
+    std::string algorithm() const {
+        return origin || locked ? "sha256" : listed ? listed->hash_algorithm : "";
+    }
+};
+
+enum class Placement { Keep, Compare, Install, Repair };
+using Changes = std::map<fs::path, Placement>;
+using Manifest = std::map<std::string, PlannedEntry>;
+
+Manifest listed_files(const models::RepoListing& listing) {
+    Manifest files;
+    for (const auto& file : listing.files) {
+        if (file.directory || file.path == ".gitattributes") continue;
+        if (!loom::is_contained_relative_path(file.path) ||
+            !utils::is_safe_relative_path(file.path) ||
+            !files.emplace(file.path, PlannedEntry{&file}).second) {
+            throw std::runtime_error("Invalid or duplicate Loom file: " + file.path);
         }
     }
-    fs::create_directory(staged);
-    for (const auto& entry : fs::recursive_directory_iterator(staged)) {
-        if (!fs::is_directory(entry.symlink_status()) &&
-            !models::ArtifactTransfer::is_resumable_partial(entry)) {
-            fs::remove(entry.path());
+    for (const char* name : {loom::kCardFile, loom::kLockFile}) {
+        if (!files.count(name)) throw std::runtime_error(listing.repo_id + " has no " + name);
+    }
+    return files;
+}
+
+void apply_lock(Manifest& files, const loom::BundlePlan& bundle, const json& card) {
+    for (const auto& path : loom::program_files(card)) files.try_emplace(path);
+    for (const auto& origin : bundle.origin_files) {
+        auto& entry = files[origin.path];
+        if (entry.origin || origin.path == loom::kCardFile || origin.path == loom::kLockFile ||
+            origin.path == loom::kInfoFile) {
+            throw std::runtime_error("Conflicting Loom origin: " + origin.path);
+        }
+        entry = {nullptr, &origin};
+    }
+    std::set<fs::path> outputs;
+    for (const auto& locked : bundle.locked_files) {
+        auto& entry = files[locked.path];
+        if (entry.origin || entry.locked || (entry.size() && *entry.size() != locked.size)) {
+            throw std::runtime_error("Conflicting Loom lock entry: " + locked.path);
+        }
+        entry.locked = &locked;
+    }
+    for (const auto& [name, entry] : files) {
+        const auto path = utils::path_from_utf8(name);
+        if (!utils::is_safe_relative_path(name) || !outputs.insert(path).second ||
+            !outputs.insert(models::ArtifactTransfer::partial_path(path)).second) {
+            throw std::runtime_error("Conflicting Loom file: " + name);
         }
     }
 }
 
-// Pulls a bundle repository into its Hugging Face snapshot, with the origin
-// files its lock pins beside the card, reusing any copy the cache already holds.
 class BundleFetcher {
 public:
-    // A non-empty `target` refuses a bundle that does not support it before its
-    // weights download.
     BundleFetcher(std::unique_ptr<models::FetchableRepository> repository,
                   DownloadProgressCallback progress, utils::CancelToken cancel,
-                  std::string target = "")
+                  std::string target = "",
+                  utils::HttpSecurityPolicy policy = utils::HttpSecurityPolicy::ExternalHttpsOnly)
         : repository_(std::move(repository)), repo_id_(repository_->ref().repo_id),
           progress_(std::move(progress)), cancel_(std::move(cancel)),
-          target_(std::move(target)) {}
+          target_(std::move(target)), policy_(policy) {}
 
-    void run() try {
-        const auto location = locate_bundle(repo_id_);
-        const auto listing = supported_listing(*repository_, repo_id_);
-        const auto& revision =
-            listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
-        if (!utils::is_safe_path_component(revision)) {
+    void run(const std::vector<fs::path>& roots = cache_roots()) try {
+        const auto served = locate_bundle_in(roots, repo_id_);
+        const auto blocker = served.managed ? std::string() : existing_write_blocker(served.cache);
+
+        models::RepoListing listing;
+        try {
+            listing = supported_listing(*repository_, repo_id_, policy_);
+        } catch (const std::exception& error) {
+            if (!blocker.empty()) {
+                throw ConfigurationException("Cannot update Loom bundle at " + blocker +
+                                             ". Registry lookup failed: " + error.what());
+            }
+            throw;
+        }
+        const auto& revision = listing.revision.id;
+        if (!listing.revision.pinned || !utils::is_safe_path_component(revision)) {
             throw std::runtime_error("Invalid Loom revision: " + revision);
         }
 
-        const auto destination = location.cache / "snapshots" / revision;
-        if (location.managed) {
-            download(listing, destination, location.snapshot);
-            check_cancelled();
-            hf_cache::write_ref_main(location.cache, revision);
-        } else {
-            update_extra(location, listing, destination);
-        }
+        const auto location = locate_bundle_in(roots, repo_id_, revision);
+        update_cache(roots, location, listing, revision);
 
         if (progress_) {
             DownloadProgress done;
@@ -424,16 +619,14 @@ public:
         }
     } catch (const fs::filesystem_error& error) {
         throw ConfigurationException(error.what());
+    } catch (const models::TransferError& error) {
+        if (error.filesystem_error) throw ConfigurationException(error.what());
+        throw std::runtime_error(error.what());
     }
 
 private:
     void check_cancelled() const {
         if (cancel_.cancelled()) throw std::runtime_error("Download cancelled");
-    }
-
-    static bool is_origin(const loom::BundlePlan& bundle, const std::string& path) {
-        return std::any_of(bundle.origin_files.begin(), bundle.origin_files.end(),
-                           [&](const auto& file) { return file.path == path; });
     }
 
     void check_target(const fs::path& dir, const models::RepoListing& listing) const {
@@ -445,178 +638,239 @@ private:
         }
     }
 
-    bool verified(const fs::path& path, std::uint64_t size, const std::string& algorithm,
-                  const std::string& hash) const {
-        const auto name = utils::path_to_utf8(path);
-        return (!gguf_reader_detail::ends_with_ignore_case(name, ".gguf") ||
-                gguf_reader_detail::has_gguf_magic(name)) &&
-               file_matches(path, size, algorithm, hash, cancel_);
+    bool matches(const fs::path& path, const PlannedEntry& entry) const {
+        if (!verified_file(path, entry.size(), entry.algorithm(), entry.digest(), cancel_)) return false;
+        // A locked local file can also carry a Git blob hash from the registry.
+        if (entry.locked && entry.listed && !entry.listed->hash.empty() &&
+            !file_matches(path, {}, entry.listed->hash_algorithm, entry.listed->hash, cancel_)) {
+            return false;
+        }
+        return !entry.digest().empty() || std::ifstream(path, std::ios::binary).good();
     }
 
-    void verify_existing_snapshot(const fs::path& dir, const models::RepoListing& listing) const {
-        const auto invalid = [&] {
-            throw ConfigurationException("Cannot reuse the existing Loom snapshot. Move it aside "
-                                         "and retry the pull: " + utils::path_to_utf8(dir));
+    void verify(const UpdatePaths& paths, const Manifest& files,
+                const Changes& changes = {}) const {
+        for (const auto& [name, entry] : files) {
+            const auto rel = utils::path_from_utf8(name);
+            const bool staged = changes.count(rel) != 0;
+            const auto& root = staged ? paths.staged : paths.destination;
+            const auto path = root / rel;
+            check_parents(root, rel);
+            // Installed origin weights may link into the separately cached origin repo.
+            // Only a digest from the lock authorizes that read. Never install a link.
+            if (staged && !fs::is_regular_file(fs::symlink_status(path))) conflict(path);
+            if (!staged && !entry.origin && !utils::path_inside(path, paths.destination.parent_path()) &&
+                !utils::path_inside(path, paths.cache)) conflict(path);
+            if (!matches(path, entry)) conflict(path);
+        }
+        check_cancelled();
+    }
+
+    [[noreturn]] static void conflict(const fs::path& path) {
+        throw ConfigurationException("Cannot reuse the existing Loom snapshot. Check " +
+                                     utils::path_to_utf8(path) + " and retry the pull");
+    }
+
+    void update_cache(const std::vector<fs::path>& roots, BundleLocation location,
+                      const models::RepoListing& listing, const std::string& revision) {
+        for (;;) {
+            const UpdatePaths paths{location.cache, revision};
+            // Operators may relocate the managed Hugging Face cache or its snapshots.
+            if (!location.managed) {
+                require_directory(paths.cache);
+                require_directory(paths.destination.parent_path());
+            }
+            for (const auto& dir : {paths.destination, paths.main.parent_path(), paths.stage,
+                                    paths.pending.parent_path()}) {
+                require_directory(dir);
+            }
+            const auto selected = [&] { return locate_bundle_in(roots, repo_id_, revision); };
+            if (!location.managed && paths.clean_current() &&
+                snapshot_ready(paths.destination, false, roots)) {
+                reconcile(paths, listing, roots, location, true);
+                if (paths.clean_current() && selected().cache == paths.cache) return;
+            }
+
+            fs::create_directories(paths.cache);
+            StageLock lock(paths.stage);
+            location = selected();
+            if (location.cache != paths.cache) continue;
+
+            require_directory(paths.destination);
+            const bool pending = fs::exists(fs::symlink_status(paths.pending));
+            const bool visible = !pending && snapshot_ready(paths.destination, location.managed, roots);
+            const bool verify_only = !location.managed && visible;
+            const bool current = hf_cache::active_snapshot_path(paths.cache) == paths.destination;
+            if (!current || !visible) require_writable(paths.main.parent_path());
+            if (!verify_only) {
+                require_writable(paths.destination.parent_path());
+                if (fs::exists(paths.destination)) require_writable(paths.destination);
+                if (!visible) require_writable(paths.pending.parent_path());
+                paths.prepare();
+            }
+            const auto changes = reconcile(paths, listing, roots, location, verify_only);
+            if (!visible || !current || !changes.empty()) {
+                publish(paths, changes, visible, roots);
+            }
+            std::error_code ec;
+            fs::remove_all(paths.work, ec);
+            return;
+        }
+    }
+
+    void publish(const UpdatePaths& paths, const Changes& changes, bool visible,
+                 const std::vector<fs::path>& roots) const {
+        auto ref = write_ref_temp(paths.stage, paths.revision);
+        check_cancelled();
+        if (!visible) {
+            // Moving this marker to refs/main publishes B and unhides it in one rename.
+            fs::rename(ref, paths.pending);
+            ref = paths.pending;
+        }
+        for (const auto& [rel, action] : changes) {
+            check_cancelled();
+            check_parents(paths.destination, rel);
+            if (action == Placement::Repair) {
+                fs::rename(paths.staged / rel, paths.destination / rel);
+            } else {
+                install_missing(paths.staged / rel, paths.destination / rel);
+            }
+        }
+        if (!snapshot_ready(paths.destination, false, roots)) conflict(paths.destination);
+        check_cancelled();
+        fs::rename(ref, paths.main);
+    }
+
+    bool reuse_origin(const loom::OriginFile& origin, const fs::path& previous,
+                      const fs::path& target, const std::vector<fs::path>& roots) const {
+        const auto candidate = previous / utils::path_from_utf8(origin.path);
+        const auto valid = [&](const fs::path& path) {
+            return verified_file(path, origin.size, "sha256", origin.sha256, cancel_);
         };
-        if (!fs::is_directory(fs::symlink_status(dir)) || !snapshot_ready(dir, false)) invalid();
-        const auto plan = loom::plan_bundle(read_json_file(dir / loom::kCardFile),
-                                            read_json_file(dir / loom::kLockFile));
-        for (const auto& file : listing.files) {
-            if (file.directory || file.path == ".gitattributes" || is_origin(plan, file.path)) continue;
-            if (!loom::is_contained_relative_path(file.path) ||
-                !verified(dir / utils::path_from_utf8(file.path), file.size,
-                          file.hash_algorithm, file.hash)) invalid();
+        const auto source = !previous.empty() && valid(candidate)
+            ? fs::canonical(candidate)
+            : cached_origin_copy(origin, true, roots, cancel_);
+        check_cancelled();
+        if (source.empty()) return false;
+        bool linked = false;
+        if (link_or_copy(source, target, &linked) && (linked || valid(target))) return true;
+        fs::remove(target);
+        return false;
+    }
+
+    models::DownloadFile download(const std::string& name, const PlannedEntry& entry,
+                                  const models::Revision& revision) const {
+        if (!entry.listed && !entry.origin) throw std::runtime_error(repo_id_ + " is missing " + name);
+        const auto url = entry.origin
+            ? repository_->file_url({entry.origin->repository, {entry.origin->revision, true}, entry.origin->file})
+            : repository_->file_url({repo_id_, revision, name});
+        return {name, url, entry.size().value_or(0), entry.algorithm(), entry.digest(), "", true};
+    }
+
+    Placement placement(const fs::path& path, const PlannedEntry& entry, bool managed) const {
+        if (!fs::exists(fs::symlink_status(path))) return Placement::Install;
+        if (!managed) {
+            return entry.listed && entry.digest().empty() ? Placement::Compare : Placement::Keep;
+        }
+        // An unreadable managed file is not evidence that the file is corrupt.
+        if (!fs::is_regular_file(path) || !std::ifstream(path, std::ios::binary)) conflict(path);
+        return matches(path, entry) ? Placement::Keep : Placement::Repair;
+    }
+
+    Changes reconcile(const UpdatePaths& paths, const models::RepoListing& listing,
+                      const std::vector<fs::path>& roots,
+                      const BundleLocation& location, bool verify_only) {
+        auto files = listed_files(listing);
+        const auto& dir = verify_only ? paths.destination : paths.staged;
+        const auto control = [&](const std::string& name) {
+            return name == loom::kCardFile || name == loom::kLockFile ||
+                   (!target_.empty() && name == loom::kInfoFile);
+        };
+        models::DownloadPlan plan{utils::path_to_utf8(dir), {}};
+        if (!verify_only) {
+            for (const auto& [name, entry] : files) {
+                if (!control(name)) continue;
+                const auto path = dir / name;
+                if (!entry.digest().empty() && fs::is_regular_file(fs::symlink_status(path)) &&
+                    matches(path, entry)) continue;
+                fs::remove(path);
+                fs::remove(models::ArtifactTransfer::partial_path(path));
+                plan.files.push_back(download(name, entry, listing.revision));
+            }
+            execute(plan, nullptr);
+            plan.files.clear();
         }
         check_target(dir, listing);
-        const auto verify = [&](const auto& file) {
-            if (!verified(dir / utils::path_from_utf8(file.path), file.size,
-                          "sha256", file.sha256)) invalid();
-        };
-        for (const auto& file : plan.locked_files) verify(file);
-        for (const auto& file : plan.origin_files) verify(file);
-        check_cancelled();
-    }
+        const auto card = read_json_file(dir / loom::kCardFile);
+        if (!loom::supports_card(card)) throw std::runtime_error("Unsupported Loom card in " + repo_id_);
+        const auto bundle = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
+        apply_lock(files, bundle, card);
+        if (verify_only) {
+            verify(paths, files);
+            return {};
+        }
 
-    void update_extra(const BundleLocation& location, const models::RepoListing& listing,
-                      const fs::path& destination) {
-        const auto& cache = location.cache;
-        const auto refs = cache / "refs";
-        const auto snapshots = cache / "snapshots";
-        const auto staging = update_dir(cache);
-        for (const auto& dir : {cache, snapshots, refs, staging, staging / "pending"}) {
-            const auto status = fs::symlink_status(dir);
-            if (fs::exists(status) && (!fs::is_directory(status) || !utils::path_inside(dir, cache))) {
-                throw ConfigurationException("Expected a directory in the Loom cache: " +
-                                             utils::path_to_utf8(dir));
+        Changes changes;
+        std::vector<fs::path> compare;
+        std::set<fs::path> keep;
+        for (const auto& [name, entry] : files) {
+            check_cancelled();
+            const auto rel = utils::path_from_utf8(name);
+            const auto installed = paths.destination / rel;
+            const auto staged = dir / rel;
+            check_parents(paths.destination, rel);
+            check_parents(dir, rel);
+            const auto action = placement(installed, entry, location.managed);
+            if (action == Placement::Keep) continue;
+            keep.insert(staged);
+            if (action == Placement::Compare) {
+                compare.push_back(rel);
+                if (!control(name)) {
+                    fs::remove(staged);
+                    fs::remove(models::ArtifactTransfer::partial_path(staged));
+                    plan.files.push_back(download(name, entry, listing.revision));
+                }
+                continue;
+            }
+
+            changes.emplace(rel, action);
+            if (fs::is_regular_file(fs::symlink_status(staged)) &&
+                (control(name) || !entry.digest().empty()) && matches(staged, entry)) continue;
+            fs::remove(staged);
+            if (entry.origin && reuse_origin(*entry.origin, location.snapshot, staged, roots)) continue;
+
+            const auto partial = models::ArtifactTransfer::partial_path(staged);
+            if (fs::exists(fs::symlink_status(partial)) &&
+                models::ArtifactTransfer::is_resumable_partial(fs::directory_entry(partial)) &&
+                (!entry.size() || fs::file_size(partial) <= *entry.size())) {
+                if (entry.size() && fs::file_size(partial) == *entry.size() &&
+                    !entry.digest().empty() && matches(partial, entry)) {
+                    fs::rename(partial, staged);
+                    if (verified_file(staged, entry.size(), "", "", cancel_)) continue;
+                    fs::remove(staged);
+                } else {
+                    keep.insert(partial);
+                }
+            }
+            plan.files.push_back(download(name, entry, listing.revision));
+        }
+        for (const auto& entry : fs::recursive_directory_iterator(dir)) {
+            if (!fs::is_directory(entry.symlink_status()) && !keep.count(entry.path())) {
+                fs::remove(entry.path());
             }
         }
-        const auto work = staging / "work";
-        const auto pending = pending_ref(cache, destination);
-        const auto current = [&] {
-            return hf_cache::active_snapshot_path(cache) == destination && !fs::exists(pending);
-        };
-        if (!fs::exists(fs::symlink_status(work)) && current()) {
-            return verify_existing_snapshot(destination, listing);
+        execute(plan, changes.empty() ? nullptr : progress_);
+        verify(paths, files, changes);
+        for (const auto& rel : compare) {
+            const auto installed = paths.destination / rel;
+            if (!files_byte_equal(installed, dir / rel, cancel_)) conflict(installed);
         }
-
-        StageLock lock(staging);
-        const bool existing = fs::exists(fs::symlink_status(destination));
-        if (existing) {
-            fs::remove_all(work);
-            verify_existing_snapshot(destination, listing);
-            if (current()) return;
-        }
-        fs::create_directories(refs);
-        for (const auto& dir : {snapshots, refs}) {
-            if (auto ec = utils::probe_directory_writable(dir)) {
-                throw fs::filesystem_error("Cannot update Loom bundle", dir, ec);
-            }
-        }
-        const auto staged = work / destination.filename();
-        if (!existing) {
-            prepare_download(work, staged);
-            download(listing, staged, location.snapshot);
-        }
-
-        // The pending ref hides a newly installed snapshot from fallback lookup
-        // until the rename to refs/main commits, even across a process exit.
-        const auto next = staging / "next";
-        fs::remove(next);
-        std::ofstream out(next, std::ios::binary);
-        out << destination.filename().string();
-        out.close();
-        if (!out) throw ConfigurationException("Cannot write " + utils::path_to_utf8(next));
-        check_cancelled();
-        if (existing && !fs::exists(pending)) {
-            return fs::rename(next, refs / "main");
-        }
-        fs::create_directory(pending.parent_path());
-        fs::rename(next, pending);
-        if (!existing) fs::rename(staged, destination);
-        try {
-            fs::rename(pending, refs / "main");
-        } catch (...) {
-            if (!existing) fs::rename(destination, staged);
-            throw;
-        }
-        std::error_code ec;
-        fs::remove(work, ec);
-    }
-
-    void download(const models::RepoListing& listing, const fs::path& dir,
-                  const fs::path& previous) {
-        dir_ = dir;
-        fs::create_directories(dir_);
-        std::vector<RegistryFile> bundle_files;
-        for (const auto& file : listing.files) {
-            if (file.directory || file.path == ".gitattributes") continue;
-            if (!loom::is_contained_relative_path(file.path)) {
-                throw std::runtime_error("Loom bundle file escapes its folder: " + file.path);
-            }
-            bundle_files.push_back(file);
-        }
-
-        models::DownloadPlan card_plan{utils::path_to_utf8(dir_), {}};
-        for (const char* name : {loom::kCardFile, loom::kLockFile}) {
-            const auto it = std::find_if(bundle_files.begin(), bundle_files.end(),
-                                         [&](const RegistryFile& file) { return file.path == name; });
-            if (it == bundle_files.end()) {
-                throw std::runtime_error(repo_id_ + " is not a Loom bundle: it has no " + name);
-            }
-            card_plan.files.push_back(bundle_download(*it, listing.revision));
-        }
-        const auto info_file =
-            std::find_if(bundle_files.begin(), bundle_files.end(),
-                         [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
-        if (!target_.empty() && info_file != bundle_files.end()) {
-            card_plan.files.push_back(bundle_download(*info_file, listing.revision));
-        }
-        execute(card_plan, nullptr);
-        check_target(dir_, listing);
-        const loom::BundlePlan bundle =
-            loom::plan_bundle(read_json_file(dir_ / loom::kCardFile),
-                              read_json_file(dir_ / loom::kLockFile));
-
-        models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
-        for (const auto& file : bundle_files) {
-            if (!is_origin(bundle, file.path)) plan.files.push_back(bundle_download(file, listing.revision));
-        }
-        for (const auto& file : bundle.origin_files) {
-            const auto path = utils::path_from_utf8(file.path);
-            const bool reused = !previous.empty() && previous != dir_ &&
-                verified(previous / path, file.size, "sha256", file.sha256) &&
-                link_or_copy(fs::canonical(previous / path), dir_ / path);
-            if (!reused) plan.files.push_back(origin_download(file));
-        }
-        execute(plan, progress_);
-        for (const auto& file : bundle.locked_files) {
-            if (!file_matches(dir_ / utils::path_from_utf8(file.path), file.size, "sha256",
-                              file.sha256, cancel_)) {
-                fs::remove(dir_ / loom::kLockFile);
-                throw std::runtime_error(file.path + " does not match the bundle's lock");
-            }
-        }
-        if (!snapshot_ready(dir_, false)) {
-            throw std::runtime_error("Incomplete Loom bundle: " + repo_id_);
-        }
-    }
-
-    models::DownloadFile bundle_download(const RegistryFile& file, const models::Revision& revision) {
-        drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        return {file.path, repository_->file_url({repo_id_, revision, file.path}), file.size,
-                file.hash_algorithm, file.hash, ""};
-    }
-
-    models::DownloadFile origin_download(const loom::OriginFile& file) {
-        drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        (void)place_origin_file(file, dir_);
-        return {file.path,
-                repository_->file_url({file.repository, models::Revision{file.revision, true}, file.file}),
-                file.size, "sha256", file.sha256, ""};
+        return changes;
     }
 
     void execute(const models::DownloadPlan& plan, DownloadProgressCallback progress) {
-        models::ArtifactTransfer::with_default_transfers().execute(
+        if (plan.files.empty()) return;
+        models::ArtifactTransfer::with_default_transfers(policy_).execute(
             plan, repository_->auth_headers(), std::move(progress), cancel_);
     }
 
@@ -625,7 +879,7 @@ private:
     DownloadProgressCallback progress_;
     utils::CancelToken cancel_;
     std::string target_;
-    fs::path dir_;
+    utils::HttpSecurityPolicy policy_;
 };
 
 // The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
@@ -790,13 +1044,19 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     }
 
     const std::string checkpoint = model_info.checkpoint();
+    const auto roots = cache_roots();
+    utils::CancelToken load_cancel;
+    load_cancel.flag = load_cancel_flag();
+    const auto locate = [&] { return locate_bundle_in(roots, bundle_repo_id(checkpoint)).snapshot; };
     const auto fetch = [&] {
         const models::ArtifactRef ref =
             bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}, target).run();
+        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, load_cancel, target)
+            .run(roots);
+        return locate();
     };
-    if (!bundle_complete(checkpoint)) fetch();
-    fs::path dir = bundle_dir(checkpoint);
+    fs::path dir = locate();
+    if (dir.empty()) dir = fetch();
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
@@ -807,11 +1067,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
                               << "; fetching its current card" << std::endl;
             try {
-                fetch();
-                dir = bundle_dir(checkpoint);
+                dir = fetch();
             } catch (const ConfigurationException&) {
                 throw;
             } catch (const std::exception& error) {
+                if (load_cancel.cancelled()) throw;
                 LOG(WARNING, "Loom") << "Cannot refresh " << checkpoint << ": " << error.what()
                                      << std::endl;
             }
@@ -821,7 +1081,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const json card = read_json_file(dir / loom::kCardFile);
     const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
     for (const auto& file : plan.origin_files) {
-        if (!place_origin_file(file, dir)) {
+        if (!place_origin_file(file, dir, roots, load_cancel)) {
             throw std::runtime_error(file.path + " is missing from the Loom bundle for " + model_name);
         }
     }
@@ -1026,7 +1286,9 @@ public:
         }
         const models::ArtifactRef ref =
             bundle_ref(info.checkpoint(), ctx.fetch->download_source_for(info));
-        BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel).run();
+        BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel, "",
+                      ctx.fetch->http_security_policy())
+            .run();
     }
 
     models::RepoListing latest_listing(const models::FetchableRepository& repository,
@@ -1035,7 +1297,7 @@ public:
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {
-        const auto bundle = locate_bundle(info.checkpoint());
+        const auto bundle = locate_bundle_in(cache_roots(), bundle_repo_id(info.checkpoint()));
         if (!bundle.managed) {
             throw std::runtime_error(
                 "Deleting a Loom bundle in extra_models_dir is not supported. To remove all "

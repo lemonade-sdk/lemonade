@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -192,17 +193,22 @@ std::vector<FilesystemRequirement> plan_filesystem_requirements(const DownloadPl
 ArtifactTransfer::ArtifactTransfer(std::vector<std::unique_ptr<FileTransfer>> transfers)
     : transfers_(std::move(transfers)) {}
 
-ArtifactTransfer ArtifactTransfer::with_default_transfers() {
+ArtifactTransfer ArtifactTransfer::with_default_transfers(HttpSecurityPolicy policy) {
     std::vector<std::unique_ptr<FileTransfer>> transfers;
-    transfers.push_back(std::make_unique<HttpFileTransfer>());
+    transfers.push_back(std::make_unique<HttpFileTransfer>(policy));
     transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
     return ArtifactTransfer(std::move(transfers));
 }
 
 bool ArtifactTransfer::is_resumable_partial(const fs::directory_entry& entry) {
     std::error_code ec;
-    return entry.path().extension() == ".partial" && fs::is_regular_file(entry.symlink_status()) &&
+    return entry.path().extension() == ".partial" &&
+           fs::is_regular_file(entry.symlink_status(ec)) && !ec &&
            fs::hard_link_count(entry.path(), ec) == 1 && !ec;
+}
+
+fs::path ArtifactTransfer::partial_path(fs::path path) {
+    return path += ".partial";
 }
 
 void ArtifactTransfer::execute(const DownloadPlan& plan,
@@ -375,6 +381,9 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                         << "\n[INFO] Run the command again to resume from where it left off.";
                 }
             }
+            if (error.filesystem_error) {
+                throw TransferError(error_msg.str(), false, true);
+            }
             throw std::runtime_error(error_msg.str());
         }
 
@@ -481,6 +490,7 @@ std::uint64_t HttpFileTransfer::transfer(const DownloadFile& file,
     options.connect_timeout = 60;
     options.expected_hash_algorithm = file.expected_hash_algorithm;
     options.expected_hash = file.expected_hash;
+    options.private_partial = file.private_partial;
 
     // The tick always exists — it is where the transport learns to abort on
     // the token, inside the HTTP client — even when nobody is watching bytes.
@@ -501,7 +511,7 @@ std::uint64_t HttpFileTransfer::transfer(const DownloadFile& file,
         throw TransferError("Download cancelled", true);
     }
     if (!result.success) {
-        throw TransferError(result.error_message);
+        throw TransferError(result.error_message, false, result.filesystem_error);
     }
     return static_cast<std::uint64_t>(result.bytes_downloaded);
 }
@@ -542,10 +552,10 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         throw TransferError("Could not open local source file: " + source_path);
     }
 
-    std::ofstream staged(path_from_utf8(partial_path), std::ios::binary | std::ios::trunc);
-    if (!staged) {
-        throw TransferError("Could not create staged file: " + partial_path);
-    }
+    const fs::path partial_fs = path_from_utf8(partial_path);
+    std::unique_ptr<FILE, int (*)(FILE*)> staged(
+        open_download_file(partial_fs, 0, file.private_partial), std::fclose);
+    if (!staged) throw TransferError("Could not create staged file: " + partial_path, false, true);
 
     constexpr std::size_t chunk_size = 1 << 20;
     std::vector<char> buffer(chunk_size);
@@ -556,43 +566,44 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         if (read <= 0) {
             break;
         }
-        staged.write(buffer.data(), read);
-        if (!staged) {
-            staged.close();
-            throw TransferError("Could not write staged file: " + partial_path);
+        if (std::fwrite(buffer.data(), 1, static_cast<std::size_t>(read), staged.get()) !=
+            static_cast<std::size_t>(read)) {
+            throw TransferError("Could not write staged file: " + partial_path, false, true);
         }
         copied += static_cast<std::uint64_t>(read);
         if (progress &&
             !progress(static_cast<std::size_t>(copied), static_cast<std::size_t>(source_size))) {
-            staged.close();
             throw TransferError("Download cancelled", true);
         }
         if (cancel.cancelled()) {
-            staged.close();
             throw TransferError("Download cancelled", true);
         }
         if (read < static_cast<std::streamsize>(buffer.size())) {
             break;
         }
     }
-    staged.close();
+    const int close_status = std::fclose(staged.release());
     source.close();
+    if (close_status != 0 || source.bad() || copied != source_size) {
+        throw TransferError("Could not close staged file: " + partial_path, false, true);
+    }
 
     if (!file.expected_hash.empty()) {
         std::string hash_error;
         if (!HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
-                                            file.expected_hash, hash_error)) {
+                                            file.expected_hash, hash_error, cancel)) {
             std::error_code remove_ec;
-            fs::remove(path_from_utf8(partial_path), remove_ec);
+            fs::remove(partial_fs, remove_ec);
             throw TransferError("Content verification failed for " + file.name + ": " +
                                 hash_error);
         }
     }
 
-    fs::rename(path_from_utf8(partial_path), path_from_utf8(output_path), ec);
+    fs::rename(partial_fs, path_from_utf8(output_path), ec);
     if (ec) {
         throw TransferError("Could not move staged file into place: " + output_path + " (" +
-                            ec.message() + ")");
+                                ec.message() + ")",
+                            false, true);
     }
     return copied;
 }

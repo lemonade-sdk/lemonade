@@ -221,6 +221,23 @@ class FixtureHubRepository : public FetchableRepository {
     }
 };
 
+std::unique_ptr<FetchableRepository> fixture_with_listing(
+    const ArtifactRef& ref, std::function<void(RepoListing&)> adjust) {
+    struct CustomListing : FixtureHubRepository {
+        using FixtureHubRepository::FixtureHubRepository;
+        std::function<void(RepoListing&)> adjust;
+
+        RepoListing list(const std::string& repo, const std::string& revision) const override {
+            auto result = FixtureHubRepository::list(repo, revision);
+            adjust(result);
+            return result;
+        }
+    };
+    auto fixture = std::make_unique<CustomListing>(ref, SourcePlacement{});
+    fixture->adjust = std::move(adjust);
+    return fixture;
+}
+
 RegistryDescriptor fixture_hub_descriptor() {
     RegistryDescriptor descriptor;
     descriptor.id = host_id();
