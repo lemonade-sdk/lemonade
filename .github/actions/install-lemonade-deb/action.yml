@@ -113,9 +113,12 @@ runs:
                 fi
                 # Launchpad serves 503s for hours at a time, but only on some requests, so retry.
                 # Each attempt overwrites APT_LOG, so the checks below see only the final attempt's output.
+                # apt-get update exits 100 when a source's Release or index files fail with an HTTP
+                # error (e.g. a Launchpad 503). The bundle may still cover that source, so only the
+                # install and satisfy results decide the outcome.
                 APT_LOG="$(mktemp)"
                 if ! bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" bash -c \
-                    '{ $1 apt-get update && { [ "$#" -le 3 ] || $1 apt-get install -y "${@:4}" || echo "Bundled packages did not install; relying on the apt sources."; } && $1 apt-get satisfy -y "$2"; } >"$3" 2>&1; rc=$?; cat "$3"; exit $rc' \
+                    '{ $1 apt-get update || echo "apt-get update failed; continuing with the package lists apt has."; { [ "$#" -le 3 ] || $1 apt-get install -y "${@:4}" || echo "Bundled packages did not install; relying on the apt sources."; } && $1 apt-get satisfy -y "$2"; } >"$3" 2>&1; rc=$?; cat "$3"; exit $rc' \
                     _ "$SUDO" "$DEB_DEPENDS" "$APT_LOG" "${BUNDLED_DEBS[@]}"; then
                     # A source whose index failed to download is missing from
                     # apt-cache policy too, so check for Launchpad errors first.
