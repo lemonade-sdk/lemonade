@@ -77,9 +77,12 @@ jobs:
         id: heartbeats
         run: |
           set -euo pipefail
-          # Scan every completed run of the heartbeat workflow in the last
-          # LOOKBACK_DAYS, regardless of event type. We intentionally do NOT
-          # filter on event=schedule:
+          # Scan every run of the heartbeat workflow in the last LOOKBACK_DAYS,
+          # regardless of status or event type. We intentionally do NOT filter
+          # on status=completed: one offline runner keeps the whole heartbeat
+          # run in progress for 24 hours while its job waits in the queue, and
+          # the artifacts the other runners uploaded are already listed by the
+          # API. We intentionally do NOT filter on event=schedule either:
           #   * a manual `workflow_dispatch` heartbeat (e.g. after adding a
           #     runner or doing a recovery test) must count toward freshness,
           #     otherwise the monitor keeps alerting until the next scheduled
@@ -94,7 +97,7 @@ jobs:
           echo "Scanning heartbeat runs created on or after: $since"
 
           gh api --paginate \
-            "repos/${{ github.repository }}/actions/workflows/${HEARTBEAT_WORKFLOW}/runs?status=completed&created=>=${since}&per_page=100" \
+            "repos/${{ github.repository }}/actions/workflows/${HEARTBEAT_WORKFLOW}/runs?created=>=${since}&per_page=100" \
             --jq '.workflow_runs[] | {id, run_started_at, event}' \
             > heartbeat_runs.ndjson
 
@@ -102,7 +105,7 @@ jobs:
           cat heartbeat_runs.ndjson
 
           if [ ! -s heartbeat_runs.ndjson ]; then
-            echo "ERROR: No completed runs of ${HEARTBEAT_WORKFLOW} found in the last ${LOOKBACK_DAYS} days." >&2
+            echo "ERROR: No runs of ${HEARTBEAT_WORKFLOW} found in the last ${LOOKBACK_DAYS} days." >&2
             exit 1
           fi
 

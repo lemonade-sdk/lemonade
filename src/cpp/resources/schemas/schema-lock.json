@@ -1,6 +1,6 @@
 {
   "route_policy.schema.json": {
-    "sha256": "879847f833645e35c5208da64002e97b0119f91a0f8ed6e48a870e0202d135a4",
+    "sha256": "cfa88500695b79e6efbb0782542ae2e28e7b617eb8c7add44141a6860208d632",
     "released": false
   },
   "decision.schema.json": {

@@ -120,6 +120,23 @@ int main() {
 #endif
     }
 
+    try {
+        RuntimeConfig::validate_backend_choice("loom", "system");
+#ifdef __linux__
+        std::puts("[PASS] loom system backend is accepted on Linux");
+#else
+        std::puts("[FAIL] loom system backend was accepted on an unsupported platform");
+        ++failures;
+#endif
+    } catch (const std::invalid_argument& error) {
+#ifdef __linux__
+        std::printf("[FAIL] loom system backend was rejected on Linux: %s\n", error.what());
+        ++failures;
+#else
+        std::puts("[PASS] loom system backend is rejected on unsupported platforms");
+#endif
+    }
+
     expect_args_variant(lemon::backends::llamacpp::descriptor, "cuda", "--threads 4");
     expect_args_variant(lemon::backends::whispercpp::descriptor, "vulkan", "--convert");
     expect_args_variant(lemon::backends::whispercpp::descriptor, "rocm", "--convert");
@@ -142,6 +159,8 @@ int main() {
     expect_accepted("flm", "args", "");
     expect_accepted("ryzenai", "server_bin", "latest");
     expect_accepted("hrx", "hrx_bin", "builtin");
+    expect_accepted("loom", "hrx_bin", "builtin");
+    expect_accepted("loom", "prefer_system", true);
     expect_accepted("thenoise", "rocm_bin", "builtin");
     expect_accepted("thenoise", "cuda_bin", "builtin");
 
@@ -159,13 +178,27 @@ int main() {
         std::printf("[FAIL] TheNoise CUDA install params failed: %s\n", e.what());
         ++failures;
     }
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+    try {
+        const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        if (cuda.repo == "lemonade-sdk/thenoise" &&
+            cuda.filename == "test-tag-cuda-win-x64.zip") {
+            std::puts("[PASS] TheNoise CUDA uses the shared Windows release asset");
+        } else {
+            std::puts("[FAIL] TheNoise CUDA release asset name is incorrect");
+            ++failures;
+        }
+    } catch (const std::exception& e) {
+        std::printf("[FAIL] TheNoise CUDA install params failed: %s\n", e.what());
+        ++failures;
+    }
 #else
     try {
         (void)lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
-        std::puts("[FAIL] TheNoise CUDA is accepted outside Linux x86_64");
+        std::puts("[FAIL] TheNoise CUDA is accepted on an unsupported platform");
         ++failures;
     } catch (const std::runtime_error&) {
-        std::puts("[PASS] TheNoise CUDA is rejected outside Linux x86_64");
+        std::puts("[PASS] TheNoise CUDA is rejected on unsupported platforms");
     }
 #endif
 

@@ -27,6 +27,7 @@ import {
   type WorkspaceListRowStatus,
 } from './WorkspacePanels';
 import { backendCompactLabel, backendLabel } from '../modelPresentation';
+import { groupEngineVariantRows, type EngineVariantGroups } from '../features/models/engineVariants';
 import { recipeBackendOptionName } from '../features/backends/recipeMetadata';
 import { useI18n } from '../i18n';
 
@@ -34,6 +35,11 @@ import { useI18n } from '../i18n';
 
 export function listModelName(m: ModelInfo): string {
   return String((m as any).model_name ?? m.name ?? m.id ?? '').trim();
+}
+
+/** Imported models are renamed on pull, so search also needs the repository they came from. */
+function listModelCheckpoint(m: ModelInfo): string {
+  return String((m as any).checkpoint || (m as any).checkpoints?.main || '').trim();
 }
 
 function listModelDisplayName(m: ModelInfo): string {
@@ -240,7 +246,7 @@ function backendReadinessMessage(readiness: ModelBackendReadiness, translate: (k
   return translate(BACKEND_STATE_MESSAGES[readiness.state || ''] || 'Engine needs attention');
 }
 
-type FilterTab = 'all' | 'llm' | 'omni' | 'router' | 'image' | 'audio' | 'audio-generation' | 'tts' | 'model3d' | 'embedding' | 'classification';
+type FilterTab = 'all' | 'llm' | 'omni' | 'router' | 'image' | 'audio' | 'audio-generation' | 'tts' | 'model3d' | 'video' | 'embedding' | 'classification';
 
 const FILTER_TABS: Array<{ key: FilterTab; label: string; iconName: IconName }> = [
   { key: 'all', label: 'All', iconName: 'globe' },
@@ -252,6 +258,7 @@ const FILTER_TABS: Array<{ key: FilterTab; label: string; iconName: IconName }> 
   { key: 'audio-generation', label: 'Music & SFX', iconName: 'audio' },
   { key: 'tts', label: 'TTS', iconName: 'tts' },
   { key: 'model3d', label: '3D', iconName: 'box' },
+  { key: 'video', label: 'Video', iconName: 'play' },
   { key: 'embedding', label: 'Embed', iconName: 'embedding' },
   { key: 'classification', label: 'Classify', iconName: 'search-check' },
 ];
@@ -420,6 +427,7 @@ export interface FlatModelEntry {
 
 export interface ModelListPanelProps {
   allModels: ModelInfo[];
+  engineVariants?: EngineVariantGroups;
   loadedNames: Set<string>;
   pulling: Record<string, number>;
   downloadItems: DownloadListItem[];
@@ -457,8 +465,11 @@ export interface ModelListPanelProps {
 
 /* ── ModelListPanel ──────────────────────────────────────────── */
 
+const NO_ENGINE_VARIANTS: EngineVariantGroups = new Map();
+
 export const ModelListPanel: React.FC<ModelListPanelProps> = ({
   allModels,
+  engineVariants = NO_ENGINE_VARIANTS,
   loadedNames,
   pulling,
   downloadItems,
@@ -520,7 +531,7 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
 
       // Filter by search
       if (q) {
-        const haystack = `${mName} ${m.display_name || ''} ${(m as any).recipe || ''} ${(m.labels || []).join(' ')}`.toLowerCase();
+        const haystack = `${mName} ${m.display_name || ''} ${(m as any).recipe || ''} ${(m.labels || []).join(' ')} ${listModelCheckpoint(m)}`.toLowerCase();
         if (!haystack.includes(q)) continue;
       }
 
@@ -598,7 +609,7 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
 
   /* One catalog row. Hoisted out of the section map so the body reads at its
      own indentation rather than three levels in. */
-  const renderModelRow = ({ model, status, downloadPct, pinned }: FlatModelEntry) => {
+  const renderModelRow = ({ model, status, downloadPct, pinned }: FlatModelEntry, grouped: boolean) => {
     const mId = listModelName(model);
     const displayName = listModelDisplayName(model);
     const recipe = String((model as any).recipe || '');
@@ -668,7 +679,7 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
         progress={status === 'downloading' ? downloadPct : undefined}
         selected={isSelected}
         tabIndex={isSelected ? 0 : -1}
-        dataAttributes={{ 'data-model-id': mId }}
+        dataAttributes={{ 'data-model-id': mId, 'data-engine-variant': grouped ? 'true' : 'false' }}
         className={pinned ? 'workspace-list-row--pinned' : undefined}
         ariaKeyShortcuts={onToggleFavorite ? 'F' : undefined}
         ariaLabel={`${displayName}${pinned ? ', pinned' : ''}${favorited ? ', favorite' : ''}${status === 'running' ? ', running' : status === 'downloading' ? ', downloading' : ''}${displayedBackend ? `, ${displayedBackend}` : ''}${readinessLabel ? `, ${readinessLabel}` : ''}`}
@@ -789,13 +800,21 @@ export const ModelListPanel: React.FC<ModelListPanelProps> = ({
         listRef={listRef}
         className="model-list-panel__list"
         label={t('Model list')}
-        tabIndex={flatList.some(e => e.model && listModelName(e.model) === selectedModelId) ? -1 : 0}
+        tabIndex={flatList.some(e => listModelName(e.model) === selectedModelId) ? -1 : 0}
         onRowActivate={onSelectModel}
         activateOnMove
       >
         {listSections.map(section => (
           <WorkspaceListGroup key={section.key} label={t(section.label)} count={section.entries.length}>
-            {section.entries.map(renderModelRow)}
+            {groupEngineVariantRows(section.entries, engineVariants).flatMap(members => [
+              ...(members.length > 1 ? [
+                <li key={`engine-group:${listModelName(members[0].model)}`} role="presentation" aria-hidden="true"
+                  className="model-list-panel__engine-group-heading">
+                  {t('Engine variants')}
+                </li>,
+              ] : []),
+              ...members.map(entry => renderModelRow(entry, members.length > 1)),
+            ])}
           </WorkspaceListGroup>
         ))}
 

@@ -78,6 +78,25 @@ CAPABILITIES = {
                 "reranking": "jina-reranker-v1-tiny-en-GGUF",
             },
         },
+        "strata": {
+            "backends": ["cuda", "rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.6-35B-A3B-Strata",
+                "tool_calling": "Qwen3.6-35B-A3B-Strata",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
+        },
         "llamacpp-hrx": {
             "backends": ["hrx"],
             "supports": {"chat_completions": True},
@@ -354,7 +373,27 @@ CAPABILITIES = {
             },
         },
     },
+    "video": {
+        "sdcpp": {
+            "backends": ["vulkan", "rocm", "cuda"],
+            "supports": {
+                "video_generation": True,
+            },
+            "test_models": {
+                "video": "Wan2.1-T2V-1.3B",
+            },
+        },
+    },
     "model3d": {
+        "thenoise": {
+            "backends": ["rocm", "cuda"],
+            "supports": {
+                "model_3d_generation": True,
+            },
+            "test_models": {
+                "model3d": "Hunyuan3D-2.1",
+            },
+        },
         "trellis": {
             "backends": ["vulkan", "rocm", "cuda"],
             "supports": {

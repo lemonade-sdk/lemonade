@@ -36,6 +36,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"tts", "audio-generation"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {"main_extras", "voicegen", "voicegen_extras"},
     /*default_capabilities*/ {},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},

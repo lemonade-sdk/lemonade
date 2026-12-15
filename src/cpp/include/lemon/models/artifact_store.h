@@ -40,6 +40,13 @@ struct DeleteReport {
     bool cleaned_partial_download = false;
 };
 
+struct SupersededReport {
+    std::size_t removed = 0;
+    std::uint64_t bytes = 0;
+    std::size_t kept_in_use = 0;
+    std::size_t failed = 0;
+};
+
 struct OrphanedFile {
     std::string model;
     std::string type;
@@ -109,6 +116,12 @@ class ModelArtifactStore {
     bool adopt_extra_cache(ModelInfo& info,
                            std::set<std::filesystem::path>* owned_paths = nullptr) const;
 
+    // The repository directory holding this model's copy of `repo_id`: the one in
+    // the extra models root when the model was adopted from there, otherwise the
+    // managed cache. An update must land where the copy it replaces lives.
+    std::filesystem::path repo_cache_dir(const ModelInfo& info, const std::string& repo_id,
+                                         const std::string& cache_dir_name) const;
+
     // Every required checkpoint present, uninterrupted, and valid to the backend
     // that reads it.
     bool complete(const ModelInfo& info) const;
@@ -124,8 +137,8 @@ class ModelArtifactStore {
     // Replace a model's registry size with what its checkpoints actually occupy.
     static void refresh_on_disk_size(ModelInfo& info);
 
-    // What the model's resolved checkpoints look like on disk.
-    std::vector<ModelFileInfo> list_files(const ModelInfo& info) const;
+    // Unique resolved paths, with explicit checkpoint roles taking precedence over shard expansion.
+    static std::vector<ModelFileInfo> list_files(const ModelInfo& info);
 
     // Remove what the sources say lemond wrote, per checkpoint. `all_models` is the
     // whole model map, which shared-repository scope cannot be answered without.
@@ -144,6 +157,11 @@ class ModelArtifactStore {
     void remove_unused_snapshot(const std::filesystem::path& repo_cache_dir,
                                 const std::string& snapshot_dir,
                                 const std::string& active_ref) const;
+
+    // After an update moved refs/main: deletes the previous version's copies of what
+    // the update replaced
+    SupersededReport remove_superseded_files(const std::vector<std::filesystem::path>& replaced,
+                                             const KnownModels& all_models) const;
 
     std::string processed_snapshot_id(const std::filesystem::path& repo_cache_dir,
                                       const ModelInfo& info) const;

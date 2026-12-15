@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 
 #include <lemon/utils/aixlog.hpp>
 
@@ -97,7 +98,12 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
         if (desc != nullptr && !desc->uses_ctx_size) {
             resolved_ctx = info.max_context_window > 0 ? info.max_context_window : -1;
         } else {
-            const int64_t auto_ctx = resolve_auto_ctx_size(effective, info);
+            int64_t auto_ctx = -1;
+            try {
+                auto_ctx = per_request_auto_ctx_size(effective, info);
+            } catch (const std::invalid_argument&) {
+                // The load reports why; the options view shows the context as unresolved.
+            }
             const json effective_ctx = effective.get_option("ctx_size");
             resolved_ctx = auto_ctx != -2 ? auto_ctx
                 : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);
@@ -123,6 +129,8 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
             {"resolved_ctx_size", resolved_ctx}
         };
         res.set_content(response.dump(), "application/json");
+    } catch (const BackendArgsAuthorizationError& e) {
+        write_plain_error(res, kBackendArgsAdminRequired, e.what());
     } catch (const std::exception& e) {
         LOG(ERROR, "Server") << "Failed to handle options for '" << model_id
                              << "': " << e.what() << std::endl;

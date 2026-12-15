@@ -2967,7 +2967,7 @@ test.describe('Accessibility — model view refinements (#2424)', () => {
 // (PR #2437). The tab renders the physical files backing a model — filename,
 // role badge, human-readable size, and download status — in an accessible
 // <table> with column headers and a caption. Empty/error/loading states are
-// covered too. Range: A180–A184.
+// covered too, as are the collapsible per-file paths. Range: A180–A184e.
 
 test.describe('Accessibility — model-detail Files tab (#2428)', () => {
   const SAMPLE_FILES = [
@@ -3001,7 +3001,7 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     );
     // Registered AFTER the generic /models** route so this more specific handler
     // wins (Playwright matches routes in reverse registration order).
-    await page.route('**/api/v1/models/*/files', async route =>
+    await page.route('**/api/v1/models/*/files?*', async route =>
       route.fulfill({
         status: filesStatus,
         contentType: 'application/json',
@@ -3029,12 +3029,12 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     expect(await headers.count()).toBe(4);
     await expect(table.locator('caption')).toHaveText(/Files backing/i);
     // One body row per file returned by the endpoint.
-    await expect(table.locator('tbody tr')).toHaveCount(SAMPLE_FILES.length);
+    await expect(table.locator('tbody tr.detail-files__row')).toHaveCount(SAMPLE_FILES.length);
   });
 
   test('A181 — file rows show name, role badge, size, and download status', async ({ page }) => {
     await goToFilesTab(page);
-    const firstRow = page.locator('.detail-files__table tbody tr').first();
+    const firstRow = page.locator('.detail-files__table tbody tr.detail-files__row').first();
     await expect(firstRow.locator('.detail-files__name')).toContainText('Llama-3.1-8B-Q4_K_M.gguf');
     await expect(firstRow.locator('.detail-files__role-badge')).toHaveText(/Main/i);
     // 4294967296 bytes == 4.00 GB (binary units).
@@ -3042,8 +3042,101 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
     await expect(firstRow.locator('.detail-files__status--present')).toContainText(/Downloaded/i);
 
     // A not-yet-downloaded file surfaces the missing state (not by color alone).
-    const missingRow = page.locator('.detail-files__table tbody tr').last();
+    const missingRow = page.locator('.detail-files__table tbody tr.detail-files__row').last();
     await expect(missingRow.locator('.detail-files__status--missing')).toContainText(/Not downloaded/i);
+  });
+
+  const FILES_WITH_PATHS = [
+    { ...SAMPLE_FILES[0], path: '/mnt/storage/Models/Llama-3.1-8B-Q4_K_M.gguf' },
+    { ...SAMPLE_FILES[1], path: 'C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf' },
+    { ...SAMPLE_FILES[2] },
+  ];
+
+  test('A184a — each file shows its full server path, expanded by default', async ({ page }) => {
+    await goToFilesTab(page, { files: FILES_WITH_PATHS });
+    await expect(page.locator('.detail-files__count')).toContainText('3 files');
+    await expect(page.locator('.detail-files__count')).toContainText('Server paths');
+    await expect(page.locator('.detail-files__path-text')).toHaveText([
+      '/mnt/storage/Models/Llama-3.1-8B-Q4_K_M.gguf',
+      'C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf',
+    ]);
+    const toggle = page.getByRole('button', { name: 'Hide path for Llama-3.1-8B-Q4_K_M.gguf' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(toggle).toHaveAttribute('aria-controls', 'detail-files-path-0');
+    // A file without a path gets no toggle.
+    await expect(page.locator('.detail-files__toggle')).toHaveCount(2);
+  });
+
+  test('A184c — paths collapse one at a time and all at once', async ({ page }) => {
+    await goToFilesTab(page, { files: FILES_WITH_PATHS });
+    const paths = page.locator('.detail-files__path-text');
+
+    await page.getByRole('button', { name: 'Hide path for Llama-3.1-8B-Q4_K_M.gguf' }).click();
+    await expect(paths).toHaveText(['C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf']);
+    await expect(page.getByRole('button', { name: 'Show path for Llama-3.1-8B-Q4_K_M.gguf' }))
+      .toHaveAttribute('aria-expanded', 'false');
+
+    await page.getByRole('button', { name: 'Collapse all' }).click();
+    await expect(paths).toHaveCount(0);
+    await page.getByRole('button', { name: 'Expand all' }).click();
+    await expect(paths).toHaveCount(2);
+    await expect(page.getByRole('button', { name: 'Collapse all' })).toBeVisible();
+  });
+
+  test('A184d — the copy button copies the full path', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __copied: string[] }).__copied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as unknown as { __copied: string[] }).__copied.push(text);
+          },
+        },
+      });
+    });
+    await goToFilesTab(page, { files: FILES_WITH_PATHS });
+    await page.getByRole('button', { name: 'Copy path for mmproj-Llama-3.1-8B.gguf' }).click();
+    await expect(page.getByRole('button', { name: 'Copied path for mmproj-Llama-3.1-8B.gguf' })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied))
+      .toEqual(['C:\\Models\\vision\\mmproj-Llama-3.1-8B.gguf']);
+  });
+
+  test('A184e — a failed copy says so and clears on a successful retry', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __failCopy: boolean };
+      w.__failCopy = true;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            if (w.__failCopy) throw new Error('denied');
+          },
+        },
+      });
+      document.execCommand = () => !w.__failCopy;
+    });
+    await goToFilesTab(page, { files: FILES_WITH_PATHS });
+    const name = 'mmproj-Llama-3.1-8B.gguf';
+    const error = page.locator('.detail-files__copy-error', { hasText: 'Could not copy the path' });
+
+    await page.getByRole('button', { name: `Copy path for ${name}` }).click();
+    await expect(error).toBeVisible();
+    await expect(page.getByRole('button', { name: `Copied path for ${name}` })).toHaveCount(0);
+
+    await page.evaluate(() => { (window as unknown as { __failCopy: boolean }).__failCopy = false; });
+    await page.getByRole('button', { name: `Copy path for ${name}` }).click();
+    await expect(page.getByRole('button', { name: `Copied path for ${name}` })).toBeVisible();
+    await expect(error).toHaveCount(0);
+  });
+
+  test('A184b — no path toggles when the server sends no paths', async ({ page }) => {
+    await goToFilesTab(page);
+    await expect(page.locator('.detail-files__table')).toBeVisible();
+    await expect(page.locator('.detail-files__count')).toHaveText('3 files');
+    await expect(page.locator('.detail-files__toggle')).toHaveCount(0);
+    await expect(page.locator('.detail-files__toggle-all')).toHaveCount(0);
+    await expect(page.locator('.detail-files__path-row')).toHaveCount(0);
   });
 
   test('A182 — empty file list shows an accessible empty state', async ({ page }) => {
@@ -3061,8 +3154,11 @@ test.describe('Accessibility — model-detail Files tab (#2428)', () => {
   });
 
   test('A184 — the Files tab passes a WCAG 2.1 AA axe-core scan', async ({ page }) => {
-    await goToFilesTab(page);
+    await goToFilesTab(page, {
+      files: SAMPLE_FILES.map(file => ({ ...file, path: `/mnt/storage/Models/${file.name}` })),
+    });
     await expect(page.locator('.detail-files__table')).toBeVisible();
+    await expect(page.locator('.detail-files__path-row')).toHaveCount(SAMPLE_FILES.length);
     const results = await new AxeBuilder({ page })
       .withTags([...WCAG_TAGS])
       .analyze();
@@ -3206,18 +3302,30 @@ test.describe('Chat toolbar accessibility', () => {
   test('A187c — MCP enablement selection persists when backing out and reopening the picker', async ({ page }) => {
     await goToChatWithLoadedModel(page);
     await page.getByRole('button', { name: /Add files, photos, or tools/i }).click();
-    await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
 
+    // The global enablement switch lives in the Add menu, not the Tools dialog.
+    const menu = page.getByRole('menu', { name: 'Add to chat' });
+    const enabled = menu.getByRole('menuitemcheckbox', { name: 'Tools for this chat' });
+    await expect(enabled).toHaveAttribute('aria-checked', 'true');
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-checked', 'false');
+    expect(await page.evaluate(() => localStorage.getItem('lemonade:mcp_enabled'))).toBe('false');
+
+    await menu.getByRole('menuitem', { name: 'Tools', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Tools for this chat' });
-    const enabled = dialog.getByRole('checkbox', { name: /Tools for this chat/i });
-    await expect(enabled).toBeChecked();
-    await enabled.uncheck();
-    await expect(enabled).not.toBeChecked();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: /Tools for this chat/i })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Back to add to chat options' }).click();
-    await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Tools for this chat' })).toBeVisible();
-    await expect(page.getByRole('dialog', { name: 'Tools for this chat' }).getByRole('checkbox', { name: /Tools for this chat/i })).not.toBeChecked();
+    await expect(enabled).toHaveAttribute('aria-checked', 'false');
+    await menu.getByRole('menuitem', { name: 'Tools', exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await page.getByRole('button', { name: 'Back to add to chat options' }).click();
+    await expect(enabled).toHaveAttribute('aria-checked', 'false');
+
+    await enabled.click();
+    await expect(enabled).toHaveAttribute('aria-checked', 'true');
+    expect(await page.evaluate(() => localStorage.getItem('lemonade:mcp_enabled'))).toBe('true');
   });
 
   async function goToChatWithLoadedModels(page: Page, names: string[]): Promise<void> {
@@ -3316,17 +3424,37 @@ test.describe('Chat toolbar accessibility', () => {
     });
     await goToChatWithLoadedModel(page);
     await page.getByRole('button', { name: /Add files, photos, or tools/i }).click();
-    await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Tools for this chat' });
-    await expect(dialog.getByRole('checkbox', { name: /Tools for this chat/i })).not.toBeChecked();
-    await page.getByRole('button', { name: 'Back to add to chat options' }).click();
+    const enabled = page.getByRole('menu', { name: 'Add to chat' })
+      .getByRole('menuitemcheckbox', { name: 'Tools for this chat' });
+    await expect(enabled).toHaveAttribute('aria-checked', 'false');
 
     await page.evaluate(() => localStorage.setItem('lemonade:mcp_enabled', 'true'));
     await page.reload();
     await page.waitForSelector('.chat');
     await page.getByRole('button', { name: /Add files, photos, or tools/i }).click();
-    await page.getByRole('menuitem', { name: 'Tools', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Tools for this chat' }).getByRole('checkbox', { name: /Tools for this chat/i })).toBeChecked();
+    await expect(enabled).toHaveAttribute('aria-checked', 'true');
+  });
+
+  test('A187f — web search does not enable unrelated built-in tools', async ({ page }) => {
+    await goToChatWithLoadedModel(page);
+    await page.evaluate(() => {
+      localStorage.setItem('lemonade:mcp_enabled', 'true');
+      localStorage.setItem('lemonade:mcp_server_ids', JSON.stringify(['external-echo']));
+      localStorage.removeItem('lemonade:mcp_tool_names');
+    });
+    await page.reload();
+    await page.waitForSelector('.chat');
+    await page.getByRole('button', { name: /Add files, photos, or tools/i }).click();
+    const searchToggle = page.getByRole('menu', { name: 'Add to chat' })
+      .getByRole('menuitemcheckbox', { name: /Web search tool/i });
+    await expect(searchToggle).toHaveAttribute('aria-checked', 'false');
+    await searchToggle.click();
+    await expect(searchToggle).toHaveAttribute('aria-checked', 'true');
+    const selection = await page.evaluate(() => ({
+      servers: JSON.parse(localStorage.getItem('lemonade:mcp_server_ids') || '[]'),
+      tools: JSON.parse(localStorage.getItem('lemonade:mcp_tool_names') || '[]'),
+    }));
+    expect(selection).toEqual({ servers: ['external-echo', 'lemonade'], tools: ['web_search'] });
   });
 });
 

@@ -8,6 +8,7 @@
 #include "lemon/server/api_route.h"
 #include "lemon/server/http_listener.h"
 #include "lemon/version.h"
+#include "../../../usage_log.h"
 
 namespace lemon {
 namespace {
@@ -66,6 +67,14 @@ ordered_json health_schema() {
                         "watchdog_reset": {"type": "boolean", "description": "Always `false` for a listed model, since a model whose backend the watchdog reset is left out."},
                         "watchdog_reset_reason": {"type": "string", "description": "Why the watchdog reset the backend; present after a reset."},
                         "max_context_window": {"type": "integer", "description": "Largest context the model supports, when known."},
+                        "parallel": {"type": "object", "description": "How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (`llamacpp`, `gufo`, `loom`, `vllm`). See `parallel_requests` in [`POST /v1/load`](#post-v1load).", "properties": {
+                            "requests": {"type": "integer", "description": "Requests that compute at once. Further requests wait for a free one. Absent when unknown."},
+                            "context_tokens": {"type": "integer", "description": "Context each request may use, in tokens."},
+                            "kv": {"type": "string", "description": "`per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache."},
+                            "on_overflow": {"type": "string", "description": "For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown."},
+                            "verified": {"type": "boolean", "description": "`true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments."}
+                        }},
+                        "reasoning_effort_levels": {"type": "array", "items": {"type": "string"}, "description": "Native reasoning effort values available for this loaded model, when known."},
                         "cost_input_per_million": {"type": "number", "description": "Cloud models only: USD per million input tokens, when the provider reports it."},
                         "cost_output_per_million": {"type": "number", "description": "Cloud models only: USD per million output tokens, when the provider reports it."}
                     }
@@ -93,7 +102,18 @@ ordered_json health_schema() {
                 "required": ["enabled"],
                 "properties": {
                     "enabled": {"type": "boolean", "description": "Whether telemetry collection is active"},
-                    "captures": {"type": "array", "items": {"enum": ["inputs", "outputs", "thinking"]}, "description": "The parts of each request telemetry captures, present when `enabled` is `true`."}
+                    "captures": {"type": "array", "items": {"enum": ["inputs", "outputs", "thinking"]}, "description": "The parts of each request telemetry captures, present when `enabled` is `true`."},
+                    "usage_log": {
+                        "type": "object",
+                        "description": "State of the [local usage log](../guide/telemetry.md#local-usage-log). Only `enabled` is present when it is off.",
+                        "required": ["enabled"],
+                        "properties": {
+                            "enabled": {"type": "boolean", "description": "Whether `telemetry.usage_log.enabled` is set"},
+                            "path": {"type": "string", "description": "Directory the files are written to"},
+                            "disk_usage_bytes": {"type": "integer", "description": "Total size of the usage files in `path`"},
+                            "failed": {"type": "boolean", "description": "`true` after a write failed: records are dropped until the log retries, 5 minutes later"}
+                        }
+                    }
                 }
             },
             "pinned_helper_models": {"type": "object", "additionalProperties": {"type": "integer", "description": "How many pinned routing-helper models of this type are loaded."}, "description": "Loaded pinned routing-helper models, counted per model type."}
@@ -155,6 +175,7 @@ public:
             }
             telemetry_info["captures"] = captures;
         }
+        telemetry_info["usage_log"] = usage::status();
         response["telemetry"] = telemetry_info;
 
         std::string loaded_model = ctx_.router->get_loaded_model();

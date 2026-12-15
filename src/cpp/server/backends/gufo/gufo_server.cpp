@@ -1,18 +1,24 @@
 #include "lemon/backends/gufo/gufo_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
+#include "lemon/error_types.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
+#include "lemon/backends/gufo/reasoning_efforts.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
+#include "lemon/model_types.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
 
 #include <lemon/utils/aixlog.hpp>
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -36,8 +42,17 @@ const std::map<std::string, std::string>& draft_flags() {
 
 class GufoOps : public BackendOps {
 public:
+    // gufo drafts with a target's own MTP head only for the models it was written
+    // for, and other models with an MTP block in their GGUF (Flash-Next) refuse
+    // --speculative mtp without --mtp-model. So the mtp label that load() acts on
+    // comes from the registry, never from the GGUF.
     void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const override {
+        const bool declared_mtp = has_label(info.labels, "mtp");
         llamacpp::ops()->populate_metadata(info, ctx);
+        if (!declared_mtp) {
+            info.labels.erase(std::remove(info.labels.begin(), info.labels.end(), "mtp"),
+                              info.labels.end());
+        }
     }
 
     std::string resolve_checkpoint_path(const ModelInfo& info,
@@ -118,9 +133,11 @@ std::vector<std::string> build_server_argv(const std::string& model_name,
     if (!mmproj_path.empty()) {
         argv.insert(argv.end(), {"--mmproj", mmproj_path});
     }
+    if (!speculative.empty()) {
+        argv.insert(argv.end(), {"--speculative", speculative});
+    }
     if (!draft_path.empty()) {
-        argv.insert(argv.end(),
-                    {"--speculative", speculative, draft_flags().at(speculative), draft_path});
+        argv.insert(argv.end(), {draft_flags().at(speculative), draft_path});
     }
 
     if (!gufo_args.empty()) {
@@ -161,6 +178,7 @@ GufoServer::~GufoServer() {
 void GufoServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     (void)do_not_upgrade;  // install_backend() is a no-op once the pinned image or build is present
+    chat_context_capacity_ = 0;
     LOG(INFO, "Gufo") << "Loading model: " << model_name << std::endl;
 
     backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
@@ -179,10 +197,14 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
         read_gguf_metadata(draft_metadata, draft_path);
         speculative = gufo::speculative_mode(draft_metadata.architecture,
                                              target_metadata.architecture);
+    } else if (has_label(model_info.labels, "mtp")) {
+        // gufo finds the MTP head in the target's own weights.
+        speculative = "mtp";
     }
 
     const int ctx_size = options.get_option("ctx_size");
     const std::string gufo_args = options.get_option("gufo_args");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
     const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
     device_type_ = DEVICE_GPU;
     port_ = choose_port();
@@ -196,6 +218,10 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
                                            speculative, ctx_size,
                                            container ? "0.0.0.0" : "127.0.0.1", port_,
                                            gufo_args);
+    // Each gufo session reserves a full --context, which is per request.
+    const auto sessions =
+        parallel::gufo_session_args(parallel_requests, utils::parse_custom_args(gufo_args));
+    command.args.insert(command.args.end(), sessions.begin(), sessions.end());
     if (container) {
         for (const std::string& path : {gguf_path, mmproj_path, draft_path}) {
             if (!path.empty()) {
@@ -218,6 +244,37 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
         process = std::make_unique<NativeProcess>(output);
     }
     start_server(std::move(process), command, utils::HttpClient::get_default_timeout());
+    chat_context_capacity_ = chat_context::model_capacity(
+        read_context_metadata("/v1/models"), model_name, "context_length");
+    const json props = read_context_metadata("/props");
+    if (parallel_requests > 0) {
+        const std::string problem = parallel::gufo_props_problem(props, parallel_requests);
+        if (!problem.empty()) {
+            stop_server();
+            // The same arguments start the same sessions on every attempt.
+            throw ConfigurationException("gufo did not start " + std::to_string(parallel_requests) +
+                                         " parallel requests: " + problem);
+        }
+    }
+    parallel_report_ =
+        parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
+    auto levels = reasoning::from_models(read_reasoning_metadata("/v1/models"), model_name);
+    if (!levels) {
+        const auto& architecture = model_info.gguf.architecture;
+        bool qwen38 = false;
+        // Only ambiguous Qwen architectures need another header scan.
+        if (gufo::needs_qwen_template(architecture)) {
+            GgufMetadata parsed;
+            bool matched = false;
+            if (parse_gguf_metadata(parsed, gguf_path, [&](const std::string& value) {
+                    matched = matched || gufo::is_qwen38_template(gguf_reader_detail::to_lower(value));
+                }) && parsed.architecture == architecture) {
+                qwen38 = matched;
+            }
+        }
+        levels = gufo::fallback_efforts(architecture, qwen38);
+    }
+    set_reasoning_effort_levels(std::move(*levels));
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
 }
 
@@ -225,16 +282,41 @@ void GufoServer::unload() {
     stop_server();
 }
 
+// gufo answers 404 to a request naming any model but its --served-model-name.
+// Clients may name the model by its public ID (a registration without its
+// "user." prefix), so forward the canonical name gufo was started with.
+json GufoServer::with_served_model_name(const json& request) const {
+    json modified_request = request;
+    modified_request["model"] = get_model_name();
+    return modified_request;
+}
+
 json GufoServer::chat_completion(const json& request) {
-    return forward_request("/v1/chat/completions", request);
+    return forward_request("/v1/chat/completions", with_served_model_name(request));
 }
 
 json GufoServer::completion(const json& request) {
-    return forward_request("/v1/completions", request);
+    return forward_request("/v1/completions", with_served_model_name(request));
 }
 
 json GufoServer::responses(const json& request) {
-    return forward_request("/v1/responses", request);
+    return forward_request("/v1/responses", with_served_model_name(request));
+}
+
+void GufoServer::forward_streaming_request(const std::string& endpoint,
+                                           const std::string& request_body,
+                                           httplib::DataSink& sink,
+                                           bool sse,
+                                           long timeout_seconds,
+                                           TelemetryCallback telemetry_callback) {
+    std::string body = request_body;
+    try {
+        body = with_served_model_name(json::parse(request_body)).dump();
+    } catch (const json::exception&) {
+        // If JSON parsing fails, forward original request
+    }
+    WrappedServer::forward_streaming_request(endpoint, body, sink, sse,
+                                             timeout_seconds, telemetry_callback);
 }
 
 namespace gufo {

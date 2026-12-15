@@ -4,8 +4,10 @@
 
 #include <lemon/utils/aixlog.hpp>
 
+#include "lemon/backends/backend_source.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/recipe_options.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
@@ -70,7 +72,9 @@ const RouteArg kLlamacppBackend{"llamacpp_backend", ArgIn::JsonBody, {{"type", j
 const RouteArg kLlamacppArgs{"llamacpp_args", ArgIn::JsonBody, {{"type", json::array({"string", "null"})}}, false, Support::Available,
                              "`llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, "
                              "with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, "
-                             "`--model-draft`, `--embeddings`, `--reranking` and `--metrics`."};
+                             "`--model-draft`, `--embeddings`, `--reranking` and `--metrics`. `--no-mmproj` is "
+                             "allowed: it loads a vision model without its projector, saving the projector's memory; "
+                             "load again without it to enable image input."};
 const RouteArg kWhispercppBackend{"whispercpp_backend", ArgIn::JsonBody, {{"type", json::array({"string", "null"})}}, false, Support::Available,
                                   "`whispercpp`: the whisper.cpp backend, such as `cpu`, `npu`, `vulkan`, `rocm` or "
                                   "`metal`. [`/v1/system-info`](#get-v1system-info) lists the ones this system supports."};
@@ -85,6 +89,18 @@ const RouteArg kWidth{"width", ArgIn::JsonBody, {{"type", json::array({"integer"
                       "`sd-cpp`: image width in pixels. Defaults to the model's own, else `512`."};
 const RouteArg kHeight{"height", ArgIn::JsonBody, {{"type", json::array({"integer", "null"})}}, false, Support::Available,
                        "`sd-cpp`: image height in pixels. Defaults to the model's own, else `512`."};
+const RouteArg kBackendSource{"backend_source", ArgIn::JsonBody, {{"enum", json::array({"github", "modelscope"})}},
+                              false, Support::Available,
+                              "Where to download the model's backend from if this load installs it, `github` or "
+                              "`modelscope`, for this load only. Defaults to the server's `backend_source`."};
+const RouteArg kParallelRequests{"parallel_requests", ArgIn::JsonBody,
+    {{"type", json::array({"integer", "null"})}, {"minimum", 0}, {"maximum", lemon::parallel::kMaxRequests}},
+    false, Support::Available,
+    "Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets "
+    "the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` "
+    "that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` "
+    "is shared among the requests. Takes effect on load. See `parallel` in "
+    "[`GET /v1/health`](#get-v1health)."};
 const RouteArg kMergeArgs{"merge_args", ArgIn::JsonBody, {{"type", json::array({"boolean", "null"})}}, false, Support::Available,
                           "If `true`, server-wide `*_args` still apply when the request sends `*_args`. If "
                           "`false`, the request's `*_args` are the only arguments passed: server-wide, saved "
@@ -103,7 +119,8 @@ public:
         s.summary = "Load a model";
         s.description =
             "Loads a registered model into memory, downloading it first when needed, so it is "
-            "ready before the first request.";
+            "ready before the first request. Request-supplied `*_args` and `merge_args` require "
+            "[admin authorization](../guide/configuration/README.md#admin-api-key), including empty or `null` values.";
         s.notes = {
             "Loading a collection (`recipe: \"collection.omni\"`) loads each component in turn "
             "with the component's own saved options; options in the request are not forwarded. A "
@@ -147,7 +164,7 @@ public:
         s.args = {
             kModelName, kPinned, kSaveOptions, model_options::kCtxSize, kLlamacppBackend,
             kLlamacppArgs, kWhispercppBackend, kWhispercppArgs, kSteps, kCfgScale, kWidth, kHeight,
-            kMergeArgs
+            kMergeArgs, kBackendSource, kParallelRequests
         };
 
         RouteResponse response;
@@ -165,13 +182,17 @@ public:
         collection_example.format = ResponseFormat::Json;
         collection_example.args = {{"model_name", "LMX-Omni-5.5B-Lite"}};
         s.examples = {example, collection_example};
-        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kOnDemandCannotLoad}, ModelLoader::errors()});
+        s.errors = join_errors({{kBodyNotJson, kArgMissing, kArgInvalid, kOnDemandCannotLoad, kBackendArgsAdminRequired}, ModelLoader::errors()});
         s.error_format = ErrorFormat::OpenAi;
         s.request_format = RequestFormat::Json;
         return s;
     }
 
     void handle(RouteRequest& req, httplib::Response& res) override {
+        if (!authorize_backend_args(req, res)) {
+            return;
+        }
+
         auto thread_id = std::this_thread::get_id();
         LOG(DEBUG, "Server") << "===== LOAD ENDPOINT ENTERED (Thread: " << thread_id << ") =====" << std::endl;
 
@@ -181,6 +202,8 @@ public:
             canonical_model_name(ctx_, req.arg(kModelName).get<std::string>(), /*strip_latest=*/false);
         const std::string model_name = req.arg(kModelName).get<std::string>();
         json& request_json = req.body;
+
+        backend_source::ScopedOverride source_scope(req.value(kBackendSource, ""));
 
         try {
             // Cloud models are registered at cache build, cloud auth and install, so an
@@ -192,6 +215,14 @@ public:
             }
 
             auto info = model_manager.get_model_info(model_name);
+            if (const auto parallel = request_json.find(lemon::parallel::kOption);
+                parallel != request_json.end() && !parallel->is_null() && *parallel != 0 &&
+                !lemon::parallel::recipe_supported(info.recipe)) {
+                write_openai_error(res, kArgInvalid,
+                                   "parallel_requests is available for llamacpp, gufo and loom chat models. "
+                                   "vLLM batches requests on its own; see --max-num-seqs.");
+                return;
+            }
             if (!is_router_collection_recipe(info.recipe) &&
                 has_label(info.labels, "on-demand")) {
                 write_openai_error(res, kOnDemandCannotLoad,
@@ -231,7 +262,7 @@ public:
                         }
                     }
                 }
-                model_manager.replace_options(model_name, saved_for_write);
+                model_manager.replace_options(model_name, saved_for_write, is_admin_request(req));
                 info = model_manager.get_model_info(model_name);
             }
 
@@ -292,6 +323,8 @@ public:
                 res.set_content(response.dump(), "application/json");
             }
 
+        } catch (const BackendArgsAuthorizationError& e) {
+            write_error(res, req.spec.error_format, kBackendArgsAdminRequired, e.what());
         } catch (const std::exception& e) {
             LOG(ERROR, "Server") << "Failed to load model: " << e.what() << std::endl;
             ctx_.model_loader->write_load_error(res, model_name, e.what());

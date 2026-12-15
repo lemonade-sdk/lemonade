@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
+#include <vector>
 #include <memory>
 #include <functional>
 #include <chrono>
@@ -388,6 +390,10 @@ public:
 
     std::string get_model_name() const { return model_name_; }
     std::string get_checkpoint() const { return checkpoint_; }
+    std::vector<std::string> get_reasoning_effort_levels() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return reasoning_effort_levels_;
+    }
     ModelType get_model_type() const { return model_type_; }
     ResidencyClass get_residency_class() const { return residency_class_; }
     void set_residency_class(ResidencyClass residency_class) { residency_class_ = residency_class; }
@@ -407,6 +413,17 @@ public:
     bool ctx_size_is_auto() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return ctx_size_auto_;
+    }
+
+    // Backend variant actually launched, when load() can fall back from an
+    // automatic preference (e.g. loom:system -> loom:hrx).
+    void set_active_backend(std::string backend) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        active_backend_ = std::move(backend);
+    }
+    std::string get_active_backend() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return active_backend_;
     }
     int get_process_id() const;
     std::vector<std::string> get_launch_command() const;
@@ -522,6 +539,12 @@ public:
                                            long timeout_seconds = 0,
                                            TelemetryCallback telemetry_callback = nullptr);
 
+    // Loaded context limit (per sequence/slot where applicable). Zero means unknown.
+    std::int64_t chat_context_capacity() const { return chat_context_capacity_; }
+
+    // parallel::Report::to_json() from the last load; empty when unknown.
+    nlohmann::json parallel_report() const { return parallel_report_; }
+
     // Get the server address
     std::string get_address() const {
         return get_base_url() + "/v1";
@@ -601,6 +624,7 @@ protected:
     void stop_server();
 
     bool load_cancelled() const { return load_cancel_ && load_cancel_->load(); }
+    std::atomic<bool>* load_cancel_flag() const { return load_cancel_; }
 
     // Choose an available port
     int choose_port();
@@ -612,6 +636,7 @@ protected:
     void start_backend_watchdog(const std::string& health_endpoint);
     void start_backend_watchdog(const BackendWatchdogPolicy& policy);
     void stop_backend_watchdog();
+    bool backend_watchdog_running() const { return watchdog_running_.load(std::memory_order_acquire); }
     void set_watchdog_health_endpoint(const std::string& endpoint);
 
     // Common method to forward requests to the wrapped server (non-streaming)
@@ -625,12 +650,22 @@ protected:
 
     json forward_get_request(const std::string& endpoint, long timeout_seconds = 0);
 
+    // Optional metadata: never initiate watchdog recovery or fail a model load.
+    json read_context_metadata(const std::string& endpoint) const;
+
     // Forward multipart form data to the wrapped server
     json forward_multipart_request(const std::string& endpoint,
                                    const std::vector<utils::MultipartField>& fields,
                                    long timeout_seconds = 0);
 
     std::string get_base_url() const;
+
+    // Optional backend metadata is probed once at load, never during health polling.
+    json read_reasoning_metadata(const std::string& path) const;
+    void set_reasoning_effort_levels(std::vector<std::string> levels) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        reasoning_effort_levels_ = std::move(levels);
+    }
 
     json create_watchdog_reset_response() const;
 
@@ -653,7 +688,11 @@ protected:
     DeviceType device_type_ = DEVICE_NONE;
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
+    std::vector<std::string> reasoning_effort_levels_;
     bool ctx_size_auto_ = false;
+    std::string active_backend_;
+    std::int64_t chat_context_capacity_ = 0;
+    nlohmann::json parallel_report_ = nlohmann::json::object();
 
     // Busy state tracking (for safe eviction)
     mutable std::mutex state_mutex_;
@@ -694,6 +733,8 @@ private:
     std::unique_ptr<ServerProcess> take_process();
     bool wait_for_ready(const std::string& endpoint, long timeout_seconds);
 
+    std::mutex stop_server_mutex_;
+    std::mutex process_stop_mutex_;
     mutable std::mutex watchdog_mutex_;
     std::condition_variable watchdog_cv_;
     std::thread watchdog_thread_;

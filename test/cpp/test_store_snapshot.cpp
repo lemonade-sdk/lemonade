@@ -1,4 +1,5 @@
 #include "lemon/model_manager.h"
+#include "lemon/models/artifact_store.h"
 #include "lemon/utils/path_utils.h"
 #include "show_all_models.h"
 #include "support/server_wired_manager.h"
@@ -316,7 +317,7 @@ static void test_list_sharded_model_files(ModelManager& manager, const Fixture& 
         json{{"checkpoints", json{{"main", path_to_utf8(first)},
                                   {"mmproj", path_to_utf8(fx.local_file)}}},
              {"recipe", "llamacpp"}},
-        "local_path");
+        "local_path", /*allow_backend_args=*/true);
 
     const auto files = manager.list_model_files("user.zz-sharded");
     check("local split GGUF lists every shard and the auxiliary checkpoint", files.size() == 4);
@@ -337,6 +338,168 @@ static void test_list_sharded_model_files(ModelManager& manager, const Fixture& 
           missing.size() == 4 && missing[0].name == first.filename().string() &&
               !missing[0].exists && missing[0].size_bytes == 0 &&
               missing[1].exists && missing[2].exists);
+}
+
+static void test_shared_checkpoint_inventory(const Fixture& fx) {
+    const fs::path dir = fx.root / "shared-checkpoints";
+    const fs::path first = dir / "model-00001-of-00003.gguf";
+    const fs::path second = dir / "model-00002-of-00003.gguf";
+    const fs::path third = dir / "model-00003-of-00003.gguf";
+    const fs::path auxiliary = dir / "aux" / first.filename();
+    const std::vector<fs::path> paths = {first, second, third, auxiliary};
+    for (size_t i = 0; i < paths.size(); ++i) {
+        write_file(paths[i], kGguf);
+        fs::resize_file(paths[i], (i + 1) * (1u << 20));
+    }
+
+    ModelInfo info;
+    info.resolved_paths = {
+        {"main", path_to_utf8(first)},
+        {"main_alias", path_to_utf8(dir / "." / first.filename())},
+        {"mmproj", path_to_utf8(auxiliary)},
+        {"shard_2", path_to_utf8(second)},
+    };
+    auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
+    const auto files = store.list_files(info);
+    check("overlapping shard checkpoints list each path once", files.size() == 4);
+    const std::vector<std::string> roles = {"main", "shard_2", "main", "mmproj"};
+    bool metadata_ok = files.size() == paths.size();
+    for (size_t i = 0; i < files.size() && i < paths.size(); ++i) {
+        metadata_ok = metadata_ok && path_from_utf8(files[i].path) == paths[i] &&
+                      files[i].role == roles[i] && files[i].exists &&
+                      files[i].size_bytes == (i + 1) * (1u << 20);
+    }
+    check("explicit shard roles and distinct same-named files are preserved", metadata_ok);
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("model size counts overlapping shard checkpoints once", info.size == 0.010);
+
+    info.resolved_paths = {{"main", path_to_utf8(dir)}, {"vae", path_to_utf8(dir / ".")}};
+    check("shared directory checkpoints have one inventory row", store.list_files(info).size() == 1);
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("model size counts a shared directory once", info.size == 0.010);
+}
+
+static void test_symlink_parent_reference_inventory(const Fixture& fx) {
+    const fs::path root = fx.root / "symlink-parent-reference";
+    const fs::path cache = root / "cache";
+    const fs::path target = root / "other";
+    const fs::path target_file = target / "model.gguf";
+    const fs::path link = cache / "link";
+    const fs::path unrelated_file = cache / "model.gguf";
+    fs::create_directories(cache);
+    fs::create_directories(target / "models");
+    write_file(target_file, kGguf);
+    fs::resize_file(target_file, 128);
+    write_file(unrelated_file, kGguf);
+    fs::resize_file(unrelated_file, 256);
+
+    std::error_code ec;
+    fs::create_directory_symlink(target / "models", link, ec);
+    if (ec) {
+        std::printf("[SKIP] symlink traversal unavailable (%s)\n", ec.message().c_str());
+        return;
+    }
+
+    const fs::path traversing_path = link / ".." / target_file.filename();
+#ifdef _WIN32
+    const fs::path& traversed_file = unrelated_file;
+    const std::uintmax_t traversed_size = 256;
+#else
+    const fs::path& traversed_file = target_file;
+    const std::uintmax_t traversed_size = 128;
+#endif
+    ModelInfo info;
+    info.resolved_paths = {
+        {"main", path_to_utf8(traversing_path)},
+        {"main_alias", path_to_utf8(traversed_file)},
+    };
+    auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
+    const auto files = store.list_files(info);
+    check("symlink followed by .. deduplicates filesystem-equivalent paths", files.size() == 1);
+    check("symlink traversal preserves the original target for file metadata",
+          files.size() == 1 && path_from_utf8(files[0].path) == traversing_path &&
+              files[0].exists && files[0].size_bytes == traversed_size);
+
+    fs::create_directories(target / "models" / "sub");
+    write_file(target / "models" / "model.gguf", kGguf);
+    fs::resize_file(target / "models" / "model.gguf", 1u << 20);
+    info.resolved_paths = {
+        {"main", path_to_utf8(link / "sub" / ".." / "model.gguf")},
+        {"main_alias", path_to_utf8(link / "model.gguf")},
+    };
+    const auto alias_files = store.list_files(info);
+    check("symlink aliases with and without parent traversal share an identity",
+          alias_files.size() == 1 && alias_files[0].exists &&
+              alias_files[0].size_bytes == (1u << 20));
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("symlink aliases count the existing file size once", info.size == 0.001);
+}
+
+static void test_unresolved_parent_reference_inventory(const Fixture& fx) {
+    const fs::path dir = fx.root / "unresolved-parent-reference";
+    const fs::path existing_file = dir / "model.gguf";
+    const fs::path unresolved_path = dir / "missing" / ".." / existing_file.filename();
+    write_file(existing_file, kGguf);
+    fs::resize_file(existing_file, 1u << 20);
+
+    ModelInfo info;
+    info.size = 0.123;
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(unresolved_path)},
+        {"z_existing", path_to_utf8(existing_file)},
+    };
+    auto store = lemon::models::ModelArtifactStore({{}, {}, {}});
+    const auto files = store.list_files(info);
+#ifdef _WIN32
+    check("Win32 parent traversal resolves and deduplicates the existing file",
+          files.size() == 1 && files[0].exists && files[0].size_bytes == (1u << 20) &&
+              path_from_utf8(files[0].path) == unresolved_path);
+#else
+    check("unresolved parent traversal remains distinct from an existing file",
+          files.size() == 2 && !files[0].exists && files[0].size_bytes == 0 &&
+              files[1].exists && files[1].size_bytes == (1u << 20));
+#endif
+    lemon::models::ModelArtifactStore::refresh_on_disk_size(info);
+    check("unresolved parent traversal does not suppress existing file size",
+          info.size == 0.001);
+
+#ifdef _WIN32
+    const fs::path extended_path = fs::path(L"\\\\?\\" + dir.native()) /
+                                   "missing" / ".." / existing_file.filename();
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(extended_path)},
+        {"z_existing", path_to_utf8(existing_file)},
+    };
+    const auto extended_files = store.list_files(info);
+    check("extended-length parent traversal retains native missing-path semantics",
+          extended_files.size() == 2 && !extended_files[0].exists &&
+              extended_files[0].size_bytes == 0 && extended_files[1].exists &&
+              extended_files[1].size_bytes == (1u << 20));
+#endif
+
+    const fs::path first = dir / "shard-00001-of-00002.gguf";
+    const fs::path second = dir / "shard-00002-of-00002.gguf";
+    write_file(first, kGguf);
+    write_file(second, kGguf);
+    info.resolved_paths = {
+        {"a_unresolved", path_to_utf8(dir / "missing" / ".." / first.filename())},
+        {"z_existing", path_to_utf8(first)},
+    };
+    const auto shards = store.list_files(info);
+#ifdef _WIN32
+    check("Win32 parent traversal discovers and deduplicates the shard family",
+          shards.size() == 2 && shards[0].exists && shards[1].exists);
+    fs::remove(first);
+    info.resolved_paths = {
+        {"main", path_to_utf8(dir / "missing" / ".." / first.filename())},
+    };
+    const auto missing_shard = store.list_files(info);
+    check("Win32 parent traversal discovers shards when the checkpoint is missing",
+          missing_shard.size() == 2 && !missing_shard[0].exists && missing_shard[1].exists);
+#else
+    check("unresolved parent traversal does not discover unrelated shards",
+          shards.size() == 3 && !shards[0].exists && shards[1].exists && shards[2].exists);
+#endif
 }
 
 static void test_cleanup_orphaned_cache(ModelManager& manager, const Fixture& fx) {
@@ -384,6 +547,9 @@ int main() {
         test_public_names_resolve(manager);
         test_list_model_files(manager, fx);
         test_list_sharded_model_files(manager, fx);
+        test_shared_checkpoint_inventory(fx);
+        test_symlink_parent_reference_inventory(fx);
+        test_unresolved_parent_reference_inventory(fx);
         test_cleanup_orphaned_cache(manager, fx);
     }
 

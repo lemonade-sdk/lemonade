@@ -2,13 +2,14 @@
 
 #include "lemon/backends/loom/loom.h"
 #include "lemon/utils/custom_args.h"
+#include "lemon/utils/version_utils.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <functional>
-#include <limits>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -86,47 +87,6 @@ void visit_file_references(const json& node,
     }
 }
 
-// What each GPU's card Quick start serves it with (loom-skills device.json
-// card.serve_args and card.preload_max_weight_bytes).
-struct TargetProfile {
-    const char* target;
-    const char* preset_suffix;
-    std::vector<std::string> args;
-    // Largest parameter_bytes whose preloaded host copy still fits beside the
-    // GPU's memory; Strix Halo shares one RAM between both.
-    std::uint64_t preload_max_bytes;
-};
-
-const std::vector<TargetProfile>& target_profiles() {
-    static const std::vector<TargetProfile> profiles = {
-        {kStrixHaloTarget, "", {"--pool_backing=fixed"}, 40000000000ull},
-        {kRadeonR9700Target, "-r9700", {"--pool_backing=fixed"},
-         std::numeric_limits<std::uint64_t>::max()},
-        {kGfx120116gbTarget, "-16gb",
-         {"--memory_bytes=15000000000", "--state_slab_bytes=4mib", "--weight_slab_bytes=64mib"},
-         std::numeric_limits<std::uint64_t>::max()},
-    };
-    return profiles;
-}
-
-const TargetProfile* profile_for(const std::string& target) {
-    for (const auto& profile : target_profiles()) {
-        if (target == profile.target) return &profile;
-    }
-    return nullptr;
-}
-
-bool is_gpu_variant(const std::string& preset) {
-    for (const auto& profile : target_profiles()) {
-        const std::string suffix = profile.preset_suffix;
-        if (!suffix.empty() && preset.size() > suffix.size() &&
-            preset.compare(preset.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool starts_with(const std::string& text, const std::string& prefix) {
     return text.rfind(prefix, 0) == 0;
 }
@@ -135,7 +95,7 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
+        "--memory_bytes=", "--memory_prewarm_bytes=", "--parameter_mode=", "--pool_backing=",
         "--state_slab_bytes=", "--weight_slab_bytes=",
     };
     for (const char* prefix : kPrefixes) {
@@ -153,17 +113,29 @@ bool is_repo_id_char(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.';
 }
 
-std::string default_preset(const json& card) {
-    const auto presets = card.is_object() ? card.find("presets") : card.end();
-    if (!card.is_object() || presets == card.end() || !presets->is_object()) return "";
-    if (presets->contains("chat")) return "chat";
-    if (presets->size() == 1) return presets->begin().key();
-    std::vector<std::string> base;
-    for (const auto& [name, preset] : presets->items()) {
-        (void)preset;
-        if (!is_gpu_variant(name)) base.push_back(name);
+bool published_sdk(const json& pin) {
+    const auto source = string_field(pin, "source");
+    return !string_field(pin, "hrx_loom").empty() &&
+           (source == "pypi" || (source == "release" && !string_field(pin, "wheel_sha256").empty()));
+}
+
+SdkRelease parse_release(const json& pin) {
+    const auto source = pin.value("source", std::string("pypi"));
+    if (source != "pypi" && source != "release") {
+        throw std::runtime_error("Loom SDK source '" + source + "' is not a published release");
     }
-    return base.size() == 1 ? base.front() : "";
+    const auto version = string_field(pin, "hrx_loom");
+    const auto branch = source == "release" ? string_field(pin, "branch") : "";
+    const auto tag = branch.empty() ? "v" + version : branch;
+    const auto safe = [](const std::string& value) {
+        return !value.empty() && std::isalnum(static_cast<unsigned char>(value.front())) &&
+               value.back() != '.' && value.find("..") == std::string::npos &&
+               std::all_of(value.begin(), value.end(), [](char c) { return is_repo_id_char(c) || c == '+'; });
+    };
+    if (!safe(version) || !std::isdigit(static_cast<unsigned char>(version.front())) || !safe(tag)) {
+        throw std::runtime_error("Invalid Loom SDK release version or tag");
+    }
+    return {version, tag};
 }
 
 PresetLimits execution_limits(const json& preset) {
@@ -183,6 +155,47 @@ PresetLimits execution_limits(const json& preset) {
 }
 
 }  // namespace
+
+SdkRelease sdk_release(const json& config, const json& info) {
+    if (config.contains("sdk") && !config["sdk"].empty()) return parse_release(config["sdk"]);
+    const json::json_pointer generator("/generator/hrx_loom"), package("/versions/package/hrx_loom");
+    if (config.contains(generator) && published_sdk(config.at(generator))) return parse_release(config.at(generator));
+    if (info.contains(package) && published_sdk(info.at(package))) return parse_release(info.at(package));
+    std::set<std::string> versions;
+    if (info.contains("sources")) {
+        for (const auto& run : info.at("sources")) {
+            if (run.contains("hrx_loom") && published_sdk(run.at("hrx_loom"))) {
+                versions.insert(string_field(run.at("hrx_loom"), "hrx_loom"));
+            }
+        }
+    }
+    if (versions.size() > 1) throw std::runtime_error("Loom package has conflicting SDK versions and no pin");
+    // Loom's sdk_pin.py assigns pre-pin packages to the 0.1.0 release.
+    return parse_release({{"hrx_loom", versions.empty() ? "0.1.0" : *versions.begin()}});
+}
+
+bool supports_card(const json& card) {
+    const auto it = card.find("schema_version");
+    return it != card.end() && it->is_number_integer() && it->get<int>() >= 1 &&
+           it->get<int>() <= kCardSchemaVersion;
+}
+
+std::vector<std::string> sdk_tags_newest_first(const json& refs) {
+    std::vector<std::string> tags;
+    if (!refs.is_object() || !refs.contains("tags") || !refs["tags"].is_array()) return tags;
+    for (const auto& tag : refs["tags"]) {
+        const auto name = tag.is_object() ? string_field(tag, "name") : "";
+        if (name.size() > 1 && name[0] == 'v' && std::isdigit(static_cast<unsigned char>(name[1]))) {
+            tags.push_back(name);
+        }
+    }
+    // A release sorts before its candidates: "v0.3.0" before "v0.3.0rc1".
+    std::stable_sort(tags.begin(), tags.end(), [](const std::string& a, const std::string& b) {
+        const auto va = utils::Version::parse(a), vb = utils::Version::parse(b);
+        return vb < va || (va == vb && a.size() < b.size());
+    });
+    return tags;
+}
 
 bool is_contained_relative_path(const std::string& path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string::npos ||
@@ -204,7 +217,6 @@ BundlePlan plan_bundle(const json& card, const json& lock) {
     BundlePlan plan;
     plan.model_id = string_field(card.value("model", json::object()), "id");
     if (plan.model_id.empty()) throw std::runtime_error("Loom card has no model.id");
-    plan.preset = default_preset(card);
 
     const auto origins = read_origins(card, lock);
     const auto locked = read_lock_files(lock);
@@ -298,7 +310,7 @@ std::string device_target(const std::string& arch, const std::string& gpu_name, 
     const bool navi48 = arch == "gfx1201" ||
                         (arch == "gfx120X" && lower.find("9060") == std::string::npos);
     if (!navi48) return "";
-    if (vram_gb <= 0.0 || vram_gb >= 30.0) return kRadeonR9700Target;
+    if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
     return vram_gb >= 14.0 ? kGfx120116gbTarget : "";
 }
 
@@ -311,81 +323,80 @@ bool bundle_supports_target(const json& info, const std::string& target) {
     return state != "unsupported" && state != "not_a_target";
 }
 
-std::string target_preset(const json& card, const std::string& preset, const std::string& target) {
-    const TargetProfile* profile = profile_for(target);
-    if (preset.empty() || profile == nullptr || *profile->preset_suffix == '\0') return preset;
-    const std::string variant = preset + profile->preset_suffix;
-    const auto presets = card.is_object() ? card.find("presets") : card.end();
-    if (card.is_object() && presets != card.end() && presets->is_object() &&
-        presets->contains(variant)) {
-        return variant;
-    }
-    return preset;
-}
-
-PresetLimits preset_limits(const json& card, const std::string& target) {
+PresetLimits preset_limits(const json& card, const std::string& preset) {
     const auto presets = card.is_object() ? card.find("presets") : card.end();
     if (!card.is_object() || presets == card.end() || !presets->is_object()) return {};
-
-    const std::string resolved = target_preset(card, default_preset(card), target);
-    if (!resolved.empty() && presets->contains(resolved)) {
-        return execution_limits((*presets)[resolved]);
+    if (!preset.empty()) {
+        return presets->contains(preset) ? execution_limits((*presets)[preset]) : PresetLimits{};
     }
-
-    for (const bool skip_gpu_variants : {true, false}) {
-        for (const auto& [name, preset] : presets->items()) {
-            if (skip_gpu_variants && is_gpu_variant(name)) continue;
-            const PresetLimits limits = execution_limits(preset);
-            if (limits.context_capacity > 0 || limits.max_tokens > 0) return limits;
-        }
-    }
+    if (presets->size() == 1) return execution_limits(presets->begin().value());
     return {};
 }
 
-std::uint64_t parameter_bytes(const BundlePlan& plan) {
-    std::uint64_t total = 0;
-    std::set<std::string> seen;
-    for (const auto& file : plan.origin_files) {
-        if (seen.insert(file.path).second) total += file.size;
-    }
-    return total;
+bool records_quick_start(const json& info, const std::string& target) {
+    const auto devices = info.is_object() ? info.find("devices") : info.end();
+    if (devices == info.end() || !devices->is_object()) return false;
+    const auto entry = devices->find(target);
+    return entry != devices->end() && entry->is_object() && entry->contains("quick_start") &&
+           (*entry)["quick_start"].is_object();
 }
 
-std::vector<std::string> serve_args(const std::string& target, const json& info,
-                                    std::uint64_t parameter_bytes, bool preload,
-                                    const std::string& custom_args) {
-    std::vector<std::string> args;
+QuickStart quick_start(const json& info, const std::string& target) {
     const auto devices = info.is_object() ? info.find("devices") : info.end();
-    const json device = info.is_object() && devices != info.end() && devices->is_object()
-                            ? devices->value(target, json::object())
-                            : json::object();
-    const TargetProfile* profile = profile_for(target);
-    const auto recorded = device.is_object() ? device.find("serve_args") : device.end();
-    if (device.is_object() && recorded != device.end() && recorded->is_array()) {
-        for (const auto& arg : *recorded) {
-            const std::string text = arg.is_string() ? arg.get<std::string>() : "";
-            if (!is_recordable_serve_arg(text)) {
-                throw std::runtime_error("Loom bundle records a serve argument Lemonade does not "
-                                         "allow for " + target + ": " + (arg.is_string() ? text : arg.dump()));
-            }
-            args.push_back(text);
-        }
-        const bool sets_parameter_mode =
-            std::any_of(args.begin(), args.end(),
-                        [](const std::string& arg) { return starts_with(arg, "--parameter_mode="); });
-        if (preload && !sets_parameter_mode &&
-            (profile == nullptr || parameter_bytes <= profile->preload_max_bytes)) {
-            args.push_back(kPreloadFlag);
-        }
-    } else if (profile != nullptr) {
-        args = profile->args;
-        if (preload && parameter_bytes <= profile->preload_max_bytes) args.push_back(kPreloadFlag);
+    const json entry = devices != info.end() && devices->is_object()
+                           ? devices->value(target, json::object())
+                           : json::object();
+    const auto recorded = entry.is_object() ? entry.find("quick_start") : entry.end();
+    if (!entry.is_object() || recorded == entry.end() || !recorded->is_object()) {
+        throw std::runtime_error("Loom bundle records no Quick start for " + target);
     }
-    if (utils::custom_args_has_flag(utils::parse_custom_args(custom_args), "--memory_bytes")) {
+    QuickStart qs;
+    const json preset = recorded->value("preset", json());
+    if (preset.is_string()) qs.preset = preset.get<std::string>();
+    if ((!preset.is_null() && !preset.is_string()) ||
+        !std::all_of(qs.preset.begin(), qs.preset.end(), is_repo_id_char)) {
+        throw std::runtime_error("Loom bundle records a preset Lemonade does not allow for " +
+                                 target + ": " + preset.dump());
+    }
+    const std::string device = string_field(*recorded, "device");
+    const std::size_t query = device.find('?');
+    qs.device_query = query == std::string::npos ? "" : device.substr(query + 1);
+    if (!starts_with(device, "amdgpu://") ||
+        !std::all_of(qs.device_query.begin(), qs.device_query.end(), [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '=' || c == '&';
+        })) {
+        throw std::runtime_error("Loom bundle records a device Lemonade does not allow for " +
+                                 target + ": " + device);
+    }
+    const auto args = recorded->find("args");
+    if (args == recorded->end() || !args->is_array()) {
+        throw std::runtime_error("Loom bundle records no Quick start flags for " + target);
+    }
+    for (const auto& arg : *args) {
+        const std::string text = arg.is_string() ? arg.get<std::string>() : "";
+        if (!is_recordable_serve_arg(text)) {
+            throw std::runtime_error("Loom bundle records a serve argument Lemonade does not "
+                                     "allow for " + target + ": " + (arg.is_string() ? text : arg.dump()));
+        }
+        qs.args.push_back(text);
+    }
+    return qs;
+}
+
+std::vector<std::string> serve_args(const QuickStart& quick_start,
+                                    bool preload, const std::string& custom_args) {
+    std::vector<std::string> args = quick_start.args;
+    if (!preload) args.erase(std::remove(args.begin(), args.end(), kPreloadFlag), args.end());
+    const auto custom_args_map = utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+    const auto backing = custom_args_map.find("--pool_backing");
+    const bool fixed = backing != custom_args_map.end() && !backing->second.back().empty() &&
+                       backing->second.back().front() == "fixed";
+    if (fixed || custom_args_map.count("--memory_bytes")) {
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
@@ -395,11 +406,12 @@ std::vector<std::string> serve_args(const std::string& target, const json& info,
 std::vector<std::string> build_server_argv(const std::string& model_dir, int port,
                                            const std::string& preset,
                                            const std::vector<std::string>& serve_args,
-                                           const std::string& custom_args) {
+                                           const std::string& custom_args,
+                                           const std::string& device_query) {
     std::vector<std::string> argv = {
         "--model=" + model_dir + "/" + kCardFile,
         "--listen=127.0.0.1:" + std::to_string(port),
-        std::string("--device=") + kDefaultDevice,
+        "--device=amdgpu://" + (device_query.empty() ? "" : "?" + device_query),
     };
     if (!preset.empty()) argv.push_back("--preset=" + preset);
     argv.insert(argv.end(), serve_args.begin(), serve_args.end());
@@ -425,8 +437,8 @@ json prepare_chat_request(json request, const std::string& model_id) {
                               !(*kwargs)["enable_thinking"].get<bool>();
     if (!thinking_off) return request;
 
-    // Lemonade sends reasoning_effort=none beside the template switch, and no
-    // Loom card accepts a reasoning effort.
+    // Legacy Lemonade thinking-off sends both controls. Keep the template
+    // switch for older cards; standalone native reasoning_effort is untouched.
     if (request.value("reasoning_effort", json()) == "none") request.erase("reasoning_effort");
 
     static const std::string kPrefix = "/no_think\n";
@@ -488,6 +500,63 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
     }
     if (detail.size() > kMaxChars) detail = "..." + detail.substr(detail.size() - kMaxChars);
     return detail;
+}
+
+std::string parse_system_version(const std::string& output) {
+    const auto first = output.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "unknown";
+    const auto line_end = output.find_first_of("\r\n", first);
+    const std::string line =
+        output.substr(first, line_end == std::string::npos ? std::string::npos : line_end - first);
+    static const std::regex kSemver(
+        R"((?:^|[^0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)?(?:[A-Za-z0-9.+-]*)?))");
+    std::smatch match;
+    if (std::regex_search(line, match, kSemver)) {
+        return "v" + match[1].str();
+    }
+    std::string lower = line;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.find("development") != std::string::npos) {
+        return "development";
+    }
+    return "detected";
+}
+
+bool system_version_matches_release(const std::string& system_version, const SdkRelease& release) {
+    auto strip_v = [](const std::string& value) -> std::string {
+        if (!value.empty() && (value.front() == 'v' || value.front() == 'V')) {
+            return value.substr(1);
+        }
+        return value;
+    };
+    const std::string installed = strip_v(system_version);
+    if (installed.empty() || !std::isdigit(static_cast<unsigned char>(installed.front()))) {
+        return false;
+    }
+    const std::string expected_version = strip_v(release.version);
+    const std::string expected_tag = strip_v(release.tag);
+    return (!expected_version.empty() && installed == expected_version) ||
+           (!expected_tag.empty() && installed == expected_tag);
+}
+
+RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
+                                     bool explicit_backend,
+                                     bool has_external_hrx_override,
+                                     const std::string& system_version,
+                                     const SdkRelease& release) {
+    if (requested_backend != "system") {
+        return RuntimeChoice::ManagedHrx;
+    }
+    if (explicit_backend) {
+        return RuntimeChoice::System;
+    }
+    if (has_external_hrx_override) {
+        return RuntimeChoice::ManagedHrx;
+    }
+    return system_version_matches_release(system_version, release)
+        ? RuntimeChoice::System
+        : RuntimeChoice::ManagedHrx;
 }
 
 std::vector<std::string> suggested_labels(const json& info, const std::string& name) {

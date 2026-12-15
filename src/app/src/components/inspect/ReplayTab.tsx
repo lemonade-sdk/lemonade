@@ -36,7 +36,7 @@ export default function ReplayTab({
 }: ReplayTabProps) {
   const { t } = useI18n();
   const [replayOutput, setReplayOutput] = useState('');
-  const [replayStats, setReplayStats] = useState<{ ttft: number | null; tps: number | null } | null>(null);
+  const [replayStats, setReplayStats] = useState<{ ttft: number | null; tps: number | null; tpsEstimated?: boolean } | null>(null);
   const [replayRunning, setReplayRunning] = useState(false);
 
   // Reset local output/status when trace ID changes
@@ -65,6 +65,7 @@ export default function ReplayTab({
 
     try {
       await api.chatCompletion(selectedTrace.model, formattedMessages, {
+        includeUsage: true,
         params: {
           temperature: replayTemp,
           top_p: replayTopP,
@@ -77,7 +78,8 @@ export default function ReplayTab({
         onDone: (stats) => {
           setReplayStats({
             ttft: stats.ttft ? parseInt(stats.ttft, 10) : null,
-            tps: stats.tps ? parseFloat(stats.tps) : null,
+            tps: Number(stats.tps) > 0 ? Number(stats.tps) : null,
+            tpsEstimated: stats.tpsEstimated,
           });
         },
         onError: (err) => {
@@ -280,7 +282,7 @@ export default function ReplayTab({
                   <span className="metric-badge">
                     {replayStats.tps ? (
                       <>
-                        {Number(replayStats.tps).toFixed(1)}
+                        {replayStats.tpsEstimated ? '≈' : ''}{replayStats.tps.toFixed(1)}
                         <span className="metric-card__unit"> tok/s</span>
                       </>
                     ) : '—'}

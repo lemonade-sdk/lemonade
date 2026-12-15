@@ -32,6 +32,11 @@ bool recipe_has_rocm_channels(const std::string& recipe) {
     return d != nullptr && !d->rocm_channels.empty();
 }
 
+bool recipe_uses_therock_runtime(const std::string& recipe) {
+    const BackendDescriptor* d = descriptor_for(recipe);
+    return d != nullptr && !d->rocm_channels.empty() && !d->rocm_bundles_runtime;
+}
+
 const std::vector<std::string>& supported_modes_for(const std::string& recipe) {
     static const std::vector<std::string> kNone;
     const BackendDescriptor* d = descriptor_for(recipe);
@@ -92,6 +97,7 @@ std::string modality_display_for(const BackendDescriptor& descriptor) {
         {ModelType::AUDIO_GENERATION, "Audio generation"},
         {ModelType::CLASSIFICATION, "Text classification"},
         {ModelType::MESH, "3D generation"},
+        {ModelType::VIDEO, "Video generation"},
     };
     if (descriptor.supported_modes.empty()) return "";
     ModelType mode = ModelType::LLM;
