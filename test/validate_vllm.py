@@ -609,6 +609,13 @@ def main():
     except requests.RequestException as exc:
         print(f"Warning: failed to unload pre-existing models: {exc}", flush=True)
 
+    if args.channel:
+        set_rocm_channel(base_url, args.channel)
+    if not args.skip_install:
+        install_backend(base_url, args.backend)
+    if args.expected_pin:
+        require_installed_pin(base_url, args.backend, args.expected_pin)
+
     hot_models = get_hot_vllm_models(base_url)
     print(f"Found {len(hot_models)} hot vllm models:", flush=True)
     for model in hot_models:
@@ -626,13 +633,6 @@ def main():
             flush=True,
         )
         hot_models = [smallest]
-
-    if args.channel:
-        set_rocm_channel(base_url, args.channel)
-    if not args.skip_install:
-        install_backend(base_url, args.backend)
-    if args.expected_pin:
-        require_installed_pin(base_url, args.backend, args.expected_pin)
 
     user_model_id = register_user_model(base_url, hot_models[0]["checkpoint"])
     print(
