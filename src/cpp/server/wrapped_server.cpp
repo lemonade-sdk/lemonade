@@ -1,5 +1,6 @@
 #include <lemon/wrapped_server.h>
 #include <lemon/backends/backend_utils.h>
+#include <lemon/utils/container_manager.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
@@ -608,8 +609,19 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
         timeout_seconds = utils::HttpClient::get_default_timeout();
     }
 
-    std::cout << "Waiting for " + server_name_ + " to be ready (timeout: " << timeout_seconds << "s)..." << std::endl;
-    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready..." << std::endl;
+    std::cout << "Waiting for " + server_name_ + " to be ready at " << health_url
+              << " (timeout: " << timeout_seconds << "s)..." << std::endl;
+    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready at " << health_url
+                                << "..." << std::endl;
+
+    std::string container_name;
+    {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        if (const auto* container = dynamic_cast<const ContainerProcess*>(process_.get())) {
+            container_name = container->name();
+        }
+    }
+    std::string last_probe;
 
     const long max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
 
@@ -630,7 +642,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
         // Try health endpoint
         if (utils::HttpClient::is_reachable(
-                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback)) {
+                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback, false, last_probe)) {
             LOG(INFO, "WrappedServer") << server_name_ << " is ready at " << get_base_url() << std::endl;
             return true;
         }
@@ -639,7 +651,20 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
         // Print progress every 10 seconds
         if (i % 100 == 0 && i > 0) {
-            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "..." << std::endl;
+            std::string container_note;
+            if (!container_name.empty()) {
+                try {
+                    const std::string address =
+                        utils::ContainerManager::global().address(container_name);
+                    container_note = "; " + container_name + " network address now: " +
+                                     (address.empty() ? "none" : address);
+                } catch (const std::exception& e) {
+                    container_note = "; " + container_name + " address lookup failed: " + e.what();
+                }
+            }
+            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "... last probe of "
+                                        << health_url << ": " << last_probe << container_note
+                                        << std::endl;
         }
     }
 

@@ -85,6 +85,8 @@ public:
     // already exited before stop().
     void stop() override;
 
+    const std::string& name() const { return name_; }
+
 private:
     std::string recipe_;
     std::string backend_;

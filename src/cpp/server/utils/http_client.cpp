@@ -1730,20 +1730,33 @@ bool HttpClient::is_reachable(const std::string& url,
                               int timeout_seconds,
                               HttpSecurityPolicy policy,
                               bool accept_redirect) {
+    std::string outcome;
+    return is_reachable(url, timeout_seconds, policy, accept_redirect, outcome);
+}
+
+bool HttpClient::is_reachable(const std::string& url,
+                              int timeout_seconds,
+                              HttpSecurityPolicy policy,
+                              bool accept_redirect,
+                              std::string& outcome) {
     CURL* curl = curl_easy_init();
     if (!curl) {
+        outcome = "curl_easy_init failed";
         return false;
     }
 
     std::string response_body;
+    char error_buffer[CURL_ERROR_SIZE] = {};
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
     if (!apply_http_security_policy(curl, policy, false)) {
         curl_easy_cleanup(curl);
+        outcome = "HTTP security policy could not be applied";
         return false;
     }
 
@@ -1751,13 +1764,19 @@ bool HttpClient::is_reachable(const std::string& url,
 
     if (res != CURLE_OK) {
         curl_easy_cleanup(curl);
+        outcome = "curl error " + std::to_string(static_cast<int>(res)) + " (" +
+                  curl_easy_strerror(res) + ")";
+        if (error_buffer[0] != '\0') {
+            outcome += ": " + std::string(error_buffer);
+        }
         return false;
     }
 
     // Check HTTP status code
-    long response_code;
+    long response_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
     curl_easy_cleanup(curl);
+    outcome = "HTTP " + std::to_string(response_code);
 
     if (accept_redirect && response_code >= 300 && response_code < 400) {
         return true;
