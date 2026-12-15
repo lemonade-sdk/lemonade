@@ -364,7 +364,7 @@ void validate_options(int ctx_size, const std::string& custom_args, int parallel
     }
     const auto error = utils::validate_custom_args(custom_args, {
         "--native", "--model", "--pack", "--max-context", "--ctx", "--serve", "--batch", "--slots",
-        "--tokens", "--force", "--emb", "--vision", "--bench-pp", "--bench-tg",
+        "--tokens", "--force", "--emb", "--bench-pp", "--bench-tg",
         "--max-new", "--n", "--greedy",
         "--dump-full-logits", "--help", "-h",
     });

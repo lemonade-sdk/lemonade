@@ -3433,13 +3433,14 @@
     "Swift-1.5-IQ3_S-Strata": {
         "checkpoints": {
             "main": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
-            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+            "vision": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf"
         },
         "recipe": "strata",
         "suggested": true,
-        "labels": ["chat", "reasoning", "tool-calling"],
-        "size": 83.6,
-        "min_resident_gb": 62,
+        "labels": ["chat", "reasoning", "tool-calling", "vision"],
+        "size": 84.5,
+        "min_resident_gb": 63,
         "strata": {
             "family": "swift",
             "model": "IQ3_S",

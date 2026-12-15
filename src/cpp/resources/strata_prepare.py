@@ -99,6 +99,28 @@ def prepare(setup, control, request):
         for part in (arg.split("=", 1) if arg.startswith("--") else [arg])
     ]
     source, output = paths["main"], Path(request["output"])
+    vision_cfg = None
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--vision", nargs="?", const="yes", default="yes")
+    vision, extra = parser.parse_known_args(extra)
+    asked = vision.vision.lower()
+    if asked not in ("yes", "on", "gpu", "cpu", "no", "none", "off"):
+        raise ValueError(f"Unsupported --vision value: {vision.vision}")
+    if "vision" in paths:
+        from strata_control import vision_reader
+
+        reader = vision_reader.choose(
+            Path(request["executable"]).parent,
+            asked,
+            windows=os.name == "nt",
+            mac=backend == "metal",
+        )
+        if reader.note:
+            print(f"Strata vision: {reader.note}", flush=True)
+        if reader.mode != "none":
+            vision_cfg = vision_reader.vision_section(
+                reader, {"mmproj": str(paths["vision"]), "model": str(source)}
+            )
     pack = Path(request["cache"])
     pack.mkdir(parents=True, exist_ok=True)
     marker = pack / ".lemonade-ready"
@@ -114,6 +136,8 @@ def prepare(setup, control, request):
         "backend": {"rocm": "hip"}.get(backend, backend),
         "parallel": request["parallel"],
     }
+    if vision_cfg is not None:
+        cfg["vision"] = vision_cfg
     if family in setup.OWN_PATH_FAMILIES:
         if not marker.is_file() or not (pack / "tokenizer" / "vocab.json").is_file():
             run_tool(
@@ -247,6 +271,10 @@ def prepare(setup, control, request):
     if "--chunk" in extra:
         index = args.index("--prefill")
         del args[index : index + 2]
+    if vision_cfg is not None:
+        args.append("--vision")
+        if vision_cfg["gpu"] and "--vram-reserve-mib" not in args + extra:
+            args += ["--vram-reserve-mib", "700"]
     cfg.update(args=args, user_args=extra)
     Path(request["config"]).write_text(
         json.dumps(cfg, indent=2) + "\n", encoding="utf-8"
