@@ -1,0 +1,165 @@
+{
+  "hardware": {
+    "backends": {
+      "loom/hrx": "v0.3.0"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.50.10",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "loom-fun/unsloth-gemma-4-31B-it-loom"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "gemma-4-31B-it-Loom",
+      "results": [
+        {
+          "backend": "hrx",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "loom",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 9228.83437,
+                "mean": 9044.971461333333,
+                "min": 8888.901512,
+                "p50": 9017.178502,
+                "p95": 9207.6687832
+              },
+              "failed_runs": 0,
+              "input_tokens": 3122,
+              "memory_peak_gb": 74.9,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 402.638024599207,
+                "mean": 394.810788808129,
+                "method": "client_ttft",
+                "min": 385.6780914896002,
+                "p50": 396.11625033557976,
+                "p95": 401.9858471728443,
+                "samples": 3
+              },
+              "tps": {
+                "max": 17.16287612589034,
+                "mean": 17.148829422104907,
+                "method": "client_arrival_estimate",
+                "min": 17.137398725494354,
+                "p50": 17.146213414930024,
+                "p95": 17.161209854794308,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 8094.833668,
+                "mean": 7910.073712666667,
+                "method": "client_ttft",
+                "min": 7753.862798,
+                "p50": 7881.524672,
+                "p95": 8073.5027684,
+                "samples": 3
+              },
+              "vram_peak_gb": 71.14802551269531
+            }
+          ]
+        },
+        {
+          "backend": "hrx",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "loom",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 71351.326034,
+                "mean": 71254.014367,
+                "min": 71114.689012,
+                "p50": 71296.028055,
+                "p95": 71345.7962361
+              },
+              "failed_runs": 0,
+              "input_tokens": 24038,
+              "memory_peak_gb": 74.3,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 342.89390440939917,
+                "mean": 342.22977475174145,
+                "method": "client_ttft",
+                "min": 341.7657587513175,
+                "p50": 342.0296610945077,
+                "p95": 342.80748007791004,
+                "samples": 3
+              },
+              "tps": {
+                "max": 18.78880026316187,
+                "mean": 18.730718503489076,
+                "method": "client_arrival_estimate",
+                "min": 18.69226588088736,
+                "p50": 18.711089366417994,
+                "p95": 18.781029173487482,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 70334.72308,
+                "mean": 70239.498084,
+                "method": "client_ttft",
+                "min": 70103.316772,
+                "p50": 70280.4544,
+                "p95": 70329.296212,
+                "samples": 3
+              },
+              "vram_peak_gb": 71.13351821899414
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-15T11:53:33Z",
+      "accuracy": {
+        "passed": 45,
+        "total": 45,
+        "score": 1.0,
+        "questions_version": "7806a316d254",
+        "failures": [],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-15T11:52:49Z",
+  "fork_id": "hrx-loom",
+  "fork_label": "Loom (AMD HRX runtime)",
+  "fork_repo": "ROCm/hrx-system",
+  "fork_version": "v2026.50.10",
+  "rocm_version": null,
+  "fork_backend": "hrx",
+  "experimental": true,
+  "run_id": "49489004064",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49489004064",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.50.10",
+  "runner": "ephemeral-devlab-x2-la03-s03-d07-152350802615"
+}
