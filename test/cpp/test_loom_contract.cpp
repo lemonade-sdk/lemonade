@@ -1269,7 +1269,7 @@ void check_bundle_update() {
     hub.write_card_only("preview");
     hub.write_ref_main("preview");
     const fs::path weight = "parameter/model.gguf";
-    FixtureHub::write(hub.snapshot() / weight, "GGUF");
+    FixtureHub::write(hub.snapshot() / weight, "GGUFa");
     const auto extra = lemon::test::make_scratch_dir("loom_extra");
     const auto cache = relocate_bundle(hub, extra);
     ExtraModelsDirScope scope(extra);
@@ -1283,9 +1283,11 @@ void check_bundle_update() {
     fs::copy(old, repo, fs::copy_options::recursive);
     fs::remove_all(repo / "parameter");
     json lock = FixtureHub::lock();
-    lock["files"][0]["sha256"] = "b83633aa785344791618f2fddf131b010ea04912a60430760b070bad293f65bd";
+    lock["files"][0]["size"] = 5;
+    lock["files"][0]["sha256"] = "5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab";
     lock["files"][1]["sha256"] = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
     FixtureHub::write(repo / "model.json.lock", lock.dump());
+    FixtureHub::write(old / "model.json.lock", lock.dump());
 
     LocalBundleFetch fetch;
     lemon::backends::BackendOpsContext context;
@@ -1334,14 +1336,36 @@ void check_bundle_update() {
 #else
     fs::create_symlink(outside, main);
 #endif
-    pull();
+    const auto stage = cache / ".lemonade-loom-update" / "work";
+    const auto partial = stage / "bundle" / "old.partial";
+    FixtureHub::write(partial, "interrupted");
+    bool checked_owner = false;
+    loom::ops()->download_model(FixtureHub::model(), false, [&](const auto&) {
+        if (!checked_owner) {
+            checked_owner = true;
+            check("A retry reclaims abandoned bytes before transfer", !fs::exists(partial));
+            check("Another pull cannot reclaim a live stage",
+                  fs::exists(stage / "bundle" / "model.json") && rejected());
+        }
+        return true;
+    }, context);
+    check("The owner releases its stage after activation", checked_owner && !fs::exists(stage));
     check("Activation replaces the ref without writing through it",
           !fs::equivalent(main, outside) && fs::file_size(outside) == 7);
     check("An update activates the new revision where the bundle was found",
           ref() == revision && FixtureHub::resolved() == incoming &&
               !fs::exists(hub.bundle_cache()));
     check("The new snapshot reuses the previous weights without fetching them",
-          fs::exists(old / weight) && fs::file_size(incoming / weight) == 4);
+          fs::exists(old / weight) && fs::file_size(incoming / weight) == 5);
+    for (const auto& active : {revision, std::string(FixtureHub::kSnapshot)}) {
+        FixtureHub::write(main, active);
+        int polls = 0;
+        context.cancel.should_cancel = [&] { return ++polls >= 2; };
+        check("Cancellation while verifying an existing revision stops the pull",
+              throws_exception(pull) && polls >= 2 && ref() == active);
+        context.cancel = {};
+    }
+    FixtureHub::write(main, revision);
     const auto stamp = fs::last_write_time(main);
 #ifndef _WIN32
     fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
@@ -1363,8 +1387,8 @@ void check_bundle_update() {
     fs::remove(managed / "snapshots" / ref() / weight);
     const auto origin = extra / hub.gguf_cache().filename() / "snapshots" /
                         FixtureHub::kGgufRevision / "model.gguf";
-    FixtureHub::write(origin, "GGUF");
-    FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUF");
+    FixtureHub::write(origin, "GGUFa");
+    FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
     pull();
     check("A nested managed cache takes precedence and gains its missing weight",
           FixtureHub::resolved() == managed / "snapshots" / ref() &&
@@ -1372,6 +1396,20 @@ void check_bundle_update() {
     loom::ops()->remove_self_managed_model(FixtureHub::model());
     check("Deleting the managed copy preserves the moved bundle",
           !fs::exists(managed) && FixtureHub::resolved() == incoming);
+    FixtureHub::write(repo / weight, "GGUFb");
+    bool listed_weight = false;
+    loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {
+        if (progress.file == weight.generic_string()) listed_weight = true;
+        return true;
+    }, context);
+    const auto current = FixtureHub::resolved();
+    std::string digest_error;
+    check("Only the lock supplies a weight also listed by the bundle",
+          !listed_weight && current != incoming &&
+              lemon::utils::HttpClient::verify_file_digest(
+                  (current / weight).string(), "sha256", lock["files"][0]["sha256"], digest_error));
+    check("Verifying the new revision applies the same origin policy", !throws_exception(pull));
+    fs::remove_all(repo / "parameter");
     ExtraModelsDirScope no_extra({});
     FixtureHub::write(repo / "tokenizer.json", "!!");
     check("A managed pull cannot expose a snapshot that failed its lock",

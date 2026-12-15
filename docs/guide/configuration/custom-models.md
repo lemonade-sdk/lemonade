@@ -385,7 +385,7 @@ To move a Loom bundle, put its entire cache folder (for example `models--loom-fu
 
 Lemonade uses and updates the first complete copy it finds, checking `models_dir` before `extra_models_dir`. If neither copy is complete, `pull` downloads into `models_dir`. An update in `extra_models_dir` needs write access to the bundle cache. A read-only mount such as the one below allows loading an existing bundle but prevents installing a new revision.
 
-Lemonade stages each update to a moved bundle outside `snapshots` so it can load the previous revision until the new one passes verification. After an interruption, a retry starts a fresh download and reuses matching weights from the installed bundle. To remove a moved bundle, delete its cache folder manually.
+Lemonade stages each update to a moved bundle outside `snapshots` so it can load the previous revision until the new one passes verification. After an interruption, the next update locks the staging directory, clears the unfinished download and reuses matching weights from the installed bundle. To remove a moved bundle, delete its cache folder manually.
 
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >

@@ -205,11 +205,12 @@ public:
     // parsing and digests as download_file, so a transfer that does not go over
     // HTTP can still honour a manifest hash. Returns true when the file matches
     // or nothing was expected; `error` describes a mismatch or a malformed
-    // expectation.
+    // expectation. Cancellation interrupts the read by throwing.
     static bool verify_file_digest(const std::string& path,
                                    const std::string& algorithm,
                                    const std::string& value,
-                                   std::string& error);
+                                   std::string& error,
+                                   const CancelToken& cancel = {});
 
     // A cancelled token stops the transfer between attempts and on the next
     // progress tick; the partial file survives for a later resume.
