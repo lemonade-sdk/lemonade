@@ -37,7 +37,9 @@ from pathlib import Path
 IS_WINDOWS = platform.system() == "Windows"
 BACKEND_VERSIONS_PATH = Path("src/cpp/resources/backend_versions.json")
 LEMOND_BACKEND_VERSIONS_PATH = Path("build/resources/backend_versions.json")
-SCENARIO_FILE = Path("src/cpp/resources/bench_scenarios.json")
+# The release scenarios end in a one-word question, which models that do not reason
+# answer in ~2 tokens: too few to measure decode on backends that report no timings.
+SCENARIO_FILE = Path(".github/scripts/bench_scenarios.json")
 ACCURACY_FILE = Path(__file__).with_name("accuracy_questions.json")
 # Each chat request may wait 600 s, so a hung server could otherwise eat the whole group job.
 # Stop asking after this many requests in a row get no reply.
