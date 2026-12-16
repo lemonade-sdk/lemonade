@@ -834,8 +834,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
         const bool shared =
             std::any_of(all_models.begin(), all_models.end(), [&info](const auto& entry) {
                 const auto& [name, other] = entry;
-                return name != info.model_name && other.recipe == info.recipe &&
-                       other.checkpoint() == info.checkpoint();
+                return name != info.model_name && other.downloaded &&
+                       other.recipe == info.recipe && other.checkpoint() == info.checkpoint();
             });
         if (shared) {
             LOG(INFO, kLog) << "Keeping " << info.checkpoint()

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -94,7 +95,7 @@ bool starts_with(const std::string& text, const std::string& prefix) {
 // model, device or flagfile flag from it would escape Lemonade's auth and routing.
 bool is_recordable_serve_arg(const std::string& arg) {
     static const char* const kPrefixes[] = {
-        "--memory_bytes=", "--parameter_mode=", "--pool_backing=",
+        "--memory_bytes=", "--memory_prewarm_bytes=", "--parameter_mode=", "--pool_backing=",
         "--state_slab_bytes=", "--weight_slab_bytes=",
     };
     for (const char* prefix : kPrefixes) {
@@ -386,11 +387,16 @@ std::vector<std::string> serve_args(const QuickStart& quick_start,
                                     bool preload, const std::string& custom_args) {
     std::vector<std::string> args = quick_start.args;
     if (!preload) args.erase(std::remove(args.begin(), args.end(), kPreloadFlag), args.end());
-    if (utils::custom_args_has_flag(utils::parse_custom_args(custom_args), "--memory_bytes")) {
+    const auto custom_args_map = utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+    const auto backing = custom_args_map.find("--pool_backing");
+    const bool fixed = backing != custom_args_map.end() && !backing->second.back().empty() &&
+                       backing->second.back().front() == "fixed";
+    if (fixed || custom_args_map.count("--memory_bytes")) {
         args.erase(std::remove_if(args.begin(), args.end(),
                                   [](const std::string& arg) {
                                       return starts_with(arg, "--pool_backing=") ||
-                                             starts_with(arg, "--memory_bytes=");
+                                             starts_with(arg, "--memory_bytes=") ||
+                                             starts_with(arg, "--memory_prewarm_bytes=");
                                   }),
                    args.end());
     }
@@ -431,8 +437,8 @@ json prepare_chat_request(json request, const std::string& model_id) {
                               !(*kwargs)["enable_thinking"].get<bool>();
     if (!thinking_off) return request;
 
-    // Lemonade sends reasoning_effort=none beside the template switch, and no
-    // Loom card accepts a reasoning effort.
+    // Legacy Lemonade thinking-off sends both controls. Keep the template
+    // switch for older cards; standalone native reasoning_effort is untouched.
     if (request.value("reasoning_effort", json()) == "none") request.erase("reasoning_effort");
 
     static const std::string kPrefix = "/no_think\n";
@@ -494,6 +500,63 @@ std::string startup_failure_detail(const std::vector<std::string>& output_lines)
     }
     if (detail.size() > kMaxChars) detail = "..." + detail.substr(detail.size() - kMaxChars);
     return detail;
+}
+
+std::string parse_system_version(const std::string& output) {
+    const auto first = output.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "unknown";
+    const auto line_end = output.find_first_of("\r\n", first);
+    const std::string line =
+        output.substr(first, line_end == std::string::npos ? std::string::npos : line_end - first);
+    static const std::regex kSemver(
+        R"((?:^|[^0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)?(?:[A-Za-z0-9.+-]*)?))");
+    std::smatch match;
+    if (std::regex_search(line, match, kSemver)) {
+        return "v" + match[1].str();
+    }
+    std::string lower = line;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.find("development") != std::string::npos) {
+        return "development";
+    }
+    return "detected";
+}
+
+bool system_version_matches_release(const std::string& system_version, const SdkRelease& release) {
+    auto strip_v = [](const std::string& value) -> std::string {
+        if (!value.empty() && (value.front() == 'v' || value.front() == 'V')) {
+            return value.substr(1);
+        }
+        return value;
+    };
+    const std::string installed = strip_v(system_version);
+    if (installed.empty() || !std::isdigit(static_cast<unsigned char>(installed.front()))) {
+        return false;
+    }
+    const std::string expected_version = strip_v(release.version);
+    const std::string expected_tag = strip_v(release.tag);
+    return (!expected_version.empty() && installed == expected_version) ||
+           (!expected_tag.empty() && installed == expected_tag);
+}
+
+RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
+                                     bool explicit_backend,
+                                     bool has_external_hrx_override,
+                                     const std::string& system_version,
+                                     const SdkRelease& release) {
+    if (requested_backend != "system") {
+        return RuntimeChoice::ManagedHrx;
+    }
+    if (explicit_backend) {
+        return RuntimeChoice::System;
+    }
+    if (has_external_hrx_override) {
+        return RuntimeChoice::ManagedHrx;
+    }
+    return system_version_matches_release(system_version, release)
+        ? RuntimeChoice::System
+        : RuntimeChoice::ManagedHrx;
 }
 
 std::vector<std::string> suggested_labels(const json& info, const std::string& name) {

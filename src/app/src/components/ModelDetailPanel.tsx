@@ -1659,7 +1659,7 @@ const ModelConfigurationTab: React.FC<{
     () => modelBaseTuningForModel(model, serverDefaultCtxSize),
     [model, serverDefaultCtxSize],
   );
-  const supportsContextSize = modelSupportsContextSize(model);
+  const supportsContextSize = modelSupportsContextSize(model, systemInfo);
   const activeRecipe = activeRecipeForModel(model);
   const recipeKeys = useMemo(() => tuningKeysForModel(model, systemInfo), [model, systemInfo]);
   // A selector labels its own resolved value, and voice keeps a custom entry
@@ -1749,7 +1749,7 @@ const ModelConfigurationTab: React.FC<{
     () => draftFromResolvedOptions(recipeKeys, serverSavedRecipeOptions, serverEffectiveRecipeOptions, offersResolvedValue),
     [offersResolvedValue, recipeKeys, serverEffectiveRecipeOptions, serverSavedRecipeOptions],
   );
-  const hasLoadSettingChanges = ctxSizeDraft !== savedLoadSettings.ctxSize
+  const hasLoadSettingChanges = (supportsContextSize && ctxSizeDraft !== savedLoadSettings.ctxSize)
     || !draftFieldsEqual(recipeKeys, recipeDraft, savedLoadSettings.recipe);
 
   useEffect(() => {
@@ -1813,7 +1813,7 @@ const ModelConfigurationTab: React.FC<{
   // Only the options this panel manages count: a reset here cannot claim to
   // clear a saved key it never shows.
   const hasSavedOptions = Object.keys(serverSavedRecipeOptions)
-    .some(key => key === 'ctx_size' || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
+    .some(key => (supportsContextSize && key === 'ctx_size') || key === 'merge_args' || recipeKeys.includes(key as keyof RecipeOptions));
 
   // Both sides of the comparison drop "auto" and the empty string, and an args
   // string is compared by what it sets rather than by how it was typed.
@@ -2350,12 +2350,53 @@ function roleLabel(role: string): string {
     .replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
+const FilePath: React.FC<{ path: string; fileName: string }> = ({ path, fileName }) => {
+  const { t } = useI18n();
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+  const handleClick = async () => {
+    setCopyState('idle');
+    try {
+      await copyTextToClipboard(path);
+      setCopyState('copied');
+      window.setTimeout(() => setCopyState(state => (state === 'copied' ? 'idle' : state)), 1200);
+    } catch {
+      setCopyState('failed');
+    }
+  };
+
+  const label = copyState === 'copied'
+    ? t('Copied path for {name}', { name: fileName })
+    : t('Copy path for {name}', { name: fileName });
+  return (
+    <div className="detail-files__path">
+      <Icon name="hard-drive" size={14} aria-hidden="true" />
+      <div className="detail-files__path-body">
+        <span className="detail-files__path-text">{path}</span>
+        <span className="detail-files__copy-error" role="status">
+          {copyState === 'failed' ? t('Could not copy the path. Select it above and copy it manually.') : ''}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={`detail-files__copy-path${copyState === 'copied' ? ' detail-files__copy-path--copied' : ''}${copyState === 'failed' ? ' detail-files__copy-path--failed' : ''}`}
+        onClick={handleClick}
+        title={label}
+        aria-label={label}
+      >
+        <Icon name={copyState === 'copied' ? 'check' : copyState === 'failed' ? 'alert' : 'copy'} size={14} aria-hidden="true" />
+      </button>
+    </div>
+  );
+};
+
 const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: boolean }> = ({ model, isActive }) => {
   const { t } = useI18n();
   const modelId = model ? String(model.id || '') : '';
   const [files, setFiles] = useState<ModelFileInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());
 
   useEffect(() => {
     if (!isActive) return;
@@ -2364,6 +2405,7 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     let cancelled = false;
     setLoading(true);
     setError(false);
+    setCollapsed(new Set());
     api.getModelFiles(modelId)
       .then(resp => {
         if (cancelled) return;
@@ -2403,44 +2445,98 @@ const ModelFilesTab: React.FC<{ model: ModelInfo | null | undefined; isActive: b
     );
   }
 
+  const pathIndexes = files.flatMap((file, idx) => (file.path ? [idx] : []));
+  const hasPaths = pathIndexes.length > 0;
+  const allCollapsed = hasPaths && pathIndexes.every(idx => collapsed.has(idx));
+  const toggleAll = () => setCollapsed(allCollapsed ? new Set() : new Set(pathIndexes));
+  const toggleOne = (idx: number) => setCollapsed(prev => {
+    const next = new Set(prev);
+    if (next.has(idx)) next.delete(idx); else next.add(idx);
+    return next;
+  });
+  const pathRowId = (idx: number) => `detail-files-path-${idx}`;
+
   return (
     <div className="detail-tab-content detail-files">
+      <div className="detail-files__toolbar">
+        <span className="detail-files__count">
+          {files.length === 1 ? t('1 file') : t('{count} files', { count: files.length })}
+          {hasPaths && <span className="detail-files__count-note"> · {t('Server paths')}</span>}
+        </span>
+        {hasPaths && (
+          <button
+            type="button"
+            className="btn btn--ghost detail-files__toggle-all"
+            onClick={toggleAll}
+            aria-expanded={!allCollapsed}
+          >
+            <Icon name={allCollapsed ? 'chevron-down' : 'chevron-up'} size={12} aria-hidden="true" />
+            <span>{allCollapsed ? t('Expand all') : t('Collapse all')}</span>
+          </button>
+        )}
+      </div>
       <table className="detail-files__table">
         <caption className="sr-only">Files backing {mdName(model) || modelId}</caption>
         <thead>
           <tr>
             <th scope="col">{t('File')}</th>
-                <th scope="col">{t('Role')}</th>
+                <th scope="col" className="detail-files__col-role">{t('Role')}</th>
                 <th scope="col" className="detail-files__col-size">{t('Size')}</th>
-                <th scope="col">{t('Status')}</th>
+                <th scope="col" className="detail-files__col-status">{t('Status')}</th>
           </tr>
         </thead>
         <tbody>
-          {files.map((file, idx) => (
-            <tr key={`${file.name}-${idx}`}>
-              <td className="detail-files__name">
-                <Icon name="file" size={14} aria-hidden="true" />
-                <span title={file.name}>{file.name}</span>
-              </td>
-              <td>
-                <span className="detail-files__role-badge">{roleLabel(file.role)}</span>
-              </td>
-              <td className="detail-files__col-size">{fmtBytes(file.size_bytes)}</td>
-              <td>
-                {file.exists ? (
-                  <span className="detail-files__status detail-files__status--present">
-                    <Icon name="check" size={14} aria-hidden="true" />
-                    <span>{t('Downloaded')}</span>
-                  </span>
-                ) : (
-                  <span className="detail-files__status detail-files__status--missing">
-                    <Icon name="download" size={14} aria-hidden="true" />
-                    <span>{t('Not downloaded')}</span>
-                  </span>
+          {files.map((file, idx) => {
+            const expanded = Boolean(file.path) && !collapsed.has(idx);
+            return (
+              <React.Fragment key={`${file.name}-${idx}`}>
+                <tr className={`detail-files__row${expanded ? ' detail-files__row--expanded' : ''}`}>
+                  <td className="detail-files__name">
+                    <div className="detail-files__name-inner">
+                      {file.path ? (
+                        <button
+                          type="button"
+                          className="detail-files__toggle"
+                          onClick={() => toggleOne(idx)}
+                          aria-expanded={expanded}
+                          aria-controls={expanded ? pathRowId(idx) : undefined}
+                          aria-label={expanded ? t('Hide path for {name}', { name: file.name }) : t('Show path for {name}', { name: file.name })}
+                        >
+                          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      <Icon name="file" size={14} aria-hidden="true" />
+                      <span title={file.name}>{file.name}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span className="detail-files__role-badge">{roleLabel(file.role)}</span>
+                  </td>
+                  <td className="detail-files__col-size">{fmtBytes(file.size_bytes)}</td>
+                  <td>
+                    {file.exists ? (
+                      <span className="detail-files__status detail-files__status--present">
+                        <Icon name="check" size={14} aria-hidden="true" />
+                        <span>{t('Downloaded')}</span>
+                      </span>
+                    ) : (
+                      <span className="detail-files__status detail-files__status--missing">
+                        <Icon name="download" size={14} aria-hidden="true" />
+                        <span>{t('Not downloaded')}</span>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+                {expanded && file.path && (
+                  <tr id={pathRowId(idx)} className="detail-files__path-row">
+                    <td colSpan={4}>
+                      <FilePath path={file.path} fileName={file.name} />
+                    </td>
+                  </tr>
                 )}
-              </td>
-            </tr>
-          ))}
+              </React.Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>

@@ -23,7 +23,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/unload`](#post-v1unload) | Unload a model |
 | `POST` | [`/v1/audio/generations`](#post-v1audiogenerations) | Generate audio (music or sound effects) from a text prompt |
 | `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a 3D mesh from an image |
-| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text or an image |
+| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text, images or a source video |
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
@@ -1529,7 +1529,7 @@ Errors carry a JSON `error` object.
 ## `POST /v1/videos`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
+Starts generating a video from a text prompt, optionally conditioned on images or a source video, and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1541,6 +1541,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `negative_prompt` | No | Text describing what to avoid. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `image` | No | Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the `image-to-video` label. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `references` | No | Media the clip is conditioned on. Each item has `media`, a file as raw base64, and an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends on; both need the `image-to-video` label, and `last_frame` also needs a first frame), `control` (a source video the clip follows; needs the `video-edit` label, or `ref-to-video` on TheNoise, which takes it as the first reference) or `reference` (the default: what the clip should look like; needs the `ref-to-video` label). On TheNoise, `frame` pins a reference to a frame, negative from the end; stable-diffusion.cpp takes one reference, without a frame. An item is at most 96 MiB encoded (72 MiB decoded), and the whole request at most 100 MiB. A model that cannot take an item answers 400. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `conditioning_strength` | No | How closely the clip follows the control video, on stable-diffusion.cpp only. Defaults to 1. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `duration` | No | Length of the clip in seconds. Approximate: it is converted to frames at `fps` and rounded to the nearest count the model takes, which is 4n+1 for Wan. `video_frames` wins when both are given. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `video_frames` | No | Number of frames to generate. Defaults to the model's `video_frames` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `fps` | No | Frames per second of the returned clip. Defaults to the model's `fps` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1556,6 +1558,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 The model loads when the job starts, not during this request.
 
 Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
+
+stable-diffusion.cpp reads a control video in AVI, animated WebP or WebM whose VP8 frames are all keyframes by itself. Other formats, such as a WebM recorded in a browser or an MP4, need FFmpeg on the server's `PATH` or in `SD_FFMPEG_PATH`; without it the video fails.
 
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 
@@ -1923,7 +1927,7 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.51.0~1892.baf2515c",
+  "version": "2026.52.0~1949.0c167ad4",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
   "models_generation": 4,
@@ -1932,32 +1936,32 @@ This endpoint does not take any parameters.
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 1066013033,
+      "last_use": 53265925,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7928,
+      "pid": 7900,
       "launch_command": [
         "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
         "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
+        "--parallel",
+        "1",
         "--port",
         "8002",
         "--jinja",
         "--metrics",
         "-lv",
         "4",
-        "--embeddings",
-        "--parallel",
-        "1"
+        "--embeddings"
       ],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": "--parallel 1"},
+      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
       "residency_class": "standard",
       "slot_pool": "standard/embedding",
       "status": "ready",
@@ -2025,6 +2029,7 @@ This endpoint does not take any parameters.
     - `kv` - `per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache.
     - `on_overflow` - For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown.
     - `verified` - `true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments.
+  - `reasoning_effort_levels` - Native reasoning effort values available for this loaded model, when known.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.
@@ -2295,7 +2300,7 @@ This endpoint does not take any parameters.
 
 ### Backend Tiers and Formats
 
-A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only backends on this system are guest backends stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
+A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only supported backends are experimental or guest stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
 
 | Format | Meaning |
 |--------|---------|

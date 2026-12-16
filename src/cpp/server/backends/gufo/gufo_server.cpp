@@ -9,6 +9,7 @@
 #include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
+#include "lemon/backends/gufo/reasoning_efforts.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
@@ -257,6 +258,23 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
     }
     parallel_report_ =
         parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
+    auto levels = reasoning::from_models(read_reasoning_metadata("/v1/models"), model_name);
+    if (!levels) {
+        const auto& architecture = model_info.gguf.architecture;
+        bool qwen38 = false;
+        // Only ambiguous Qwen architectures need another header scan.
+        if (gufo::needs_qwen_template(architecture)) {
+            GgufMetadata parsed;
+            bool matched = false;
+            if (parse_gguf_metadata(parsed, gguf_path, [&](const std::string& value) {
+                    matched = matched || gufo::is_qwen38_template(gguf_reader_detail::to_lower(value));
+                }) && parsed.architecture == architecture) {
+                qwen38 = matched;
+            }
+        }
+        levels = gufo::fallback_efforts(architecture, qwen38);
+    }
+    set_reasoning_effort_levels(std::move(*levels));
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
 }
 

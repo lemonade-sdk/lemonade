@@ -56,10 +56,6 @@ std::vector<std::string> lines_of(const std::string& text) {
     return lines;
 }
 
-const char* tool_name(ContainerTool tool) {
-    return tool == ContainerTool::Podman ? "podman" : "docker";
-}
-
 #ifndef _WIN32
 // Desktop distros often grant the logged-in account device access through
 // ACLs rather than render membership, so this tests access itself.
@@ -194,8 +190,17 @@ ContainerManager& ContainerManager::global() {
 
 std::optional<ContainerTool> ContainerManager::tool() const {
     if (host_.on_path("podman")) return ContainerTool::Podman;
+    // A client-only installation must not try to start a local engine.
+    if (!host_.env("CONTAINER_HOST").empty() && host_.on_path("podman-remote")) {
+        return ContainerTool::Podman;
+    }
     if (host_.on_path("docker")) return ContainerTool::Docker;
     return std::nullopt;
+}
+
+const char* ContainerManager::tool_name(ContainerTool tool) const {
+    if (tool == ContainerTool::Docker) return "docker";
+    return host_.on_path("podman") ? "podman" : "podman-remote";
 }
 
 std::optional<bool> ContainerManager::podman_info_rootless() const {
@@ -204,7 +209,7 @@ std::optional<bool> ContainerManager::podman_info_rootless() const {
         if (podman_rootless_) return podman_rootless_;
     }
     const CommandResult info = host_.run(
-        {"podman", "info", "--format",
+        {tool_name(ContainerTool::Podman), "info", "--format",
          "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{.Host.OCIRuntime.Name}}"},
         kCommandTimeoutSeconds, /*capture_stderr=*/false);
     if (info.exit_code != 0) return std::nullopt;
@@ -248,6 +253,10 @@ bool ContainerManager::own_podman_socket() const {
            host_.env("CONTAINER_HOST").rfind("unix://" + runtime_dir + "/", 0) == 0;
 }
 
+bool ContainerManager::local_podman_account() const {
+    return host_.env("CONTAINER_HOST").empty() || own_podman_socket();
+}
+
 std::vector<SetupFailure> ContainerManager::check_host() const {
     std::vector<SetupFailure> failures;
     const bool service = host_.account() == kServiceAccount;
@@ -277,10 +286,15 @@ std::vector<SetupFailure> ContainerManager::check_host() const {
     // With neither tool, the user is told to install Podman, so its group
     // check applies as well.
     if (!chosen) {
+        if (host_.on_path("podman-remote")) {
+            failures.push_back({"container_tool", "Podman remote endpoint is not configured",
+                                {"Set CONTAINER_HOST to the host Podman socket"}, ""});
+            return failures;
+        }
         failures.push_back({"container_tool", "podman is not on PATH",
                             {install_command(host_.read_file("/etc/os-release"), "podman", "Podman")}, ""});
     }
-    if (expect_rootless() && !host_.gpu_devices_accessible()) {
+    if (local_podman_account() && expect_rootless() && !host_.gpu_devices_accessible()) {
         failures.push_back({"device_groups", "Account cannot open the GPU devices",
                             {"sudo usermod -aG render " + member}, apply});
     }
@@ -289,9 +303,10 @@ std::vector<SetupFailure> ContainerManager::check_host() const {
 
 std::optional<SetupFailure> ContainerManager::check_podman() const {
     if (tool() != ContainerTool::Podman) return std::nullopt;
-    // Only local rootless Podman maps container IDs onto lemonade's own ranges;
-    // a root or remote Podman behind CONTAINER_HOST uses its own.
-    if (host_.account() == kServiceAccount && expect_rootless() && host_.on_path("getsubids")) {
+    // A foreign Podman socket uses the daemon account's groups and ID mappings,
+    // not the client's. The account's own socket still uses its local ranges.
+    if (local_podman_account() && host_.account() == kServiceAccount &&
+        expect_rootless() && host_.on_path("getsubids")) {
         const auto has_range = [this](const std::vector<std::string>& argv) {
             const CommandResult result =
                 host_.run(argv, kCommandTimeoutSeconds, /*capture_stderr=*/false);
@@ -308,17 +323,17 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
     }
     const std::optional<bool> rootless = podman_info_rootless();
     if (!rootless) {
-        // A shell's `podman info` reaches local Podman, not the CONTAINER_HOST
-        // lemond was given.
+        // A shell may not have the same CONTAINER_HOST as lemond.
         const std::string container_host = host_.env("CONTAINER_HOST");
-        std::string step = "Run `podman info` and fix the error it prints";
+        const std::string command = std::string(tool_name(ContainerTool::Podman)) + " info";
+        std::string step = "Run `" + command + "` and fix the error it prints";
         if (own_podman_socket()) {
             step = "systemctl --user enable --now podman.socket";
         } else if (!container_host.empty()) {
-            step = "Run `podman info` with CONTAINER_HOST=" + container_host +
+            step = "Run `" + command + "` with CONTAINER_HOST=" + container_host +
                    " and fix the error it prints";
         }
-        return SetupFailure{"podman_info", "`podman info` fails", {step}, ""};
+        return SetupFailure{"podman_info", "`" + command + "` fails", {step}, ""};
     }
     std::string runtime;
     {
@@ -331,7 +346,9 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
         return SetupFailure{
             "oci_runtime",
             "Rootless Podman runs containers with " + runtime + ", which cannot give them the GPU",
-            {install_command(host_.read_file("/etc/os-release"), "crun", "crun")}, ""};
+            {local_podman_account()
+                 ? install_command(host_.read_file("/etc/os-release"), "crun", "crun")
+                 : "Install crun on the Podman host and configure Podman to use it"}, ""};
     }
     // Podman 4's CNI backend gives an internal network no gateway on the host,
     // so rootful lemond cannot reach the container's address (see run_command).
@@ -344,7 +361,14 @@ std::optional<SetupFailure> ContainerManager::check_podman() const {
         const bool service = host_.account() == kServiceAccount;
         std::string step = "Run lemond as a regular account to use rootless Podman";
         std::string apply;
-        if (!host_.env("CONTAINER_HOST").empty()) {
+        if (!host_.on_path("podman")) {
+            step = "Set CONTAINER_HOST to a rootless Podman socket on the host";
+            if (service) {
+                step += " (in /etc/default/lemond for lemond.service)";
+            }
+            apply = "Restart lemond with the updated environment (sudo systemctl restart lemond "
+                    "for lemond.service, or recreate the Docker container if applicable)";
+        } else if (!host_.env("CONTAINER_HOST").empty()) {
             step = service ? "Remove CONTAINER_HOST from /etc/default/lemond to use rootless Podman"
                            : "Unset CONTAINER_HOST to use rootless Podman";
             if (service) apply = "sudo systemctl restart lemond";

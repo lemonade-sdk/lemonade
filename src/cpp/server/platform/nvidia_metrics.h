@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <iterator>
 #include <lemon/system_metrics_platform.h>
 #include <memory>
 #include <mutex>
@@ -20,6 +22,7 @@ namespace lemon {
 struct NvidiaNvmlDevice {
     int index = -1;
     std::string uuid;
+    std::string pci_bus_id;
     std::string name;
     std::string compute_cap;
     std::string driver_version;
@@ -42,6 +45,17 @@ constexpr unsigned int NVML_DRIVER_VERSION_BUFFER_SIZE = 96;
 struct nvmlUtilization_t {
     unsigned int gpu;
     unsigned int memory;
+};
+
+// ABI of nvmlDeviceGetPciInfo_v3.
+struct nvmlPciInfo_t {
+    char busIdLegacy[16];
+    unsigned int domain;
+    unsigned int bus;
+    unsigned int device;
+    unsigned int pciDeviceId;
+    unsigned int pciSubSystemId;
+    char busId[32];
 };
 
 struct nvmlMemory_t {
@@ -125,6 +139,14 @@ public:
                 }
             }
 
+            if (!include_utilization && get_pci_info_) {
+                nvmlPciInfo_t pci{};
+                if (get_pci_info_(device, &pci) == NVML_SUCCESS) {
+                    info.pci_bus_id = std::string(pci.busId,
+                        std::find(std::begin(pci.busId), std::end(pci.busId), '\0'));
+                }
+            }
+
             if (get_compute_cap_) {
                 int major = 0;
                 int minor = 0;
@@ -167,6 +189,7 @@ private:
     using GetHandleFn = nvmlReturn_t (*)(unsigned int, nvmlDevice_t*);
     using GetNameFn = nvmlReturn_t (*)(nvmlDevice_t, char*, unsigned int);
     using GetUuidFn = nvmlReturn_t (*)(nvmlDevice_t, char*, unsigned int);
+    using GetPciInfoFn = nvmlReturn_t (*)(nvmlDevice_t, nvmlPciInfo_t*);
     using GetComputeCapFn = nvmlReturn_t (*)(nvmlDevice_t, int*, int*);
     using GetDriverFn = nvmlReturn_t (*)(char*, unsigned int);
     using GetUtilizationFn = nvmlReturn_t (*)(nvmlDevice_t, nvmlUtilization_t*);
@@ -187,6 +210,7 @@ private:
     GetHandleFn get_handle_ = nullptr;
     GetNameFn get_name_ = nullptr;
     GetUuidFn get_uuid_ = nullptr;
+    GetPciInfoFn get_pci_info_ = nullptr;
     GetComputeCapFn get_compute_cap_ = nullptr;
     GetDriverFn get_driver_ = nullptr;
     GetUtilizationFn get_utilization_ = nullptr;
@@ -306,6 +330,7 @@ private:
             "nvmlDeviceGetHandleByIndex_v2", "nvmlDeviceGetHandleByIndex");
         get_name_ = load_symbol<GetNameFn>("nvmlDeviceGetName");
         get_uuid_ = load_symbol<GetUuidFn>("nvmlDeviceGetUUID");
+        get_pci_info_ = load_symbol<GetPciInfoFn>("nvmlDeviceGetPciInfo_v3");
         get_compute_cap_ = load_symbol<GetComputeCapFn>("nvmlDeviceGetCudaComputeCapability");
         get_driver_ = load_symbol<GetDriverFn>("nvmlSystemGetDriverVersion");
         get_utilization_ = load_symbol<GetUtilizationFn>("nvmlDeviceGetUtilizationRates");

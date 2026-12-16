@@ -16,6 +16,8 @@ import requests
 
 from utils.server_base import (
     ServerTestBase,
+    ensure_optional_backend,
+    get_config,
     run_server_tests,
     pull_model_with_retry,
 )
@@ -164,6 +166,20 @@ class SystemOneTests(ServerTestBase):
 
     def test_005_systemone_label_on_onnx_error(self):
         """A `systemone` label on a backend that cannot answer is refused before a load."""
+        if get_config()["offline"]:
+            response = requests.get(
+                f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+            )
+            response.raise_for_status()
+            state = response.json()["recipes"]["onnxruntime"]["backends"]["cpu"][
+                "state"
+            ]
+            if state not in ("installed", "update_available", "update_required"):
+                self.skipTest(
+                    "ONNX Runtime must be installed before running this test offline"
+                )
+
+        ensure_optional_backend("onnxruntime", "cpu")
         name = "user.OnnxLabelledSystemOne"
         response = requests.post(
             f"{self.base_url}/models/register",
