@@ -53,6 +53,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `max_tokens` | No | Upper bound on generated tokens. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `max_completion_tokens` | No | OpenAI's name for `max_tokens`. Send one of the two: when both are sent, the backend picks, and llama.cpp uses `max_tokens` while vLLM uses `max_completion_tokens`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `enable_thinking` | No | Lemonade extension: `false` turns off reasoning on models that think. `thinking: false` does the same, and `enable_thinking` wins when both are sent. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `reasoning_effort` | No | Model-native reasoning effort. Use a value from the loaded model's `reasoning_effort_levels` in `/v1/health`, when available. Omit for model default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `route_trace` | No | Lemonade extension for `collection.router` models: `true` adds the per-condition `trace` to `x_lemonade_route`. Defaults to `false`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `ctx_size` | No | Lemonade extension: context size to load the model with, when this request loads it. Ignored when the model is already loaded. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
@@ -105,38 +106,47 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 
 ```json
 {
-  "id": "chatcmpl-cJjl2vW81HgtjvknoAdqxCGKeEtNOG4u",
+  "id": "chatcmpl-e29HJzY3Mcu5lTqa8gO5ele1wNPhPQDA",
   "object": "chat.completion",
-  "created": 1793827645,
+  "created": 1797182243,
   "model": "Qwen3-0.6B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "The population of Paris, France, is approximately **1,215,000** as of the latest available data. This number reflects the city's significant size and historical importance as the capital of France.",
-        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think... I remember ... (1,176 characters)"
+        "content": "The population of Paris, France, is approximately **2.5 million**. This number is widely recognized and cited in official sources, including local government statistics and international demographic reports.",
+        "reasoning_content": "Okay, so I need to find out the population of Paris. Let me think. I remember that Paris is a city in France, right? And I think it's a big city with a lot of people. But how do I find the exact number?\n\nWait, maybe I should check some sources. I recall that the population of Paris is around 2.5 million people. But I'm not sure. Let me think. Oh right, I think it's approximately 2.5 million. But I'm not 100% sure. Maybe I should verify this. Alternatively, I remember that some sources mention around 2.5 million or 2.4 million. But I think the correct answer is 2.5 million. Yeah, I think that's it.\n"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 15,
-    "completion_tokens": 364,
-    "total_tokens": 379,
+    "completion_tokens": 201,
+    "total_tokens": 216,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 3151.928,
-    "predicted_n": 364,
-    "predicted_per_second": 115.16760535139127,
-    "predicted_per_token_ms": 8.682997245179063,
-    "prompt_ms": 220.395,
+    "predicted_ms": 654.259,
+    "predicted_n": 201,
+    "predicted_per_second": 305.68933709738803,
+    "predicted_per_token_ms": 3.2712950000000003,
+    "prompt_ms": 528.956,
     "prompt_n": 15,
-    "prompt_per_second": 68.05962022731913,
-    "prompt_per_token_ms": 14.693000000000001
+    "prompt_per_second": 28.357746201952523,
+    "prompt_per_token_ms": 35.263733333333334
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 15,
+    "evaluated_prompt_tokens": 15,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 15,
+    "capacity_tokens": 40960,
+    "retained_context_tokens": 215
   }
 }
 ```
@@ -172,11 +182,11 @@ Both non-streaming and `stream: true` are supported. In streaming mode the media
 **Response:** `200 OK`
 
 ```text
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": "Okay"}, "finish_reason": null}]}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182243, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {"reasoning_content": ","}, "finish_reason": null}]}
 ...
-data: {"id": "chatcmpl-wxj9daQs3ergHalVloBeoyJ4OdbfJERB", "object": "chat.completion.chunk", "created": 1795449067, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b12633-9c10c94e1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": {"cache_n": 14, "prompt_n": 1, "prompt_ms": 3.862, "prompt_per_token_ms": 3.862, "prompt_per_second": 258.9331952356292, "predicted_n": 220, "predicted_ms": 607.302, "predicted_per_token_ms": 2.773068493150685, "predicted_per_second": 360.6113597518204}}
+data: {"id": "chatcmpl-GgS9ZnccBTb9iKidSStuQb4hLTQ0irOJ", "object": "chat.completion.chunk", "created": 1797182244, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf", "system_fingerprint": "b13171-88405c1af", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "x_lemonade_context": {"slot_id": 0, "last_prompt_tokens": 15, "evaluated_prompt_tokens": 1, "cached_prompt_tokens": 14, "uncached_prompt_tokens": 1, "capacity_tokens": 40960, "retained_context_tokens": 250}}
 data: [DONE]
 ```
 
@@ -240,38 +250,47 @@ Asks a vision model what `image.png` shows. A `messages[*].content` array mixes 
 
 ```json
 {
-  "id": "chatcmpl-bykV6FdzHGGdiC5ePf9PBFOxRu0AFTBi",
+  "id": "chatcmpl-QW7LABfRBGas22Frd0VEQn2p8pOcSi9I",
   "object": "chat.completion",
-  "created": 1793827657,
+  "created": 1797182265,
   "model": "Qwen3.5-0.8B-GGUF",
-  "system_fingerprint": "b12109-13ec8f614",
+  "system_fingerprint": "b13171-88405c1af",
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "This is a logo image featuring a solid red circle centered on a gradient background. The background transitions from a teal and green mix on the left to a grey on the right side.",
-        "reasoning_content": "The user wants me to identify the visual content of the provided image.\n\n1.  **A... (1,535 characters)"
+        "content": "Based on the visual content, this image shows a simple graphic design featuring a **red circle**.\n\nHere are the specific details:\n*   **The Circle:** A large, solid red circle is the main focus. It is positioned centrally on a gradient background.\n*   **The Background:** The gradient is a mix of blue on the left side and a greyish-blue/greenish tone on the right. This looks like the common background used for social media posts or cards (like Instagram or Twitter).",
+        "reasoning_content": "The user wants me to identify the content of the provided image.\n\n1.  **Analyze ... (1,814 characters)"
       },
       "finish_reason": "stop"
     }
   ],
   "usage": {
     "prompt_tokens": 82,
-    "completion_tokens": 405,
-    "total_tokens": 487,
+    "completion_tokens": 540,
+    "total_tokens": 622,
     "prompt_tokens_details": {"cached_tokens": 0}
   },
   "timings": {
     "cache_n": 0,
-    "predicted_ms": 1989.104,
-    "predicted_n": 405,
-    "predicted_per_second": 203.10652434462952,
-    "predicted_per_token_ms": 4.923524752475248,
-    "prompt_ms": 465.51,
+    "predicted_ms": 4867.6,
+    "predicted_n": 540,
+    "predicted_per_second": 110.7321883474402,
+    "predicted_per_token_ms": 9.030797773654918,
+    "prompt_ms": 8649.348,
     "prompt_n": 82,
-    "prompt_per_second": 176.15088827307684,
-    "prompt_per_token_ms": 5.676951219512195
+    "prompt_per_second": 9.480483384412327,
+    "prompt_per_token_ms": 105.47985365853658
+  },
+  "x_lemonade_context": {
+    "slot_id": 0,
+    "last_prompt_tokens": 82,
+    "evaluated_prompt_tokens": 82,
+    "cached_prompt_tokens": 0,
+    "uncached_prompt_tokens": 82,
+    "capacity_tokens": 262144,
+    "retained_context_tokens": 621
   }
 }
 ```
@@ -371,6 +390,14 @@ Runs the [server-side tools](#server-side-tools) loop on `LMX-Omni-5.5B-Lite`, w
   - `prompt_tokens_details` - Breakdown of the prompt tokens, such as `cached_tokens`, when the backend reports it.
 - `timings` - Prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 #### Event stream
 
@@ -396,6 +423,14 @@ A chunk of the assistant's message.
 - `usage` - Token counts for the request, on an extra last chunk with an empty `choices`. Sent when the request sets `stream_options.include_usage`, and always by vLLM models.
 - `timings` - Final chunk only: prompt processing and generation timings, passed through from backends that report them, such as llama.cpp.
 - `x_lemonade_route` - The routing decision, when `model` names a `collection.router` model. See [Routing](./router.md#routing-collectionrouter) for the decision object.
+- `x_lemonade_context` - Final choice chunk only: Request-scoped context for single-choice chat completions. Only available fields are returned.
+  - `slot_id` - Actual backend slot ID, when reported.
+  - `last_prompt_tokens` - Total prepared prompt tokens, including cached tokens.
+  - `evaluated_prompt_tokens` - Newly processed prompt tokens, when directly reported by the backend.
+  - `cached_prompt_tokens` - Prompt tokens reused from cache, when reported.
+  - `uncached_prompt_tokens` - Total prompt tokens minus cached prompt tokens, when both are reported. Not a measurement of execution work.
+  - `capacity_tokens` - Loaded model context limit (per slot when applicable), not free shared KV capacity.
+  - `retained_context_tokens` - Logical tokens retained in the slot at completion, not physical KV-cache occupancy.
 
 ##### Error event
 
@@ -1829,6 +1864,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `owned_by` - Always `"lemonade"`.
   - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+  - `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
   - `size` - Size in GB; omitted when unknown.
   - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
   - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.
@@ -2018,6 +2054,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `owned_by` - Always `"lemonade"`.
 - `checkpoint` - The main checkpoint in the model's registry; see `registry_source`.
 - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
+- `supported_backends` - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.
 - `size` - Size in GB; omitted when unknown.
 - `max_context_window` - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.
 - `context_length` - Tokens the model handles in one request: the loaded `ctx_size` while it runs, else the configured `ctx_size`, else `max_context_window`; omitted when none is known.

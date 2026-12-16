@@ -143,6 +143,7 @@ function normalizeLoadedModel(model: unknown): LoadedModel | null {
     last_use: Number(model.last_use || Date.now()),
     labels: Array.isArray(model.labels) ? model.labels.filter((value): value is string => typeof value === 'string') : undefined,
     capabilities: Array.isArray(model.capabilities) ? model.capabilities.filter((value): value is string => typeof value === 'string') : undefined,
+    reasoning_effort_levels: Array.isArray(model.reasoning_effort_levels) ? model.reasoning_effort_levels.filter((value): value is string => typeof value === 'string') : undefined,
     input_modalities: Array.isArray(model.input_modalities) ? model.input_modalities.filter((value): value is string => typeof value === 'string') : undefined,
     output_modalities: Array.isArray(model.output_modalities) ? model.output_modalities.filter((value): value is string => typeof value === 'string') : undefined,
     recipe_options: isObject(model.recipe_options) ? model.recipe_options : undefined,
@@ -246,6 +247,7 @@ export interface LoadedModel {
   last_use: number;
   labels?: string[];
   capabilities?: string[];
+  reasoning_effort_levels?: string[];
   input_modalities?: string[];
   output_modalities?: string[];
   recipe_options?: Record<string, unknown>;
@@ -269,6 +271,7 @@ export interface ModelInfo {
   name?: string;
   display_name?: string;
   labels?: string[];
+  supported_backends?: string[];
   user_registered?: boolean;
   size?: number;
   recipes?: Record<string, unknown>[];
@@ -315,6 +318,7 @@ export interface ModelFileInfo {
   role: string;
   size_bytes: number;
   exists: boolean;
+  path?: string;
 }
 
 /** Response shape of GET /api/v1/models/{id}/files. */
@@ -1638,7 +1642,7 @@ class LemonadeAPI {
   async getModelFiles(id: string): Promise<ModelFilesResponse | null> {
     try {
       const data = await this._json<ModelFilesResponse>(
-        `/api/v1/models/${encodeURIComponent(id)}/files`,
+        `/api/v1/models/${encodeURIComponent(id)}/files?include_paths=true`,
       );
       if (!data || !Array.isArray(data.files)) return null;
       return data;

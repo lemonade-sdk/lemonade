@@ -14,6 +14,7 @@ jobs:
   classify-small-docs-pr:
     name: Classify small docs PR (Routing Schema)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -38,6 +39,7 @@ jobs:
       (needs.classify-small-docs-pr.result != 'success' ||
        needs.classify-small-docs-pr.outputs.docs_only != 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: {}
     steps:
       - name: Allow full CI
@@ -49,6 +51,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Routing schema + fixtures
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
