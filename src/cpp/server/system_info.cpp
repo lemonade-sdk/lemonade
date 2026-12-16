@@ -2085,7 +2085,7 @@ std::string SystemInfo::check_guest_backend_installed(const std::string& recipe,
         if (state == "unsupported") {
             continue;
         }
-        if (info.value("tier", "") != backend_tier_to_string(BackendTier::Guest)) {
+        if (info.value("tier", "") == backend_tier_to_string(BackendTier::Core)) {
             return "";
         }
         if (is_installed_state(state)) {
@@ -2098,9 +2098,9 @@ std::string SystemInfo::check_guest_backend_installed(const std::string& recipe,
     if (guest_backend.empty()) {
         return "";
     }
-    return "This model runs only on the guest backend " + guest_backend +
-           ", which is not installed. Install it with `lemonade backends install " +
-           guest_backend + "` to use this model.";
+    return "This model requires an installed experimental or guest backend. "
+           "Install a compatible backend, for example with `lemonade backends install " +
+           guest_backend + "`, to use this model.";
 }
 
 std::vector<SystemInfo::RecipeStatus> SystemInfo::get_all_recipe_statuses() {
