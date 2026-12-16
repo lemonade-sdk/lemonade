@@ -62,7 +62,7 @@ runs:
 
         # This action extracts the .deb instead of installing it system-wide.
         # Install the package's declared runtime dependencies first, otherwise
-        # newly linked shared libraries such as mbedcrypto are missing when the
+        # newly linked shared libraries are missing when the
         # extracted binaries are executed below.
         DEB_DEPENDS=$(dpkg-deb -f "$DEB_FILE" Depends 2>/dev/null || true)
         if [ -n "$DEB_DEPENDS" ] && command -v apt-get >/dev/null 2>&1; then

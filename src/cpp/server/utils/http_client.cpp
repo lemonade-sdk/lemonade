@@ -18,7 +18,7 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-#include <mbedtls/md.h>
+#include <openssl/evp.h>
 
 namespace fs = std::filesystem;
 
@@ -148,48 +148,31 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const std::string& git_blob_prefix) {
     HashCheckResult result;
 
-    const mbedtls_md_type_t md_type =
-        (expected.algorithm == "sha256") ? MBEDTLS_MD_SHA256 :
-        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? MBEDTLS_MD_SHA1 :
-        MBEDTLS_MD_NONE;
+    const EVP_MD* md =
+        (expected.algorithm == "sha256") ? EVP_sha256() :
+        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? EVP_sha1() :
+        nullptr;
 
-    if (md_type == MBEDTLS_MD_NONE) {
+    if (!md) {
         result.error = "unsupported hash algorithm: " + expected.algorithm;
         return result;
     }
 
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(md_type);
-    if (!md_info) {
-        result.error = "mbedTLS digest algorithm is unavailable: " + expected.algorithm;
-        return result;
-    }
-
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    auto cleanup = [&ctx]() {
-        mbedtls_md_free(&ctx);
-    };
-
-    if (mbedtls_md_setup(&ctx, md_info, 0) != 0 ||
-        mbedtls_md_starts(&ctx) != 0) {
-        cleanup();
-        result.error = "failed to initialize mbedTLS digest context";
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(
+        EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1) {
+        result.error = "failed to initialize OpenSSL digest context";
         return result;
     }
 
     if (!git_blob_prefix.empty() &&
-        mbedtls_md_update(&ctx,
-                          reinterpret_cast<const unsigned char*>(git_blob_prefix.data()),
-                          git_blob_prefix.size()) != 0) {
-        cleanup();
-        result.error = "failed to hash Git blob prefix with mbedTLS";
+        EVP_DigestUpdate(ctx.get(), git_blob_prefix.data(), git_blob_prefix.size()) != 1) {
+        result.error = "failed to hash Git blob prefix with OpenSSL";
         return result;
     }
 
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
-        cleanup();
         result.error = "failed to open file for hash verification";
         return result;
     }
@@ -200,29 +183,24 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
-            mbedtls_md_update(&ctx, buffer.data(), static_cast<size_t>(count)) != 0) {
-            cleanup();
-            result.error = "failed while hashing file with mbedTLS";
+            EVP_DigestUpdate(ctx.get(), buffer.data(), static_cast<size_t>(count)) != 1) {
+            result.error = "failed while hashing file with OpenSSL";
             return result;
         }
     }
     if (file.bad()) {
-        cleanup();
         result.error = "failed while reading file for hash verification";
         return result;
     }
 
-    unsigned char digest[MBEDTLS_MD_MAX_SIZE] = {};
-    if (mbedtls_md_finish(&ctx, digest) != 0) {
-        cleanup();
-        result.error = "failed to finalize mbedTLS digest";
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
+    unsigned int digest_len = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &digest_len) != 1) {
+        result.error = "failed to finalize OpenSSL digest";
         return result;
     }
 
-    const size_t digest_len = static_cast<size_t>(mbedtls_md_get_size(md_info));
-    cleanup();
-
-    result.actual = bytes_to_hex(digest, digest_len);
+    result.actual = bytes_to_hex(digest, static_cast<size_t>(digest_len));
     result.ok = (lower_copy(result.actual) == expected.value);
     return result;
 }

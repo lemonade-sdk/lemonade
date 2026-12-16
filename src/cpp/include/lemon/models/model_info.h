@@ -123,6 +123,9 @@ struct ModelInfo {
     // Null for every other recipe. shared_ptr keeps ModelInfo copies cheap.
     std::shared_ptr<const RoutePolicy> route_policy;
 
+    // Registration identity survives projection to a public (possibly bare) name.
+    bool user_registered = false;
+
     // Look up an extra field, returning a default when absent.
     template <typename T>
     T extra(const std::string& key, const T& fallback) const {

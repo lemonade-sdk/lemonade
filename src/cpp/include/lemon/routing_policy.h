@@ -78,6 +78,13 @@ struct RouteContext {
         std::size_t chars = 0;       // UTF-8 byte count of `input`
         std::size_t total_chars = 0; // UTF-8 byte count of all request text
 
+        // Conversation depth: the count of user-role turns in the request's
+        // `messages` (chat/completions) or `input` (Responses) array, at
+        // least 1 for any request that reaches the engine. Harness-agnostic
+        // (pure message count, no tool-call/error semantics) — see
+        // min_turns/max_turns.
+        std::size_t turn_count = 0;
+
         // The caller's requested output-length ceiling (OpenAI `max_tokens` /
         // `max_completion_tokens`), when present. This is a ceiling, not an
         // estimate of actual completion length — nullopt when the caller
@@ -261,9 +268,16 @@ struct CostServices {
 
 // What a classifier sees when evaluated. Holds the request plus the injected
 // services it may call. The const& outlive the call.
+//
+// cost_services is by-value (unlike its const& siblings above) so existing
+// aggregate brace-init call sites that predate the "cost" classifier keep
+// compiling unchanged — an omitted trailing member just default-constructs an
+// empty CostServices, whereas a reference member has no such safe default.
+// Do not change this to a const&.
 struct ClassifierContext {
     const RouteContext& request;
     const ClassifierServices& services;
+    CostServices cost_services;
 };
 
 // Abstract base for every classifier type (semantic_similarity, classifier,
@@ -420,6 +434,10 @@ struct EvalContext {
     // ASCII-lowered copy of request.input, memoized so keyword leaves fold the
     // input at most once per request (the input is constant within a request).
     std::optional<std::string> lowered_input;
+
+    // By-value for the same reason as ClassifierContext::cost_services above —
+    // existing brace-init call sites that omit this field must keep compiling.
+    CostServices cost_services;
 };
 
 // A node in a rule's compiled match tree. Both composites (all/any/not) and

@@ -71,7 +71,9 @@ const RouteArg kLlamacppBackend{"llamacpp_backend", ArgIn::JsonBody, {{"type", j
 const RouteArg kLlamacppArgs{"llamacpp_args", ArgIn::JsonBody, {{"type", json::array({"string", "null"})}}, false, Support::Available,
                              "`llamacpp`: extra arguments for `llama-server`. Flags Lemonade sets itself are rejected, "
                              "with their aliases: `-m`, `--port`, `--ctx-size`, `--jinja`, `--device`, `--mmproj`, "
-                             "`--model-draft`, `--embeddings`, `--reranking` and `--metrics`."};
+                             "`--model-draft`, `--embeddings`, `--reranking` and `--metrics`. `--no-mmproj` is "
+                             "allowed: it loads a vision model without its projector, saving the projector's memory; "
+                             "load again without it to enable image input."};
 const RouteArg kWhispercppBackend{"whispercpp_backend", ArgIn::JsonBody, {{"type", json::array({"string", "null"})}}, false, Support::Available,
                                   "`whispercpp`: the whisper.cpp backend, such as `cpu`, `npu`, `vulkan`, `rocm` or "
                                   "`metal`. [`/v1/system-info`](#get-v1system-info) lists the ones this system supports."};

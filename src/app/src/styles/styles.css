@@ -2807,6 +2807,7 @@ input[type="checkbox"]:disabled {
 .cap-chip--transcription,
 .cap-chip--audio         { --cap-color: var(--cap-audio); }
 .cap-chip--tts           { --cap-color: var(--cap-tts); }
+.cap-chip--video         { --cap-color: var(--cap-video); }
 
 /* ---------- Applied list ---------- */
 
@@ -5389,6 +5390,18 @@ optgroup {
   width: min(100%, 420px);
 }
 
+.message__video {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-3);
+}
+
+.message__video video {
+  width: min(100%, 640px);
+  border-radius: var(--radius-md);
+  background: #000;
+}
+
 .message__images--generated {
   margin-top: var(--space-3);
   margin-bottom: 0;
@@ -5671,6 +5684,7 @@ optgroup {
 .message__actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-2);
 }
@@ -10978,6 +10992,7 @@ optgroup {
 /* ---------- Generated audio + 3D modalities ---------- */
 .cap-badge--audio-gen { background: color-mix(in srgb, var(--cap-audio-generation) 16%, transparent); color: var(--cap-audio-generation); }
 .cap-badge--model3d { background: color-mix(in srgb, var(--cap-model3d) 17%, transparent); color: color-mix(in srgb, var(--cap-model3d) 75%, var(--text-primary)); }
+.cap-badge--video { background: color-mix(in srgb, var(--cap-video) 16%, transparent); color: var(--cap-video); }
 .composer__mode-badge--audio-gen { color: var(--cap-audio-generation); background: color-mix(in srgb, var(--cap-audio-generation) 12%, transparent); }
 .composer__mode-badge--model3d { color: var(--cap-model3d); background: color-mix(in srgb, var(--cap-model3d) 12%, transparent); }
 
@@ -11275,7 +11290,8 @@ optgroup {
   }
 }
 
-.message__audio-download {
+.message__audio-download,
+.message__video-download {
   align-self: flex-start;
   margin-top: var(--space-2);
   text-decoration: none;

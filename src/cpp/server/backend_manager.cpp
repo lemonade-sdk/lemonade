@@ -2,9 +2,11 @@
 #include "lemon/backend_version_policy.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_ops.h"
+#include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_source.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/loom/loom_bundle.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
@@ -12,6 +14,7 @@
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/utils/long_path.h"
 #include "lemon/utils/path_utils.h"
 #include <atomic>
 #include <chrono>
@@ -826,12 +829,23 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     const std::string existing_backend_binary =
         installed_backend_binary_path(*spec, resolved_backend);
     const bool has_existing_backend = !existing_backend_binary.empty();
+    const auto can_use_existing_backend = [&] {
+        if (!has_existing_backend) return false;
+        if (!spec->build_matches ||
+            !backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
+            return true;
+        }
+        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        const auto params = spec->install_params_fn(resolved_backend, pinned);
+        return spec->build_matches(
+            backends::BackendUtils::get_install_directory(recipe, resolved_backend), params.filename);
+    };
 
     if (auto* cfg = RuntimeConfig::global()) {
         const bool offline = cfg->offline();
         const bool no_fetch = cfg->no_fetch_executables();
         if (offline || no_fetch) {
-            if (!force && has_existing_backend) {
+            if (!force && can_use_existing_backend()) {
                 LOG(WARNING, "BackendManager")
                     << (offline ? "offline mode" : "Fetching executable artifacts is disabled")
                     << "; using installed " << recipe << ":" << resolved_backend
@@ -856,7 +870,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             // get_install_params below reports the same failure.
         }
     }
-    if (!force && has_existing_backend && !backend_download_service_reachable(direct_url)) {
+    if (!force && can_use_existing_backend() && !backend_download_service_reachable(direct_url)) {
         // enter install_from_github() when GitHub is reachable, so available
         // backend updates are applied before the model starts. Only skip the
         // update path when the machine is effectively offline and a usable
@@ -869,7 +883,25 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         return;
     }
 
-    auto params = get_install_params(recipe, resolved_backend);
+    InstallParams params;
+    try {
+        params = get_install_params(recipe, resolved_backend);
+    } catch (const NetworkException& e) {
+        if (force || !has_existing_backend) throw;
+        const auto pinned = get_version_from_config(recipe, resolved_backend);
+        if (!can_reuse_pinned_backend(
+                backends::BackendUtils::get_bin_config_value(recipe, resolved_backend), pinned,
+                read_version_file(backends::BackendUtils::get_installed_version_file(*spec, resolved_backend))) ||
+            !backends::ops_for(recipe)->check_install(resolved_backend, true).installed) {
+            throw;
+        }
+        LOG(WARNING, "BackendManager")
+            << "Release metadata for " << recipe << ":" << resolved_backend
+            << " is unavailable (" << e.what() << "); using complete installed version "
+            << pinned << std::endl;
+        report_backend_ready(recipe, resolved_backend, progress_cb);
+        return;
+    }
 
     // Check if we need to download additional runtime components after the main backend.
     // `will_install_therock` intentionally answers whether TheRock is applicable
@@ -988,7 +1020,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     bool backend_committed = false;
 
     auto handle_install_failure = [&](const std::string& message) -> bool {
-        if (backend_committed || !has_existing_backend || force) {
+        if (backend_committed || force || !can_use_existing_backend()) {
             if (!backend_install_dir_existed_before) {
                 std::error_code cleanup_ec;
                 fs::remove_all(backend_install_dir, cleanup_ec);
@@ -1102,16 +1134,18 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     const auto install_dir = backends::BackendUtils::get_install_directory(
         spec->recipe, recipe == "loom" && resolved_backend == "hrx" ? "" : resolved_backend);
 
-    if (fs::exists(install_dir)) {
+    // Unprefixed, a tree past MAX_PATH reads as nothing to uninstall.
+    const fs::path install_tree = utils::long_path(install_dir);
+    if (fs::exists(install_tree)) {
         // On Windows, antivirus scanning or indexing can briefly lock files after extraction.
         // Retry a few times with a short delay to handle transient locks.
         std::error_code ec;
         for (int attempt = 0; attempt < 5; ++attempt) {
-            fs::remove_all(install_dir, ec);
-            if (!ec || !fs::exists(install_dir)) break;
+            utils::remove_all_long(install_tree, ec);
+            if (!ec || !fs::exists(install_tree)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
-        if (ec && fs::exists(install_dir)) {
+        if (ec && fs::exists(install_tree)) {
             throw std::runtime_error("Failed to remove " + install_dir + ": " + ec.message());
         }
         LOG(DEBUG, "BackendManager") << "Removed: " << install_dir << std::endl;

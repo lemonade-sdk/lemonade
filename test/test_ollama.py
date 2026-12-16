@@ -13,7 +13,9 @@ import base64
 import json
 import platform
 import sys
+import threading
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
 try:
@@ -1422,6 +1424,243 @@ class OllamaTests(ServerTestBase):
             self.assertIn(
                 "context", error_payloads[0].get("error", {}).get("message", "")
             )
+
+    def test_028a_anthropic_thinking_tool_roundtrip(self):
+        """Preserve reasoning and tool history through the OpenAI-wire adapter."""
+        provider = "testthinking" + uuid.uuid4().hex[:8]
+        upstream_id = "thinking-model"
+        seen = []
+        tool = {
+            "id": "call_thinking",
+            "type": "function",
+            "function": {"name": "ping", "arguments": "{}"},
+        }
+
+        class MockProvider(BaseHTTPRequestHandler):
+            def send_json(self, data):
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                if self.path.rstrip("/").endswith("/models"):
+                    self.send_json(
+                        {
+                            "object": "list",
+                            "data": [{"id": upstream_id, "object": "model"}],
+                        }
+                    )
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):  # noqa: N802
+                if "/chat/completions" not in self.path:
+                    self.send_error(404)
+                    return
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(body)
+                common = {"id": "cmpl-thinking", "created": 1, "model": upstream_id}
+                if not body.get("stream"):
+                    self.send_json(
+                        {
+                            **common,
+                            "object": "chat.completion",
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": None,
+                                        "reasoning_content": "Need a tool.",
+                                        "tool_calls": [tool],
+                                    },
+                                    "finish_reason": "tool_calls",
+                                }
+                            ],
+                            "usage": {
+                                "prompt_tokens": 5,
+                                "completion_tokens": 4,
+                                "total_tokens": 9,
+                            },
+                        }
+                    )
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for delta, reason in [
+                    ({"role": "assistant", "reasoning_content": "Result "}, None),
+                    ({"tool_calls": []}, None),
+                    ({"reasoning_content": "received."}, None),
+                    ({"content": "pong"}, "stop"),
+                ]:
+                    chunk = {
+                        **common,
+                        "object": "chat.completion.chunk",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta,
+                                "finish_reason": reason,
+                            }
+                        ],
+                    }
+                    self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockProvider)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop_provider():
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(stop_provider)
+        response = requests.post(
+            f"{self.base_url}/install",
+            json={
+                "backend": "cloud",
+                "provider": provider,
+                "base_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+                "allow_insecure_http": True,
+            },
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.addCleanup(
+            requests.post,
+            f"{self.base_url}/uninstall",
+            json={"backend": "cloud", "provider": provider},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        response = requests.post(
+            f"{self.base_url}/cloud/auth",
+            json={
+                "provider": provider,
+                "api_key": "dummy-key",
+                "allow_insecure_http": True,
+            },
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.addCleanup(
+            requests.delete,
+            f"{self.base_url}/cloud/auth/{provider}",
+            timeout=TIMEOUT_DEFAULT,
+        )
+        response = requests.get(f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT)
+        self.assertEqual(response.status_code, 200, response.text)
+        models = [
+            m["id"]
+            for m in response.json()["data"]
+            if m["id"].startswith(provider + ".")
+        ]
+        self.assertEqual(len(models), 1, models)
+        payload = {
+            "model": models[0],
+            "max_tokens": 32,
+            "messages": [{"role": "user", "content": "Call ping"}],
+            "tools": [
+                {
+                    "name": "ping",
+                    "description": "Ping",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            "stream": False,
+        }
+        url = f"{OLLAMA_BASE_URL}/v1/messages"
+        response = requests.post(url, json=payload, timeout=TIMEOUT_MODEL_OPERATION)
+        self.assertEqual(response.status_code, 200, response.text)
+        first = response.json()
+        self.assertEqual(
+            [b["type"] for b in first["content"]], ["thinking", "tool_use"]
+        )
+        self.assertEqual(first["content"][0]["thinking"], "Need a tool.")
+        self.assertEqual(first["content"][0]["signature"], "")
+        self.assertEqual(first["content"][1]["id"], tool["id"])
+        self.assertEqual(first["stop_reason"], "tool_use")
+        payload["messages"].extend(
+            [
+                {"role": "assistant", "content": first["content"]},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": tool["id"],
+                            "content": "pong",
+                        }
+                    ],
+                },
+            ]
+        )
+        payload["stream"] = True
+        with requests.post(
+            url, json=payload, timeout=TIMEOUT_MODEL_OPERATION, stream=True
+        ) as response:
+            self.assertEqual(response.status_code, 200)
+            events = []
+            event_name, data_lines = None, []
+            for line in response.iter_lines():
+                if line.startswith(b"event: "):
+                    self.assertIsNone(event_name)
+                    event_name = line[7:]
+                elif line.startswith(b"data: "):
+                    data_lines.append(line[6:])
+                elif not line and (event_name is not None or data_lines):
+                    self.assertIsNotNone(event_name)
+                    self.assertTrue(data_lines)
+                    event = json.loads(b"\n".join(data_lines))
+                    self.assertEqual(event_name.decode(), event["type"])
+                    events.append(event)
+                    event_name, data_lines = None, []
+            self.assertIsNone(event_name)
+            self.assertFalse(data_lines)
+        self.assertGreaterEqual(len(seen), 2)
+        history = seen[-1]["messages"]
+        self.assertEqual([m["role"] for m in history[-2:]], ["assistant", "tool"])
+        self.assertEqual(history[-2]["reasoning_content"], "Need a tool.")
+        self.assertEqual(history[-2]["tool_calls"][0]["id"], tool["id"])
+        self.assertEqual(history[-1]["tool_call_id"], tool["id"])
+        self.assertEqual(history[-1]["content"], "pong")
+        self.assertTrue(events)
+        self.assertEqual(events[0]["type"], "message_start")
+        self.assertEqual(events[-1]["type"], "message_stop")
+        starts = [e for e in events if e["type"] == "content_block_start"]
+        self.assertEqual(
+            [(e["index"], e["content_block"]["type"]) for e in starts],
+            [(0, "thinking"), (1, "text")],
+        )
+        deltas = [e for e in events if e["type"] == "content_block_delta"]
+        self.assertEqual(
+            "".join(
+                e["delta"]["thinking"]
+                for e in deltas
+                if e["delta"]["type"] == "thinking_delta"
+            ),
+            "Result received.",
+        )
+        self.assertEqual(
+            "".join(
+                e["delta"]["text"] for e in deltas if e["delta"]["type"] == "text_delta"
+            ),
+            "pong",
+        )
+        self.assertEqual(
+            [e["index"] for e in events if e["type"] == "content_block_stop"], [0, 1]
+        )
+        self.assertFalse(any(e["type"] == "error" for e in events))
+        self.assertFalse(any("warnings" in e for e in events))
 
     def assert_stream_ends_with_error(self, path):
         """Assert a streamed request whose prompt overflows the context ends with one error line.

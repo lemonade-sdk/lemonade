@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include "lemon/backends/backend_descriptor.h"
+#include "lemon/utils/long_path.h"
 
 namespace fs = std::filesystem;
 
@@ -19,6 +20,21 @@ namespace lemon {
 }
 
 namespace lemon::backends {
+    struct BackendAsset {
+        std::string filename;
+        std::string directory;
+        std::vector<std::string> required_files;
+
+        bool is_complete(const std::string& root) const {
+            for (const auto& file : required_files) {
+                if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
+                    return false;
+                }
+            }
+            return !required_files.empty();
+        }
+    };
+
     struct InstallParams {
         std::string repo;      // GitHub "org/repo"
         std::string filename;  // Release asset filename
@@ -44,11 +60,19 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
+                                                               const std::string& version);
+        AdditionalAssetsFn additional_assets_fn = nullptr;
+        using AssetHashFn = std::string(*)(const std::string& version, const std::string& filename);
+        AssetHashFn asset_hash_fn = nullptr;
+
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -248,7 +272,16 @@ namespace lemon::backends {
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
 
-        /** Clean up stale TheRock versions, keeping only the pinned ones */
+        enum class RuntimePin { Held, Contended, Unavailable };
+
+        /** Take (once per process) the shared lock on the pinned TheRock version so no other
+         *  Lemonade process can delete it. Retries on each call after a failure. Contended
+         *  means another process is removing it right now; Unavailable means the lock file
+         *  could not be opened. */
+        static RuntimePin ensure_runtime_pin();
+
+        /** Remove TheRock runtimes that are neither the pinned version nor locked by a
+         *  running lemond. */
         static void cleanup_old_therock_versions();
 
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */

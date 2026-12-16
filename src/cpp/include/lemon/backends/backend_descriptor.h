@@ -107,6 +107,9 @@ struct BackendDescriptor {
     std::vector<std::string>      supported_modes{"chat"};
 
     std::vector<std::string>      required_checkpoints{"main"};  // unconditional files; conditional ones checked in load()
+    // Additional accepted roles, including conditionally required files. This is
+    // an authoring schema, not a promise of model or quantization compatibility.
+    std::vector<std::string>      optional_checkpoints;
 
     // Non-mode labels stamped onto every model of this recipe. Capabilities
     // describe what a model additionally supports; they never change the mode it

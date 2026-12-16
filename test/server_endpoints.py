@@ -1344,6 +1344,31 @@ class EndpointTests(ServerTestBase):
 
         print(f"[OK] Loaded model with ctx_size={custom_ctx_size}")
 
+    def test_010b_load_model_with_no_mmproj(self):
+        """--no-mmproj is accepted in llamacpp_args and suppresses --mmproj."""
+        self.addCleanup(
+            requests.post,
+            f"{self.base_url}/load",
+            json={"model_name": ENDPOINT_TEST_MODEL, "llamacpp_args": None},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={
+                "model_name": ENDPOINT_TEST_MODEL,
+                "llamacpp_args": "--no-mmproj",
+            },
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        loaded_model = self._get_loaded_model_info(ENDPOINT_TEST_MODEL)
+        self._assert_loaded_model_launch_command(loaded_model)
+        command = loaded_model["launch_command"]
+        self.assertIn("--no-mmproj", command)
+        self.assertNotIn("--mmproj", command)
+        print("[OK] Loaded model with --no-mmproj")
+
     def test_011_load_model_save_options(self):
         """Test save_options=true saves settings to recipe_options.json."""
         custom_ctx_size = 4096
@@ -3896,7 +3921,8 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            model_ids = set(listed)
 
             self.assertIn(
                 ENDPOINT_TEST_MODEL,
@@ -3914,7 +3940,10 @@ class EndpointTests(ServerTestBase):
                 "Winning user model should NOT also appear under user.<name>",
             )
 
-            # All four input forms must resolve.
+            self.assertIs(listed[ENDPOINT_TEST_MODEL]["user_registered"], True)
+            self.assertIs(listed[shadowed_id]["user_registered"], False)
+
+            # All three input forms must resolve.
             for input_id in [ENDPOINT_TEST_MODEL, user_canonical, shadowed_id]:
                 r = requests.get(
                     f"{self.base_url}/models/{input_id}",
@@ -3941,6 +3970,9 @@ class EndpointTests(ServerTestBase):
             ).json()
             self.assertEqual(builtin_info["id"], shadowed_id)
             self.assertNotEqual(builtin_info["checkpoint"], bare_info["checkpoint"])
+            self.assertIs(bare_info["user_registered"], True)
+            self.assertIs(user_info["user_registered"], True)
+            self.assertIs(builtin_info["user_registered"], False)
 
             print(f"[OK] user.{ENDPOINT_TEST_MODEL} shadows built-in cleanly")
         finally:
@@ -5052,6 +5084,44 @@ class EndpointTests(ServerTestBase):
             f"trace must include the matched keywords condition: {trace}",
         )
         print("[OK] /routing/validate matched a deterministic keyword rule")
+
+    def test_021zsa_routing_validate_applies_turns(self):
+        """The turns argument reaches min_turns: 1 turn falls through, 3 turns
+        match, and a count above LLONG_MAX, or a float above 2^64, is not
+        wrapped down to 1."""
+        policy = {
+            "version": "1",
+            "recipe": "collection.router",
+            "components": ["Qwen3-8B-GGUF", "vllm.qwen3-32b"],
+            "routing": {
+                "candidates": ["Qwen3-8B-GGUF", "vllm.qwen3-32b"],
+                "default_model": "Qwen3-8B-GGUF",
+                "rules": [
+                    {
+                        "id": "deep-to-big",
+                        "match": {"min_turns": 3},
+                        "route_to": "vllm.qwen3-32b",
+                    }
+                ],
+            },
+        }
+        for turns, expected_rule in (
+            (1, ""),
+            (3, "deep-to-big"),
+            (9223372036854775808, "deep-to-big"),
+            (1e20, "deep-to-big"),
+        ):
+            with self.subTest(turns=turns):
+                response = requests.post(
+                    f"{self.base_url}/routing/validate",
+                    json={"policy": policy, "prompt": "hello", "turns": turns},
+                    timeout=TIMEOUT_DEFAULT,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(
+                    response.json()["decision"]["matched_rule"], expected_rule
+                )
+        print("[OK] /routing/validate applies turns to min_turns")
 
     def test_021zt_routing_validate_default_fallthrough(self):
         """A prompt matching no rule falls through to the declared default_model."""
@@ -6845,10 +6915,18 @@ class EndpointTests(ServerTestBase):
                 timeout=TIMEOUT_DEFAULT,
             )
             self.assertEqual(models_response.status_code, 200)
-            model_ids = {m["id"] for m in models_response.json()["data"]}
-            self.assertIn(bare, model_ids)
-            self.assertNotIn(canonical, model_ids)
-            self.assertNotIn(f"builtin.{bare}", model_ids)
+            listed = {m["id"]: m for m in models_response.json()["data"]}
+            self.assertIn(bare, listed)
+            self.assertNotIn(canonical, listed)
+            self.assertNotIn(f"builtin.{bare}", listed)
+            self.assertIs(listed[bare]["user_registered"], True)
+
+            downloaded = requests.get(
+                f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(downloaded.status_code, 200)
+            downloaded_models = {m["id"]: m for m in downloaded.json()["data"]}
+            self.assertIs(downloaded_models[bare]["user_registered"], True)
 
             # Bare and user.* both resolve; builtin.* must 404.
             for ok_id in [bare, canonical]:
@@ -6858,6 +6936,7 @@ class EndpointTests(ServerTestBase):
                 )
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["id"], bare)
+                self.assertIs(r.json()["user_registered"], True)
 
             builtin_response = requests.get(
                 f"{self.base_url}/models/builtin.{bare}",

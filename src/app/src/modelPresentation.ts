@@ -1,5 +1,6 @@
 const BACKEND_PRESENTATION: Record<string, { compact: string; label: string; color: string }> = {
   llamacpp: { compact: 'llama.cpp', label: 'llama.cpp', color: 'var(--backend-llamacpp)' },
+  strata: { compact: 'Strata', label: 'Strata', color: 'var(--backend-strata)' },
   vllm: { compact: 'vLLM', label: 'vLLM', color: 'var(--backend-vllm)' },
   flm: { compact: 'FLM', label: 'FastFlowLM', color: 'var(--backend-flm)' },
   'ryzenai-llm': { compact: 'RyzenAI', label: 'RyzenAI', color: 'var(--backend-ryzenai)' },
@@ -38,7 +39,7 @@ export function backendColor(recipe: string): string {
 /** Capability targets that carry a --cap-* identity token in both themes. */
 const CAPABILITY_COLOR_TOKENS = new Set([
   'chat', 'omni', 'router', 'vision', 'code', 'embedding', 'reranking',
-  'image', 'image-edit', 'audio', 'audio-generation', 'tts', 'model3d',
+  'image', 'image-edit', 'audio', 'audio-generation', 'tts', 'model3d', 'video',
 ]);
 
 /** Undefined for targets with no identity token, so the glyph stays neutral. */

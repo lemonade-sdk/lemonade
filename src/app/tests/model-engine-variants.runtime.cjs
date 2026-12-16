@@ -21,7 +21,7 @@ function load(relative, deps = {}) {
 const capabilities = load('modelCapabilities.ts');
 const {
   engineVariantKey, engineVariantGroups, groupEngineVariantRows,
-  canAddEngineVariant, variantNameTaken,
+  canAddEngineVariant, companionCheckpointFields, collectCompanionCheckpoints, modelCompanionCheckpoints, variantNameTaken,
 } = load('features/models/engineVariants.ts', { '../../modelCapabilities': capabilities });
 
 const a = { id: 'Qwen-Q4', recipe: 'llamacpp', checkpoint: 'org/Qwen-GGUF:Q4_K_M.gguf',
@@ -51,7 +51,60 @@ assert.equal(engineVariantKey({ ...a, checkpoints: { main: 'different' } }), nul
 assert.equal(engineVariantKey({ ...a, source: 'modelscope' }), null);
 assert.equal(engineVariantKey({ ...a, source: '', registry_source: '' }), null);
 assert.equal(canAddEngineVariant(a), true);
+const visionLlama = { ...a, labels: ['chat', 'vision'], checkpoints: differentCompanion.checkpoints };
+const visionGufo = { ...visionLlama, id: 'user.Qwen-Q4-Gufo', recipe: 'gufo' };
+assert.equal(canAddEngineVariant(visionLlama), true);
+assert.equal(canAddEngineVariant(visionGufo), true);
+assert.equal(canAddEngineVariant({ ...visionGufo, recipe: 'vllm' }), false);
+assert.equal(engineVariantKey(visionGufo), engineVariantKey(visionLlama));
+assert.deepEqual(engineVariantGroups([visionLlama, visionGufo]).get(a.id), [visionLlama, visionGufo]);
 assert.equal(canAddEngineVariant(unfamiliarRole), false);
+// New servers are authoritative, including explicitly empty role lists. Older
+// servers continue to support the original form's companion roles.
+const schema = (optional, required = ['main']) => ({ required_checkpoints: required, optional_checkpoints: optional });
+const systemInfo = { recipes: {
+  llamacpp: schema(['mmproj', 'draft', 'lora', 'rulehead']), gufo: schema(['mmproj', 'draft']),
+  rocmfpx: schema(['mmproj', 'draft']), vllm: schema([]),
+  'sd-cpp': schema(['text_encoder', 'vae', 't5xxl']),
+  thenoise: schema(['text_encoder', 'vae', 'audio_vae']),
+  future: schema(['new_role'], ['main', 'required_role']),
+} };
+const fields = (recipe, inherited = {}, capability = 'chat', upscaler = false) =>
+  companionCheckpointFields(recipe, capability, systemInfo, upscaler, inherited);
+const multi = { ...visionLlama, checkpoints: { ...visionLlama.checkpoints, draft: 'repo:draft.gguf' } };
+const companions = modelCompanionCheckpoints(multi);
+assert.deepEqual(companions, { mmproj: 'repo:proj.gguf', draft: 'repo:draft.gguf' });
+assert.equal(canAddEngineVariant(multi), false, 'legacy server cannot represent draft');
+assert.equal(canAddEngineVariant(multi, systemInfo), true);
+for (const recipe of ['gufo', 'rocmfpx']) {
+  assert.equal(canAddEngineVariant({ ...multi, recipe }, systemInfo), true);
+  assert.deepEqual(collectCompanionCheckpoints(fields(recipe, companions), companions), companions);
+}
+assert.throws(() => collectCompanionCheckpoints(fields('vllm', companions), companions), /mmproj, draft/);
+assert.deepEqual(collectCompanionCheckpoints(fields('vllm', { mmproj: '', draft: '' }), { mmproj: '', draft: '' }), {});
+const lora = { ...companions, lora: 'repo:adapter.gguf' };
+assert.throws(() => collectCompanionCheckpoints(fields('gufo', lora), lora), /lora/);
+assert.deepEqual(collectCompanionCheckpoints(fields('llamacpp', lora), lora), lora);
+const imageCompanions = { text_encoder: 'repo:encoder', vae: 'repo:vae', t5xxl: 'repo:t5' };
+assert.deepEqual(collectCompanionCheckpoints(fields('sd-cpp', imageCompanions, 'image'), imageCompanions), imageCompanions);
+assert.throws(() => collectCompanionCheckpoints(fields('thenoise', imageCompanions, 'image'), imageCompanions), /t5xxl/);
+assert.throws(() => collectCompanionCheckpoints(fields('sd-cpp', imageCompanions, 'image', true), imageCompanions), /text_encoder/);
+assert.throws(() => collectCompanionCheckpoints(fields('sd-cpp', {}, 'image', true), imageCompanions), /text_encoder/);
+assert.deepEqual(collectCompanionCheckpoints(fields('sd-cpp', {}, 'image', true), {}), {});
+assert.throws(() => collectCompanionCheckpoints(fields('vllm'), companions), /mmproj, draft/,
+  'populated draft roles must not disappear even if the form forgets them');
+assert.deepEqual(collectCompanionCheckpoints(fields('vllm'), { mmproj: '  ', draft: '' }), {});
+assert.deepEqual(fields('future').map(({ role }) => role), ['required_role', 'new_role']);
+assert.throws(() => collectCompanionCheckpoints(fields('future'), { new_role: 'repo:file' }), /required_role/);
+assert.deepEqual(collectCompanionCheckpoints(fields('future'), { required_role: ' repo:req ', new_role: ' repo:file ' }),
+  { required_role: 'repo:req', new_role: 'repo:file' });
+assert.equal(canAddEngineVariant({ ...a, recipe: 'future', checkpoints: { main: a.checkpoint, required_role: 'repo:req', new_role: 'repo:file' } }, systemInfo), true);
+assert.deepEqual(companionCheckpointFields('gufo', 'chat', { recipes: { gufo: schema([]) } }), []);
+assert.deepEqual(companionCheckpointFields('gufo', 'chat', null).map(field => field.role), ['mmproj']);
+assert.deepEqual(companionCheckpointFields('gufo', 'chat', { recipes: { gufo: { optional_checkpoints: 'invalid' } } }), []);
+assert.equal(fields('llamacpp').some(field => field.role === 'rulehead'), false);
+assert.equal(fields('llamacpp', {}, 'classification').some(field => field.role === 'rulehead'), true);
+assert.throws(() => collectCompanionCheckpoints(fields('vllm'), companions, (kind, roles) => `localized: ${roles}`), /localized: mmproj, draft/);
 assert.equal(canAddEngineVariant(onDemand), false);
 assert.equal(variantNameTaken('user.QWEN-Q4', all), true);
 assert.equal(variantNameTaken('user.Qwen-new', all), false);
@@ -69,6 +122,17 @@ assert.equal(ambiguous.get(sameEngine.id), ambiguous.get(b.id));
 assert.equal(engineVariantGroups([sameEngine, b]).get(b.id).length, 2);
 assert.equal(engineVariantGroups([otherBuiltin, a, b]).size, 0);
 assert.equal(engineVariantGroups([a, { ...otherBuiltin, labels: ['chat', 'custom'] }]).size, 0);
+const bareCustom = { ...b, id: 'Qwen-Q4-variant', user_registered: true };
+const labelledBuiltin = { ...otherBuiltin, labels: ['chat', 'custom'], user_registered: false };
+const bareSameEngine = { ...sameEngine, id: 'Qwen-Q4-tuned', user_registered: true };
+assert.deepEqual(engineVariantGroups([a, bareCustom]).get(a.id), [a, bareCustom]);
+assert.equal(engineVariantGroups([a, labelledBuiltin]).size, 0);
+assert.equal(engineVariantGroups([a, labelledBuiltin, bareCustom]).size, 0);
+const bareAmbiguous = engineVariantGroups([a, labelledBuiltin, bareCustom, bareSameEngine]);
+assert.deepEqual(bareAmbiguous.get(bareCustom.id), [bareCustom, bareSameEngine]);
+assert.equal(bareAmbiguous.has(labelledBuiltin.id), false);
+assert.equal(engineVariantGroups([a, { ...b, user_registered: false }]).size, 0);
+assert.equal(engineVariantGroups([a, { ...bareCustom, user_registered: undefined }]).size, 0);
 
 const row = (model, status = 'downloaded', pinned = false) => ({ model, status, pinned });
 const ids = clusters => clusters.map(cluster => cluster.map(r => r.model.id));
@@ -127,4 +191,16 @@ for (const id of ['Z-Image-Turbo', 'Flux-2-Klein-4B']) {
   assert.deepEqual(withCustom.get(customSd.id), [customSd, customNoise]);
 }
 assert.notEqual(engineVariantKey(images[4]), engineVariantKey(images[5]), 'GGUF and safetensors must stay distinct');
+
+const krea = { ...catalog['Krea-2-Turbo'], id: 'Krea-2-Turbo',
+  source: 'huggingface', registry_source: 'huggingface', user_registered: false };
+const kreaVariant = { ...krea, id: 'Krea-2-Turbo-variant', recipe: 'sd-cpp',
+  labels: ['custom', 'edit', 'image'], user_registered: true };
+const kreaGroups = engineVariantGroups([krea, kreaVariant]);
+assert.ok(engineVariantKey(krea));
+assert.equal(engineVariantKey(krea), engineVariantKey(kreaVariant));
+assert.deepEqual(kreaGroups.get(krea.id), [krea, kreaVariant]);
+assert.equal(kreaGroups.get(kreaVariant.id), kreaGroups.get(krea.id));
+assert.deepEqual(ids(groupEngineVariantRows([row(krea), row(kreaVariant)], kreaGroups)),
+  [[krea.id, kreaVariant.id]]);
 console.log('Engine variant identity, independent catalog entries, groups, filters and row preservation passed.');
