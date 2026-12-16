@@ -4459,6 +4459,16 @@ if(BUILD_TESTING AND EXISTS "${_LAUNCH_COMMAND_TEST_SRC}")
     add_cpp_ci_test(LaunchCommandTest CI ON COMMAND test_launch_command)
 endif()
 
+# The watchdog's handling of a backend whose PID is not the server, such as a
+# container's `run` client: idle probes and request failures checked against
+# the container's presence.
+set(_CONTAINER_WATCHDOG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_container_watchdog.cpp")
+if(BUILD_TESTING AND EXISTS "${_CONTAINER_WATCHDOG_TEST_SRC}" AND NOT WIN32)
+    add_executable(test_container_watchdog test/cpp/test_container_watchdog.cpp)
+    target_link_libraries(test_container_watchdog PRIVATE lemonade-server-core)
+    add_cpp_ci_test(ContainerWatchdogTest CI ON COMMAND test_container_watchdog)
+endif()
+
 # What `lemonade launch pi` writes into pi's agent directory. The CLI sources
 # are compiled in directly because the CLI is not a library.
 set(_PI_PROFILE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_pi_profile.cpp")

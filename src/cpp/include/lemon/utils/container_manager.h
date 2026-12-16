@@ -77,6 +77,19 @@ struct CommandResult {
     std::string output;  // stdout and stderr interleaved
 };
 
+// What the container tool reports about one container.
+struct ContainerStatus {
+    enum class State {
+        Running,
+        Stopped,  // it exists in any state other than running, such as exited
+        Missing,  // the tool knows no container of that name
+        Unknown,  // the tool gave no answer, such as while its own state is broken
+    };
+    State state = State::Unknown;
+    // The tool's status word, such as "running" or "exited", or its error.
+    std::string detail;
+};
+
 // Each host read, defaulting to the real host so tests can fake every branch.
 struct ContainerHost {
     std::function<bool(const std::string& name)> on_path;
@@ -142,6 +155,9 @@ public:
     void stop(const std::string& name) const;
     // The container's address on its network, or "" while it has none.
     std::string address(const std::string& name) const;
+    // Whether the container exists and runs, from `inspect`. Bounded to a few
+    // seconds, since the watchdog and request threads ask it.
+    ContainerStatus status(const std::string& name) const;
 
     // lemonade-<instance>-<recipe>-<backend>-<model>, reduced to the
     // characters a container name accepts. `instance` is the port the owning

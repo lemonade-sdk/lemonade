@@ -36,6 +36,8 @@ constexpr const char* kServiceAccount = "lemonade";
 constexpr int kStopSeconds = 10;
 constexpr int kCommandTimeoutSeconds = 60;
 constexpr int kDockerInfoTimeoutSeconds = 10;
+constexpr int kStatusTimeoutSeconds = 10;
+constexpr std::size_t kMaxDetailLength = 300;
 constexpr int kPullTimeoutSeconds = 3 * 3600;
 constexpr const char* kRelogin = "Log out and back in";
 
@@ -54,6 +56,32 @@ std::vector<std::string> lines_of(const std::string& text) {
         if (!line.empty()) lines.push_back(line);
     }
     return lines;
+}
+
+std::string lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+// The line of a tool's output that states its error, short enough for one log
+// line: the last that starts with "Error", since Podman prints its warnings
+// before it, or else the first line.
+std::string error_line(const std::string& output) {
+    const std::vector<std::string> lines = lines_of(output);
+    std::string line = lines.empty() ? std::string() : lines.front();
+    for (const auto& candidate : lines) {
+        if (lower(candidate).rfind("error", 0) == 0) line = candidate;
+    }
+    if (line.size() > kMaxDetailLength) line = line.substr(0, kMaxDetailLength) + "...";
+    return line;
+}
+
+// A status word as `inspect --format {{.State.Status}}` prints it: one
+// lowercase word, which no warning line on stderr is.
+bool is_status_word(const std::string& line) {
+    return !line.empty() &&
+           std::all_of(line.begin(), line.end(), [](char c) { return c >= 'a' && c <= 'z'; });
 }
 
 #ifndef _WIN32
@@ -648,19 +676,28 @@ void ContainerManager::remove_network(const std::string& name) const {
     if (!tool()) return;
     // A container started with --rm leaves its network asynchronously, so the
     // network can still be in use for a moment after the container is gone.
+    // Only that is worth waiting out: any other error, such as Podman failing
+    // on its own state, repeats on every attempt and would hold up the
+    // watchdog's reset for the whole loop.
+    std::string error;
     for (int attempt = 0; attempt < 20; ++attempt) {
         const CommandResult result = invoke({"network", "rm", name}, kCommandTimeoutSeconds);
         if (result.exit_code == 0) return;
-        std::string output = result.output;
-        std::transform(output.begin(), output.end(), output.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string output = lower(result.output);
         if (output.find("no such network") != std::string::npos ||
             output.find("not found") != std::string::npos) {
             return;
         }
+        error = error_line(result.output);
+        // Podman: "network is being used"; Docker: "has active endpoints".
+        const bool in_use = output.find("being used") != std::string::npos ||
+                            output.find("active endpoints") != std::string::npos ||
+                            output.find("associated containers") != std::string::npos;
+        if (!in_use) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
-    LOG(WARNING, "Container") << "Could not remove network " << name << std::endl;
+    LOG(WARNING, "Container") << "Could not remove network " << name
+                              << (error.empty() ? "" : ": " + error) << std::endl;
 }
 
 void ContainerManager::stop(const std::string& name) const {
@@ -682,6 +719,39 @@ std::string ContainerManager::address(const std::string& name) const {
          "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name},
         kCommandTimeoutSeconds, /*capture_stderr=*/false);
     return result.exit_code == 0 ? trim(result.output) : "";
+}
+
+ContainerStatus ContainerManager::status(const std::string& name) const {
+    using State = ContainerStatus::State;
+    if (!tool()) return {State::Unknown, "neither podman nor docker is on PATH"};
+    // stderr is kept for the error text. On success the status word is the
+    // line that is one, since Podman prints warnings on stderr even then.
+    CommandResult result;
+    try {
+        result = invoke(
+            {"inspect", "--type", "container", "--format", "{{.State.Status}}", name},
+            kStatusTimeoutSeconds);
+    } catch (const std::exception& e) {
+        return {State::Unknown, std::string("inspect failed: ") + e.what()};
+    }
+    if (result.exit_code == 0) {
+        for (const auto& line : lines_of(result.output)) {
+            if (!is_status_word(line)) continue;
+            return {line == "running" ? State::Running : State::Stopped, line};
+        }
+        return {State::Unknown, "inspect printed no status: " + error_line(result.output)};
+    }
+    const std::string output = lower(result.output);
+    const std::string error = error_line(result.output);
+    // Podman: "no such container" (inspect --type container) or "no container
+    // with name or ID"; Docker: "No such container" or "No such object".
+    if (output.find("no such container") != std::string::npos ||
+        output.find("no container with name or id") != std::string::npos ||
+        output.find("no such object") != std::string::npos) {
+        return {State::Missing, error};
+    }
+    return {State::Unknown,
+            error.empty() ? "inspect exited with code " + std::to_string(result.exit_code) : error};
 }
 
 std::string ContainerManager::container_name(int instance, const std::string& recipe,

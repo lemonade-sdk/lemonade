@@ -10,6 +10,7 @@
 #include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/gufo/gufo_server.h"
 #include "lemon/backends/halogen/halogen_server.h"
+#include "lemon/server_process.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/utils/container_manager.h"
@@ -80,6 +81,11 @@ struct FakeHost {
     bool root = false;
     std::set<std::string> images;  // references `image inspect` finds
     lemon::utils::CommandResult rmi = {0, ""};
+    // `inspect --type container --format {{.State.Status}}` answers by
+    // container name; a name not listed gets Podman's "no such container".
+    std::map<std::string, lemon::utils::CommandResult> container_status;
+    // `network rm` answers in order; once they are used up, it succeeds.
+    mutable std::vector<lemon::utils::CommandResult> network_rm;
     // How many commands the manager has run on the host.
     mutable int commands = 0;
     mutable std::vector<std::vector<std::string>> runs;
@@ -107,8 +113,19 @@ struct FakeHost {
                 argv[1] == "info") {
                 result.exit_code = podman_info_exit;
                 result.output = podman_rootless + " " + network_backend + " " + oci_runtime + "\n";
+            } else if (argv.size() > 2 && argv[1] == "network" && argv[2] == "rm" &&
+                       !network_rm.empty()) {
+                result = network_rm.front();
+                network_rm.erase(network_rm.begin());
             } else if (argv.size() > 1 && argv[1] == "network") {
                 result.exit_code = 0;
+            } else if (argv.size() > 5 && argv[1] == "inspect" && argv[3] == "container" &&
+                       argv[5] == "{{.State.Status}}") {
+                const auto it = container_status.find(argv.back());
+                result = it != container_status.end()
+                             ? it->second
+                             : lemon::utils::CommandResult{
+                                   125, "Error: no such container " + argv.back() + "\n"};
             } else if (argv.size() > 1 && argv[1] == "rmi") {
                 result = rmi;
             } else if (argv.size() > 2 && argv[1] == "image" && argv[2] == "inspect") {
@@ -967,6 +984,117 @@ void test_remove_image() {
     AixLog::Log::init();
 }
 
+
+// The watchdog and request threads ask whether a container still runs, since
+// its `run` client can outlive it.
+void test_container_status() {
+    using lemon::ServerPresence;
+    using State = lemon::utils::ContainerStatus::State;
+    const std::string name = "lemonade-13305-gufo-rocm-Qwen3-4B";
+
+    FakeHost podman;
+    podman.tools = {"podman"};
+    auto failing_host = podman.host();
+    failing_host.run = [](const std::vector<std::string>&, int, bool) -> lemon::utils::CommandResult {
+        throw std::runtime_error("Failed to fork process");
+    };
+    const auto failed = ContainerManager(failing_host).status(name);
+    check("inspect execution failure is Unknown and retains the diagnostic",
+          failed.state == State::Unknown && failed.detail.find("Failed to fork process") != std::string::npos);
+
+    podman.container_status[name] = {0, "running\n"};
+    const ContainerManager podman_manager(podman.host());
+    // FakeHost appends Podman's stderr warning to every captured answer.
+    const auto running = podman_manager.status(name);
+    check("a running container is Running despite a warning on stderr",
+          running.state == State::Running && running.detail == "running");
+
+    podman.container_status[name] = {0, "exited\n"};
+    const auto exited = podman_manager.status(name);
+    check("an exited container is Stopped and says so",
+          exited.state == State::Stopped && exited.detail == "exited");
+
+    podman.container_status.clear();
+    const auto missing = podman_manager.status(name);
+    check("a container Podman does not know is Missing", missing.state == State::Missing);
+    check("status asks inspect for the container by name, as a container",
+          join(podman.runs.back()) ==
+              "podman inspect --type container --format {{.State.Status}} " + name);
+
+    podman.container_status[name] = {125, "Error: no container with name or ID \"" + name +
+                                              "\" found: no such container\n"};
+    check("Podman's other wording for an unknown container is Missing too",
+          podman_manager.status(name).state == State::Missing);
+
+    // What `podman inspect` prints when its runtime state under /tmp is gone,
+    // after a warning, as Podman orders them.
+    podman.container_status[name] = {
+        125, "time=\"2026-12-12T21:00:00Z\" level=warning msg=\"The cgroupv2 manager is set "
+             "to systemd but there is no systemd user session available\"\n"
+             "Error: creating runtime static files directory: mkdir /tmp/storage-run-999: "
+             "permission denied\n"};
+    const auto broken = podman_manager.status(name);
+    check("a failing tool is Unknown, not Missing, and its error line is kept",
+          broken.state == State::Unknown &&
+              broken.detail.rfind("Error: creating runtime static files", 0) == 0);
+
+    FakeHost docker;
+    docker.tools = {"docker"};
+    docker.container_status[name] = {1, "Error response from daemon: No such container: " + name + "\n"};
+    check("a container Docker does not know is Missing",
+          ContainerManager(docker.host()).status(name).state == State::Missing);
+
+    FakeHost none;
+    check("without a container tool the status is Unknown",
+          ContainerManager(none.host()).status(name).state == State::Unknown);
+
+    check("a running container is present",
+          lemon::container_presence(name, {State::Running, "running"}).state ==
+              ServerPresence::State::Present);
+    const auto stopped = lemon::container_presence(name, {State::Stopped, "exited"});
+    check("a stopped container is gone, and the reason names it",
+          stopped.state == ServerPresence::State::Gone &&
+              stopped.detail == "container " + name + " is exited");
+    check("a missing container is gone",
+          lemon::container_presence(name, {State::Missing, ""}).state ==
+              ServerPresence::State::Gone);
+    const auto unknown = lemon::container_presence(name, {State::Unknown, "boom"});
+    check("an Unknown status leaves presence unknown and keeps the tool's error",
+          unknown.state == ServerPresence::State::Unknown &&
+              unknown.detail.find("boom") != std::string::npos);
+}
+
+// Stopping retries `network rm` only while the network is still in use.
+void test_remove_network_retries() {
+    const std::string name = "lemonade-13305-gufo-rocm-Qwen3-4B";
+    const auto network_rm_count = [](const FakeHost& host) {
+        return std::count_if(host.runs.begin(), host.runs.end(), [](const auto& argv) {
+            return argv.size() > 2 && argv[1] == "network" && argv[2] == "rm";
+        });
+    };
+
+    FakeHost in_use;
+    in_use.tools = {"podman"};
+    in_use.network_rm = {{2, "Error: \"" + name + "\" has associated containers with it. "
+                             "Use -f to forcibly delete containers and pods: network is being used\n"}};
+    ContainerManager(in_use.host()).stop(name);
+    check("a network still in use is removed on the next attempt", network_rm_count(in_use) == 2);
+
+    FakeHost docker;
+    docker.tools = {"docker"};
+    docker.network_rm = {{1, "Error response from daemon: error while removing network: network " +
+                                 name + " has active endpoints\n"}};
+    ContainerManager(docker.host()).stop(name);
+    check("Docker's active endpoints are waited out too", network_rm_count(docker) == 2);
+
+    FakeHost broken;
+    broken.tools = {"podman"};
+    broken.network_rm = std::vector<lemon::utils::CommandResult>(
+        20, {125, "Error: cannot set up namespace using \"/usr/bin/newuidmap\": "
+                  "should have setuid or have filecaps setuid: in user namespace\n"});
+    ContainerManager(broken.host()).stop(name);
+    check("any other network rm error is not retried", network_rm_count(broken) == 1);
+}
 }  // namespace
 
 int main() {
@@ -990,6 +1118,8 @@ int main() {
     test_descriptors_and_pins();
     test_installed_images();
     test_remove_image();
+    test_container_status();
+    test_remove_network_retries();
 
     if (failures == 0) {
         std::printf("\nAll container manager checks passed.\n");
