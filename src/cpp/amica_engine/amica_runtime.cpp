@@ -267,6 +267,10 @@ Gpu::Gpu(const std::string& adapter_selector, const std::string& arch_override) 
 
     D3D12_COMMAND_QUEUE_DESC queue{};
     queue.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    // AMICA's persistent decode kernels synchronize across workgroups. With the
+    // GPU timeout on, their output goes wrong and the device then hangs
+    // (0x887A0006). amica-driver runs with the timeout off too.
+    queue.Flags = D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT;
     check_hr(device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&queue_)), "CreateCommandQueue");
     check_hr(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "CreateFence");
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
