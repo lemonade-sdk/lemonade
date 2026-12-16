@@ -164,7 +164,7 @@ CAPABILITIES = {
                 "static_max_context_window": True,
             },
             "test_models": {
-                "llm": "Qwen3.8-Flash-Next-Halogen",
+                "llm": "Qwen4-35B-A3B-Halogen",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},

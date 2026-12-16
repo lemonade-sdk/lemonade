@@ -1743,8 +1743,13 @@ jobs:
           lemonade backends install ${{ matrix.install }}
 
       - name: Run tests
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
           set -e
+          if [ "${{ matrix.name }}" = "halogen" ]; then
+            lemonade config set backend_startup_timeout_seconds=180
+          fi
           .venv/bin/python test/${{ matrix.script }} ${{ matrix.extra_args }} --cli-binary lemonade
 
       # lemond's log alone cannot tell a wrong container address from a network

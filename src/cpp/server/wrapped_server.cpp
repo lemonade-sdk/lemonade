@@ -1,4 +1,5 @@
 #include <lemon/wrapped_server.h>
+#include <lemon/runtime_config.h>
 #include <lemon/backends/backend_utils.h>
 #include <lemon/utils/container_manager.h>
 #include <lemon/utils/process_manager.h>
@@ -607,9 +608,14 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     const std::string normalized_endpoint = normalize_endpoint(endpoint);
     std::string health_url = get_base_url() + normalized_endpoint;
 
-    // Use global default if not specified
-    if (timeout_seconds == 0) {
-        timeout_seconds = utils::HttpClient::get_default_timeout();
+    // Startup has a separate deadline, not an inference deadline.
+    if (timeout_seconds <= 0) {
+        timeout_seconds = kDefaultStartupTimeoutSeconds;
+    }
+    // The automatic policy preserves larger legacy values; an explicit
+    // backend_startup_timeout_seconds takes precedence.
+    if (auto* config = RuntimeConfig::global()) {
+        timeout_seconds = config->backend_startup_timeout_seconds(timeout_seconds);
     }
 
     std::cout << "Waiting for " + server_name_ + " to be ready at " << health_url
@@ -630,9 +636,13 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     }
     std::string last_probe;
 
-    const long max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
+    // Compare elapsed seconds rather than adding a potentially large legacy
+    // timeout to a steady_clock time point (which can overflow).
+    const auto started = std::chrono::steady_clock::now();
+    auto last_log = started;
 
-    for (long i = 0; i < max_attempts; i++) {
+    while (std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now() - started).count() < timeout_seconds) {
         if (load_cancel_ && load_cancel_->load()) {
             LOG(WARNING, "WrappedServer") << server_name_ << " load cancelled" << std::endl;
             return false;
@@ -656,8 +666,8 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
         std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
 
-        // Print progress every 10 seconds
-        if (i % 100 == 0 && i > 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_log >= std::chrono::seconds(10)) {
             std::string container_note;
             if (track_address) {
                 try {
@@ -671,6 +681,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
             LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "... last probe of "
                                         << health_url << ": " << last_probe << container_note
                                         << std::endl;
+            last_log = now;
         }
     }
 
@@ -936,7 +947,7 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
     try {
         if (sse) {
             // Use StreamingProxy to forward the SSE stream with telemetry callback
-            // Use INFERENCE_TIMEOUT_SECONDS (0 = infinite) as chat completions can take a long time
+            // Inference has no fixed total deadline; cancellation remains active.
             StreamingProxy::forward_sse_stream(url, request_body, sink,
                 [telemetry_callback](const StreamingProxy::TelemetryData& telemetry) {
                     if (telemetry_callback) {
