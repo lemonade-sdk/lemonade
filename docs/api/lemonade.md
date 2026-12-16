@@ -2001,7 +2001,7 @@ This endpoint does not take any parameters.
   - `is_streaming` - Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes.
   - `backend_url` - URL of the backend process serving the model.
   - `pid` - Process ID of the backend process serving the model.
-  - `memory_used_bytes` - Estimated physical memory, in bytes, for the model. `null` when it cannot be measured.
+  - `memory_used_bytes` - Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends.
   - `launch_command` - The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
   - `recipe_options` - Options the model was loaded with, such as `ctx_size` or `llamacpp_args`.

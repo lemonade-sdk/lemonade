@@ -226,9 +226,15 @@ std::optional<uint64_t> read_gpu_bytes(int pid, const std::string& proc_dir) {
         if (target.rfind("/dev/dri/", 0) != 0) continue;
 
         const std::string fdinfo = proc_dir + "/fdinfo/" + entry.path().filename().string();
-        if (!fs::exists(fdinfo, link_ec)) continue;
         DrmClientMemory client = read_drm_client(fdinfo);
-        if (client.driver.empty()) continue;  // closed while we iterated
+        if (client.driver.empty()) {
+            // Skip a descriptor closed while we iterated. One still open whose fdinfo
+            // is unreadable or lacks drm-* keys (kernels before 5.19) would make the
+            // total silently miss its GPU memory.
+            const std::string still = fs::read_symlink(entry.path(), link_ec).string();
+            if (link_ec || still != target) continue;
+            return std::nullopt;
+        }
         // amdgpu gtt and vram are not in RSS; its cpu region is.
         if (client.driver != "amdgpu" || client.client.empty() ||
             (!client.gtt && !client.vram)) {

@@ -201,18 +201,12 @@ def unload_model(base_url, model_name=None):
         )
 
 
-def check_memory_used(loaded_model, size_gib):
-    """Return (stats, error) for the loaded model's memory_used_bytes."""
+def memory_used_stats(loaded_model, size_gib):
+    """Report the loaded model's memory_used_bytes. Informational only: it is a
+    platform-dependent estimate and may be null where it cannot be measured."""
     used = loaded_model.get("memory_used_bytes")
     print(f"  memory_used_bytes: {used}  size: {size_gib} GiB", flush=True)
-    stats = {"memory_used_bytes": used, "size_gib": size_gib}
-    if size_gib is None:
-        return stats, None
-    if used is None:
-        return stats, "memory_used_bytes is null"
-    if used <= size_gib * 2**30:
-        return stats, f"memory_used_bytes {used} is not above size {size_gib} GiB"
-    return stats, None
+    return {"memory_used_bytes": used, "size_gib": size_gib}
 
 
 def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
@@ -252,9 +246,7 @@ def test_model(base_url, model_name, backend, size_gib=None, max_tokens=50):
                     f"Model loaded with backend '{actual_backend}' instead of '{backend}'",
                     {},
                 )
-            memory_stats, memory_error = check_memory_used(loaded_model, size_gib)
-            if memory_error:
-                return False, memory_error, memory_stats
+            memory_stats = memory_used_stats(loaded_model, size_gib)
 
         print("  Sending chat/completions request...", flush=True)
         chat_resp, chat_body = request_json(

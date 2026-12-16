@@ -35,7 +35,13 @@ std::optional<uint64_t> sum_instances(PDH_HCOUNTER counter) {
         return std::nullopt;
     }
     uint64_t total = 0;
-    for (DWORD i = 0; i < count; ++i) total += static_cast<uint64_t>(items[i].FmtValue.largeValue);
+    for (DWORD i = 0; i < count; ++i) {
+        const DWORD item_status = items[i].FmtValue.CStatus;
+        if (item_status != PDH_CSTATUS_VALID_DATA && item_status != PDH_CSTATUS_NEW_DATA) {
+            return std::nullopt;
+        }
+        total += static_cast<uint64_t>(items[i].FmtValue.largeValue);
+    }
     return total;
 }
 
