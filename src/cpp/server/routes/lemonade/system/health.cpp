@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "lemon/model_manager.h"
+#include "lemon/process_memory.h"
 #include "lemon/router.h"
 #include "lemon/runtime_config.h"
 #include "lemon/server.h"
@@ -55,6 +56,7 @@ ordered_json health_schema() {
                         "is_streaming": {"type": "boolean", "description": "Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes."},
                         "backend_url": {"type": "string", "description": "URL of the backend process serving the model."},
                         "pid": {"type": "integer", "description": "Process ID of the backend process serving the model."},
+                        "memory_used_bytes": {"type": ["integer", "null"], "description": "Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends."},
                         "launch_command": {"type": "array", "items": {"type": "string"}, "description": "The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models."},
                         "recipe": {"type": "string", "description": "Recipe used to load the model, e.g. `llamacpp` or `flm`."},
                         "recipe_options": {"type": "object", "description": "Options the model was loaded with, such as `ctx_size` or `llamacpp_args`."},
@@ -180,7 +182,13 @@ public:
 
         std::string loaded_model = ctx_.router->get_loaded_model();
         response["model_loaded"] = loaded_model.empty() ? json(nullptr) : json(loaded_model);
-        response["all_models_loaded"] = ctx_.router->get_all_loaded_models();
+        json loaded_models = ctx_.router->get_all_loaded_models();
+        for (auto& model : loaded_models) {
+            if (model.contains("memory_used_bytes")) continue;
+            const auto bytes = sample_process_memory_bytes(model.value("pid", 0));
+            model["memory_used_bytes"] = bytes ? json(*bytes) : json(nullptr);
+        }
+        response["all_models_loaded"] = std::move(loaded_models);
         response["max_models"] = ctx_.router->get_max_model_limits();
         response["pinned_models"] = ctx_.router->get_pinned_model_counts();
         response["pinned_helper_models"] = ctx_.router->get_pinned_helper_counts();

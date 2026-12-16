@@ -218,7 +218,7 @@ WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
     if (!process_) {
         return {};
     }
-    return {process_->handle().pid, process_->command_line()};
+    return {process_->handle().pid, process_->command_line(), process_->in_container()};
 }
 
 int WrappedServer::get_backend_port() const {
