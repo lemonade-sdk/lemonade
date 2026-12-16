@@ -1738,14 +1738,16 @@ jobs:
             DOCKER="sudo -n docker"
           fi
           d() { timeout 30 $DOCKER "$@"; }
+          # lemond names its containers and networks lemonade-<its port>-..., and
+          # other jobs on this runner host can share the container daemon, so
+          # print nothing about theirs.
+          mine() { grep "^lemonade-${LEMONADE_PORT}-"; }
           {
-            echo "=== docker ps -a ==="
-            d ps -a --no-trunc
-            echo "=== docker network ls ==="
-            d network ls
-            # lemond names its containers lemonade-<its port>-..., and other
-            # jobs on this runner host can share the container daemon.
-            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}' | grep "^lemonade-${LEMONADE_PORT}-")
+            echo "=== docker ps -a (this lemond's containers) ==="
+            d ps -a --filter label=ai.lemonade --format '{{.Names}}  {{.Image}}  {{.Status}}' | mine
+            echo "=== docker network ls (this lemond's networks) ==="
+            d network ls --filter label=ai.lemonade --format '{{.Name}}  {{.ID}}' | mine
+            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}' | mine)
             if [ -z "$names" ]; then
               echo "No containers of the lemond on port ${LEMONADE_PORT:-<unset: lemond never answered /live>}"
             fi
