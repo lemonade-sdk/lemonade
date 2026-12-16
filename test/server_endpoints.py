@@ -21,6 +21,7 @@ Usage:
 """
 
 import contextlib
+import errno
 import json
 import os
 import platform
@@ -10050,6 +10051,64 @@ class EndpointTests(ServerTestBase):
             )
             self.assertEqual(resp.status_code, 404, encoding)
             self.assertEqual(resp.json()["error"]["type"], "not_found", encoding)
+
+    def test_069_unknown_route_closes_connection_when_body_is_left_unread(self):
+        """An unknown route that leaves the body unread must close the connection.
+
+        The body is sent only after the 404 arrives, and it is a whole request. A
+        server that kept the connection open would answer it as a second request.
+        httplib can apply a Range header to the 404 body, so one case sends one.
+        """
+        smuggled = b"GET /live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        auth = "".join(f"{k}: {v}\r\n" for k, v in _auth_headers().items())
+        for header in (
+            "Content-Encoding: gzip",
+            "Content-Type: multipart/form-data; boundary=x",
+            "Content-Encoding: gzip\r\nRange: bytes=10-",
+        ):
+            with socket.create_connection(
+                ("localhost", PORT), timeout=TIMEOUT_DEFAULT
+            ) as sock:
+                sock.sendall(
+                    (
+                        "POST /route-that-does-not-exist HTTP/1.1\r\n"
+                        f"Host: localhost\r\n{auth}{header}\r\n"
+                        f"Content-Length: {len(smuggled)}\r\n\r\n"
+                    ).encode()
+                )
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed before the 404")
+                    data += chunk
+                head, _, rest = data.partition(b"\r\n\r\n")
+                self.assertTrue(head.startswith(b"HTTP/1.1 404 "), head)
+                self.assertIn(b"\r\nconnection: close", head.lower(), header)
+                length = int(
+                    head.lower().split(b"content-length:")[1].split(b"\r\n")[0]
+                )
+                while len(rest) < length:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed during the 404 body")
+                    rest += chunk
+                self.assertEqual(
+                    json.loads(rest[:length])["error"]["type"], "not_found"
+                )
+                rest = rest[length:]
+
+                # The server has stopped reading, so this can reset the connection.
+                try:
+                    sock.sendall(smuggled)
+                    while chunk := sock.recv(65536):
+                        rest += chunk
+                except OSError as e:
+                    # macOS can fail send() with EPROTOTYPE while the socket closes.
+                    if (
+                        not isinstance(e, ConnectionError)
+                        and e.errno != errno.EPROTOTYPE
+                    ):
+                        raise
+                self.assertEqual(rest, b"", header)
 
 
 if __name__ == "__main__":
