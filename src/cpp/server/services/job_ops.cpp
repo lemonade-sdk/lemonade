@@ -290,8 +290,10 @@ lemon::jobs::OpProviders JobOps::build(ServerContext& ctx) {
             }
         }
         if (const std::string error = video_store::restore_references(request); !error.empty()) {
-            unload_if_interrupted();
-            if (cancel.load()) throw lemon::jobs::JobError(499, "interrupted");
+            if (cancel.load()) {
+                unload_if_interrupted();
+                throw lemon::jobs::JobError(499, "interrupted");
+            }
             throw lemon::jobs::JobError(400, error);
         }
         struct ClearProgress {

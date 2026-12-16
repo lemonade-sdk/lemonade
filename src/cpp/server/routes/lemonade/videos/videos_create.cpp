@@ -41,16 +41,17 @@ const RouteArg kReferences{"references", ArgIn::JsonBody,
                            false, Support::Available,
                            "Media the clip is conditioned on. Each item has `media`, a file as raw base64, and "
                            "an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends "
-                           "on; needs the `image-to-video` label), `control` (a source video the clip follows "
-                           "frame by frame; needs the `video-edit` label) or `reference` (the default: what the "
-                           "clip should look like; on TheNoise, `frame` pins it to a frame, negative from the "
-                           "end, and a stable-diffusion.cpp `video-edit` model takes one, without a frame). "
-                           "Images are at most 8 MiB encoded, a control video at most 96 MiB encoded (72 MiB "
-                           "decoded), and the whole request at most 100 MiB. A model that cannot take an item answers 400."};
+                           "on; both need the `image-to-video` label, and `last_frame` also needs a first frame), "
+                           "`control` (a source video the clip follows; needs the `video-edit` label, or "
+                           "`ref-to-video` on TheNoise, which takes it as the first reference) or `reference` (the "
+                           "default: what the clip should look like; needs the `ref-to-video` label). On TheNoise, "
+                           "`frame` pins a reference to a frame, negative from the end; stable-diffusion.cpp takes "
+                           "one reference, without a frame. An item is at most 96 MiB encoded (72 MiB decoded), and "
+                           "the whole request at most 100 MiB. A model that cannot take an item answers 400."};
 const RouteArg kConditioningStrength{"conditioning_strength", ArgIn::JsonBody, {{"type", "number"}, {"minimum", 0}},
                                      false, Support::Available,
-                                     "How closely the clip follows the control video. stable-diffusion.cpp "
-                                     "defaults to 1."};
+                                     "How closely the clip follows the control video, on stable-diffusion.cpp "
+                                     "only. Defaults to 1."};
 const RouteArg kVideoFrames{"video_frames", ArgIn::JsonBody,
                             {{"type", "integer"}, {"minimum", 1}, {"maximum", video_store::kMaxVideoFrames}}, false,
                             Support::Available,

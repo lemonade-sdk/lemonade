@@ -778,7 +778,8 @@ class VideoGenerationTests(ServerTestBase):
         for references, error in (
             ([{"media": image, "role": "control"}], "video-edit"),
             ([{"media": image}], "takes no reference role"),
-            ([{"media": image, "role": "last_frame"}], "image-to-video"),
+            ([{"media": image, "role": "last_frame"}], "first_frame"),
+            ([{"media": image, "role": "first_frame"}], "image-to-video"),
         ):
             response = requests.post(
                 f"{self.base_url}/videos",

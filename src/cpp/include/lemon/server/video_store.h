@@ -72,9 +72,9 @@ std::string restore_references(nlohmann::json& request);
 std::string reject_server_fields(const nlohmann::json& request);
 
 // Returns an error when `model` cannot take the request's start image or one of its
-// references: first_frame and last_frame need the image-to-video label, control the
-// video-edit label, and plain references a TheNoise model, or one unpinned reference
-// for a stable-diffusion.cpp video-edit model.
+// references: first_frame and last_frame need the image-to-video label, plain references
+// the ref-to-video label, and control the video-edit label, or ref-to-video on TheNoise.
+// stable-diffusion.cpp takes one plain reference, without a frame.
 std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
                                const std::vector<std::string>& labels, const std::string& recipe);
 
@@ -102,7 +102,7 @@ inline constexpr double kMaxDuration = 600.0;
 inline constexpr std::size_t kMaxImageBase64Bytes = 8 * 1024 * 1024;
 // The HTTP server refuses bodies over 100 MiB, so this leaves 4 MiB for the rest of
 // the request. It is 72 MiB once decoded.
-inline constexpr std::size_t kMaxVideoBase64Bytes = 96u * 1024 * 1024;
+inline constexpr std::size_t kMaxReferenceBase64Bytes = 96u * 1024 * 1024;
 inline constexpr std::size_t kMaxReferences = 8;
 
 // Checks the request's numbers and optional start image for both the /videos route and a generic

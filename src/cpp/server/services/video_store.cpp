@@ -102,10 +102,6 @@ std::string role_of(const nlohmann::json& item) {
     return role == item.end() || role->is_null() ? "reference" : role->get<std::string>();
 }
 
-std::size_t media_limit(const std::string& role) {
-    return role == "control" ? kMaxVideoBase64Bytes : kMaxImageBase64Bytes;
-}
-
 bool is_expression(const nlohmann::json& value) {
     return value.is_string() && value.get_ref<const std::string&>().find("${") != std::string::npos;
 }
@@ -130,6 +126,10 @@ std::string read_input_file(const std::string& name, std::size_t limit, std::str
     return {};
 }
 
+std::string too_many_references() {
+    return "'references' takes at most " + std::to_string(kMaxReferences) + " items";
+}
+
 std::string normalize_references(nlohmann::json& request) {
     for (const char* internal : {"end_image", "control_video", "reference_media"}) {
         if (request.contains(internal))
@@ -143,8 +143,7 @@ std::string normalize_references(nlohmann::json& request) {
     }
     if (!refs->is_array()) return "'references' must be an array";
     if (refs->empty()) return "'references' must not be empty";
-    if (refs->size() > kMaxReferences)
-        return "'references' takes at most " + std::to_string(kMaxReferences) + " items";
+    if (refs->size() > kMaxReferences) return too_many_references();
     std::set<std::string> single_roles;
     for (std::size_t i = 0; i < refs->size(); ++i) {
         auto& item = (*refs)[i];
@@ -188,14 +187,16 @@ std::string normalize_references(nlohmann::json& request) {
             if (!item["media"].is_string()) return "'" + field + ".media' must be a base64 string";
             if (!is_expression(item["media"])) {
                 const auto error = validate_base64(item["media"].get_ref<const std::string&>(),
-                                                   field + ".media", media_limit(role));
+                                                   field + ".media", kMaxReferenceBase64Bytes);
                 if (!error.empty()) return error;
             }
         }
     }
-    if (single_roles.count("first_frame") &&
-        ((request.contains("image") && !request["image"].is_null()) || request.contains("image_file")))
+    const bool has_image = (request.contains("image") && !request["image"].is_null()) || request.contains("image_file");
+    if (single_roles.count("first_frame") && has_image)
         return "'image' and a first_frame reference are the same input; send one";
+    if (single_roles.count("last_frame") && !single_roles.count("first_frame") && !has_image)
+        return "a last_frame reference needs a first_frame reference or 'image'";
     if (has_strength) {
         if (!single_roles.count("control"))
             return "'conditioning_strength' needs a reference with the control role";
@@ -303,19 +304,15 @@ std::string StagedImages::stage(const std::string& base64) {
 
 void StagedImages::stage_references(nlohmann::json& references) {
     if (!references.is_array()) return;
+    if (references.size() > kMaxReferences) throw std::invalid_argument(too_many_references());
     for (std::size_t i = 0; i < references.size(); ++i) {
         auto& item = references[i];
         if (!item.is_object() || !item.contains("media") || !item["media"].is_string() ||
             is_expression(item["media"]))
             continue;
-        const std::string role = item.contains("role") && item["role"].is_string()
-            ? item["role"].get<std::string>() : std::string("reference");
-        // A role set by a job expression is unknown until the job runs, where
-        // restore_references() applies its limit.
-        const std::size_t limit = is_expression(role) ? kMaxVideoBase64Bytes : media_limit(role);
         item["media_file"] = stage_file(item["media"].get_ref<const std::string&>(),
                                         "references[" + std::to_string(i) + "].media",
-                                        limit, kReferenceSuffix);
+                                        kMaxReferenceBase64Bytes, kReferenceSuffix);
         item.erase("media");
     }
 }
@@ -353,7 +350,7 @@ std::string restore_references(nlohmann::json& request) {
         const std::string role = role_of(item);
         std::string media;
         if (item.contains("media_file") && !item["media_file"].is_null()) {
-            const auto error = read_input_file(item["media_file"].get<std::string>(), media_limit(role), media);
+            const auto error = read_input_file(item["media_file"].get<std::string>(), kMaxReferenceBase64Bytes, media);
             if (!error.empty()) return "stored video reference " + error;
         } else {
             media = item["media"].get<std::string>();
@@ -395,9 +392,16 @@ std::string check_model_inputs(const nlohmann::json& request, const std::string&
                        request.contains("image_file") || has_role(request, "first_frame");
     if ((image || has_role(request, "last_frame")) && !has("image-to-video"))
         return "model '" + model + "' must be an available video model with the image-to-video label";
-    if (has_role(request, "control") && !has("video-edit"))
-        return "model '" + model + "' takes no control video; it needs the video-edit label";
-    if (has_role(request, "reference") && recipe != "thenoise") {
+    const bool thenoise = recipe == "thenoise";
+    // TheNoise takes a control video as its first reference.
+    const char* control_label = thenoise ? "ref-to-video" : "video-edit";
+    if (has_role(request, "control") && !has(control_label))
+        return "model '" + model + "' takes no control video; it needs the " + control_label + " label";
+    if (has_role(request, "reference") && !has("ref-to-video"))
+        return "model '" + model + "' takes no reference role; it needs the ref-to-video label";
+    if (thenoise && request.contains("conditioning_strength") && !request["conditioning_strength"].is_null())
+        return "model '" + model + "' takes no conditioning_strength";
+    if (has_role(request, "reference") && !thenoise) {
         // stable-diffusion.cpp's VACE takes one reference image, through init_image.
         std::size_t count = 0;
         bool pinned = false;
@@ -406,10 +410,9 @@ std::string check_model_inputs(const nlohmann::json& request, const std::string&
             ++count;
             pinned = pinned || (item.contains("frame") && !item["frame"].is_null());
         }
-        if (recipe != "sd-cpp" || !has("video-edit"))
-            return "model '" + model + "' takes no reference role; use first_frame, last_frame or control";
         if (count > 1 || pinned)
             return "model '" + model + "' takes one reference, without a frame";
+        if (image) return "model '" + model + "' takes a reference or a start image, not both";
     }
     return {};
 }

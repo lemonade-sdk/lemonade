@@ -278,11 +278,15 @@ static void test_references() {
     check("refs: conditioning_strength needs a control item",
           !ok({{"conditioning_strength", 1.0}}) &&
               !ok({{"conditioning_strength", 1.0}, {"references", {{{"media", "AAAA"}}}}}));
-    check("refs: a control video may exceed the image limit",
-          ok({{"references", {{{"media", std::string(store::kMaxImageBase64Bytes + 4, 'A')},
-                               {"role", "control"}}}}}));
-    check("refs: an image reference may not",
-          !ok({{"references", {{{"media", std::string(store::kMaxImageBase64Bytes + 4, 'A')}}}}}));
+    check("refs: every role may exceed the start image limit",
+          ok({{"references", {{{"media", std::string(store::kMaxImageBase64Bytes + 4, 'A')}}}}}));
+    check("refs: an item over the reference limit is refused",
+          !ok({{"references", {{{"media", std::string(store::kMaxReferenceBase64Bytes + 4, 'A')},
+                                {"role", "control"}}}}}));
+    const json last_frame = {{"media", "AAAA"}, {"role", "last_frame"}};
+    check("refs: last_frame needs a first frame",
+          error({{"references", {last_frame}}}).find("first_frame") != std::string::npos &&
+              ok({{"image", "AAAA"}, {"references", {last_frame}}}));
     check("refs: a job expression is left for the engine",
           ok({{"references", {{{"media", "${steps.a.output}"}}}}}));
 
@@ -322,6 +326,8 @@ static void test_model_inputs() {
     const std::vector<std::string> t2v = {"video"};
     const std::vector<std::string> i2v = {"video", "image-to-video"};
     const std::vector<std::string> edit = {"video", "video-edit"};
+    const std::vector<std::string> ref = {"video", "ref-to-video"};
+    const std::vector<std::string> edit_ref = {"video", "video-edit", "ref-to-video"};
     const auto refs = [](const char* role) {
         return json{{"references", {{{"media", "AAAA"}, {"role", role}}}}};
     };
@@ -333,16 +339,26 @@ static void test_model_inputs() {
           !takes(refs("first_frame"), t2v, "sd-cpp") && takes(refs("first_frame"), i2v, "sd-cpp") &&
               !takes(refs("last_frame"), t2v, "thenoise") && takes(refs("last_frame"), i2v, "thenoise"));
     check("gate: image needs image-to-video", !takes({{"image", "AAAA"}}, t2v, "sd-cpp"));
-    check("gate: control needs video-edit",
-          !takes(refs("control"), i2v, "sd-cpp") && takes(refs("control"), edit, "sd-cpp"));
-    check("gate: a plain reference needs TheNoise or an sd-cpp video-edit model",
-          !takes(refs("reference"), i2v, "sd-cpp") && takes(refs("reference"), t2v, "thenoise") &&
-              takes(refs("reference"), edit, "sd-cpp"));
+    check("gate: control needs video-edit, or ref-to-video on TheNoise",
+          !takes(refs("control"), i2v, "sd-cpp") && takes(refs("control"), edit, "sd-cpp") &&
+              !takes(refs("control"), i2v, "thenoise") && takes(refs("control"), ref, "thenoise"));
+    check("gate: a plain reference needs ref-to-video",
+          !takes(refs("reference"), edit, "sd-cpp") && takes(refs("reference"), edit_ref, "sd-cpp") &&
+              !takes(refs("reference"), i2v, "thenoise") && takes(refs("reference"), ref, "thenoise"));
+    json strength = refs("control");
+    strength["conditioning_strength"] = 0.5;
+    check("gate: conditioning_strength is refused on TheNoise",
+          !takes(strength, ref, "thenoise") && takes(strength, edit, "sd-cpp"));
     const json two = {{"references", {{{"media", "AAAA"}}, {{"media", "AAAA"}}}}};
     const json pinned = {{"references", {{{"media", "AAAA"}, {"frame", 0}}}}};
     check("gate: sd-cpp takes one reference, without a frame",
-          !takes(two, edit, "sd-cpp") && !takes(pinned, edit, "sd-cpp") && takes(two, t2v, "thenoise") &&
-              takes(pinned, t2v, "thenoise"));
+          !takes(two, edit_ref, "sd-cpp") && !takes(pinned, edit_ref, "sd-cpp") && takes(two, ref, "thenoise") &&
+              takes(pinned, ref, "thenoise"));
+    const std::vector<std::string> all_labels = {"video", "image-to-video", "video-edit", "ref-to-video"};
+    json started = refs("reference");
+    started["image"] = "AAAA";
+    check("gate: sd-cpp takes a reference or a start image, not both",
+          !takes(started, all_labels, "sd-cpp") && takes(started, all_labels, "thenoise"));
 }
 
 static void test_staged_references() {
@@ -392,16 +408,16 @@ static void test_staged_references() {
     }
     check("refs input: invalid media is not staged", threw);
 
-    json by_expression = {{"references", {{{"media", video}, {"role", "${inputs.role}"}}}}};
-    store::StagedImages staged;
-    staged.stage_references(by_expression["references"]);
-    json as_control = by_expression;
-    as_control["references"][0]["role"] = "control";
-    json as_image = by_expression;
-    as_image["references"][0]["role"] = "reference";
-    check("refs input: a role from a job expression gets its limit when the job runs",
-          store::restore_references(as_control).empty() &&
-              store::restore_references(as_image).find("8 MiB") != std::string::npos);
+    json many = json::array();
+    for (std::size_t i = 0; i <= store::kMaxReferences; ++i) many.push_back({{"media", "AAAA"}});
+    threw = false;
+    try {
+        store::StagedImages staged;
+        staged.stage_references(many);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    check("refs input: too many references write no file", threw && many[0].contains("media"));
 }
 
 static void test_is_video_job() {
