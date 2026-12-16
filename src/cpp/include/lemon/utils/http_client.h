@@ -97,6 +97,9 @@ struct DownloadOptions {
     bool range_retry_on_zero_byte_retry = true; // Retry empty failed attempts with Range: 0-
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
     bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
+    // Above 1, a server that honours Range is fetched over this many
+    // connections at once. The .partial file still only grows in order.
+    int connections = 1;
 
     // Optional content verification. expected_hash accepts plain hex or
     // prefixed values like "sha256:<hex>", "sha1:<hex>", or
@@ -146,6 +149,14 @@ public:
 
     static int64_t get_download_rate_limit() {
         return download_rate_limit_bytes_per_second_.load();
+    }
+
+    static void set_download_connections(int connections) {
+        download_connections_ = connections;
+    }
+
+    static int get_download_connections() {
+        return download_connections_.load();
     }
 
     // max_body_bytes > 0 aborts and throws once the response grows past it.
@@ -240,6 +251,7 @@ private:
     static std::atomic<int64_t> download_rate_limit_bytes_per_second_;
     static std::atomic<long> inference_io_idle_timeout_seconds_;
     static std::atomic<long> legacy_global_timeout_seconds_;
+    static std::atomic<int> download_connections_;
 
     // Single download attempt, may resume from offset
     static DownloadResult download_attempt(const std::string& url,

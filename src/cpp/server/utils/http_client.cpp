@@ -7,11 +7,13 @@
 #include <stdexcept>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <thread>
 #include <chrono>
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -31,6 +33,8 @@ std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
 std::atomic<long> HttpClient::inference_io_idle_timeout_seconds_{
     HttpClient::kDefaultInferenceInactivityTimeoutSeconds};
 std::atomic<long> HttpClient::legacy_global_timeout_seconds_{0};
+
+std::atomic<int> HttpClient::download_connections_{1};
 
 // Serializes transfers so concurrent downloads cannot exceed the cap in aggregate.
 static std::mutex g_download_gate;
@@ -1493,6 +1497,536 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     return result;
 }
 
+namespace {
+
+constexpr size_t kParallelChunkBytes = 16 * 1024 * 1024;
+
+bool parse_offset_digits(std::string_view text, curl_off_t& out) {
+    if (text.empty()) return false;
+    curl_off_t value = 0;
+    for (const char c : text) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        const curl_off_t numeral = c - '0';
+        if (value > (std::numeric_limits<curl_off_t>::max() - numeral) / 10) return false;
+        value = value * 10 + numeral;
+    }
+    out = value;
+    return true;
+}
+
+// `bytes 400-999/1000` -> 400, 999, 1000. An unknown total (`/*`) does not parse.
+bool parse_content_range(const std::string& value, curl_off_t& first, curl_off_t& last,
+                         curl_off_t& total) {
+    if (!content_range_offset(value, first)) return false;
+    const size_t dash = value.find('-');
+    const size_t slash = value.find('/', dash);
+    if (dash == std::string::npos || slash == std::string::npos) return false;
+    const std::string_view view(value);
+    const size_t total_end = value.find_last_not_of(" \t\r\n");
+    if (total_end == std::string::npos || total_end <= slash) return false;
+    return parse_offset_digits(view.substr(dash + 1, slash - dash - 1), last) &&
+           parse_offset_digits(view.substr(slash + 1, total_end - slash), total) &&
+           first <= last && last < total;
+}
+
+struct RangeFetchState {
+    std::string* body = nullptr;
+    size_t want = 0;
+    long code = 0;
+    bool has_range = false;
+    curl_off_t first = -1;
+    curl_off_t last = -1;
+    curl_off_t total = -1;
+    bool range_invalid = false;
+    bool cancelled = false;
+    bool stalled = false;
+    const std::atomic<bool>* stop = nullptr;
+    // Only the calling thread may consult the caller's token.
+    const CancelToken* cancel = nullptr;
+    std::atomic<size_t>* received = nullptr;
+    int no_progress_timeout = 0;
+    curl_off_t last_downloaded = 0;
+    std::chrono::steady_clock::time_point last_progress = std::chrono::steady_clock::now();
+};
+
+size_t range_header_callback(char* buffer, size_t size, size_t nitems, void* userdata) {
+    const size_t total = size * nitems;
+    auto* state = static_cast<RangeFetchState*>(userdata);
+    std::string line(buffer, total);
+    if (line.rfind("HTTP/", 0) == 0) {
+        std::istringstream iss(line);
+        std::string version;
+        long code = 0;
+        iss >> version >> code;
+        state->code = code;
+        state->has_range = false;
+        return total;
+    }
+    const size_t colon = line.find(':');
+    if (colon != std::string::npos &&
+        same_ignore_case(std::string_view(line.data(), colon), "content-range")) {
+        state->has_range =
+            parse_content_range(line.substr(colon + 1), state->first, state->last, state->total);
+    }
+    return total;
+}
+
+size_t range_write_callback(void* ptr, size_t size, size_t nmemb, void* userdata) {
+    const size_t bytes = size * nmemb;
+    auto* state = static_cast<RangeFetchState*>(userdata);
+    if (state->code < 200 || state->code >= 300) {
+        return bytes;
+    }
+    if (state->code != 206 || !state->has_range || state->body->size() + bytes > state->want) {
+        state->range_invalid = true;
+        return 0;
+    }
+    state->body->append(static_cast<const char*>(ptr), bytes);
+    if (state->received != nullptr) {
+        state->received->fetch_add(bytes);
+    }
+    return bytes;
+}
+
+int range_progress_callback(void* clientp, curl_off_t, curl_off_t dlnow, curl_off_t, curl_off_t) {
+    auto* state = static_cast<RangeFetchState*>(clientp);
+    if (g_download_cancelled.load() || (state->stop != nullptr && state->stop->load()) ||
+        (state->cancel != nullptr && state->cancel->cancelled())) {
+        state->cancelled = true;
+        return 1;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (dlnow > state->last_downloaded) {
+        state->last_downloaded = dlnow;
+        state->last_progress = now;
+    } else if (state->no_progress_timeout > 0 &&
+               std::chrono::duration_cast<std::chrono::seconds>(now - state->last_progress).count() >=
+                   state->no_progress_timeout) {
+        state->stalled = true;
+        return 1;
+    }
+    return 0;
+}
+
+struct RangeFetch {
+    // Where the bytes came from once redirects were walked, and whether the
+    // caller's credentials are still owed to it.
+    std::string url;
+    bool credentials_live = false;
+    CURLcode curl_code = CURLE_OK;
+    long http_code = 0;
+    bool range_invalid = false;
+    bool cancelled = false;
+    bool stalled = false;
+    size_t total = 0;
+    std::string body;
+
+    bool ok() const {
+        return curl_code == CURLE_OK && http_code == 206 && !range_invalid && total > 0;
+    }
+
+    std::string describe() const {
+        if (stalled) return "stalled";
+        if (range_invalid) return "server did not honour the range request";
+        if (curl_code != CURLE_OK) return curl_easy_strerror(curl_code);
+        return "HTTP " + std::to_string(http_code);
+    }
+};
+
+// Fetches bytes [first, last] into memory, walking redirects the way
+// download_attempt does so credentials never leave their origin.
+RangeFetch fetch_range(CURL* curl,
+                       const std::string& url,
+                       bool send_credentials,
+                       const std::map<std::string, std::string>& headers,
+                       HttpSecurityPolicy policy,
+                       const DownloadOptions& options,
+                       size_t first,
+                       size_t last,
+                       const std::atomic<bool>& stop,
+                       const CancelToken* cancel,
+                       std::atomic<size_t>* received) {
+    RangeFetch out;
+    out.url = url;
+    out.credentials_live = send_credentials && !headers.empty();
+
+    curl_easy_reset(curl);
+    if (!apply_http_security_policy(curl, policy, true)) {
+        out.curl_code = CURLE_FAILED_INIT;
+        return out;
+    }
+    const bool follow_hops = policy != HttpSecurityPolicy::TrustedLoopback;
+    if (follow_hops) {
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    }
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, static_cast<long>(options.connect_timeout));
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, static_cast<long>(options.low_speed_limit));
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, static_cast<long>(options.low_speed_time));
+
+    RangeFetchState state;
+    state.body = &out.body;
+    state.want = last - first + 1;
+    state.stop = &stop;
+    state.cancel = cancel;
+    state.received = received;
+    state.no_progress_timeout = static_cast<int>(effective_timeout(options.no_progress_timeout));
+    out.body.reserve(state.want);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, range_write_callback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &state);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, range_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &state);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, range_progress_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &state);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+
+    const std::string range =
+        "Range: bytes=" + std::to_string(first) + "-" + std::to_string(last);
+    const std::string auth_origin = url_origin(url);
+    const int kMaxRedirectHops = 5;
+    int hops = 0;
+    CURLcode res = CURLE_OK;
+    for (;;) {
+        struct curl_slist* list = nullptr;
+        if (out.credentials_live) {
+            for (const auto& header : headers) {
+                list = curl_slist_append(list, (header.first + ": " + header.second).c_str());
+            }
+        }
+        list = curl_slist_append(list, range.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
+        curl_easy_setopt(curl, CURLOPT_URL, out.url.c_str());
+        res = curl_easy_perform(curl);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, nullptr);
+        curl_slist_free_all(list);
+        if (res != CURLE_OK) {
+            break;
+        }
+
+        long status = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        if (!follow_hops || !is_redirect_status(status)) {
+            break;
+        }
+        char* location = nullptr;
+        curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &location);
+        const std::string target = (location != nullptr) ? location : "";
+        if (target.empty() || !redirect_target_allowed(policy, target) ||
+            ++hops > kMaxRedirectHops) {
+            res = CURLE_TOO_MANY_REDIRECTS;
+            break;
+        }
+        if (out.credentials_live && url_origin(target) != auth_origin) {
+            out.credentials_live = false;
+        }
+        out.url = target;
+    }
+
+    out.curl_code = res;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &out.http_code);
+    out.cancelled = state.cancelled;
+    out.stalled = state.stalled;
+    out.range_invalid = state.range_invalid;
+    if (res == CURLE_OK && out.http_code == 206) {
+        const curl_off_t expected_last =
+            (std::min)(static_cast<curl_off_t>(last), state.total - 1);
+        if (!state.has_range || state.first != static_cast<curl_off_t>(first) ||
+            state.last != expected_last ||
+            static_cast<curl_off_t>(out.body.size()) != expected_last - state.first + 1) {
+            out.range_invalid = true;
+        } else {
+            out.total = static_cast<size_t>(state.total);
+        }
+    } else if (res == CURLE_OK && out.http_code >= 200 && out.http_code < 300) {
+        out.range_invalid = true;
+    }
+    return out;
+}
+
+bool is_transient_range_failure(const RangeFetch& fetch) {
+    if (fetch.stalled) return true;
+    switch (fetch.curl_code) {
+        case CURLE_OK:
+            return fetch.http_code == 408 || fetch.http_code >= 500;
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+        case CURLE_GOT_NOTHING:
+        case CURLE_PARTIAL_FILE:
+        case CURLE_SSL_CONNECT_ERROR:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool disk_is_full(const fs::path& path) {
+    std::error_code ec;
+    const auto si = fs::space(get_disk_space_probe_path(path), ec);
+    return !ec && si.available < 1024 * 1024;
+}
+
+enum class ParallelOutcome { Completed, Fallback, Cancelled, DiskFull };
+
+// Fetches the rest of the file over several connections and appends chunks to
+// the partial file strictly in order, so the partial file is always a prefix
+// of the real one and the single-connection loop can resume from it. Fallback
+// means the caller should carry on with that loop.
+ParallelOutcome download_parallel(const std::string& url,
+                                  const fs::path& partial_path,
+                                  size_t prefix,
+                                  const ProgressCallback& callback,
+                                  const std::map<std::string, std::string>& headers,
+                                  const DownloadOptions& options,
+                                  HttpSecurityPolicy policy,
+                                  const CancelToken& cancel,
+                                  DownloadResult& result) {
+    const size_t chunk = kParallelChunkBytes;
+    std::atomic<bool> stop{false};
+
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> probe_curl(curl_easy_init(),
+                                                                   &curl_easy_cleanup);
+    if (!probe_curl) {
+        return ParallelOutcome::Fallback;
+    }
+    RangeFetch probe = fetch_range(probe_curl.get(), url, true, headers, policy, options, prefix,
+                                   prefix + chunk - 1, stop, &cancel, nullptr);
+    probe_curl.reset();
+    if (probe.cancelled) {
+        result.cancelled = true;
+        result.can_resume = true;
+        result.error_message = "Download cancelled by user";
+        return ParallelOutcome::Cancelled;
+    }
+    if (!probe.ok()) {
+        LOG(INFO, "Download") << "Parallel download unavailable (" << probe.describe()
+                              << "); using one connection" << std::endl;
+        return ParallelOutcome::Fallback;
+    }
+    const size_t total = probe.total;
+    result.total_bytes = total;
+
+#ifdef _WIN32
+    FILE* fp = _wfopen(partial_path.c_str(), prefix > 0 ? L"ab" : L"wb");
+#else
+    FILE* fp = fopen(partial_path.c_str(), prefix > 0 ? "ab" : "wb");
+#endif
+    if (!fp) {
+        return ParallelOutcome::Fallback;
+    }
+
+    size_t committed = prefix;
+    const auto commit = [&](const std::string& data) -> ParallelOutcome {
+        if (fwrite(data.data(), 1, data.size(), fp) != data.size() || fflush(fp) != 0) {
+            if (disk_is_full(partial_path)) {
+                result.disk_full = true;
+                result.error_message = "Disk full: not enough space to complete download";
+                return ParallelOutcome::DiskFull;
+            }
+            return ParallelOutcome::Fallback;
+        }
+        committed += data.size();
+        return ParallelOutcome::Completed;
+    };
+
+    ParallelOutcome outcome = commit(probe.body);
+    if (outcome == ParallelOutcome::Completed && callback && !callback(committed, total)) {
+        result.cancelled = true;
+        result.can_resume = true;
+        result.error_message = "Download cancelled by user";
+        outcome = ParallelOutcome::Cancelled;
+    }
+    const size_t base = committed;
+    const size_t chunk_count = (total > base) ? (total - base + chunk - 1) / chunk : 0;
+    if (outcome != ParallelOutcome::Completed || chunk_count == 0) {
+        fclose(fp);
+        result.bytes_downloaded = committed - prefix;
+        return outcome;
+    }
+
+    const size_t window = 2 * static_cast<size_t>(options.connections);
+    const size_t worker_count = (std::min)(static_cast<size_t>(options.connections), chunk_count);
+    LOG(INFO, "Download") << "Downloading over " << worker_count << " connections" << std::endl;
+
+    std::mutex mu;
+    std::condition_variable cv;
+    size_t next_chunk = 0;
+    size_t commit_chunk = 0;
+    std::map<size_t, std::string> ready;
+    bool failed = false;
+    std::string failure;
+    std::string target = probe.url;
+    bool target_credentials = probe.credentials_live;
+    std::atomic<size_t> buffered{0};
+
+    const auto fail = [&](const std::string& why) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!failed) {
+            failed = true;
+            failure = why;
+        }
+        cv.notify_all();
+    };
+
+    const auto worker = [&]() {
+        std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
+                                                                 &curl_easy_cleanup);
+        if (!curl) {
+            fail("failed to initialize CURL");
+            return;
+        }
+        for (;;) {
+            size_t index = 0;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait(lock, [&] {
+                    return stop.load() || failed || next_chunk >= chunk_count ||
+                           next_chunk < commit_chunk + window;
+                });
+                if (stop.load() || failed || next_chunk >= chunk_count) return;
+                index = next_chunk++;
+            }
+            const size_t first = base + index * chunk;
+            const size_t last = (std::min)(first + chunk, total) - 1;
+            int delay_ms = options.initial_retry_delay_ms;
+            bool resolved_again = false;
+            for (int attempt = 0;; ++attempt) {
+                std::string from;
+                bool with_credentials = false;
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    from = target;
+                    with_credentials = target_credentials;
+                }
+                RangeFetch got = fetch_range(curl.get(), from, with_credentials, headers, policy,
+                                             options, first, last, stop, nullptr, &buffered);
+                if (got.ok() && got.total == total) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (got.url != target) {
+                        target = got.url;
+                        target_credentials = got.credentials_live;
+                    }
+                    ready.emplace(index, std::move(got.body));
+                    cv.notify_all();
+                    break;
+                }
+                buffered.fetch_sub(got.body.size());
+                if (stop.load() || got.cancelled) return;
+                if (got.ok()) {
+                    fail("file size changed during download");
+                    return;
+                }
+                // Signed CDN URLs expire; the origin hands out a fresh one.
+                const bool expired = got.curl_code == CURLE_OK &&
+                                     (got.http_code == 401 || got.http_code == 403 ||
+                                      got.http_code == 410);
+                if (expired && !resolved_again) {
+                    resolved_again = true;
+                    std::lock_guard<std::mutex> lock(mu);
+                    target = url;
+                    target_credentials = true;
+                    continue;
+                }
+                if (!is_transient_range_failure(got) || attempt >= options.max_retries) {
+                    fail(got.describe());
+                    return;
+                }
+                std::unique_lock<std::mutex> lock(mu);
+                if (cv.wait_for(lock, std::chrono::milliseconds(delay_ms),
+                                [&] { return stop.load() || failed; })) {
+                    return;
+                }
+                delay_ms = (std::min)(delay_ms * 2, options.max_retry_delay_ms);
+            }
+        }
+    };
+
+    std::vector<std::thread> pool;
+    pool.reserve(worker_count);
+    for (size_t i = 0; i < worker_count; ++i) {
+        pool.emplace_back(worker);
+    }
+
+    for (;;) {
+        std::string data;
+        bool have = false;
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait_for(lock, std::chrono::milliseconds(200),
+                        [&] { return failed || ready.count(commit_chunk) != 0; });
+            auto it = ready.find(commit_chunk);
+            if (it != ready.end()) {
+                data = std::move(it->second);
+                ready.erase(it);
+                have = true;
+            } else if (failed) {
+                LOG(WARNING, "Download") << "Parallel download stopped (" << failure
+                                         << "); continuing on one connection" << std::endl;
+                outcome = ParallelOutcome::Fallback;
+                break;
+            }
+        }
+        if (have) {
+            outcome = commit(data);
+            buffered.fetch_sub(data.size());
+            if (outcome != ParallelOutcome::Completed) break;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                ++commit_chunk;
+            }
+            cv.notify_all();
+            if (commit_chunk == chunk_count) {
+                if (callback) callback(committed, total);
+                break;
+            }
+        }
+        if (g_download_cancelled.load() || cancel.cancelled() ||
+            (callback && !callback(committed + buffered.load(), total))) {
+            result.cancelled = true;
+            result.can_resume = true;
+            result.error_message = "Download cancelled by user";
+            outcome = ParallelOutcome::Cancelled;
+            break;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        stop = true;
+    }
+    cv.notify_all();
+    for (auto& thread : pool) {
+        thread.join();
+    }
+    fclose(fp);
+    result.bytes_downloaded = committed - prefix;
+    return outcome;
+}
+
+bool promote_partial(const fs::path& partial_path, const fs::path& output_path,
+                     DownloadResult& result) {
+    std::error_code ec;
+    fs::rename(partial_path, output_path, ec);
+    if (ec) {
+        fs::copy_file(partial_path, output_path, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+            fs::remove(partial_path, ec);
+        }
+    }
+    if (ec) {
+        result.success = false;
+        result.error_message = "Download succeeded but failed to rename file: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 bool HttpClient::verify_file_digest(const std::string& path,
                                     const std::string& algorithm,
                                     const std::string& value,
@@ -1623,6 +2157,42 @@ DownloadResult HttpClient::download_file(const std::string& url,
         }
     }
 
+    // A rate cap serializes downloads through one connection; parallel ranges would defeat it.
+    if (options.connections > 1 && download_rate_limit_bytes_per_second_.load() == 0) {
+        DownloadResult parallel_result;
+        const ParallelOutcome outcome =
+            download_parallel(url, partial_path_fs, resume_offset, callback, headers, options,
+                              policy, cancel, parallel_result);
+        if (outcome == ParallelOutcome::Cancelled) {
+            LOG(INFO, "Download") << " Cancelled by user" << std::endl;
+            return parallel_result;
+        }
+        if (outcome == ParallelOutcome::DiskFull) {
+            LOG(ERROR, "HttpClient") << "[Download] " << parallel_result.error_message << std::endl;
+            return parallel_result;
+        }
+        if (outcome == ParallelOutcome::Completed) {
+            const HashCheckResult hash_result = expected_hash.present()
+                ? verify_file_hash(partial_path_fs, expected_hash)
+                : HashCheckResult{true, "", ""};
+            if (hash_result.ok) {
+                if (expected_hash.present()) {
+                    LOG(INFO, "Download") << "Hash verified for " << output_path << std::endl;
+                }
+                parallel_result.success = true;
+                promote_partial(partial_path_fs, output_path_fs, parallel_result);
+                return parallel_result;
+            }
+            LOG(ERROR, "HttpClient") << "[Download] Download content verification failed for "
+                                     << output_path << "; retrying from scratch" << std::endl;
+            std::error_code remove_ec;
+            fs::remove(partial_path_fs, remove_ec);
+        }
+        std::error_code size_ec;
+        const auto partial_size = fs::file_size(partial_path_fs, size_ec);
+        resume_offset = size_ec ? 0 : static_cast<size_t>(partial_size);
+    }
+
     for (int attempt = 0; attempt <= options.max_retries; ++attempt) {
         if (cancel.cancelled()) {
             final_result.cancelled = true;
@@ -1712,20 +2282,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                 LOG(INFO, "Download") << "Hash verified for " << output_path << std::endl;
             }
 
-            // Download complete - rename .partial to final path
-            std::error_code ec;
-            fs::rename(partial_path_fs, output_path_fs, ec);
-            if (ec) {
-                // Rename failed - try copy and delete
-                fs::copy_file(partial_path_fs, output_path_fs, fs::copy_options::overwrite_existing, ec);
-                if (!ec) {
-                    fs::remove(partial_path_fs, ec);
-                }
-            }
-            if (ec) {
-                final_result.success = false;
-                final_result.error_message = "Download succeeded but failed to rename file: " + ec.message();
-            }
+            promote_partial(partial_path_fs, output_path_fs, final_result);
             return final_result;
         }
 

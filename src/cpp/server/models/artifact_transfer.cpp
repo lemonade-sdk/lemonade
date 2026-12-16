@@ -473,6 +473,7 @@ std::uint64_t HttpFileTransfer::transfer(const DownloadFile& file,
     options.low_speed_time = utils::HttpClient::legacy_timeout_or_default(
         utils::DownloadOptions::kDefaultNoProgressTimeoutSeconds);
     options.connect_timeout = 60;
+    options.connections = utils::HttpClient::get_download_connections();
     options.expected_hash_algorithm = file.expected_hash_algorithm;
     options.expected_hash = file.expected_hash;
 
