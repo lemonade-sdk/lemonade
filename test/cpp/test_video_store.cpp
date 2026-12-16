@@ -296,6 +296,7 @@ static void test_references() {
                             json{{"references", {{{"media", "AAAA"}, {"role", "first_frame"}, {"frame", 0}}}}},
                             json{{"references", {{{"media", "AAAA"}, {"frame", 1.5}}}}},
                             json{{"references", {{{"media", "AAAA"}, {"frame", store::kMaxVideoFrames}}}}},
+                            json{{"references", {{{"media", "AAAA"}, {"frame", UINT64_MAX}}}}},
                             json{{"references", {{{"media", "data:image/png;base64,AAAA"}}}}},
                             json{{"references", {{{"media", "AAAA"}, {"media_file", "x"}}}}},
                             json{{"references", {{{"media_file", "../secret"}}}}},
@@ -390,6 +391,17 @@ static void test_staged_references() {
         threw = true;
     }
     check("refs input: invalid media is not staged", threw);
+
+    json by_expression = {{"references", {{{"media", video}, {"role", "${inputs.role}"}}}}};
+    store::StagedImages staged;
+    staged.stage_references(by_expression["references"]);
+    json as_control = by_expression;
+    as_control["references"][0]["role"] = "control";
+    json as_image = by_expression;
+    as_image["references"][0]["role"] = "reference";
+    check("refs input: a role from a job expression gets its limit when the job runs",
+          store::restore_references(as_control).empty() &&
+              store::restore_references(as_image).find("8 MiB") != std::string::npos);
 }
 
 static void test_is_video_job() {

@@ -167,8 +167,12 @@ std::string normalize_references(nlohmann::json& request) {
         if (item.contains("frame") && !item["frame"].is_null()) {
             if (role != "reference") return "'" + field + ".frame' is only for the reference role";
             const auto& frame = item["frame"];
-            if (!frame.is_number_integer() || frame.get<int64_t>() < -kMaxVideoFrames ||
-                frame.get<int64_t>() >= kMaxVideoFrames)
+            // An unsigned value above INT64_MAX would turn negative in get<int64_t>().
+            const bool in_range = frame.is_number_unsigned()
+                ? frame.get<uint64_t>() < static_cast<uint64_t>(kMaxVideoFrames)
+                : frame.is_number_integer() && frame.get<int64_t>() >= -kMaxVideoFrames &&
+                      frame.get<int64_t>() < kMaxVideoFrames;
+            if (!in_range)
                 return "'" + field + ".frame' must be an integer from -" + std::to_string(kMaxVideoFrames) +
                        " to " + std::to_string(kMaxVideoFrames - 1);
         }
@@ -306,9 +310,12 @@ void StagedImages::stage_references(nlohmann::json& references) {
             continue;
         const std::string role = item.contains("role") && item["role"].is_string()
             ? item["role"].get<std::string>() : std::string("reference");
+        // A role set by a job expression is unknown until the job runs, where
+        // restore_references() applies its limit.
+        const std::size_t limit = is_expression(role) ? kMaxVideoBase64Bytes : media_limit(role);
         item["media_file"] = stage_file(item["media"].get_ref<const std::string&>(),
                                         "references[" + std::to_string(i) + "].media",
-                                        media_limit(role), kReferenceSuffix);
+                                        limit, kReferenceSuffix);
         item.erase("media");
     }
 }

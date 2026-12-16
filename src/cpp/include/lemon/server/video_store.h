@@ -100,9 +100,9 @@ inline constexpr int kMaxSteps = 1000;
 inline constexpr double kMaxDuration = 600.0;
 // Bound the encoded image input size, both inline and when restored from disk.
 inline constexpr std::size_t kMaxImageBase64Bytes = 8 * 1024 * 1024;
-// sd.cpp decodes at most 256 MiB of video, so a control video is bounded by that
-// size once decoded.
-inline constexpr std::size_t kMaxVideoBase64Bytes = 4 * ((256u * 1024 * 1024 + 2) / 3);
+// The HTTP server refuses bodies over 100 MiB, so this leaves 4 MiB for the rest of
+// the request. It is 72 MiB once decoded.
+inline constexpr std::size_t kMaxVideoBase64Bytes = 96u * 1024 * 1024;
 inline constexpr std::size_t kMaxReferences = 8;
 
 // Checks the request's numbers and optional start image for both the /videos route and a generic

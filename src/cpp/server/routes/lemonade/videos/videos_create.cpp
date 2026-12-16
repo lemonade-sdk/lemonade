@@ -45,8 +45,8 @@ const RouteArg kReferences{"references", ArgIn::JsonBody,
                            "frame by frame; needs the `video-edit` label) or `reference` (the default: what the "
                            "clip should look like; on TheNoise, `frame` pins it to a frame, negative from the "
                            "end, and a stable-diffusion.cpp `video-edit` model takes one, without a frame). "
-                           "Images are at most 8 MiB encoded, a control video at most 256 MiB "
-                           "once decoded. A model that cannot take an item answers 400."};
+                           "Images are at most 8 MiB encoded, a control video at most 96 MiB encoded (72 MiB "
+                           "decoded), and the whole request at most 100 MiB. A model that cannot take an item answers 400."};
 const RouteArg kConditioningStrength{"conditioning_strength", ArgIn::JsonBody, {{"type", "number"}, {"minimum", 0}},
                                      false, Support::Available,
                                      "How closely the clip follows the control video. stable-diffusion.cpp "
