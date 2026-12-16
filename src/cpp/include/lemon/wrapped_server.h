@@ -2,6 +2,7 @@
 
 #include <string>
 #include <cstdint>
+#include <vector>
 #include <memory>
 #include <functional>
 #include <chrono>
@@ -389,6 +390,10 @@ public:
 
     std::string get_model_name() const { return model_name_; }
     std::string get_checkpoint() const { return checkpoint_; }
+    std::vector<std::string> get_reasoning_effort_levels() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return reasoning_effort_levels_;
+    }
     ModelType get_model_type() const { return model_type_; }
     ResidencyClass get_residency_class() const { return residency_class_; }
     void set_residency_class(ResidencyClass residency_class) { residency_class_ = residency_class; }
@@ -408,6 +413,17 @@ public:
     bool ctx_size_is_auto() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return ctx_size_auto_;
+    }
+
+    // Backend variant actually launched, when load() can fall back from an
+    // automatic preference (e.g. loom:system -> loom:hrx).
+    void set_active_backend(std::string backend) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        active_backend_ = std::move(backend);
+    }
+    std::string get_active_backend() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return active_backend_;
     }
     int get_process_id() const;
     std::vector<std::string> get_launch_command() const;
@@ -644,6 +660,13 @@ protected:
 
     std::string get_base_url() const;
 
+    // Optional backend metadata is probed once at load, never during health polling.
+    json read_reasoning_metadata(const std::string& path) const;
+    void set_reasoning_effort_levels(std::vector<std::string> levels) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        reasoning_effort_levels_ = std::move(levels);
+    }
+
     json create_watchdog_reset_response() const;
 
     std::string server_name_;
@@ -665,7 +688,9 @@ protected:
     DeviceType device_type_ = DEVICE_NONE;
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
+    std::vector<std::string> reasoning_effort_levels_;
     bool ctx_size_auto_ = false;
+    std::string active_backend_;
     std::int64_t chat_context_capacity_ = 0;
     nlohmann::json parallel_report_ = nlohmann::json::object();
 

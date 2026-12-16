@@ -1923,7 +1923,7 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.51.0~1892.baf2515c",
+  "version": "2026.52.0~1949.0c167ad4",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
   "models_generation": 4,
@@ -1932,32 +1932,32 @@ This endpoint does not take any parameters.
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 1066013033,
+      "last_use": 53265925,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7928,
+      "pid": 7900,
       "launch_command": [
         "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
         "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
+        "--parallel",
+        "1",
         "--port",
         "8002",
         "--jinja",
         "--metrics",
         "-lv",
         "4",
-        "--embeddings",
-        "--parallel",
-        "1"
+        "--embeddings"
       ],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": "--parallel 1"},
+      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
       "residency_class": "standard",
       "slot_pool": "standard/embedding",
       "status": "ready",
@@ -2025,6 +2025,7 @@ This endpoint does not take any parameters.
     - `kv` - `per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache.
     - `on_overflow` - For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown.
     - `verified` - `true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments.
+  - `reasoning_effort_levels` - Native reasoning effort values available for this loaded model, when known.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.
@@ -2295,7 +2296,7 @@ This endpoint does not take any parameters.
 
 ### Backend Tiers and Formats
 
-A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only backends on this system are guest backends stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
+A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only supported backends are experimental or guest stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
 
 | Format | Meaning |
 |--------|---------|

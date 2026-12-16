@@ -4,6 +4,7 @@
 #include "lemon/backends/llamacpp/llamacpp_request.h"
 #include "lemon/chat_context.h"
 #include "lemon/parallel_requests.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -335,6 +336,30 @@ void LlamaCppServer::load(const std::string& model_name,
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
 
+    // The Router sized an auto context before this install. The split depends on
+    // the installed build (for CUDA, its SM set) and on current free memory, so
+    // resolve it again from a fresh baseline whenever a split is known.
+    if (llamacpp_gpu_api(llamacpp_backend) != LlamacppGpuApi::None && ctx_size_is_auto()) {
+        RecipeOptions auto_options = options;
+        auto_options.set_option("ctx_size", -1);
+        const auto fresh = resolve_auto_ctx_size_detailed(auto_options, model_info);
+        // A deferred first CUDA load must pass the minimum even if no split materialized.
+        const bool refresh = fresh.split.has_value() || ctx_size == -1;
+        const int64_t target = refresh
+            ? parallel::per_request_auto_context(fresh.value(), parallel_requests)
+            : fresh.value();
+        if (refresh && target > 0 && target != ctx_size) {
+            ctx_size = static_cast<int>((std::min)(target,
+                static_cast<int64_t>((std::numeric_limits<int>::max)())));
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                recipe_options_.set_option("ctx_size", ctx_size);
+            }
+            LOG(INFO, "LlamaCpp") << "Auto-tune ctx_size re-resolved to " << ctx_size
+                                 << " after backend installation" << std::endl;
+        }
+    }
+
     // Use pre-resolved GGUF path. Skipped for hf_load models because llama-server
     // sources the weights itself via -hf; those models may not have local files.
     std::string gguf_path = model_info.resolved_path();
@@ -632,6 +657,9 @@ void LlamaCppServer::load(const std::string& model_name,
             chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
             report_parallel_requests(parallel_requests, ctx_size);
         }
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -822,6 +850,9 @@ void LlamaCppServer::load(const std::string& model_name,
     if (!supports_embeddings && !supports_reranking && !decision_model_) {
         chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
         report_parallel_requests(parallel_requests, ctx_size);
+    }
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
     }
 }
 

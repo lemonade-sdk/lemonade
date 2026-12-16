@@ -1117,22 +1117,8 @@ void Router::load_model(const std::string& model_name,
             existing = nullptr;
         }
         if (existing) {
-            // Compare resolved rather than stored sets: a request that spells
-            // out an option the running process left to its default (e.g. a
-            // replayed `effective` from /v1/models/{id}/options) is the same
-            // load, not an option change.
-            json existing_opts = existing->get_recipe_options().to_resolved_json();
-            json requested_opts = effective_options.to_resolved_json();
-            existing_opts.erase("pinned");
-            requested_opts.erase("pinned");
-            // An auto-sized process holds the number auto-tune picked, which no
-            // request can spell. Asking for auto again asks for what is running.
-            if (existing->ctx_size_is_auto() &&
-                requested_opts.value("ctx_size", json(nullptr)) == -1) {
-                existing_opts.erase("ctx_size");
-                requested_opts.erase("ctx_size");
-            }
-            if (allow_reload_on_option_change && existing_opts != requested_opts) {
+            if (allow_reload_on_option_change &&
+                should_reload_for_option_change(*existing, effective_options, model_info.recipe)) {
                 LOG(INFO, "Router") << "Options changed, reloading model: " << canonical_model_name << std::endl;
                 evict_server(existing);
                 // Fall through to create and load with new options
@@ -1275,10 +1261,13 @@ void Router::load_model(const std::string& model_name,
 
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
-        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info);
+        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info,
+                                                     /*allow_cuda_install=*/true);
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
+        }
+        if (auto_ctx > 0 || auto_ctx == -1) {
             effective_options.set_option("ctx_size", auto_ctx);
         }
 
@@ -1523,6 +1512,69 @@ void Router::load_model(const std::string& model_name,
     }
 }
 
+bool Router::should_reload_for_option_change(const WrappedServer& existing,
+                                             const RecipeOptions& requested_options,
+                                             const std::string& recipe) {
+    return should_reload_for_option_change(
+        existing,
+        existing.get_recipe_options().to_resolved_json(),
+        requested_options,
+        requested_options.to_resolved_json(),
+        recipe);
+}
+
+bool Router::should_reload_for_option_change(const WrappedServer& existing,
+                                             json existing_opts,
+                                             const RecipeOptions& requested_options,
+                                             json requested_opts,
+                                             const std::string& recipe) {
+    // Compare resolved rather than stored sets: a request that spells
+    // out an option the running process left to its default (e.g. a
+    // replayed `effective` from /v1/models/{id}/options) is the same
+    // load, not an option change.
+    const RecipeOptions existing_stored = existing.get_recipe_options();
+    existing_opts.erase("pinned");
+    requested_opts.erase("pinned");
+    // An auto-sized process holds the number auto-tune picked, which no
+    // request can spell. Asking for auto again asks for what is running.
+    if (existing.ctx_size_is_auto() &&
+        requested_opts.value("ctx_size", json(nullptr)) == -1) {
+        existing_opts.erase("ctx_size");
+        requested_opts.erase("ctx_size");
+    }
+    const std::string backend_option = recipe + "_backend";
+    const std::string active_backend = existing.get_active_backend();
+    if (!active_backend.empty()) {
+        const bool existing_explicit_backend = existing_stored.has_option(backend_option);
+        const bool requested_explicit_backend = requested_options.has_option(backend_option);
+        if (!requested_explicit_backend && !existing_explicit_backend) {
+            const std::string requested_default =
+                requested_opts.contains(backend_option) &&
+                        requested_opts[backend_option].is_string()
+                    ? requested_opts[backend_option].get<std::string>()
+                    : std::string();
+            // Auto selection can fall back from "system" to a managed backend
+            // (e.g. loom:hrx), so reuse the live process when auto still
+            // prefers system or already resolves to the active backend.
+            if (active_backend == requested_default || requested_default == "system") {
+                existing_opts.erase(backend_option);
+                requested_opts.erase(backend_option);
+            } else {
+                existing_opts[backend_option] = active_backend;
+            }
+        } else if (!requested_explicit_backend && existing_explicit_backend &&
+                   active_backend == "system") {
+            // Explicit system selection bypasses automatic SDK compatibility
+            // checks; switching back to auto must reload so automatic policy runs.
+            existing_opts[backend_option] = active_backend;
+            requested_opts[backend_option] = "auto";
+        } else {
+            existing_opts[backend_option] = active_backend;
+        }
+    }
+    return existing_opts != requested_opts;
+}
+
 void Router::unload_model(const std::string& model_name) {
     std::unique_lock<std::mutex> lock(load_mutex_);
     wait_for_slot_clearance(lock);
@@ -1539,6 +1591,40 @@ void Router::unload_model(const std::string& model_name) {
         if (!server) {
             throw std::runtime_error("Model not loaded: " + model_name);
         }
+        evict_server(server);
+    }
+}
+
+void Router::unload_models_for_backend(const std::string& recipe, const std::string& backend) {
+    std::unique_lock<std::mutex> lock(load_mutex_);
+    wait_for_slot_clearance(lock);
+
+    std::vector<WrappedServer*> victims;
+    const std::string backend_option_key = recipe + "_backend";
+    for (const auto& server : loaded_servers_) {
+        if (!server->is_backend_alive()) {
+            continue;
+        }
+        const RecipeOptions opts = server->get_recipe_options();
+        if (opts.get_recipe() != recipe) {
+            continue;
+        }
+        std::string model_backend = server->get_active_backend();
+        if (model_backend.empty()) {
+            const json stored_opts = opts.to_json();
+            if (stored_opts.contains(backend_option_key)) {
+                model_backend = stored_opts.value(backend_option_key, "");
+            }
+        }
+        if (!model_backend.empty() && model_backend != backend) {
+            continue;
+        }
+        victims.push_back(server.get());
+    }
+
+    for (auto* server : victims) {
+        LOG(INFO, "Router") << "Unloading model " << server->get_model_name()
+                            << " before uninstalling " << recipe << ":" << backend << std::endl;
         evict_server(server);
     }
 }
@@ -1658,6 +1744,8 @@ json Router::get_all_loaded_models() const {
         RecipeOptions recipe_options =  server->get_recipe_options();
         model_info["recipe"] = recipe_options.get_recipe();
         model_info["recipe_options"] = recipe_options.to_json();
+        const auto reasoning_efforts = server->get_reasoning_effort_levels();
+        if (!reasoning_efforts.empty()) model_info["reasoning_effort_levels"] = reasoning_efforts;
         model_info["is_busy"] = server->is_busy();
         model_info["is_streaming"] = server->is_streaming();
         if (const json parallel = server->parallel_report(); !parallel.empty()) {
