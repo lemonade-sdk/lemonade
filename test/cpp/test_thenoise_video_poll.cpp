@@ -176,6 +176,17 @@ void test_success() {
           backend.body()["upscale"].is_null());
 }
 
+void test_references() {
+    FakeBackend backend;
+    FakeTheNoise model(backend.port);
+    model.video_generations({{"prompt", "a cat"}, {"image", "AAAA"}, {"end_image", "BBBB"},
+        {"control_video", "CCCC"}, {"reference_media", {{{"media", "DDDD"}, {"frame", -1}}, {{"media", "EEEE"}}}}});
+    const auto body = backend.body();
+    check("references: start and end frames are passed on", body["image"] == "AAAA" && body["end_image"] == "BBBB");
+    check("references: a control video comes first", !body.contains("control_video") && body["references"] ==
+        json::array({{{"media", "CCCC"}}, {{"media", "DDDD"}, {"frame", -1}}, {{"media", "EEEE"}}}));
+}
+
 void test_progress() {
     FakeBackend backend;
     FakeTheNoise model(backend.port);
@@ -246,6 +257,7 @@ void test_cancel_content() {
 int main() {
     test_shared_recipe_defaults();
     test_success();
+    test_references();
     test_progress();
     test_cancel(false, false);
     test_cancel(true, false);
