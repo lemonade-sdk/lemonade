@@ -98,8 +98,16 @@ inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
     }
     const std::string lower_backend = gpu_memory_ascii_lower(backend);
     if (lower_backend == "vulkan" || lower_backend == "nathanw") return true;
-    return lower_backend == "system" &&
-        gpu_memory_ascii_lower(device).rfind("vulkan", 0) == 0;
+    const std::string lower_device = gpu_memory_ascii_lower(device);
+#ifdef _WIN32
+    // On Windows, HIP allocates from dedicated and shared memory like Vulkan
+    // (WDDM manages both); on Linux, ROCm sees only the KFD pool.
+    if (lower_backend.rfind("rocm", 0) == 0 ||
+        (lower_backend == "system" && lower_device.rfind("rocm", 0) == 0)) {
+        return true;
+    }
+#endif
+    return lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0;
 }
 
 inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,

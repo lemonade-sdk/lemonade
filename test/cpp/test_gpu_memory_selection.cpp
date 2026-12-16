@@ -641,15 +641,25 @@ int main() {
           spans("Vulkan", "Vulkan0") &&
           spans("nathanw", ""),
           "Vulkan builds use both AMD iGPU heaps");
+#ifdef _WIN32
+    check(spans("rocm", "") &&
+          spans("rocm-stable", "ROCm0") &&
+          spans("system", "ROCm0"),
+          "Windows ROCm uses both AMD iGPU heaps");
+#else
     check(!spans("rocm", "") &&
-          !spans("rocm-stable", "ROCm0") &&
-          !spans("halobox", "") &&
+          !spans("rocm-stable", "ROCm0"),
+          "Linux ROCm does not combine the AMD iGPU heaps");
+#endif
+    check(!spans("halobox", "") &&
           !spans("hrx", ""),
-          "ROCm and HRX runtimes do not combine the AMD iGPU heaps");
+          "HRX runtimes do not combine the AMD iGPU heaps");
+#ifndef _WIN32
+    check(!spans("system", "ROCm0"), "Linux system llama-server on ROCm keeps one heap");
+#endif
     check(spans("system", "Vulkan0") &&
-          !spans("system", "ROCm0") &&
           !spans("system", ""),
-          "system llama-server combines the heaps only for a named Vulkan device");
+          "system llama-server combines the heaps only for a named GPU device");
     check(!spans("", "") &&
           !spans("cuda", "CUDA0") &&
           !spans("metal", ""),
