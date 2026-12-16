@@ -28,7 +28,7 @@ namespace utils {
 std::atomic<bool> g_download_cancelled{false};
 
 std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
-std::atomic<long> HttpClient::inference_inactivity_timeout_seconds_{
+std::atomic<long> HttpClient::inference_io_idle_timeout_seconds_{
     HttpClient::kDefaultInferenceInactivityTimeoutSeconds};
 std::atomic<long> HttpClient::legacy_global_timeout_seconds_{0};
 
@@ -825,7 +825,7 @@ HttpResponse HttpClient::post(const std::string& url,
     ResponseProgress progress;
     progress.cancel = &cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
-        ? inference_inactivity_timeout_seconds() : 0;
+        ? inference_io_idle_timeout_seconds() : 0;
     ResponseHeaderData header_data{&response.headers, &progress};
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
@@ -924,7 +924,7 @@ HttpResponse HttpClient::post_multipart(const std::string& url,
     ResponseProgress progress;
     progress.cancel = &cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
-        ? inference_inactivity_timeout_seconds() : 0;
+        ? inference_io_idle_timeout_seconds() : 0;
     ResponseHeaderData header_data{&response.headers, &progress};
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
@@ -1043,7 +1043,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     ResponseProgress progress;
     progress.should_cancel = &should_cancel;
     progress.inactivity_seconds = timeout_seconds == kNoTimeout
-        ? inference_inactivity_timeout_seconds() : effective_timeout(timeout_seconds);
+        ? inference_io_idle_timeout_seconds() : effective_timeout(timeout_seconds);
     ResponseHeaderData header_data{out_response_headers, &progress};
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);

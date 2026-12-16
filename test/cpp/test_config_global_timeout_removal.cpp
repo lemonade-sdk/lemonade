@@ -15,18 +15,18 @@ int main() {
     };
 
     RuntimeConfig defaults(json{{"global_timeout", 0},
-                                {"inference_inactivity_timeout_seconds", -1},
+                                {"inference_io_idle_timeout_seconds", -1},
                                 {"backend_startup_timeout_seconds", 0}});
-    check(defaults.inference_inactivity_timeout_seconds() == 1800,
+    check(defaults.inference_io_idle_timeout_seconds() == 1800,
           "automatic inference default is 1800 seconds");
     check(defaults.backend_startup_timeout_seconds(600) == 600 &&
           defaults.backend_startup_timeout_seconds(1800) == 1800,
           "automatic startup retains backend-specific defaults");
 
     RuntimeConfig cfg(json{{"global_timeout", 3600}, {"port", 13305},
-                           {"inference_inactivity_timeout_seconds", -1},
+                           {"inference_io_idle_timeout_seconds", -1},
                            {"backend_startup_timeout_seconds", 0}});
-    check(cfg.inference_inactivity_timeout_seconds() == 3600,
+    check(cfg.inference_io_idle_timeout_seconds() == 3600,
           "persisted legacy value extends automatic inference inactivity");
     check(cfg.snapshot().value("global_timeout", 0L) == 3600 &&
           cfg.legacy_global_timeout_seconds() == 3600,
@@ -44,12 +44,12 @@ int main() {
           response.value("message", "").find("deprecated") != std::string::npos &&
           observed_diff.value("global_timeout", 0L) == 10800,
           "legacy writes succeed, report deprecation and dispatch side effects");
-    check(cfg.inference_inactivity_timeout_seconds() == 10800 &&
+    check(cfg.inference_io_idle_timeout_seconds() == 10800 &&
           cfg.backend_startup_timeout_seconds(600) == 10800,
           "runtime legacy update takes effect");
 
     cfg.set(json{{"global_timeout", 300}});
-    check(cfg.inference_inactivity_timeout_seconds() == 1800 &&
+    check(cfg.inference_io_idle_timeout_seconds() == 1800 &&
           cfg.backend_startup_timeout_seconds(600) == 600 &&
           cfg.backend_startup_timeout_seconds(1800) == 1800,
           "short legacy value never lowers automatic defaults");
@@ -62,25 +62,25 @@ int main() {
     check(cfg.backend_startup_timeout_seconds(600) == 7200,
           "zero restores automatic startup including legacy floor");
 
-    cfg.set(json{{"inference_inactivity_timeout_seconds", 1800}});
-    check(cfg.inference_inactivity_timeout_seconds() == 1800,
+    cfg.set(json{{"inference_io_idle_timeout_seconds", 1800}});
+    check(cfg.inference_io_idle_timeout_seconds() == 1800,
           "explicit 1800 differs from the automatic sentinel");
-    cfg.set(json{{"inference_inactivity_timeout_seconds", 0}});
+    cfg.set(json{{"inference_io_idle_timeout_seconds", 0}});
     cfg.set(json{{"global_timeout", 10800}});
-    check(cfg.inference_inactivity_timeout_seconds() == 0,
+    check(cfg.inference_io_idle_timeout_seconds() == 0,
           "explicitly disabled inference guard survives legacy update");
-    cfg.set(json{{"inference_inactivity_timeout_seconds", -1}});
-    check(cfg.inference_inactivity_timeout_seconds() == 10800,
+    cfg.set(json{{"inference_io_idle_timeout_seconds", -1}});
+    check(cfg.inference_io_idle_timeout_seconds() == 10800,
           "automatic inference restores legacy floor");
     cfg.set(json{{"global_timeout", 0}});
     check(cfg.legacy_global_timeout_seconds() == 0 &&
-          cfg.inference_inactivity_timeout_seconds() == 1800 &&
+          cfg.inference_io_idle_timeout_seconds() == 1800 &&
           cfg.backend_startup_timeout_seconds(600) == 600,
           "clearing legacy value restores automatic defaults");
 
     const long largest = (std::numeric_limits<long>::max)();
     cfg.set(json{{"global_timeout", largest}});
-    check(cfg.inference_inactivity_timeout_seconds() == largest &&
+    check(cfg.inference_io_idle_timeout_seconds() == largest &&
           cfg.backend_startup_timeout_seconds(1800) == largest,
           "large legacy values are not truncated by int or new-setting range");
     cfg.set(json{{"global_timeout", 7200}});
@@ -95,7 +95,7 @@ int main() {
           "invalid writes preserve valid legacy value");
     RuntimeConfig invalid_legacy(json{{"global_timeout", -1}});
     check(invalid_legacy.legacy_global_timeout_seconds() == 0 &&
-          invalid_legacy.inference_inactivity_timeout_seconds() == 1800,
+          invalid_legacy.inference_io_idle_timeout_seconds() == 1800,
           "invalid persisted legacy value does not prevent startup");
 
     for (const json& bad : {json(-1), json(86401), json("3600"), json(1.5)}) {
@@ -113,14 +113,14 @@ int main() {
 
     for (const json& bad : {json(-2), json(86401), json("3600"), json(1.5)}) {
         bool rejected = false;
-        try { cfg.set(json{{"inference_inactivity_timeout_seconds", bad}}); }
+        try { cfg.set(json{{"inference_io_idle_timeout_seconds", bad}}); }
         catch (const std::invalid_argument&) { rejected = true; }
         check(rejected, "invalid inference idle timeout rejected");
     }
-    check(cfg.inference_inactivity_timeout_seconds() == 7200,
+    check(cfg.inference_io_idle_timeout_seconds() == 7200,
           "invalid inference writes preserve automatic policy");
     bool invalid_idle_persisted_rejected = false;
-    try { RuntimeConfig invalid(json{{"inference_inactivity_timeout_seconds", -2}}); }
+    try { RuntimeConfig invalid(json{{"inference_io_idle_timeout_seconds", -2}}); }
     catch (const std::invalid_argument&) { invalid_idle_persisted_rejected = true; }
     check(invalid_idle_persisted_rejected, "invalid persisted inference timeout rejected");
     return failed == 0 ? 0 : 1;

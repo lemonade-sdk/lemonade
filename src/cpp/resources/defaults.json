@@ -39,7 +39,7 @@
     "args": "",
     "hrx_bin": "builtin"
   },
-  "inference_inactivity_timeout_seconds": -1,
+  "inference_io_idle_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"

@@ -77,7 +77,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "args": "",
     "hrx_bin": "builtin"
   },
-  "inference_inactivity_timeout_seconds": -1,
+  "inference_io_idle_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"
@@ -246,7 +246,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
 | `global_timeout` | int | 0 | **Deprecated.** Positive legacy values override automatic HTTP/download timeouts and extend, but never lower, automatic inference inactivity and backend startup timeouts. `0` restores automatic defaults. No total inference deadline is restored. Reads and writes remain supported; writes return a deprecation message. |
 | `backend_startup_timeout_seconds` | int | 0 | Backend readiness deadline: `0` uses backend-specific defaults (600s generally, 1800s for vLLM and Halogen), extended by a larger legacy `global_timeout`; 1–86400 explicitly overrides all backends on subsequent starts. Set via `lemonade config set backend_startup_timeout_seconds=3600`. Not an inference time limit. |
-| `inference_inactivity_timeout_seconds` | int | -1 | Per-inference idle threshold: `-1` is automatic (1800s, extended by a larger legacy `global_timeout`), `0` disables the guard, and 1–86400 explicitly overrides it. No total inference deadline. Transferred request/response bytes reset the timer. Pure backend computation without network activity cannot be detected. Remote SSE heartbeats also count as received bytes. Takes effect on new requests. Set via `lemonade config set inference_inactivity_timeout_seconds=3600`. |
+| `inference_io_idle_timeout_seconds` | int | -1 | Per-inference idle threshold: `-1` is automatic (1800s, extended by a larger legacy `global_timeout`), `0` disables the guard, and 1–86400 explicitly overrides it. No total inference deadline. Transferred request/response bytes reset the timer. Pure backend computation without network activity cannot be detected. Remote SSE heartbeats also count as received bytes. Takes effect on new requests. Set via `lemonade config set inference_io_idle_timeout_seconds=3600`. |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
 | `broadcast` | bool | true | Enable or disable UDP broadcasting for server discovery |

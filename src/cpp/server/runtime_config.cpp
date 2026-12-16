@@ -320,8 +320,8 @@ RuntimeConfig::RuntimeConfig(const json& config)
     if (config_.contains("backend_startup_timeout_seconds")) {
         validate("backend_startup_timeout_seconds", config_["backend_startup_timeout_seconds"]);
     }
-    if (config_.contains("inference_inactivity_timeout_seconds")) {
-        validate("inference_inactivity_timeout_seconds", config_["inference_inactivity_timeout_seconds"]);
+    if (config_.contains("inference_io_idle_timeout_seconds")) {
+        validate("inference_io_idle_timeout_seconds", config_["inference_io_idle_timeout_seconds"]);
     }
 
     // Validate logging settings on startup
@@ -479,9 +479,9 @@ long RuntimeConfig::backend_startup_timeout_seconds(long backend_default) const 
                           : (std::max)(backend_default, config_.value("global_timeout", 0L));
 }
 
-long RuntimeConfig::inference_inactivity_timeout_seconds() const {
+long RuntimeConfig::inference_io_idle_timeout_seconds() const {
     std::shared_lock lock(mutex_);
-    const long configured = config_.value("inference_inactivity_timeout_seconds", -1L);
+    const long configured = config_.value("inference_io_idle_timeout_seconds", -1L);
     // -1 is automatic, distinct from an explicit 1800 or 0 (disabled).
     return configured >= 0 ? configured
                            : (std::max)(1800L, config_.value("global_timeout", 0L));
@@ -1015,12 +1015,12 @@ void RuntimeConfig::validate(const std::string& key, const json& value) const {
             throw std::invalid_argument(
                 "'backend_startup_timeout_seconds' must be an integer from 0 to 86400 (0 = automatic)");
         }
-    } else if (key == "inference_inactivity_timeout_seconds") {
+    } else if (key == "inference_io_idle_timeout_seconds") {
         if (!value.is_number_integer() ||
             (value.is_number_unsigned() ? value.get<uint64_t>() > 86400
                                         : (value.get<int64_t>() < -1 || value.get<int64_t>() > 86400))) {
             throw std::invalid_argument(
-                "'inference_inactivity_timeout_seconds' must be an integer from -1 to 86400 (-1 = automatic, 0 = disabled)");
+                "'inference_io_idle_timeout_seconds' must be an integer from -1 to 86400 (-1 = automatic, 0 = disabled)");
         }
     } else if (key == "max_loaded_models") {
         if (!value.is_number_integer()) {

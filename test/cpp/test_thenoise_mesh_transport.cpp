@@ -379,13 +379,13 @@ int main() {
 
     // Successful polling is control-plane activity, not a render deadline.
     // Eight running polls span about two seconds with the production interval.
-    const auto old_idle = lemon::utils::HttpClient::inference_inactivity_timeout_seconds();
-    lemon::utils::HttpClient::set_inference_inactivity_timeout_seconds(1);
+    const auto old_idle = lemon::utils::HttpClient::inference_io_idle_timeout_seconds();
+    lemon::utils::HttpClient::set_inference_io_idle_timeout_seconds(1);
     mode = 24;
     check("healthy image job outlives the inference inactivity setting",
           model.image_generations({{"prompt", "test"}}).contains("data") &&
           polls == 9 && cancels == 0 && model.is_backend_alive() && stops == 0);
-    lemon::utils::HttpClient::set_inference_inactivity_timeout_seconds(old_idle);
+    lemon::utils::HttpClient::set_inference_io_idle_timeout_seconds(old_idle);
 
     // Keep testing explicitly requested render deadlines through run_job.
     mode = 12;

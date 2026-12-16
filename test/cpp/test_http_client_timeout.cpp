@@ -222,9 +222,9 @@ int main() {
 
     // The idle guard can be configured without changing the total time budget
     // or requiring every caller/backend to supply another HTTP argument.
-    const long original_idle = HttpClient::inference_inactivity_timeout_seconds();
-    HttpClient::set_inference_inactivity_timeout_seconds(0);
-    r.check(HttpClient::inference_inactivity_timeout_seconds() == 0,
+    const long original_idle = HttpClient::inference_io_idle_timeout_seconds();
+    HttpClient::set_inference_io_idle_timeout_seconds(0);
+    r.check(HttpClient::inference_io_idle_timeout_seconds() == 0,
             "idle guard can be disabled at runtime");
     try {
         const auto response = HttpClient::post(base + "/delayed", "{}", {},
@@ -258,7 +258,7 @@ int main() {
         ++r.failed;
     }
 
-    HttpClient::set_inference_inactivity_timeout_seconds(2);
+    HttpClient::set_inference_io_idle_timeout_seconds(2);
     {
         bool timed_out = false;
         const auto start = std::chrono::steady_clock::now();
@@ -272,7 +272,7 @@ int main() {
         r.check(timed_out && elapsed < 8.0,
                 "runtime idle guard aborts silent inference without a total deadline");
     }
-    HttpClient::set_inference_inactivity_timeout_seconds(original_idle);
+    HttpClient::set_inference_io_idle_timeout_seconds(original_idle);
 
     r.check(HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds) == 7200 &&
             HttpClient::legacy_timeout_or_default(DownloadOptions::kDefaultNoProgressTimeoutSeconds) == 7200,

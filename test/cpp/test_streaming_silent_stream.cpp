@@ -449,8 +449,8 @@ static void test_cloud_silent_stream(bool sse, bool send_first_event, bool expir
         return !cancelled;
     };
 
-    const long saved_timeout = HttpClient::inference_inactivity_timeout_seconds();
-    HttpClient::set_inference_inactivity_timeout_seconds(expire ? 1 : 0);
+    const long saved_timeout = HttpClient::inference_io_idle_timeout_seconds();
+    HttpClient::set_inference_io_idle_timeout_seconds(expire ? 1 : 0);
     const auto start = std::chrono::steady_clock::now();
     cloud.forward_streaming_request(
         "/v1/chat/completions",
@@ -461,7 +461,7 @@ static void test_cloud_silent_stream(bool sse, bool send_first_event, bool expir
             telemetry = data;
         });
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    HttpClient::set_inference_inactivity_timeout_seconds(saved_timeout);
+    HttpClient::set_inference_io_idle_timeout_seconds(saved_timeout);
     release_backend.store(true);
     backend.stop();
     backend_thread.join();
