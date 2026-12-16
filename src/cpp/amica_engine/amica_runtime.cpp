@@ -185,6 +185,7 @@ Gpu::Gpu(const std::string& adapter_selector, const std::string& arch_override) 
         std::string name;
         std::string arch;
         bool uma = true;
+        DXGI_ADAPTER_DESC1 desc{};
     };
     std::vector<Candidate> candidates;
     ComPtr<IDXGIAdapter1> adapter;
@@ -202,7 +203,7 @@ Gpu::Gpu(const std::string& adapter_selector, const std::string& arch_override) 
         probe->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof(architecture));
         const char* arch = gfx_arch_of(desc.DeviceId);
         candidates.push_back({adapter, narrow(desc.Description), arch != nullptr ? arch : "",
-                              architecture.UMA != FALSE});
+                              architecture.UMA != FALSE, desc});
     }
     if (candidates.empty()) {
         throw std::runtime_error("no AMD D3D12 adapter was found");
@@ -259,6 +260,10 @@ Gpu::Gpu(const std::string& adapter_selector, const std::string& arch_override) 
     adapter_name_ = chosen->name;
     uma_ = chosen->uma;
     gfx_arch_ = arch_override.empty() ? chosen->arch : arch_override;
+    adapter_luid_ = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chosen->desc.AdapterLuid.HighPart)) << 32) |
+                    chosen->desc.AdapterLuid.LowPart;
+    pci_vendor_id_ = chosen->desc.VendorId;
+    pci_device_id_ = chosen->desc.DeviceId;
 
     D3D12_COMMAND_QUEUE_DESC queue{};
     queue.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -585,6 +590,10 @@ Graph Runtime::compile(const std::string& label, std::string_view ir, Resources*
     const auto started = std::chrono::steady_clock::now();
     amica::device_info device;
     device.gfx_arch = gpu_.gfx_arch().empty() ? nullptr : gpu_.gfx_arch().c_str();
+    device.device_id = gpu_.adapter_luid();
+    device.pci_device_id = gpu_.pci_device_id();
+    device.pci_vendor_id = gpu_.pci_vendor_id();
+    device.device_name = gpu_.adapter_name().c_str();
     options.device_info = &device;
     amica::graph_desc desc;
     desc.ir = ir.data();

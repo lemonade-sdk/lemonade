@@ -146,6 +146,9 @@ public:
     const std::string& adapter_name() const { return adapter_name_; }
     const std::string& gfx_arch() const { return gfx_arch_; }
     bool uma() const { return uma_; }
+    std::uint64_t adapter_luid() const { return adapter_luid_; }
+    std::uint32_t pci_vendor_id() const { return pci_vendor_id_; }
+    std::uint32_t pci_device_id() const { return pci_device_id_; }
 
     // The video memory the OS currently lets this process use: local memory
     // on a discrete GPU.
@@ -213,6 +216,9 @@ private:
     std::string adapter_name_;
     std::string gfx_arch_;
     bool uma_ = false;
+    std::uint64_t adapter_luid_ = 0;
+    std::uint32_t pci_vendor_id_ = 0;
+    std::uint32_t pci_device_id_ = 0;
 };
 
 // The AMICA objects, with failures turned into exceptions that carry the
