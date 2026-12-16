@@ -1261,10 +1261,13 @@ void Router::load_model(const std::string& model_name,
 
         // Auto-tune: resolve ctx_size = -1 → computed from memory + arch metadata
         // Done AFTER eviction so that freed VRAM/RAM is visible to the memory query.
-        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info);
+        int64_t auto_ctx = per_request_auto_ctx_size(effective_options, model_info,
+                                                     /*allow_cuda_install=*/true);
         const bool ctx_size_auto = auto_ctx != -2;
         if (auto_ctx > 0) {
             LOG(INFO, "Router") << "Auto-tune ctx_size resolved to " << auto_ctx << std::endl;
+        }
+        if (auto_ctx > 0 || auto_ctx == -1) {
             effective_options.set_option("ctx_size", auto_ctx);
         }
 
@@ -1725,6 +1728,8 @@ json Router::get_all_loaded_models() const {
         model_info["backend_url"] = server->get_address();  // For debugging port issues
         const WrappedServer::ProcessInfo process_info = server->get_process_info();
         model_info["pid"] = process_info.pid;
+        // pid is the podman/docker client, not the server inside the container.
+        if (process_info.in_container) model_info["memory_used_bytes"] = nullptr;
         if (!process_info.launch_command.empty()) {
             model_info["launch_command"] = process_info.launch_command;
         }

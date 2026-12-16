@@ -170,8 +170,7 @@ void launch_bundled_python(std::string& exe_path,
                            std::vector<std::pair<std::string, std::string>>& env_vars,
                            const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"), backend,
-        get_environment_variable_utf8("TORCHDYNAMO_DISABLE"));
+        exe_path, get_environment_variable_utf8("PATH"), backend);
     exe_path = launch.executable;
     args.insert(args.begin(), launch.args.begin(), launch.args.end());
     env_vars = launch.env_vars;
@@ -838,6 +837,13 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
         return request.contains(key) && !request[key].is_null();
     };
     if (supplied("image")) body["image"] = request["image"];
+    if (supplied("end_image")) body["end_image"] = request["end_image"];
+    json references = json::array();
+    if (supplied("control_video")) references.push_back({{"media", request["control_video"]}});
+    if (supplied("reference_media")) {
+        for (const auto& item : request["reference_media"]) references.push_back(item);
+    }
+    if (!references.empty()) body["references"] = std::move(references);
     const auto option = [&](const char* key, const char* target, bool zero_is_unset = false) {
         if (supplied(key)) {
             body[target] = request[key];

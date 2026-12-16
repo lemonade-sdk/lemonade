@@ -434,6 +434,7 @@ public:
     struct ProcessInfo {
         int pid = 0;
         std::vector<std::string> launch_command;
+        bool in_container = false;
     };
     ProcessInfo get_process_info() const;
 

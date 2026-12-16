@@ -228,6 +228,13 @@ public:
         int timeout_seconds = 5,
         HttpSecurityPolicy policy = HttpSecurityPolicy::ExternalHttpsOnly,
         bool accept_redirect = false);
+    // As above; `outcome` describes the attempt: the libcurl error, or the HTTP status.
+    static bool is_reachable(
+        const std::string& url,
+        int timeout_seconds,
+        HttpSecurityPolicy policy,
+        bool accept_redirect,
+        std::string& outcome);
 
 private:
     static std::atomic<int64_t> download_rate_limit_bytes_per_second_;

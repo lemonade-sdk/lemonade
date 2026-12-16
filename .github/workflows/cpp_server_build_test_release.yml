@@ -504,11 +504,31 @@ jobs:
           package-type: binary
           deb-version: ${{ steps.get_version.outputs.version }}
 
+      - name: Bundle the PPA-only runtime packages
+        shell: bash
+        env:
+          OUTPUT_DIR: ${{ steps.build_deb.outputs.output-dir }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ppa_debs=(/opt/lemonade-ppa-debs/*.deb)
+          if [ "${#ppa_debs[@]}" -eq 0 ]; then
+            echo "No PPA packages in this build image; test jobs will get them from the PPA."
+            exit 0
+          fi
+          mkdir -p "$OUTPUT_DIR/ppa-debs"
+          cp "${ppa_debs[@]}" "$OUTPUT_DIR/ppa-debs/"
+          ls -l "$OUTPUT_DIR/ppa-debs"
+
       - name: Upload .deb package
         uses: actions/upload-artifact@v7
         with:
           name: lemonade-deb
-          path: ${{ steps.build_deb.outputs.output-dir }}/*.deb
+          # The second pattern sits under the first one's directory, so the
+          # artifact root, and where the lemonade packages land, is unchanged.
+          path: |
+            ${{ steps.build_deb.outputs.output-dir }}/*.deb
+            ${{ steps.build_deb.outputs.output-dir }}/ppa-debs/*.deb
           retention-days: 7
 
       - name: Report compiler cache hit rate
@@ -1693,10 +1713,14 @@ jobs:
         run: docker --version
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA, and
-      # the R9700 runner image does not ship with it.
+      # the R9700 runner image does not ship with it. A Launchpad outage must
+      # not fail the job: the install step can use the bundled copies.
       - name: Add the Lemonade PPA
         if: matrix.runner == 'radeon-r9700'
-        run: bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -1727,6 +1751,55 @@ jobs:
             lemonade config set backend_startup_timeout_seconds=180
           fi
           .venv/bin/python test/${{ matrix.script }} ${{ matrix.extra_args }} --cli-binary lemonade
+
+      # lemond's log alone cannot tell a wrong container address from a network
+      # or /health fault, and Cleanup removes the containers, so record what
+      # Docker and the host see now. Written to server-logs/ for the artifact.
+      - name: Capture container diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set +e
+          mkdir -p server-logs
+          DOCKER=docker
+          if ! timeout 20 docker info > /dev/null 2>&1; then
+            DOCKER="sudo -n docker"
+          fi
+          d() { timeout 30 $DOCKER "$@"; }
+          # lemond names its containers and networks lemonade-<its port>-..., and
+          # other jobs on this runner host can share the container daemon, so
+          # print nothing about theirs.
+          mine() { grep "^lemonade-${LEMONADE_PORT}-"; }
+          {
+            echo "=== docker ps -a (this lemond's containers) ==="
+            d ps -a --filter label=ai.lemonade --format '{{.Names}}  {{.Image}}  {{.Status}}' | mine
+            echo "=== docker network ls (this lemond's networks) ==="
+            d network ls --filter label=ai.lemonade --format '{{.Name}}  {{.ID}}' | mine
+            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}' | mine)
+            if [ -z "$names" ]; then
+              echo "No containers of the lemond on port ${LEMONADE_PORT:-<unset: lemond never answered /live>}"
+            fi
+            for name in $names; do
+              echo "=== $name: State (includes Health) ==="
+              d inspect --type container --format '{{json .State}}' "$name"
+              echo "=== $name: NetworkSettings ==="
+              d inspect --type container --format '{{json .NetworkSettings}}' "$name"
+              echo "=== $name: network $name ==="
+              d network inspect "$name"
+              echo "=== $name: logs (last 200 lines) ==="
+              d logs --tail 200 "$name"
+              port=$(d inspect --type container --format '{{index .Config.Labels "ai.lemonade.port"}}' "$name")
+              for addr in $(d inspect --type container --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$name"); do
+                echo "=== $name: host -> http://$addr:$port/health ==="
+                timeout 10 ip route get "$addr"
+                timeout 10 curl -sS -m 5 -o /dev/null -w '%{http_code}\n' "http://$addr:$port/health"
+              done
+              echo "=== $name: inside -> http://127.0.0.1:$port/health ==="
+              d exec "$name" sh -c "curl -sS -m 5 -w '\n%{http_code}\n' http://127.0.0.1:$port/health || wget -qO- -T 5 http://127.0.0.1:$port/health || python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:$port/health', timeout=5).status)\""
+            done
+          } 2>&1 | tee server-logs/container-diagnostics.txt
+          exit 0
 
       - name: Capture and upload server logs
         if: always()
@@ -1867,9 +1940,14 @@ jobs:
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA.
       # add-apt-repository queries the Launchpad API, which can hang or
-      # return 5xx, so each attempt is time-limited and retried.
+      # return 5xx, so each attempt is time-limited and retried. If it never
+      # succeeds, carry on: the install step can use the copies bundled with
+      # the .deb, and still fails if they are not enough.
       - name: Add the Lemonade PPA
-        run: bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
