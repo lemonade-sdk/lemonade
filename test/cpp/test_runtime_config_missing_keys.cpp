@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <string>
@@ -11,6 +12,12 @@
 using json = nlohmann::json;
 using lemon::ConfigFile;
 using lemon::RuntimeConfig;
+
+#ifdef _WIN32
+    #define unset_env(k) _putenv_s(k, "")
+#else
+    #define unset_env(k) unsetenv(k)
+#endif
 
 static int passed = 0;
 static int failures = 0;
@@ -28,6 +35,8 @@ static void check(bool cond, const std::string& desc) {
 int main() {
     // Tests and embedders build a RuntimeConfig from a partial json, without
     // defaults.json merged in; a missing key must read as its default.
+    // CI mode overrides log_level to debug, which isn't a missing key's default.
+    unset_env("LEMONADE_CI_MODE");
     const json defaults = ConfigFile::base_defaults();
     const RuntimeConfig config(json::object());
     const std::vector<std::pair<std::string, std::function<json()>>> accessors = {

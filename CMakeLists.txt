@@ -4053,6 +4053,7 @@ set(_RUNTIME_CONFIG_MISSING_KEYS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/
 if(BUILD_TESTING AND EXISTS "${_RUNTIME_CONFIG_MISSING_KEYS_TEST_SRC}")
     add_executable(test_runtime_config_missing_keys test/cpp/test_runtime_config_missing_keys.cpp)
     target_link_libraries(test_runtime_config_missing_keys PRIVATE lemonade-server-core)
+    add_dependencies(test_runtime_config_missing_keys copy_resources)
     add_cpp_ci_test(RuntimeConfigMissingKeysTest CI ON COMMAND test_runtime_config_missing_keys)
 endif()
 
