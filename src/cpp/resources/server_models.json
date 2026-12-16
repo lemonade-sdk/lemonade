@@ -2358,6 +2358,31 @@
             "fps": 24
         }
     },
+    "H3-Video-Ref2V-Turbo-INT8": {
+        "checkpoints": {
+            "main": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot:diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "text_encoder": "Comfy-Org/MiniMax-H3:text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors",
+            "audio_vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_audio_vae_fp32.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video",
+            "ref-to-video"
+        ],
+        "size": 50.23,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1.0,
+            "width": 832,
+            "height": 480,
+            "sampler": "euler",
+            "video_frames": 124,
+            "fps": 24
+        }
+    },
     "LMX-Omni-52B-Halo": {
         "checkpoint": "lemonade-sdk/LMX-Omni-52B-Halo",
         "recipe": "collection.omni",

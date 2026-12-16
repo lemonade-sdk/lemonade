@@ -2085,7 +2085,7 @@ std::string SystemInfo::check_guest_backend_installed(const std::string& recipe,
         if (state == "unsupported") {
             continue;
         }
-        if (info.value("tier", "") != backend_tier_to_string(BackendTier::Guest)) {
+        if (info.value("tier", "") == backend_tier_to_string(BackendTier::Core)) {
             return "";
         }
         if (is_installed_state(state)) {
@@ -2098,9 +2098,9 @@ std::string SystemInfo::check_guest_backend_installed(const std::string& recipe,
     if (guest_backend.empty()) {
         return "";
     }
-    return "This model runs only on the guest backend " + guest_backend +
-           ", which is not installed. Install it with `lemonade backends install " +
-           guest_backend + "` to use this model.";
+    return "This model requires an installed experimental or guest backend. "
+           "Install a compatible backend, for example with `lemonade backends install " +
+           guest_backend + "`, to use this model.";
 }
 
 std::vector<SystemInfo::RecipeStatus> SystemInfo::get_all_recipe_statuses() {
@@ -2647,6 +2647,7 @@ std::unique_ptr<SystemInfo> create_system_info() {
 struct NvidiaSmiGpuInfo {
     int index = -1;
     std::string uuid;          // e.g. "GPU-..."
+    std::string pci_bus_id;
     std::string name;
     std::string compute_cap;   // e.g. "8.6"
     std::string driver_version;
@@ -2656,7 +2657,7 @@ struct NvidiaSmiGpuInfo {
 
 // Query nvidia-smi for all GPUs. Returns one entry per GPU or an empty vector
 // if nvidia-smi is not available (e.g. drivers not installed).
-// Uses: nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used
+// Uses: nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id
 //                  --format=csv,noheader,nounits
 static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
     std::vector<NvidiaSmiGpuInfo> result;
@@ -2664,13 +2665,13 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
 
 #ifdef _WIN32
     int rc = lemon::utils::ProcessManager::run_command(
-        "nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used "
+        "nvidia-smi --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id "
         "--format=csv,noheader,nounits 2>NUL",
         output, 10);
     if (rc != 0 || output.empty()) return result;
 #else
     static const char* smi_query =
-        " --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used"
+        " --query-gpu=index,uuid,name,compute_cap,driver_version,memory.total,memory.used,pci.bus_id"
         " --format=csv,noheader,nounits 2>/dev/null";
     for (const char* smi : {"nvidia-smi", "/usr/bin/nvidia-smi"}) {
         std::string cmd = std::string(smi) + smi_query;
@@ -2700,17 +2701,17 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
         line = trim(line);
         if (line.empty()) continue;
 
-        // The four fields after name cannot contain commas, while GPU names can.
+        // The five fields after name cannot contain commas, while GPU names can.
         // Splitting those fields from the right preserves names containing commas.
         std::string remaining = line;
         std::vector<std::string> tail;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             size_t pos = remaining.rfind(", ");
             if (pos == std::string::npos) break;
             tail.insert(tail.begin(), trim(remaining.substr(pos + 2)));
             remaining = remaining.substr(0, pos);
         }
-        if (tail.size() != 4) continue;
+        if (tail.size() != 5) continue;
 
         NvidiaSmiGpuInfo info;
         size_t first_comma = remaining.find(", ");
@@ -2739,6 +2740,7 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_smi() {
         }
         info.compute_cap    = tail[0];
         info.driver_version = tail[1];
+        info.pci_bus_id     = tail[4];
         try {
             double mem_mb = std::stod(tail[2]);
             info.vram_gb = mem_mb / 1024.0;
@@ -2765,6 +2767,7 @@ static std::vector<NvidiaSmiGpuInfo> query_nvidia_nvml() {
         NvidiaSmiGpuInfo info;
         info.index = device.index;
         info.uuid = device.uuid;
+        info.pci_bus_id = device.pci_bus_id;
         info.name = device.name;
         info.compute_cap = device.compute_cap;
         info.driver_version = device.driver_version;
@@ -2901,6 +2904,7 @@ std::vector<GPUInfo> WindowsSystemInfo::get_nvidia_gpu_devices() {
             GPUInfo gpu;
             gpu.index              = smi.index;
             gpu.uuid               = smi.uuid;
+            gpu.pci_bus_id         = smi.pci_bus_id;
             gpu.name               = smi.name;
             gpu.available          = true;
             gpu.compute_capability = smi.compute_cap;
@@ -3016,12 +3020,12 @@ NPUInfo WindowsSystemInfo::get_npu_device() {
     return npu;
 }
 
-// WMI reports no capacity for an AMD iGPU, so read its carve-out and shared
-// window from DXGI, and their live usage from the PDH GPU counters. Matches by
-// adapter name, or takes the only AMD adapter. Usage stays -1 when unreadable.
+// Use PCI identity for discrete GPUs: identical cards can share a DXGI name.
+// Keep the existing name/sole-adapter fallback for integrated GPUs only.
 static bool query_dxgi_amd_memory(const std::string& name,
                                   double& dedicated_gb, double& shared_gb,
-                                  double& dedicated_used_gb, double& shared_used_gb) {
+                                  double& dedicated_used_gb, double& shared_used_gb,
+                                  const std::string& pci_bus_id = {}) {
     dedicated_used_gb = -1.0;
     shared_used_gb = -1.0;
     using Microsoft::WRL::ComPtr;
@@ -3042,12 +3046,20 @@ static bool query_dxgi_amd_memory(const std::string& name,
 
     const DXGI_ADAPTER_DESC1* match = nullptr;
     for (const auto& desc : amd_adapters) {
-        if (wmi::wstring_to_string(desc.Description) == name) {
+        if (!pci_bus_id.empty()) {
+            D3DKMT_ADAPTERADDRESS address{};
+            if (!d3dkmt.adapter_address(desc.AdapterLuid, address) ||
+                system_info_detail::pci_bus_id(0, address.BusNumber, address.DeviceNumber,
+                                               address.FunctionNumber) != pci_bus_id)
+                continue;
+            if (match) return false;
+            match = &desc;
+        } else if (wmi::wstring_to_string(desc.Description) == name) {
             match = &desc;
             break;
         }
     }
-    if (!match && amd_adapters.size() == 1) match = &amd_adapters.front();
+    if (!match && pci_bus_id.empty() && amd_adapters.size() == 1) match = &amd_adapters.front();
     if (!match) return false;
 
     dedicated_gb = static_cast<double>(match->DedicatedVideoMemory) / BYTES_PER_GIB;
@@ -3115,8 +3127,14 @@ std::vector<GPUInfo> WindowsSystemInfo::detect_amd_gpus(const std::string& gpu_t
 
                 // Get VRAM for discrete GPUs
                 if (is_discrete) {
-                    // Try dxdiag first (most reliable for dedicated memory)
-                    double vram_gb = get_gpu_vram_dxdiag(name);
+                    // Same-name adapters can have different capacities. Match both values by PCI.
+                    double vram_gb = 0.0, shared_gb, shared_used_gb;
+                    if (gpu.pci_bus_id.empty() ||
+                        !query_dxgi_amd_memory(name, vram_gb, shared_gb, gpu.vram_used_gb,
+                                               shared_used_gb, gpu.pci_bus_id) || vram_gb <= 0.0) {
+                        gpu.vram_used_gb = -1.0;
+                        vram_gb = get_gpu_vram_dxdiag(name);
+                    }
 
                     // Fallback to WMI if dxdiag fails
                     if (vram_gb == 0.0) {
@@ -3471,6 +3489,7 @@ std::vector<GPUInfo> LinuxSystemInfo::get_nvidia_gpu_devices() {
             GPUInfo gpu;
             gpu.index              = smi.index;
             gpu.uuid               = smi.uuid;
+            gpu.pci_bus_id         = smi.pci_bus_id;
             gpu.name               = smi.name;
             gpu.available          = true;
             gpu.compute_capability = smi.compute_cap;
@@ -3494,6 +3513,7 @@ std::vector<GPUInfo> LinuxSystemInfo::get_nvidia_gpu_devices() {
                 GPUInfo gpu;
                 gpu.index              = nvml.index;
                 gpu.uuid               = nvml.uuid;
+                gpu.pci_bus_id         = nvml.pci_bus_id;
                 gpu.name               = nvml.name;
                 gpu.available          = true;
                 gpu.compute_capability = nvml.compute_cap;
