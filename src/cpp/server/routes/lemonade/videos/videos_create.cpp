@@ -168,6 +168,10 @@ public:
                 write_openai_error(res, kArgInvalid, error);
                 return;
             }
+            if (const std::string error = video_store::reject_media_expressions(req.body); !error.empty()) {
+                write_openai_error(res, kArgInvalid, error);
+                return;
+            }
             if (const std::string error = video_store::normalize_request(req.body); !error.empty()) {
                 write_openai_error(res, kArgInvalid, error);
                 return;

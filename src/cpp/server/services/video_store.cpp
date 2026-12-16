@@ -383,6 +383,17 @@ std::string reject_server_fields(const nlohmann::json& request) {
     return {};
 }
 
+std::string reject_media_expressions(const nlohmann::json& request) {
+    const auto refs = request.find("references");
+    if (refs == request.end() || !refs->is_array()) return {};
+    for (std::size_t i = 0; i < refs->size(); ++i) {
+        const auto& item = (*refs)[i];
+        if (item.is_object() && item.contains("media") && is_expression(item["media"]))
+            return "'references[" + std::to_string(i) + "].media' must be raw base64 (not a job expression)";
+    }
+    return {};
+}
+
 std::string check_model_inputs(const nlohmann::json& request, const std::string& model,
                                const std::vector<std::string>& labels, const std::string& recipe) {
     const auto has = [&](const char* label) {

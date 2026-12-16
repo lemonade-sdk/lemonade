@@ -802,6 +802,7 @@ class VideoGenerationTests(ServerTestBase):
                 {"references": [{"media": "data:image/png;base64," + image}]},
                 "data URLs",
             ),
+            ({"references": [{"media": "${inputs.media}"}]}, "job expression"),
             ({"references": [{"media_file": "video-x.ref.b64"}]}, "reserved"),
             ({"control_video": image}, "reserved"),
             ({"conditioning_strength": 1.0}, "control role"),

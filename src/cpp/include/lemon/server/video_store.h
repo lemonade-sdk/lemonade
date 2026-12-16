@@ -71,6 +71,10 @@ std::string restore_references(nlohmann::json& request);
 // `image_file` or a reference's `media_file`, which name stored inputs of other jobs.
 std::string reject_server_fields(const nlohmann::json& request);
 
+// Returns an error when a reference's media is a job expression, which only a generic
+// job can resolve.
+std::string reject_media_expressions(const nlohmann::json& request);
+
 // Returns an error when `model` cannot take the request's start image or one of its
 // references: first_frame and last_frame need the image-to-video label, plain references
 // the ref-to-video label, and control the video-edit label, or ref-to-video on TheNoise.
