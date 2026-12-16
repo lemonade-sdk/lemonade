@@ -12,6 +12,7 @@
 #include <lemon/models/artifact_source.h>
 #include <lemon/models/repository_provenance.h>
 #include <lemon/utils/aixlog.hpp>
+#include <lemon/utils/http_client.h>
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
@@ -185,6 +186,15 @@ bool ends_with(const std::string& text, const std::string& suffix) {
 
 std::string file_name(const std::string& path) {
     return path.substr(path.find_last_of('/') + 1);
+}
+
+// A file an unfinished download writes for its own use: the staged bytes, or the
+// journal a parallel transfer keeps beside them.
+bool is_staging_file(const fs::path& path) {
+    const std::string name = path.filename().string();
+    const std::string journal = utils::part_journal_path(".partial");
+    return ends_with(name, ".partial") || ends_with(name, journal) ||
+           ends_with(name, journal + ".tmp");
 }
 
 std::string repo_relative(const fs::path& path, const fs::path& repo_dir) {
@@ -609,6 +619,8 @@ PendingOwnership classify_pending(const fs::path& repo_dir, const std::string& v
               (named_for_us || !claimed_by_sibling(target))));
         if (ours_partial) {
             out.ours.push_back(partial);
+            out.ours.push_back(utils::path_from_utf8(
+                utils::part_journal_path(utils::path_to_utf8(partial))));
         } else {
             out.foreign = true;
         }
@@ -661,7 +673,7 @@ bool snapshot_holds_unclaimed_file(const fs::path& repo_dir, const std::string& 
         std::error_code file_ec;
         if (!entry.is_regular_file(file_ec) || file_ec) continue;
         const fs::path& path = entry.path();
-        if (path.filename() == ".download_manifest.json" || path.extension() == ".partial") {
+        if (path.filename() == ".download_manifest.json" || is_staging_file(path)) {
             continue;
         }
         if (is_repo_plumbing(path, repo_dir)) continue;
@@ -700,7 +712,7 @@ std::vector<fs::path> repository_files(const fs::path& repo_dir) {
         if (ec) break;
         if (!entry.is_regular_file(ec) || ec) continue;
         const fs::path& path = entry.path();
-        if (is_repo_plumbing(path, repo_dir) || path.extension() == ".partial") continue;
+        if (is_repo_plumbing(path, repo_dir) || is_staging_file(path)) continue;
         files.push_back(path.lexically_normal());
     }
     return files;
@@ -944,7 +956,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
                 if (ec) break;
                 if (!entry.is_regular_file(ec) || ec) continue;
                 const fs::path& path = entry.path();
-                if (is_repo_plumbing(path, repo_dir) || path.extension() == ".partial") continue;
+                if (is_repo_plumbing(path, repo_dir) || is_staging_file(path)) continue;
                 ours.insert(path);
             }
         } else {
@@ -1027,7 +1039,7 @@ bool ModelArtifactStore::cleanup_incomplete_download(const ModelInfo& info,
         if (!safe_exists(path)) continue;
         LOG(INFO, kLog) << "Removing leftover of an interrupted download: "
                         << utils::path_to_utf8(path) << std::endl;
-        if (path.extension() == ".partial") {
+        if (is_staging_file(path)) {
             remove_file_or_throw(path, "incomplete model download partial");
         } else {
             remove_file_or_throw(path, "stale download manifest");
