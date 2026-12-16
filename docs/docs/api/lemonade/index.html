@@ -9240,6 +9240,7 @@
 <span class="w">    </span><span class="nt">"downloaded"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"update_available"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"suggested"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"user_registered"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"labels"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"chat"</span><span class="p">,</span><span class="w"> </span><span class="s2">"custom"</span><span class="p">],</span>
 <span class="w">    </span><span class="nt">"components"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">    </span><span class="nt">"checkpoints"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"main"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unsloth/Phi-4-mini-instruct-GGUF:Q3_K_M"</span><span class="p">},</span>
@@ -9264,6 +9265,7 @@
 <li><code>owned_by</code> - Always <code>"lemonade"</code>.</li>
 <li><code>checkpoint</code> - The main checkpoint in the model's registry; see <code>registry_source</code>.</li>
 <li><code>recipe</code> - Recipe used to load the model, e.g. <code>llamacpp</code> or <code>flm</code>.</li>
+<li><code>supported_backends</code> - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.</li>
 <li><code>size</code> - Size in GB; omitted when unknown.</li>
 <li><code>max_context_window</code> - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.</li>
 <li><code>context_length</code> - Tokens the model handles in one request: the loaded <code>ctx_size</code> while it runs, else the configured <code>ctx_size</code>, else <code>max_context_window</code>; omitted when none is known.</li>
@@ -9272,6 +9274,7 @@
 <li><code>downloaded</code> - Whether the model is downloaded.</li>
 <li><code>update_available</code> - Whether the model's registry has a newer commit; <code>false</code> except for downloaded registry models.</li>
 <li><code>suggested</code> - Whether the model is recommended for general use.</li>
+<li><code>user_registered</code> - Whether the model is a user registration, even when its public ID has no <code>user.</code> prefix.</li>
 <li><code>labels</code> - The model's capabilities and characteristics; see <a href=".././openai/#model-labels">Model Labels</a>.</li>
 <li><code>components</code> - The names of a collection's component models, in order; empty for other models.</li>
 <li><code>models</code> - Omni collections only: each component's full model object, in the order of <code>components</code>, so an exported collection can be imported elsewhere through <a href=".././lemonade/#post-v1pull"><code>/v1/pull</code></a>.</li>
@@ -10433,7 +10436,7 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <tr>
 <td><code>llamacpp_args</code></td>
 <td>No</td>
-<td><code>llamacpp</code>: extra arguments for <code>llama-server</code>. Flags Lemonade sets itself are rejected, with their aliases: <code>-m</code>, <code>--port</code>, <code>--ctx-size</code>, <code>--jinja</code>, <code>--device</code>, <code>--mmproj</code>, <code>--model-draft</code>, <code>--embeddings</code>, <code>--reranking</code> and <code>--metrics</code>.</td>
+<td><code>llamacpp</code>: extra arguments for <code>llama-server</code>. Flags Lemonade sets itself are rejected, with their aliases: <code>-m</code>, <code>--port</code>, <code>--ctx-size</code>, <code>--jinja</code>, <code>--device</code>, <code>--mmproj</code>, <code>--model-draft</code>, <code>--embeddings</code>, <code>--reranking</code> and <code>--metrics</code>. <code>--no-mmproj</code> is allowed: it loads a vision model without its projector, saving the projector's memory; load again without it to enable image input.</td>
 <td><sub><img alt="Status" src="https://img.shields.io/badge/available-green" /></sub></td>
 </tr>
 <tr>
@@ -11421,6 +11424,10 @@ data: {"file": "", "file_index": 2, "total_files": 2, "bytes_downloaded": 0, "by
 <li><code>frame_count</code> - Frames in the clip, present once completed.</li>
 <li><code>fps</code> - The clip's frame rate, present once completed.</li>
 <li><code>duration</code> - The clip's length in seconds, <code>frame_count</code> over <code>fps</code>, present once completed.</li>
+<li><code>progress</code> - How far a running video has got, present when its backend reports it. On stable-diffusion.cpp each sampling pass counts from zero, so a two-stage model such as Wan2.2 A14B counts its steps twice.</li>
+<li><code>stage</code> - The backend's name for the current stage, such as <code>sampling</code>.</li>
+<li><code>completed</code> - Units done in the current stage, or <code>null</code> when the stage is not counted.</li>
+<li><code>total</code> - Units in the current stage, or <code>null</code> when the stage is not counted.</li>
 </ul>
 <h3 id="errors_13">Errors</h3>
 <table>
@@ -12236,6 +12243,8 @@ lemonade_loaded_models 4
 <li><code>web_display_name</code> - The recipe's name on the Lemonade website.</li>
 <li><code>modality</code> - The kind of model the recipe mainly serves, such as <code>Text generation</code>.</li>
 <li><code>supported_modes</code> - Deployment modes the recipe serves (such as <code>chat</code> or <code>image</code>), distinct from model capability labels like <code>edit</code> and <code>upscaling</code>.</li>
+<li><code>required_checkpoints</code> - Checkpoint roles unconditionally required by the recipe.</li>
+<li><code>optional_checkpoints</code> - Additional checkpoint roles accepted by the recipe, including conditionally required files. Role support does not guarantee model compatibility.</li>
 <li><code>selectable_backend</code> - Whether a <code>&lt;recipe&gt;_backend</code> option chooses the recipe's backend.</li>
 <li><code>uses_ctx_size</code> - Whether the recipe accepts the shared <code>ctx_size</code> option.</li>
 <li><code>slot_policy</code> - How the recipe's models count against loaded-model limits: <code>standard</code>, <code>exclusive_npu</code> (loading one evicts every NPU model), <code>coexist_by_type</code> (one per model type), <code>exclusive_host</code> (shares the machine with no other local model) or <code>unmetered</code> (never counted or evicted).</li>

@@ -3179,6 +3179,7 @@
 <li><strong>React renderer:</strong> client-local UI preferences, selected tools, Favorites, and browser chat history (enabled by default). Persistent history strips attached and generated media. These values are not server-side user accounts.</li>
 </ul>
 <p>The app connects to the saved endpoint or discovers a local server where possible; remote servers can be specified under <strong>Settings &gt; Server</strong>. Server health and other API requests use the regular HTTP client, not a separate Rust-side proxy.</p>
+<p>The desktop Content Security Policy is configured in <code>src/app/src-tauri/tauri.conf.json</code>. HTTP(S) and WebSocket connections remain available for user-configured servers and MCP endpoints; remote images and blob/data media support model output. Inline styles and blob workers are needed by the renderer and 3D viewer. Tauri's automatic CSP modification is disabled only for <code>style-src</code>: a nonce there would override <code>'unsafe-inline'</code> and block dynamically injected styles. Tauri still supplies hashes and nonces for bundled scripts. The explicit script hash permits the stylesheet preload handler in <code>src/index.html</code> and must be updated if that handler changes. Verify policy changes in the native webviews on all three platforms; the browser build has a separate hosting configuration.</p>
 <h2 id="source-layout">Source layout</h2>
 <p>Selected paths (not a complete file listing):</p>
 <div class="highlight"><pre><span></span><code>src/app/

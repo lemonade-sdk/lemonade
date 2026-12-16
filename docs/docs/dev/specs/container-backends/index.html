@@ -3939,7 +3939,7 @@
 </tr>
 <tr>
 <td><code>-v</code></td>
-<td><code>&lt;host path&gt;:/mnt/models/&lt;name&gt;:ro,z</code>, one per model file the command names †. A directory the command names, such as Halogen's tokenizer directory, gets one mount per file inside it at the same relative path, such as <code>/mnt/models/tokenizer/vocab.json</code> ‡. Each host path is resolved through symlinks first, so files in a Hugging Face cache, which link into the cache's <code>blobs/</code> folder, mount as the files themselves. <code>z</code> gives the files a shared SELinux label that every container can read, so the same model can be mounted by several containers, whether Lemonade started them or not. It does nothing on hosts without SELinux</td>
+<td><code>&lt;host path&gt;:/mnt/models/&lt;name&gt;:ro,z</code>, one per model file the command names †. A directory the command names, such as Halogen's tokenizer directory, gets one mount per file inside it at the same relative path, such as <code>/mnt/models/tokenizer/vocab.json</code> ‡. Each host path is resolved through symlinks first, so files in a Hugging Face cache, which link into the cache's <code>blobs/</code> folder, mount as the files themselves. A path that resolves to anything but a regular file or a directory, such as a socket or FIFO, is refused. <code>z</code> gives the files a shared SELinux label that every container can read, so the same model can be mounted by several containers, whether Lemonade started them or not. It does nothing on hosts without SELinux</td>
 <td>The model's files</td>
 </tr>
 <tr>

@@ -1985,7 +1985,8 @@
           "registry_source": "huggingface",
           "source": "huggingface",
           "suggested": true,
-          "update_available": false
+          "update_available": false,
+          "user_registered": true
         },
         "model_name": "Phi-4-Mini-GGUF",
         "status": "success"
@@ -9615,7 +9616,8 @@
             "size": 0.25,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
@@ -9649,7 +9651,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_0.gguf",
@@ -9683,7 +9686,8 @@
             "size": 0.356,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "amd/realesrgan-x4plus:RealESRGAN_x4plus.pth",
@@ -9714,7 +9718,8 @@
             "size": 0.062,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "stabilityai/sd-turbo:sd_turbo.safetensors",
@@ -9751,7 +9756,8 @@
             "size": 4.86,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/trellis2-gguf",
@@ -9781,7 +9787,8 @@
             "size": 30.7,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ilintar/thinksound-gguf",
@@ -9811,7 +9818,8 @@
             "size": 6.4,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "ggerganov/whisper.cpp:ggml-tiny.bin",
@@ -9850,7 +9858,8 @@
             "size": 0.072,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mradermacher/jina-reranker-v1-tiny-en-GGUF:Q8_0",
@@ -9882,7 +9891,8 @@
             "size": 0.034,
             "source": "huggingface",
             "suggested": false,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "mikkoph/kokoro-onnx",
@@ -9912,7 +9922,8 @@
             "registry_source": "huggingface",
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           },
           {
             "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
@@ -9944,7 +9955,8 @@
             "size": 0.073,
             "source": "huggingface",
             "suggested": true,
-            "update_available": false
+            "update_available": false,
+            "user_registered": false
           }
         ],
         "object": "list"
@@ -9997,7 +10009,8 @@
         "size": 0.356,
         "source": "huggingface",
         "suggested": true,
-        "update_available": false
+        "update_available": false,
+        "user_registered": false
       }
     }
   },

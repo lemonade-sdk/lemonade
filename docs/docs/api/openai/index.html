@@ -8906,6 +8906,7 @@ python<span class="w"> </span>examples/realtime_transcription.py<span class="w">
 <span class="w">      </span><span class="nt">"downloaded"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"update_available"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"suggested"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"user_registered"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"labels"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"classification"</span><span class="p">],</span>
 <span class="w">      </span><span class="nt">"components"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">      </span><span class="nt">"checkpoints"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"main"</span><span class="p">:</span><span class="w"> </span><span class="s2">"lemonade-sdk/phishing-email-detection-distilbert-ONNX"</span><span class="p">},</span>
@@ -8930,6 +8931,7 @@ python<span class="w"> </span>examples/realtime_transcription.py<span class="w">
 <li><code>owned_by</code> - Always <code>"lemonade"</code>.</li>
 <li><code>checkpoint</code> - The main checkpoint in the model's registry; see <code>registry_source</code>.</li>
 <li><code>recipe</code> - Recipe used to load the model, e.g. <code>llamacpp</code> or <code>flm</code>.</li>
+<li><code>supported_backends</code> - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.</li>
 <li><code>size</code> - Size in GB; omitted when unknown.</li>
 <li><code>max_context_window</code> - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.</li>
 <li><code>context_length</code> - Tokens the model handles in one request: the loaded <code>ctx_size</code> while it runs, else the configured <code>ctx_size</code>, else <code>max_context_window</code>; omitted when none is known.</li>
@@ -8938,6 +8940,7 @@ python<span class="w"> </span>examples/realtime_transcription.py<span class="w">
 <li><code>downloaded</code> - Whether the model is downloaded.</li>
 <li><code>update_available</code> - Whether the model's registry has a newer commit; <code>false</code> except for downloaded registry models.</li>
 <li><code>suggested</code> - Whether the model is recommended for general use.</li>
+<li><code>user_registered</code> - Whether the model is a user registration, even when its public ID has no <code>user.</code> prefix.</li>
 <li><code>labels</code> - The model's capabilities and characteristics; see <a href=".././openai/#model-labels">Model Labels</a>.</li>
 <li><code>components</code> - The names of a collection's component models, in order; empty for other models.</li>
 <li><code>models</code> - Omni collections only: each component's full model object, in the order of <code>components</code>, so an exported collection can be imported elsewhere through <a href=".././lemonade/#post-v1pull"><code>/v1/pull</code></a>.</li>
@@ -9235,6 +9238,7 @@ an error naming it; the file is left for you to correct.</p>
 <span class="w">  </span><span class="nt">"downloaded"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"update_available"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"suggested"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"user_registered"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"labels"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"chat"</span><span class="p">,</span><span class="w"> </span><span class="s2">"reasoning"</span><span class="p">,</span><span class="w"> </span><span class="s2">"tool-calling"</span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"components"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">  </span><span class="nt">"checkpoints"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"main"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unsloth/Qwen3-0.6B-GGUF:Q4_0"</span><span class="p">},</span>
@@ -9254,6 +9258,7 @@ an error naming it; the file is left for you to correct.</p>
 <li><code>owned_by</code> - Always <code>"lemonade"</code>.</li>
 <li><code>checkpoint</code> - The main checkpoint in the model's registry; see <code>registry_source</code>.</li>
 <li><code>recipe</code> - Recipe used to load the model, e.g. <code>llamacpp</code> or <code>flm</code>.</li>
+<li><code>supported_backends</code> - Allowed backends for this model; omitted when the recipe has no per-model backend restriction.</li>
 <li><code>size</code> - Size in GB; omitted when unknown.</li>
 <li><code>max_context_window</code> - Largest text context the model supports, read from local metadata: downloaded GGUF models and installed FLM text models.</li>
 <li><code>context_length</code> - Tokens the model handles in one request: the loaded <code>ctx_size</code> while it runs, else the configured <code>ctx_size</code>, else <code>max_context_window</code>; omitted when none is known.</li>
@@ -9262,6 +9267,7 @@ an error naming it; the file is left for you to correct.</p>
 <li><code>downloaded</code> - Whether the model is downloaded.</li>
 <li><code>update_available</code> - Whether the model's registry has a newer commit; <code>false</code> except for downloaded registry models.</li>
 <li><code>suggested</code> - Whether the model is recommended for general use.</li>
+<li><code>user_registered</code> - Whether the model is a user registration, even when its public ID has no <code>user.</code> prefix.</li>
 <li><code>labels</code> - The model's capabilities and characteristics; see <a href=".././openai/#model-labels">Model Labels</a>.</li>
 <li><code>components</code> - The names of a collection's component models, in order; empty for other models.</li>
 <li><code>models</code> - Omni collections only: each component's full model object, in the order of <code>components</code>, so an exported collection can be imported elsewhere through <a href=".././lemonade/#post-v1pull"><code>/v1/pull</code></a>.</li>

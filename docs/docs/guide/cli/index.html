@@ -1142,6 +1142,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#strata-strata-recipe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Strata (<code>strata</code> recipe)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#whispercpp-whispercpp-recipe" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3973,6 +3984,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#strata-strata-recipe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Strata (<code>strata</code> recipe)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#whispercpp-whispercpp-recipe" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5179,6 +5201,38 @@ lemonade<span class="w"> </span>import<span class="w"> </span>model-with-id-alia
 <tr>
 <td><code>--loom-args ARGS</code></td>
 <td>Custom arguments to pass to loom-serve</td>
+<td><code>""</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="strata-strata-recipe">Strata (<code>strata</code> recipe)</h4>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--ctx-size SIZE</code></td>
+<td>Context size for the model</td>
+<td>auto</td>
+</tr>
+<tr>
+<td><code>--strata BACKEND</code></td>
+<td>Strata backend to use</td>
+<td>Auto-detected</td>
+</tr>
+<tr>
+<td><code>--strata-parallel SIZE</code></td>
+<td>Concurrent Strata slots (1-8); each slot allocates its own context</td>
+<td><code>1</code></td>
+</tr>
+<tr>
+<td><code>--strata-args ARGS</code></td>
+<td>Additional Strata engine arguments; model, context and serving mode are managed by Lemonade</td>
 <td><code>""</code></td>
 </tr>
 </tbody>

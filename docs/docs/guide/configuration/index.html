@@ -3887,7 +3887,8 @@
 <span class="w">  </span><span class="nt">"extra_models_dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"flm"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"prefer_system"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">    </span><span class="nt">"prefer_system"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"runtime"</span><span class="p">:</span><span class="w"> </span><span class="s2">"xrt"</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"global_timeout"</span><span class="p">:</span><span class="w"> </span><span class="mi">600</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"gufo"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -3967,6 +3968,15 @@
 <span class="w">    </span><span class="nt">"vulkan_args"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"vulkan_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"width"</span><span class="p">:</span><span class="w"> </span><span class="mi">512</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"strata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"backend"</span><span class="p">:</span><span class="w"> </span><span class="s2">"auto"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"cuda_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"metal_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"parallel"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"rocm_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"sycl_bin"</span><span class="p">:</span><span class="w"> </span><span class="s2">"builtin"</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"telemetry"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
@@ -4093,7 +4103,7 @@
 <td><code>global_timeout</code></td>
 <td>int</td>
 <td>600</td>
-<td>Timeout in seconds for HTTP, inference, and readiness checks</td>
+<td>Timeout in seconds for HTTP, inference, and readiness checks. sd-cpp image generation, edit, and variation requests are exempt; connection timeouts and client disconnections can still stop them.</td>
 </tr>
 <tr>
 <td><code>max_loaded_models</code></td>
@@ -4262,7 +4272,9 @@ lemonade<span class="w"> </span>config<span class="w"> </span><span class="nb">s
 | Key | Default | Description |
 |-----|---------|-------------|
 | <code>args</code> | "" | Custom arguments to pass to flm serve |
-| <code>prefer_system</code> | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |</p>
+| <code>prefer_system</code> | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
+| <code>runtime</code> | "xrt" | Managed binary build: "xrt" or "hrx". A different installed build requires an update. |</p>
+<p>Changing <code>flm.runtime</code> leaves the installed build untouched. Updating <code>flm:npu</code> downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless <code>flm.prefer_system</code> is <code>true</code> and <code>flm</code> is on <code>PATH</code>. In that case, Lemonade loads the PATH binary and ignores <code>flm.runtime</code>. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.</p>
 <p><strong>ryzenai</strong> — RyzenAI NPU inference:
 | Key | Default | Description |
 |-----|---------|-------------|

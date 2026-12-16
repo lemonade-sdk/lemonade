@@ -3508,8 +3508,10 @@ data: {"type": "message_stop"}
 <li><code>role</code> - Always <code>assistant</code>.</li>
 <li><code>model</code> - The model that generated the message.</li>
 <li><code>content</code> - The message's content blocks.</li>
-<li><code>type</code> - <code>text</code> or <code>tool_use</code>. A relayed provider can add its own block types, such as <code>thinking</code>.</li>
+<li><code>type</code> - <code>text</code>, <code>thinking</code> or <code>tool_use</code>. A relayed provider can add its own block types, such as <code>redacted_thinking</code>.</li>
 <li><code>text</code> - In a <code>text</code> block: the text.</li>
+<li><code>thinking</code> - In a <code>thinking</code> block: the reasoning text.</li>
+<li><code>signature</code> - In a <code>thinking</code> block: the signature (empty for converted local responses).</li>
 <li><code>id</code> - In a <code>tool_use</code> block: the tool call's ID.</li>
 <li><code>name</code> - In a <code>tool_use</code> block: the tool's name.</li>
 <li><code>input</code> - In a <code>tool_use</code> block: the call's arguments.</li>
@@ -3522,11 +3524,11 @@ data: {"type": "message_stop"}
 </ul>
 <h4 id="event-stream">Event stream</h4>
 <ul>
-<li><code>type</code> - Matches the event's name: <code>message_start</code>, <code>content_block_start</code>, <code>content_block_delta</code>, <code>content_block_stop</code>, <code>message_delta</code>, <code>message_stop</code> or <code>error</code>. A relayed provider can also send <code>ping</code>.</li>
+<li><code>type</code> - Matches the event's name: <code>message_start</code>, <code>content_block_start</code>, <code>content_block_delta</code>, <code>content_block_stop</code>, <code>message_delta</code>, <code>message_stop</code> or <code>error</code>. A <code>ping</code> can be sent while content is buffered, during prompt processing, or by a relayed provider.</li>
 <li><code>message</code> - In <code>message_start</code>: the message, with empty <code>content</code> and zero <code>usage</code>.</li>
 <li><code>index</code> - In <code>content_block_start</code>, <code>content_block_delta</code> and <code>content_block_stop</code>: the block's position in the message's <code>content</code>.</li>
-<li><code>content_block</code> - In <code>content_block_start</code>: the block, with empty <code>text</code> or <code>input</code>.</li>
-<li><code>delta</code> - In <code>content_block_delta</code>: the block's next <code>text_delta</code> text or <code>input_json_delta</code> partial JSON. In <code>message_delta</code>: the <code>stop_reason</code> and <code>stop_sequence</code>.</li>
+<li><code>content_block</code> - In <code>content_block_start</code>: the block, with empty <code>text</code>, <code>thinking</code> or <code>input</code>.</li>
+<li><code>delta</code> - In <code>content_block_delta</code>: <code>text_delta</code> text, <code>thinking_delta</code> reasoning, <code>signature_delta</code> signature or <code>input_json_delta</code> partial JSON. In <code>message_delta</code>: the <code>stop_reason</code> and <code>stop_sequence</code>.</li>
 <li><code>usage</code> - In <code>message_delta</code>: token counts. Both are <code>0</code> when the backend's stream carries no usage, as with llama.cpp.</li>
 <li><code>warnings</code> - In <code>message_delta</code>: what Lemonade ignored while converting; present only when there is something to report.</li>
 <li><code>error</code> - In <code>error</code>, sent when the backend or provider fails after the stream started: the error's <code>type</code> and <code>message</code>.</li>

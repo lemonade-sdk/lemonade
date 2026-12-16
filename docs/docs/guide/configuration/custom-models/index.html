@@ -4238,7 +4238,7 @@ lemonade<span class="w"> </span>pull<span class="w"> </span>user.MyCodingModel<s
 </tr>
 <tr>
 <td><code>--recipe RECIPE</code></td>
-<td>Recipe to associate with the new <code>user.*</code> model. Common values: <!-- BEGIN GENERATED: recipe-values --><code>llamacpp</code>, <code>llamacpp-hrx</code>, <code>loom</code>, <code>whispercpp</code>, <code>moonshine</code>, <code>kokoro</code>, <code>sd-cpp</code>, <code>flm</code>, <code>ryzenai-llm</code>, <code>vllm</code>, <code>thenoise</code>, <code>ds4</code>, <code>rocmfpx</code>, <code>halogen</code>, <code>gufo</code>, <code>thinksound</code>, <code>acestep</code>, <code>onnxruntime</code>, <code>trellis</code>, <code>openmoss</code>, <code>collection.omni</code><!-- END GENERATED: recipe-values -->.</td>
+<td>Recipe to associate with the new <code>user.*</code> model. Common values: <!-- BEGIN GENERATED: recipe-values --><code>llamacpp</code>, <code>llamacpp-hrx</code>, <code>loom</code>, <code>strata</code>, <code>whispercpp</code>, <code>moonshine</code>, <code>kokoro</code>, <code>sd-cpp</code>, <code>flm</code>, <code>ryzenai-llm</code>, <code>vllm</code>, <code>thenoise</code>, <code>ds4</code>, <code>rocmfpx</code>, <code>halogen</code>, <code>gufo</code>, <code>thinksound</code>, <code>acestep</code>, <code>onnxruntime</code>, <code>trellis</code>, <code>openmoss</code>, <code>collection.omni</code><!-- END GENERATED: recipe-values -->.</td>
 </tr>
 <tr>
 <td><code>--label LABEL</code></td>
@@ -4588,6 +4588,7 @@ every machine.</p>
 </tr>
 </tbody>
 </table>
+<p>A Loom bundle differs from that scan in both directions. <code>models_dir</code> is read first, so a bundle under <code>extra_models_dir</code> serves only while the managed copy is not complete. A bundle is not found recursively either: move it out of <code>models_dir</code> as it was fetched — its cache folder (such as <code>models--loom-fun--Qwen-Qwen4-35B-A3B-loom</code>) directly under <code>extra_models_dir</code>, with the weights beside the card and lock. A bundle in a subfolder, or one missing those weights, is not read from there: with no complete managed copy it reads as not downloaded and <code>pull</code> fetches it into <code>models_dir</code>. The <code>.gguf</code> files a bundle carries are not listed as imported models of their own.</p>
 <blockquote>
 <p>Note: With the Linux <code>.deb</code>/<code>.rpm</code> packages, <code>lemond</code> runs as the <code>lemonade</code> system user under a systemd unit with <code>ProtectHome=yes</code>, which hides <code>/home</code> from the service. A folder under <code>/home</code> is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the <code>lemonade</code> user. Either keep the models outside <code>/home</code> (for example <code>/srv/models</code>), or expose just that folder to the service with a drop-in, and make sure the <code>lemonade</code> user can read the folder:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>/etc/systemd/system/lemond.service.d
@@ -5050,13 +5051,18 @@ It is still read, and <code>recipe_options</code> wins any key both name.</p>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>They are reported, not acted on. <code>GET /v1/models</code> lists them on the model, and
-when a <code>collection.router</code> policy picks the model, the routing decision carries
-them as <code>outputs.estimated_cost</code> (see <a href="../../../api/router/">Router API</a>). The
-figures are yours, not a bill: Lemonade does not meter tokens or measure
-latency, and routing does not choose a candidate by price.</p>
+<p><code>GET /v1/models</code> lists them on the model, and when a <code>collection.router</code>
+policy picks the model, the routing decision carries them as
+<code>outputs.estimated_cost</code> (see <a href="../../../api/router/">Router API</a>). A policy with
+<code>routing.router.type: "cost_select"</code> also routes by them: it sends each request
+to the cheapest candidate, and a <code>cost_tier</code> of <code>"free"</code> counts as the
+cheapest unless the provider prices the model (see
+<a href="../../../dev/router-policy/#cost-based-routing-routingroutertype-cost_select">cost-based routing</a>).
+The figures are yours, not a bill: Lemonade does not meter tokens or measure
+latency, and <code>latency_ms_hint</code> is reported only.</p>
 <p>Cloud models get their prices from the provider and need none of this. When a
-cloud model's entry also sets a price, the provider's price wins.</p>
+cloud model's entry also sets a price or a <code>cost_tier</code>, the provider's price
+wins.</p>
 <p>A value Lemonade cannot use, such as a <code>cost_tier</code> outside the four bands or a
 price that is negative or not a number, is saved as given, logged as a warning
 when the model is registered, and left out of what is reported.</p>

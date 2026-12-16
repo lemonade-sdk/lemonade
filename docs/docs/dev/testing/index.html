@@ -3434,7 +3434,8 @@
 <h3 id="a-test-must-be-able-to-fail">A test must be able to fail</h3>
 <p>Before trusting a regression test, verify it fails on the pre-fix code and say so in the PR ("verified this test fails on <code>main</code>"). Assert the behavior the test name claims — a stats test that only checks counters are <code>&gt;= 0</code> passes even when every counter is zeroed. For numeric outputs (classifiers, rerankers), structural checks (labels present, scores in range) pass on garbage; compare against a golden reference instead.</p>
 <h3 id="extend-existing-suites">Extend existing suites</h3>
-<p>Test suites are organized by modality and API surface, not by backend or device. A new backend or device for an existing modality — image generation on NPU, a new LLM engine — is covered by the existing modality suite through <code>--wrapped-server</code> / <code>--backend</code> flags and <code>test/utils/capabilities.py</code>, not by a new test file. Only a genuinely new surface (new endpoints, a new protocol) gets a new file.</p>
+<p>Integration suites are organized by modality and API surface, not by backend or device. A new backend or device for an existing modality — image generation on NPU, a new LLM engine — is covered by the existing modality suite through <code>--wrapped-server</code> / <code>--backend</code> flags and <code>test/utils/capabilities.py</code>, not by a new test file. A genuinely new surface (new endpoints, a new protocol) may need a new integration suite.</p>
+<p>For focused C++ tests of backend behavior, extend an existing relevant C++ suite where possible, including when it uses a fake backend. Broaden its name if needed rather than adding a separate file for each behavior. These tests complement, but do not replace, end-to-end coverage where appropriate.</p>
 <h3 id="test-the-mechanism-not-the-data">Test the mechanism, not the data</h3>
 <p>When a change adds rows to a data table an existing mechanism already consumes — a new GPU architecture, a model registry entry, a backend version pin — the mechanism's existing tests plus the live CI checks (artifact 404 probes, <code>test/server_gfx_topology.py</code>, the scheduled <code>validate_*</code> workflows) are the coverage. Don't add a test that asserts the new row exists. Verify the change on real hardware where you can, and state what you could and couldn't verify in the PR description.</p>
 <h3 id="deterministic-over-clever">Deterministic over clever</h3>
@@ -3493,7 +3494,7 @@
 </tr>
 <tr>
 <td>Changes image generation</td>
-<td><code>test/server_sd.py</code> — a new device is a flag on this suite, not a new file</td>
+<td><code>test/server_sd.py</code> for end-to-end coverage; extend the relevant <code>test/cpp/</code> suite for focused backend behavior where appropriate. A new device is a flag on the integration suite, not a new file</td>
 </tr>
 <tr>
 <td>Changes the router or routing policies</td>
@@ -3524,8 +3525,8 @@
 <td><code>test/server_cli_apikey.py</code>, <code>test/server_websocket_auth.py</code></td>
 </tr>
 <tr>
-<td>Adds pure C++ logic (parsers, arg resolvers, utilities)</td>
-<td><code>test/cpp/test_&lt;thing&gt;.cpp</code>, declared via <code>add_cpp_ci_test()</code> in <code>CMakeLists.txt</code></td>
+<td>Adds or changes C++ logic (parsers, arg resolvers, utilities, backend behavior)</td>
+<td>The relevant existing <code>test/cpp/</code> suite; if a new suite is needed, declare it via <code>add_cpp_ci_test()</code> in <code>CMakeLists.txt</code></td>
 </tr>
 <tr>
 <td>Changes <code>server_models.json</code></td>

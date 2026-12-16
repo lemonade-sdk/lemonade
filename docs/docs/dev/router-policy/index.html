@@ -1973,6 +1973,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#trajectory-signal-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Trajectory-signal routing
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#registering-and-invoking" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2021,6 +2032,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         LLM-as-router (<code>routing.router</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cost-based-routing-routingroutertype-cost_select" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Cost-based routing (<code>routing.router.type: "cost_select"</code>)
       </span>
     </span>
   </a>
@@ -3164,6 +3186,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#trajectory-signal-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Trajectory-signal routing
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#registering-and-invoking" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3212,6 +3245,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         LLM-as-router (<code>routing.router</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cost-based-routing-routingroutertype-cost_select" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Cost-based routing (<code>routing.router.type: "cost_select"</code>)
       </span>
     </span>
   </a>
@@ -3368,12 +3412,16 @@ an explicit <code>all</code> or <code>any</code> run in list order.</p>
 <td>Length of <strong>all</strong> text in the request, in UTF-8 bytes.</td>
 </tr>
 <tr>
+<td><code>min_turns</code> / <code>max_turns</code></td>
+<td>Conversation depth (<strong>whole-conversation scope</strong>, like <code>total_chars</code> — not just the latest turn like <code>chars</code>) — count of <code>role:"user"</code> turns in <code>messages</code>/<code>input</code>.</td>
+</tr>
+<tr>
 <td><code>has_tools</code> / <code>has_images</code></td>
 <td>Boolean - request carries a non-empty <code>tools</code> array / image content parts.</td>
 </tr>
 <tr>
 <td><code>metadata</code></td>
-<td><code>{ key, equals \| any \| exists }</code> over the request's OpenAI <code>metadata</code>.</td>
+<td><code>{ key, equals \| any \| exists \| gte \| lte }</code> over the request's OpenAI <code>metadata</code>. <code>gte</code>/<code>lte</code> parse the value as a number — useful for a harness-precomputed signal like a tool-error streak (see <a href="#trajectory-signal-routing">trajectory-signal routing</a> below).</td>
 </tr>
 </tbody>
 </table>
@@ -3417,6 +3465,10 @@ window, estimate ~4 bytes per token.</p>
 <tr>
 <td><code>llm</code></td>
 <td>An LLM picks exactly one of the declared <code>labels</code> for the request (with a rationale); the chosen label scores <code>1.0</code>, the rest <code>0</code>. You supply the <code>model</code> and a <code>prompt</code> describing when to choose each label.</td>
+</tr>
+<tr>
+<td><code>cost</code></td>
+<td>Deterministic, no model needed despite living in this table: ranks the declared <code>labels</code> by cost (<code>cost_input_per_million + cost_output_per_million</code>) and reports the cheapest as the winning label (<code>1.0</code>). No <code>model</code>/<code>prompt</code>. See <a href="#cost-based-routing-routingroutertype-cost_select">Cost-based routing</a>.</td>
 </tr>
 </tbody>
 </table>
@@ -3514,6 +3566,13 @@ block are the two LLM forms. <code>routing.router</code> picks the final candida
 and replaces rules entirely (it's shorthand for a single <code>llm</code> classifier whose
 labels are the candidate models); a <code>type: "llm"</code> classifier only produces a
 label that rules combine with any other condition.</p>
+<p>The same split exists for cost: a <code>type: "cost"</code> classifier and
+<a href="#cost-based-routing-routingroutertype-cost_select"><code>routing.router.type: "cost_select"</code></a>
+are the two cost forms. <code>cost_select</code> is shorthand for a single <code>cost</code>
+classifier whose labels are the candidates; a standalone <code>type: "cost"</code>
+classifier just produces a label — every label must name a unique member of
+<code>routing.candidates</code>, and you can combine it with other conditions, e.g.
+"route to the cheapest candidate, but only when the request carries no tools."</p>
 </blockquote>
 <h3 id="truncated-input-on_truncation">Truncated input (<code>on_truncation</code>)</h3>
 <p>The model-backed types, <code>classifier</code>, <code>zero_shot</code> and <code>systemone</code>, read a token
@@ -3615,6 +3674,55 @@ real privacy rule, use a classifier trained and evaluated for PII; the same
 <span class="w">    </span><span class="nt">"match"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"classifier"</span><span class="p">:</span><span class="w"> </span><span class="s2">"topic"</span><span class="p">,</span><span class="w"> </span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"code"</span><span class="w"> </span><span class="p">},</span>
 <span class="w">    </span><span class="nt">"route_to"</span><span class="p">:</span><span class="w"> </span><span class="s2">"CloudLLM"</span><span class="w"> </span><span class="p">}</span>
 <span class="p">]</span>
+</code></pre></div>
+<h2 id="trajectory-signal-routing">Trajectory-signal routing</h2>
+<p><code>min_turns</code>/<code>max_turns</code> and <code>metadata</code>'s <code>gte</code>/<code>lte</code> comparators exist to
+route on <em>how a conversation is going</em>, not just the current request's text
+— e.g. escalate to a bigger model once a coding agent has stalled or hit
+repeated tool errors.</p>
+<p><code>min_turns</code>/<code>max_turns</code> are native: the engine counts <code>role:"user"</code> turns in
+<code>messages</code>/<code>input</code> itself, no caller work required. They count user messages,
+not agent steps. Assistant tool calls and <code>tool</code> results are not counted, so
+an agent loop that runs many steps from one user message stays at one turn. To
+route on agent steps, have the harness count them and send the count in
+<code>metadata</code>, as below.</p>
+<p>Anything harness-specific — a tool-call error streak, "no edits in the last N
+turns", a result-pattern match — is intentionally <strong>not</strong> parsed by the
+engine itself. Different agent harnesses format tool results differently and
+name their own tools differently (there's no universal "error" field on an
+OpenAI tool-result message), and baking harness assumptions into the router
+would make it not-generic. Instead, the calling harness — which already
+knows its own tool/error conventions — computes the signal itself and sends
+it in <code>metadata</code> as a decimal string. Metadata values must be strings; a JSON
+number is ignored, so a <code>gte</code> rule on it never matches:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"messages"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="err">...</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"agent_steps"</span><span class="p">:</span><span class="w"> </span><span class="s2">"6"</span><span class="p">,</span><span class="w"> </span><span class="nt">"tool_error_streak"</span><span class="p">:</span><span class="w"> </span><span class="s2">"3"</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="nt">"routing"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"rules"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"escalate-after-stalls"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"match"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"all"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">          </span><span class="p">{</span><span class="w"> </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"agent_steps"</span><span class="p">,</span><span class="w"> </span><span class="nt">"gte"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">},</span>
+<span class="w">          </span><span class="p">{</span><span class="w"> </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tool_error_streak"</span><span class="p">,</span><span class="w"> </span><span class="nt">"gte"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">        </span><span class="p">]</span>
+<span class="w">      </span><span class="p">},</span>
+<span class="w">      </span><span class="nt">"route_to"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Big-GGUF"</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>A missing or non-numeric <code>metadata</code> value never satisfies <code>gte</code>/<code>lte</code> (same
+"absent counts as no match" posture as <code>equals</code>/<code>any</code>).</p>
+<p>A single <code>metadata</code> leaf allows exactly one comparator, so a numeric range
+needs <strong>two</strong> leaves under <code>all</code> rather than <code>{"gte": 1, "lte": 5}</code> on one:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"all"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="p">{</span><span class="w"> </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tool_error_streak"</span><span class="p">,</span><span class="w"> </span><span class="nt">"gte"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="p">{</span><span class="w"> </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tool_error_streak"</span><span class="p">,</span><span class="w"> </span><span class="nt">"lte"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="p">]</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 <h2 id="registering-and-invoking">Registering and invoking</h2>
 <p>Register the policy like any collection — <code>POST /v1/pull</code> with the policy JSON:</p>
@@ -3720,6 +3828,50 @@ block is <strong>mutually exclusive</strong> with <code>routing.rules</code> and
 <code>has_images</code>, see above), the router always does: it's the sole decision
 mechanism here, so <code>prompt</code> can rely on them directly — e.g. "use Vision-GGUF
 when the request includes images."</p>
+<h2 id="cost-based-routing-routingroutertype-cost_select">Cost-based routing (<code>routing.router.type: "cost_select"</code>)</h2>
+<p>Instead of an LLM or hand-written rules, you can route automatically to
+whichever candidate is cheapest. Provide a <code>routing.router</code> block with no
+<code>model</code>/<code>prompt</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">"routing"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"candidates"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"Cheap-GGUF"</span><span class="p">,</span><span class="w"> </span><span class="s2">"Mid-GGUF"</span><span class="p">,</span><span class="w"> </span><span class="s2">"cloud.expensive"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"default_model"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Mid-GGUF"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"router"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cost_select"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>At request time the engine ranks every candidate by <code>cost_input_per_million +
+cost_output_per_million</code> — the same per-million prices behind
+<code>outputs.estimated_cost</code> — and routes to the cheapest. A candidate whose
+model entry sets <code>cost_tier: "free"</code> always scores as the cheapest,
+regardless of any per-million fields — this is how a free local model wins
+against a priced cloud one. The exception is a cloud model the provider
+prices: the provider's price wins, and the entry's <code>cost_tier</code> is ignored. Cloud models get their prices from the provider
+(see the <a href="../../guide/configuration/cloud/">cloud guide</a>). A local model gets
+them from its own entry: pass the fields to <code>/v1/pull</code> when you register it,
+or write them in <code>user_models.json</code>, which is read at startup (see
+<a href="../../guide/configuration/custom-models/#cost-metadata">Cost metadata</a>).
+<code>recipe_options.json</code> does not carry them, and built-in models have none.
+Cost selection is deterministic: no helper model, no <code>model</code>/<code>prompt</code>
+fields, and it desugars into the same first-match engine and <code>Decision</code>/trace
+as every other router form. The chosen candidate's own cost is still
+surfaced on <code>outputs.estimated_cost</code> exactly as it would be for a rule- or
+LLM-chosen <code>route_to</code> — cost reporting and cost selection compose.</p>
+<p>A candidate that's neither <code>cost_tier: "free"</code> nor resolves both per-million
+prices (any local model registered without them), or reports a negative/non-finite/overflowing price,
+is excluded from ranking. Each candidate is one price lookup per request,
+so the cost classifiers of a policy list at most 64 labels together, and
+<code>cost_select</code> takes at most 64 candidates. If <strong>no</strong> candidate in the list has usable cost
+data, the router falls open to <code>default_model</code> — the same fail-open contract
+as the <code>"llm"</code> router when it can't use a reply.
+<code>routing.router.type</code> must be <code>"llm"</code> or <code>"cost_select"</code>, and the block
+remains <strong>mutually exclusive</strong> with <code>routing.rules</code> and
+<code>routing.classifiers</code>.</p>
+<p><code>cost_select</code> ranks by price only. It does not look at <code>has_images</code>,
+<code>has_tools</code> or any other request feature, and since the block cannot be
+combined with <code>routing.rules</code>, a policy cannot add a guard in front of it.
+List only candidates that can serve every request the collection receives:
+if some requests carry images, every candidate must accept images.</p>
 <h2 id="request-cancellation-connection-robustness">Request Cancellation &amp; Connection Robustness</h2>
 <p>When an OpenAI-compatible HTTP client disconnects or times out mid-request:
 1. <strong>Socket Progress Interception</strong>: <code>utils::HttpClient</code> progress callbacks (<code>CURLOPT_XFERINFOFUNCTION</code>) monitor client socket liveness during prefill and generation for both streaming and non-streaming requests.
