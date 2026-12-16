@@ -10035,6 +10035,22 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(resp.status_code, 404, method)
             self.assertEqual(resp.json()["error"]["type"], "not_found", method)
 
+    def test_068_unknown_route_with_content_encoding_returns_404(self):
+        """An unknown route answers 404 to an encoded body without decoding it.
+
+        The body is empty because an unread body can reset the connection on Windows.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for encoding in ("gzip", "zstd", "identity"):
+            resp = requests.post(
+                url,
+                data=b"",
+                headers={"Content-Encoding": encoding},
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 404, encoding)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", encoding)
+
 
 if __name__ == "__main__":
     run_server_tests(EndpointTests, "ENDPOINT TESTS")

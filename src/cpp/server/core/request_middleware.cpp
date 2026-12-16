@@ -158,12 +158,13 @@ void RequestMiddleware::install_not_found_routes(httplib::Server& server) {
     // other routes, so each pattern leaves out the paths that a route serves.
     auto not_found = [](const httplib::Request& req, httplib::Response& res,
                         const httplib::ContentReader& content_reader) {
-        // httplib parses a multipart body while reading it and holds everything before the
-        // first boundary, so such a body is left unread.
-        if (!req.is_multipart_form_data() &&
+        // Some bodies are left unread. httplib parses a multipart body while reading it and
+        // holds everything before the first boundary. httplib before 0.35 decompresses a body
+        // with a Content-Encoding here without any size limit.
+        if (!req.is_multipart_form_data() && !req.has_header("Content-Encoding") &&
             !content_reader([](const char*, size_t) { return true; }) && res.status != -1) {
-            // Keep the status of a failed read (400, 413, 415 or 500). httplib built without
-            // TLS can fail a read without a status, and an unset status would be sent as 200.
+            // Keep the status of a failed read (400 or 413). httplib built without TLS can
+            // fail a read without a status, and an unset status would be sent as 200.
             return;
         }
         res.status = 404;
