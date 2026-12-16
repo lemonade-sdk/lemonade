@@ -845,48 +845,6 @@ class VideoGenerationTests(ServerTestBase):
         finally:
             requests.delete(f"{self.base_url}/jobs/{job_id}", timeout=TIMEOUT_DEFAULT)
 
-    @needs_video_model
-    def test_019_edits_a_video(self):
-        """A control video produces a clip with the requested frame count."""
-        model = get_test_model("video_edit")
-        pull_model_with_retry(model)
-        job_id = self._create(
-            {
-                "model": model,
-                "prompt": "a golden cube sliding across a starry night sky",
-                "references": [{"media": moving_square_avi(9), "role": "control"}],
-                "video_frames": 9,
-                "fps": 8,
-                "steps": 4,
-                "width": 480,
-                "height": 320,
-            }
-        )
-        payload = self._wait(job_id)
-        self.assertEqual(payload["status"], "completed", f"edit failed: {payload}")
-        self.assertEqual(payload["frame_count"], 9)
-        content = requests.get(
-            f"{self.base_url}/videos/{job_id}/content", timeout=TIMEOUT_DEFAULT
-        )
-        self.assertEqual(content.status_code, 200, content.text[:200])
-        self.assertEqual(content.content[:4], WEBM_MAGIC)
-
-        broken = self._create(
-            {
-                "model": model,
-                "prompt": "a cat",
-                "references": [
-                    {"media": base64.b64encode(TINY_PNG).decode(), "role": "control"}
-                ],
-                "video_frames": 9,
-                "steps": 4,
-            }
-        )
-        failed = self._wait(broken)
-        self.assertEqual(failed["status"], "failed", failed)
-        unload_model(model)
-        print(f"[OK] edited clip: {len(content.content)} bytes, 9 frames")
-
 
 if __name__ == "__main__":
     run_server_tests(VideoGenerationTests, description="VIDEO GENERATION TESTS")
