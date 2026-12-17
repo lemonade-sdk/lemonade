@@ -94,6 +94,10 @@ public:
 // No retries: a short read is a disk error. The source is never modified.
 class LocalCopyFileTransfer : public FileTransfer {
 public:
+    static std::uint64_t copy_from(const std::filesystem::path& source, const DownloadFile& file,
+                                   const std::string& target_dir, const ByteProgress& progress,
+                                   const utils::CancelToken& cancel);
+
     bool handles(const std::string& url) const override;
     std::uint64_t transfer(const DownloadFile& file,
                            const std::string& target_dir,

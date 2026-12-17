@@ -142,7 +142,8 @@ class ModelArtifactStore {
 
     // Remove what the sources say lemond wrote, per checkpoint. `all_models` is the
     // whole model map, which shared-repository scope cannot be answered without.
-    DeleteReport delete_artifacts(const ModelInfo& info, const KnownModels& all_models) const;
+    DeleteReport delete_artifacts(const ModelInfo& info, const KnownModels& all_models,
+                                  const std::function<void()>& before_remove) const;
 
     // Stray copies of another repository's checkpoint variant, left in a
     // repository cache. A dry run reports and deletes nothing.

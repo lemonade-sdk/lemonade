@@ -525,19 +525,24 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
                                               const std::map<std::string, std::string>&,
                                               const ByteProgress& progress,
                                               const utils::CancelToken& cancel) const {
-    if (cancel.cancelled()) {
-        throw TransferError("Download cancelled", true);
-    }
+    return copy_from(path_from_utf8(path_from_file_url(file.url)), file, target_dir, progress, cancel);
+}
 
-    const std::string source_path = path_from_file_url(file.url);
+std::uint64_t LocalCopyFileTransfer::copy_from(const fs::path& path, const DownloadFile& file,
+                                               const std::string& target_dir,
+                                               const ByteProgress& progress,
+                                               const utils::CancelToken& cancel) {
+    if (cancel.cancelled()) throw TransferError("Download cancelled", true);
+
+    const auto source_path = utils::path_to_utf8(path);
     const std::string output_path = target_dir + "/" + file.name;
     const std::string partial_path = output_path + ".partial";
 
     std::error_code ec;
-    if (!fs::exists(path_from_utf8(source_path), ec)) {
+    if (!fs::exists(path, ec)) {
         throw TransferError("Local source file not found: " + source_path);
     }
-    const std::uintmax_t source_size = fs::file_size(path_from_utf8(source_path), ec);
+    const std::uintmax_t source_size = fs::file_size(path, ec);
     if (ec) {
         throw TransferError("Could not read local source file: " + source_path + " (" +
                             ec.message() + ")");
@@ -547,7 +552,7 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         return 0;
     }
 
-    std::ifstream source(path_from_utf8(source_path), std::ios::binary | std::ios::in);
+    std::ifstream source(path, std::ios::binary | std::ios::in);
     if (!source) {
         throw TransferError("Could not open local source file: " + source_path);
     }

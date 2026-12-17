@@ -199,6 +199,10 @@ void require_directory(const fs::path& dir) {
     }
 }
 
+struct WorkspaceBusy : ConfigurationException {
+    using ConfigurationException::ConfigurationException;
+};
+
 class StageLock {
 public:
     explicit StageLock(const fs::path& dir, const char* name = loom::kUpdateLockFile) {
@@ -223,10 +227,9 @@ public:
         if (fd_ >= 0) ::close(fd_);
         const std::string detail = std::strerror(err);
 #endif
-        throw ConfigurationException(
-            std::string(busy ? "Loom update already in progress: "
-                             : "Cannot lock Loom update directory: ") +
-            utils::path_to_utf8(dir) + (busy ? "" : " (" + detail + ")"));
+        if (busy) throw WorkspaceBusy("Loom update already in progress: " + utils::path_to_utf8(dir));
+        throw ConfigurationException("Cannot lock Loom update directory: " +
+                                     utils::path_to_utf8(dir) + " (" + detail + ")");
     }
 
     StageLock(const StageLock&) = delete;
@@ -268,7 +271,11 @@ public:
         if (fs::is_directory(fs::symlink_status(dir)) &&
             fs::is_regular_file(fs::symlink_status(dir / kOwner)) &&
             fs::exists(fs::symlink_status(dir / "payload"))) {
-            LockedWorkspace abandoned(dir);
+            try {
+                LockedWorkspace abandoned(dir);
+            } catch (const WorkspaceBusy&) {
+                // A load can still be copying into a different snapshot.
+            }
         }
     }
 
@@ -297,9 +304,9 @@ public:
         std::error_code ec;
         fs::create_hard_link(source, path(), ec);
         if (!ec) return;
-        const models::DownloadFile file{
-            "file", "file://" + utils::path_to_utf8(source), 0, "sha256", sha256, "", true};
-        models::LocalCopyFileTransfer().transfer(file, utils::path_to_utf8(scratch_.path()), {}, {}, cancel);
+        const models::DownloadFile file{"file", {}, 0, "sha256", sha256, "", true};
+        models::LocalCopyFileTransfer::copy_from(
+            source, file, utils::path_to_utf8(scratch_.path()), {}, cancel);
         if (cancel.cancelled()) throw models::TransferError("Download cancelled", true);
     }
 
@@ -587,15 +594,21 @@ struct UpdatePaths {
     fs::path main = cache / "refs" / "main";
     fs::path journal = main.parent_path() / ".lemonade-loom-ref";
 
+    bool needs_cleanup() const {
+        return fs::exists(fs::symlink_status(journal / "undo")) ||
+               fs::exists(fs::symlink_status(journal / "previous"));
+    }
+
     bool clean_current() const {
-        return hf_cache::active_snapshot_path(cache) == destination &&
+        return !needs_cleanup() && hf_cache::active_snapshot_path(cache) == destination &&
                !fs::exists(fs::symlink_status(work)) && !fs::exists(fs::symlink_status(pending));
     }
 
-    static void reclaim_copies(const fs::path& snapshot) {
-        if (!fs::is_directory(fs::symlink_status(snapshot))) return;
+    void reclaim_copies() const {
+        const auto snapshots = destination.parent_path();
+        if (!fs::is_directory(snapshots)) return;
         const auto options = fs::directory_options::skip_permission_denied;
-        for (fs::recursive_directory_iterator it(snapshot, options), end; it != end; ++it) {
+        for (fs::recursive_directory_iterator it(snapshots, options), end; it != end; ++it) {
             if (it->path().filename() != kCopyDir) continue;
             it.disable_recursion_pending();
             LockedWorkspace::reclaim(it->path());
@@ -603,14 +616,12 @@ struct UpdatePaths {
     }
 
     void recover_work() const {
-        LockedWorkspace::reclaim(destination.parent_path() / kCopyDir);
+        reclaim_copies();
         LockedWorkspace::reclaim(stage / "copy");
-        reclaim_copies(destination);
         require_directory(work);
         if (!fs::exists(work)) return;
         for (const auto& entry : fs::directory_iterator(work)) {
             if (entry.path() == staged && fs::is_directory(entry.symlink_status())) continue;
-            reclaim_copies(destination.parent_path() / entry.path().filename());
             fs::remove_all(entry.path());
         }
     }
@@ -650,7 +661,7 @@ public:
 
     static void recover(const UpdatePaths& paths) {
         require_directory(paths.journal);
-        if (fs::exists(fs::symlink_status(paths.journal / "undo"))) RefUpdate(paths).rollback();
+        if (paths.needs_cleanup()) RefUpdate(paths).rollback();
     }
 
     void publish(const std::optional<PreparedFile>& last) const {
@@ -676,7 +687,10 @@ public:
 
 private:
     void rollback() const {
-        if (!fs::is_regular_file(fs::symlink_status(undo_))) return;
+        if (!fs::exists(fs::symlink_status(undo_))) return finish();
+        if (!fs::is_regular_file(fs::symlink_status(undo_))) {
+            throw ConfigurationException("Invalid Loom rollback record " + utils::path_to_utf8(undo_));
+        }
         std::string revision;
         std::ifstream record(undo_, std::ios::binary);
         if (!std::getline(record, revision) || !utils::is_safe_path_component(revision)) {
@@ -695,8 +709,17 @@ private:
     }
 
     void finish() const {
-        fs::remove(undo_);
-        fs::remove(previous_);
+        // Removing the pending marker commits the ref. A cleanup failure
+        // must not make a committed update look like a failed pull.
+        for (const auto& file : {undo_, previous_}) {
+            std::error_code ec;
+            fs::remove(file, ec);
+            if (ec) {
+                LOG(WARNING, "Loom") << "Cannot clean up " << utils::path_to_utf8(file)
+                                     << ": " << ec.message() << std::endl;
+                return;
+            }
+        }
     }
 
     const UpdatePaths& paths_;
@@ -886,18 +909,18 @@ private:
             const auto selected = [&] { return locate_bundle_in(roots, repo_id_, revision); };
             if (!location.managed && paths.clean_current() &&
                 snapshot_ready(paths.destination, false, roots)) {
+                paths.reclaim_copies();
                 reconcile(paths, listing, roots, location, true);
                 if (paths.clean_current() && selected().cache == paths.cache) return;
             }
 
-            // Deleting a managed cache must never unlink a live writer's lock.
+            // Only deletion needs to create a lock outside the repository.
+            // If it appeared while taking the stage lock, retry in lock order.
             std::optional<LockedWorkspace> lifetime;
-            if (location.managed) {
-                fs::create_directories(paths.cache.parent_path());
-                lifetime.emplace(owner);
-            }
+            if (location.managed && fs::exists(fs::symlink_status(owner))) lifetime.emplace(owner);
             fs::create_directories(paths.cache);
             StageLock lock(paths.stage);
+            if (location.managed && !lifetime && fs::exists(fs::symlink_status(owner))) continue;
             RefUpdate::recover(paths);
             location = selected();
             if (location.cache != paths.cache) continue;
@@ -1543,7 +1566,8 @@ public:
         return supported_listing(repository, repo_id);
     }
 
-    void remove_self_managed_model(const ModelInfo& info) const override {
+    void remove_self_managed_model(
+        const ModelInfo& info, const std::function<void()>& before_remove) const override {
         const auto roots = cache_roots();
         const auto repo = bundle_repo_id(info.checkpoint());
         const auto managed_cache = [&] {
@@ -1557,8 +1581,15 @@ public:
         const auto cache = managed_cache();
         fs::create_directories(cache.parent_path());
         LockedWorkspace lifetime(repository_lock(cache));
+        // The lifetime lock excludes new writers. Check for an earlier
+        // writer, then close the stage handle before removing it on Windows.
+        const auto stage = managed_cache() / loom::kUpdateDir;
+        if (fs::exists(fs::symlink_status(stage))) {
+            StageLock writer(stage);
+        }
+        before_remove();
         std::error_code ec;
-        fs::remove_all(managed_cache(), ec);
+        fs::remove_all(cache, ec);
         if (ec) {
             throw std::runtime_error("Failed to remove the Loom bundle for " + info.checkpoint() +
                                      ": " + ec.message());

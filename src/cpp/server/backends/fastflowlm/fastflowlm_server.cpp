@@ -525,7 +525,9 @@ public:
                      ctx.fetch->download_source_for(info));
     }
 
-    void remove_self_managed_model(const ModelInfo& info) const override {
+    void remove_self_managed_model(
+        const ModelInfo& info, const std::function<void()>& before_remove) const override {
+        before_remove();
         flm_remove(info.checkpoint());
     }
 

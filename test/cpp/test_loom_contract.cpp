@@ -47,6 +47,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
@@ -1509,6 +1510,18 @@ void check_bundle_update() {
     }
     FixtureHub::write(main, revision);
     const auto stamp = fs::last_write_time(main);
+#ifndef _WIN32
+    FixtureHub::write(journal / "undo", revision);
+    FixtureHub::write(journal / "previous", "preview");
+    fs::permissions(journal, fs::perms::owner_read | fs::perms::owner_exec);
+    const bool committed = !throws_exception(pull);
+    fs::permissions(journal, fs::perms::owner_all);
+    check("A cleanup error after commit leaves the revision active",
+          committed && ref() == revision && fs::exists(journal / "undo"));
+    pull();
+    check("A later pull retries cleanup without rolling back a committed ref",
+          ref() == revision && !fs::exists(journal / "undo") && !fs::exists(journal / "previous"));
+#endif
     FixtureHub::write(partial, "interrupted");
     pull();
     check("A current pull reclaims abandoned work", !fs::exists(stage));
@@ -1542,24 +1555,70 @@ void check_bundle_update() {
                         FixtureHub::kGgufRevision / "model.gguf";
     FixtureHub::write(origin, "GGUFa");
     FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+    const auto abandoned = managed / "snapshots/older/parameter/.lemonade-loom-copy";
+    const auto marker = abandoned / ".lemonade-scratch-v1";
+    const auto payload = abandoned / "payload/file.partial";
+    FixtureHub::write(marker, "");
+    FixtureHub::write(payload, "interrupted");
+#ifndef _WIN32
+    {
+        std::unique_ptr<FILE, int (*)(FILE*)> held(std::fopen(marker.c_str(), "r+"), std::fclose);
+        check("Hold the load's private workspace lock",
+              held && flock(fileno(held.get()), LOCK_EX | LOCK_NB) == 0);
+        fs::permissions(nested, fs::perms::owner_read | fs::perms::owner_exec);
+        const bool completed = !throws_exception(pull);
+        fs::permissions(nested, fs::perms::owner_all);
+        check("A writable managed repository needs no new sibling to update",
+              completed && fs::exists(managed / "snapshots" / ref() / weight));
+        check("A pull leaves a live copy in an older snapshot alone", fs::exists(payload));
+    }
+#endif
+    bool unloaded = false;
+    const auto remove_managed = [&] {
+        loom::ops()->remove_self_managed_model(FixtureHub::model(), [&] { unloaded = true; });
+    };
     bool delete_blocked = false;
     context.cancel.should_cancel = [&] {
         if (!delete_blocked && fs::exists(managed / ".lemonade-loom-update/work")) {
-            delete_blocked = throws_exception([] {
-                loom::ops()->remove_self_managed_model(FixtureHub::model());
-            });
+            delete_blocked = throws_exception(remove_managed);
         }
         return false;
     };
     pull();
     context.cancel = {};
-    check("A delete cannot remove the managed cache during an update", delete_blocked);
+    check("A busy delete leaves inference running", delete_blocked && !unloaded);
+    check("An old load's abandoned copy is reclaimed after the lock is released",
+          !fs::exists(payload));
     check("A nested managed cache takes precedence and gains its missing weight",
           FixtureHub::resolved() == managed / "snapshots" / ref() &&
               fs::exists(FixtureHub::resolved() / weight));
-    loom::ops()->remove_self_managed_model(FixtureHub::model());
-    check("Deleting the managed copy preserves the moved bundle",
-          !fs::exists(managed) && FixtureHub::resolved() == incoming);
+    remove_managed();
+    check("Deleting the managed copy unloads it and preserves the moved bundle",
+          unloaded && !fs::exists(managed) && FixtureHub::resolved() == incoming);
+#ifndef _WIN32
+    if (const char* volume = std::getenv("LEMONADE_TEST_SECOND_VOLUME")) {
+        const auto snapshots = fs::path(volume) / remote.parent_path().filename();
+        if (!fs::create_directory(snapshots)) {
+            throw std::runtime_error("Expected a fresh snapshot directory");
+        }
+        fs::create_directories(managed);
+        fs::create_directory_symlink(snapshots, managed / "snapshots");
+        fs::copy(old, snapshots / FixtureHub::kSnapshot, fs::copy_options::recursive);
+        std::error_code ec;
+        fs::create_hard_link(main, snapshots / "probe", ec);
+        check("Snapshot volume prevents hard links from staging", ec == std::errc::cross_device_link);
+        pull();
+        const auto installed = snapshots / revision;
+        std::string bytes;
+        std::ifstream(installed / weight, std::ios::binary) >> bytes;
+        check("Cross-device activation copies the weight and removes both scratch payloads",
+              fs::equivalent(FixtureHub::resolved(), installed) && bytes == "GGUFa" &&
+                  !fs::exists(installed / "parameter/.lemonade-loom-copy/payload") &&
+                  !fs::exists(installed / ".lemonade-loom-copy/payload"));
+        remove_managed();
+        fs::remove_all(snapshots);
+    }
+#endif
     FixtureHub::write(repo / weight, "GGUFb");
     bool listed_weight = false;
     loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {

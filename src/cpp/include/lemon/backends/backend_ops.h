@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -204,8 +205,10 @@ public:
     // Remove weights this backend fetched for itself, as its descriptor's
     // self_manages_downloads promises. Default: nothing to do, because lemond
     // wrote the bytes and its own cache removal reaches them.
-    virtual void remove_self_managed_model(const ModelInfo& info) const {
+    virtual void remove_self_managed_model(
+        const ModelInfo& info, const std::function<void()>& before_remove = [] {}) const {
         (void)info;
+        before_remove();
     }
 
     // Whether the model cache must be rebuilt after this backend downloads a

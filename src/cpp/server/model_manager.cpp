@@ -820,7 +820,8 @@ RegistrySearchResponse ModelManager::search_registry(const std::string& source_n
     return repository->search(query, limit, format);
 }
 
-void ModelManager::delete_model(const std::string& model_name) {
+void ModelManager::delete_model(const std::string& model_name,
+                                const std::function<void()>& before_remove) {
     const auto published = store_.current();
     auto known_models = published->models;
     if (published->reasons) {
@@ -872,7 +873,7 @@ void ModelManager::delete_model(const std::string& model_name) {
     // caller hears and what the registry loses.
     // Who else claims these bytes is a question about the published set, and that
     // set stays valid for the whole disk walk because this holds it.
-    const models::DeleteReport report = artifacts_->delete_artifacts(info, known_models);
+    const models::DeleteReport report = artifacts_->delete_artifacts(info, known_models, before_remove);
 
     // Bytes outside the models directory belong to whoever placed them. A user
     // registration is the only record of such a model, so forgetting it is the

@@ -208,7 +208,8 @@ public:
                                            RegistrySearchFormat format) const;
 
     // Delete a model
-    void delete_model(const std::string& model_name);
+    void delete_model(const std::string& model_name,
+                      const std::function<void()>& before_remove = [] {});
 
     // The rows of a listing: the models given, plus one row per alias that resolves
     // to one of them, keyed by the alias. Pointers into `listed`.
