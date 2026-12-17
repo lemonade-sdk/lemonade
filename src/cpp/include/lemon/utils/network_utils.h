@@ -55,4 +55,17 @@ private:
 // idle timeout) require periodic application data / SSE heartbeats.
 bool configure_tcp_keepalive(socket_t sock);
 
+// The soft limit raise_open_file_limit() stops at.
+inline constexpr std::size_t kOpenFileLimitCeiling = 65536;
+
+// Raise the soft limit on open file descriptors towards the hard limit, stopping
+// at kOpenFileLimitCeiling (and at OPEN_MAX on Apple platforms, which refuse a
+// higher soft limit): children inherit the soft limit and a huge one slows or breaks
+// programs that walk the descriptor table, such as the model servers. Once the
+// limit is reached accept() fails: Darwin closes each new connection as soon
+// as it is accepted, so clients see resets while the server otherwise looks
+// healthy. Returns the soft limit in effect afterwards, or 0 when the platform
+// has no such limit or it could not be read.
+std::size_t raise_open_file_limit();
+
 } // namespace lemon::utils

@@ -6,6 +6,7 @@
 
 import type { RecipeOptions } from './modelConfiguration';
 import { COLLECTION_IMAGE_SIZE } from './features/collections/collectionImageConfig';
+import { NEXUS_PEER_AUTHORIZATION_HEADER } from './features/nexus/protocol';
 import {
   resumeVideoJob,
   runVideoJob,
@@ -221,7 +222,7 @@ export function blobFromDataUrl(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
-export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected';
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'authentication-required';
 export type ModelLoadArgumentSource = 'local-overrides' | 'server-config';
 
 export interface HealthData {
@@ -878,6 +879,8 @@ class LemonadeAPI {
   private _pollTimer: ReturnType<typeof setInterval> | null = null;
   private _sessionApiKey = '';
   private _sessionAdminApiKey = '';
+  private _peerApiKey = '';
+  private _peerRelayBase = '';
   private _apiKeyPersisted = false;
   private _videoJobKeys = new Map<string, string>();
   private _hostBaseUrl: string | null = null;
@@ -917,6 +920,8 @@ class LemonadeAPI {
   set baseUrl(url: string) {
     const previous = this.baseUrl;
     const normalized = normalizeBaseUrl(url);
+    this._peerApiKey = '';
+    this._peerRelayBase = '';
     this._hostBaseUrl = normalized;
     safeSetLocalStorage(LS_BASE_URL, normalized);
     this._noteServerChange(previous);
@@ -1044,6 +1049,8 @@ class LemonadeAPI {
   async saveConnectionSettings(baseUrl: string, apiKey: string, rememberApiKey: boolean): Promise<ConnectionSettingsSaveResult> {
     const previous = this.baseUrl;
     const normalized = normalizeBaseUrl(baseUrl);
+    this._peerApiKey = '';
+    this._peerRelayBase = '';
     this._hostBaseUrl = normalized;
     this._sessionApiKey = apiKey;
     safeSetLocalStorage(LS_BASE_URL, normalized);
@@ -1081,6 +1088,8 @@ class LemonadeAPI {
 
   async clearConnectionSettings(): Promise<void> {
     const previous = this.baseUrl;
+    this._peerApiKey = '';
+    this._peerRelayBase = '';
     this._hostBaseUrl = null;
     this._sessionApiKey = '';
     this._sessionAdminApiKey = '';
@@ -1219,12 +1228,16 @@ class LemonadeAPI {
     extra?: Record<string, string>,
     includeSessionHeaders?: boolean,
     auth: 'api' | 'admin' | 'none' = 'api',
+    url = '',
     server?: LemonadeServerTarget,
   ): Record<string, string> {
     const h: Record<string, string> = { ...(extra || {}) };
     const apiKey = server ? server.apiKey : this.apiKey;
     const credential = auth === 'admin' ? this.adminApiKey : auth === 'api' ? apiKey : '';
     if (credential) h['Authorization'] = `Bearer ${credential}`;
+    if (this._peerApiKey && this._peerRelayBase && url.startsWith(`${this._peerRelayBase}/`)) {
+      h[NEXUS_PEER_AUTHORIZATION_HEADER] = `Bearer ${this._peerApiKey}`;
+    }
 
     if (includeSessionHeaders && this.sessionHeadersEnabled) {
       h['X-Client-Session-Id'] = this.clientSessionId;
@@ -1241,7 +1254,7 @@ class LemonadeAPI {
     const extraHeaders = requestOpts.headers instanceof Headers
       ? Object.fromEntries(requestOpts.headers.entries())
       : (Array.isArray(requestOpts.headers) ? Object.fromEntries(requestOpts.headers) : (requestOpts.headers as Record<string, string> | undefined));
-    const headers = this._headers(extraHeaders, includeSessionHeaders, auth, server);
+    const headers = this._headers(extraHeaders, includeSessionHeaders, auth, url, server);
     const method = (requestOpts.method || 'GET').toUpperCase();
 
     let processedOpts: Omit<LemonadeRequestInit, 'includeSessionHeaders' | 'auth'> = { ...requestOpts };
@@ -1263,7 +1276,7 @@ class LemonadeAPI {
       if (includeSessionHeaders && this.sessionHeadersEnabled
           && (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')) {
         try {
-          const fallbackHeaders = this._headers(extraHeaders, false, auth, server);
+          const fallbackHeaders = this._headers(extraHeaders, false, auth, url, server);
           if (processedOpts.body && headers['Content-Type'] === 'application/json') {
             fallbackHeaders['Content-Type'] = 'application/json';
           }
@@ -1295,7 +1308,7 @@ class LemonadeAPI {
       const errorBody = await resp.clone().text().catch(() => '');
       if (/x[-_]client[-_]session[-_]id|client[-_]session[-_]id/i.test(errorBody)) {
         try {
-          const fallbackHeaders = this._headers(extraHeaders, false, auth, server);
+          const fallbackHeaders = this._headers(extraHeaders, false, auth, url, server);
           if (processedOpts.body && headers['Content-Type'] === 'application/json') {
             fallbackHeaders['Content-Type'] = 'application/json';
           }
@@ -1571,7 +1584,9 @@ class LemonadeAPI {
   }
 
   async health(): Promise<HealthData> {
+    const endpoint = this.baseUrl;
     const data = normalizeHealth(await this._json<unknown>('/api/v1/health'));
+    if (endpoint !== this.baseUrl) return data;
     const signature = JSON.stringify(data);
     if (!this._healthData || signature !== this._healthDataSignature) {
       this._healthData = data;
@@ -3093,6 +3108,29 @@ class LemonadeAPI {
 
   // ── Connection management ───────────────────────────────────────
 
+  get peerApiKey(): string {
+    return this._peerApiKey;
+  }
+
+  async switchServer(endpoint: string, apiKey: string, peerApiKey = ''): Promise<boolean> {
+    await Promise.allSettled([this._connectInFlight, this._refreshInFlight, this._systemInfoInFlight]);
+    this._hostBaseUrl = normalizeBaseUrl(endpoint);
+    this._sessionAdminApiKey = '';
+    this._peerApiKey = peerApiKey;
+    this._peerRelayBase = peerApiKey ? this._hostBaseUrl : '';
+    this.setSessionApiKey(apiKey);
+    this._healthData = null;
+    this._healthDataSignature = '';
+    this._modelsData = null;
+    this._modelsDataSignature = '';
+    this._systemInfoData = null;
+    this._modelsMutationRevision += 1;
+    this._modelStateGeneration += 1;
+    this._modelsRequestInFlight.clear();
+    this._publishModelState();
+    return this.connect();
+  }
+
   async connect(): Promise<boolean> {
     if (this._connectInFlight) return this._connectInFlight;
 
@@ -3116,14 +3154,16 @@ class LemonadeAPI {
    * in Models/Connect appear to refresh periodically.
    */
   private async _pollConnection(): Promise<boolean> {
+    const endpoint = this.baseUrl;
     try {
       await this.health();
       return true;
     } catch (err) {
+      if (endpoint !== this.baseUrl) return true;
       this._lastConnectionError = friendlyErrorMessage(err);
       this._healthData = null;
       this._healthDataSignature = '';
-      this._setStatus('disconnected');
+      this._setStatus((err as LemonadeRequestError)?.status === 401 ? 'authentication-required' : 'disconnected');
       return false;
     }
   }
@@ -3182,7 +3222,7 @@ class LemonadeAPI {
         this._lastConnectionError = friendlyErrorMessage(err);
         this._healthData = null;
         this._healthDataSignature = '';
-        this._setStatus('disconnected');
+        this._setStatus((err as LemonadeRequestError)?.status === 401 ? 'authentication-required' : 'disconnected');
         return null;
       }
     })();

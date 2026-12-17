@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api, { CloudProviderRow, ConnectionStatus, DirectorySettings, friendlyErrorMessage, normalizeBaseUrl, type LoadedModel, type ModelInfo } from '../api';
 import { clearClientStorage } from '../storage';
 import { Icon, IconName } from './Icon';
 import GlobalModelSettingsPanel from './GlobalModelSettingsPanel';
 import McpPanel from './McpPanel';
+import { NEXUS_ACCOUNT_HEADING_ID, NexusAccountPage } from './NexusAccount';
+import { LEMONADE_RELEASES_URL, openExternal } from '../externalLinks';
 import WorkspaceSectionRail from './WorkspaceSectionRail';
 import { WORKSPACE_NAVIGATION, type ConnectSection } from '../features/navigation/workspaceNavigation';
 import {
@@ -25,9 +27,10 @@ interface ConnectViewProps {
   loadedModels: LoadedModel[];
 }
 
+const PANE_TITLE_ID = 'connect-pane-title';
 const HELP_LINKS: { label: string; href: string; icon: IconName; description: string }[] = [
   { label: 'Documentation', href: 'https://lemonade-server.ai/docs/', icon: 'book-open', description: 'Setup, APIs, and integration guides.' },
-  { label: 'Release notes', href: 'https://github.com/lemonade-sdk/lemonade/releases', icon: 'newspaper', description: 'Latest packaged changes and tags.' },
+  { label: 'Release notes', href: LEMONADE_RELEASES_URL, icon: 'newspaper', description: 'Latest packaged changes and tags.' },
   { label: 'GitHub', href: 'https://github.com/lemonade-sdk/lemonade', icon: 'github', description: 'Source, issues, and pull requests.' },
   { label: 'Discord', href: 'https://discord.gg/5xXzkMu8Zk', icon: 'discord', description: 'Community support and discussion.' },
 ];
@@ -46,6 +49,7 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [host, setHost] = useState(api.baseUrl);
   const [apiKey, setApiKey] = useState(api.apiKey);
+  const observedConnection = useRef({ endpoint: api.baseUrl, key: api.apiKey });
   const [canPersistApiKey, setCanPersistApiKey] = useState(api.canPersistApiKey);
   const [rememberApiKey, setRememberApiKey] = useState(api.canPersistApiKey && api.isApiKeyPersisted);
   const [connecting, setConnecting] = useState(false);
@@ -125,6 +129,16 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
     setDirectoryNotice(null);
     setDirectoryError(null);
   }, [isActive, activeSection]);
+
+  useEffect(() => {
+    if (status !== 'connected') return;
+    const connection = { endpoint: api.baseUrl, key: api.apiKey };
+    if (observedConnection.current.endpoint === connection.endpoint && observedConnection.current.key === connection.key) return;
+    observedConnection.current = connection;
+    setHost(connection.endpoint);
+    setApiKey(connection.key);
+    setRememberApiKey(false);
+  }, [status, isActive]);
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -294,21 +308,11 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
     }
   };
 
-  const openExternal = (url?: string) => {
-    if (!url) return;
-    const hostApi = (window as unknown as { api?: { openExternal?: (url: string) => void } }).api;
-    if (hostApi?.openExternal) {
-      hostApi.openExternal(url);
-      return;
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
   const section = WORKSPACE_NAVIGATION.connect.sections.find(item => item.id === activeSection)
     ?? WORKSPACE_NAVIGATION.connect.sections[0];
 
   return (
-    <div className={`connect connect--workspace${railCollapsed ? ' workspace--rail-collapsed' : ''}`} data-view="connect">
+    <div className={`connect connect--workspace${activeSection === 'nexus' ? ' connect--nexus' : ''}${railCollapsed ? ' workspace--rail-collapsed' : ''}`} data-view="connect">
       <WorkspaceSectionRail
         sections={WORKSPACE_NAVIGATION.connect.sections}
         activeSection={activeSection}
@@ -330,21 +334,22 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
               status === 'connecting' ? 'connect__status-dot--connecting' : ''
             }`} />
             <span>
-              <strong>{status === 'connected' ? t('Server online') : status === 'connecting' ? t('Connecting') : t('Server offline')}</strong>
+              <strong>{status === 'connected' ? t('Server online') : status === 'connecting' ? t('Connecting') : status === 'authentication-required' ? t('API authentication required') : t('Server offline')}</strong>
               <small>{status === 'connected' ? api.baseUrl : host || api.baseUrl}</small>
             </span>
           </div>
         </div>}
       />
 
-      <section className="workspace-pane connect__main" aria-labelledby="connect-pane-title">
-        <WorkspacePaneHeader
+      <section className="workspace-pane connect__main" aria-labelledby={activeSection === 'nexus' ? NEXUS_ACCOUNT_HEADING_ID : PANE_TITLE_ID}>
+        {activeSection !== 'nexus' && <WorkspacePaneHeader
           title={t(section.label)}
           subtitle={t(section.description)}
-          titleId="connect-pane-title"
-        />
+          titleId={PANE_TITLE_ID}
+        />}
 
         <div className="connect__layout workspace-pane__scroll">
+        {activeSection === 'nexus' && <NexusAccountPage />}
         {activeSection === 'server' && (
         <section className="connect__section connect__section--server">
           <form className="connect__form" onSubmit={e => { e.preventDefault(); handleConnect(); }}>

@@ -6,6 +6,8 @@
 #include "lemon_cli/agent_launcher.h"
 #include "lemon_cli/pi_profile.h"
 
+#include <lemon/nexus_wire.h>
+
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -20,6 +22,11 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 namespace {
+
+constexpr const char* kMeshHost = "gaming-pc.g1.lo.example.io";
+constexpr const char* kModel = "Model";
+constexpr const char* kClaudeAgent = "claude";
+constexpr const char* kCodexAgent = "codex";
 
 int failures = 0;
 
@@ -86,6 +93,33 @@ void test_server_origin() {
     check("plain server stays http",
           lemon_tray::build_agent_server_base_url("localhost", 13305, false) ==
               "http://localhost:13305");
+
+    const auto agent_env = [](const std::string& agent, const std::string& name) {
+        lemon_tray::AgentConfig config;
+        std::string error;
+        if (!lemon_tray::build_agent_config(agent, kMeshHost, lemon::nexus_access::kMeshPort, true, kModel, "",
+                                            lemon_tray::AgentLaunchOptions{}, config, error)) {
+            return std::string("build failed: ") + error;
+        }
+        for (const auto& [key, value] : config.env_vars) {
+            if (key == name) return value;
+        }
+        return std::string();
+    };
+    check("claude gets the https origin",
+          agent_env(kClaudeAgent, "ANTHROPIC_BASE_URL") == "https://gaming-pc.g1.lo.example.io:13306");
+
+    lemon_tray::AgentConfig codex;
+    std::string codex_error;
+    std::string codex_provider;
+    if (lemon_tray::build_agent_config(kCodexAgent, kMeshHost, lemon::nexus_access::kMeshPort, true, kModel, "",
+                                       lemon_tray::AgentLaunchOptions{}, codex, codex_error)) {
+        for (const auto& arg : codex.extra_args) {
+            if (arg.rfind("model_providers.", 0) == 0) codex_provider = arg;
+        }
+    }
+    check("codex gets the https responses URL",
+          codex_provider.find("base_url='https://gaming-pc.g1.lo.example.io:13306/v1'") != std::string::npos);
 }
 
 void test_pi_version() {

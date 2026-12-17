@@ -32,6 +32,10 @@ The simplest way to experience Lemonade is to explore the built-in GUI, which he
 
 The `lemonade` CLI provides full control over the Lemonade service from your terminal. [Learn more](./cli.md).
 
+### Mesh
+
+Lemonade Nexus connects your devices so that chat and agents can use a model that runs on another of your computers. [Learn more](./mesh.md).
+
 ### Configuration
 
 Almost every aspect of Lemonade can be customized. Learn more in the [configuration](./configuration/README.md) guide.

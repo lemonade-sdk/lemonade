@@ -132,6 +132,9 @@ jobs:
       - name: Run the version and source archive unit tests
         run: python -m unittest test.test_version test.test_source_archive -v
 
+      - name: Check the vendored Nexus SDK matches its pin and patches
+        run: python tools/update_nexus_sdk.py --check
+
       - name: Run the registry-throttle retry unit tests
         run: |
           pip install requests openai
