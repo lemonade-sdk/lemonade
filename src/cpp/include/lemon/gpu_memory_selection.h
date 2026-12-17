@@ -92,22 +92,25 @@ inline GpuMemoryVendor gpu_memory_vendor_for_target(const std::string& backend,
 inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
                                        const std::string& device,
                                        const std::vector<GPUInfo>& nvidia_gpus) {
-    // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
-    for (const auto& gpu : nvidia_gpus) {
-        if (gpu.available) return false;
-    }
     const std::string lower_backend = gpu_memory_ascii_lower(backend);
-    if (lower_backend == "vulkan" || lower_backend == "nathanw") return true;
     const std::string lower_device = gpu_memory_ascii_lower(device);
 #ifdef _WIN32
     // On Windows, HIP allocates from dedicated and shared memory like Vulkan
-    // (WDDM manages both); on Linux, ROCm sees only the KFD pool.
+    // (WDDM manages both); on Linux, ROCm sees only the KFD pool. HIP lists
+    // only AMD GPUs, so an NVIDIA GPU cannot take a ROCm load.
     if (lower_backend.rfind("rocm", 0) == 0 ||
         (lower_backend == "system" && lower_device.rfind("rocm", 0) == 0)) {
         return true;
     }
 #endif
-    return lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0;
+    const bool vulkan = lower_backend == "vulkan" || lower_backend == "nathanw" ||
+        (lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0);
+    if (!vulkan) return false;
+    // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
+    for (const auto& gpu : nvidia_gpus) {
+        if (gpu.available) return false;
+    }
+    return true;
 }
 
 inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,

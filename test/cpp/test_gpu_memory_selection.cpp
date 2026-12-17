@@ -668,6 +668,17 @@ int main() {
           !gpu_memory_spans_amd_heaps("vulkan", "Vulkan0", nvidia) &&
           gpu_memory_spans_amd_heaps("vulkan", "", {unavailable}),
           "an NVIDIA GPU may be the Vulkan device, so the AMD heaps are not combined");
+#ifdef _WIN32
+    check(gpu_memory_spans_amd_heaps("rocm", "", nvidia) &&
+          gpu_memory_spans_amd_heaps("rocm-stable", "ROCm0", nvidia) &&
+          gpu_memory_spans_amd_heaps("system", "ROCm0", nvidia),
+          "an NVIDIA GPU cannot take a Windows ROCm load, so the AMD heaps stay combined");
+#else
+    check(!gpu_memory_spans_amd_heaps("rocm", "", nvidia),
+          "Linux ROCm keeps one heap when an NVIDIA GPU is present");
+#endif
+    check(!gpu_memory_spans_amd_heaps("system", "Vulkan0", nvidia),
+          "system llama-server on Vulkan keeps one heap when an NVIDIA GPU is present");
 
     return failures == 0 ? 0 : 1;
 }
