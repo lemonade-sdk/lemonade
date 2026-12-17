@@ -1979,6 +1979,15 @@ an error naming it; the file is left for you to correct.
 | `edit` | Tuned for editing an input image (`/images/edits`). Also selects the model for the `edit_image` role in an omni collection. |
 | `upscaling` | Image upscaling model (e.g. Real-ESRGAN, `/images/upscale`). Used as a component in image pipelines rather than offered on its own. |
 
+**Video capability labels:** carried alongside `video`; they say which inputs [`POST /v1/videos`](./lemonade.md#post-v1videos) takes for the model:
+
+| Label | Description |
+|-------|-------------|
+| `image-to-video` | Takes a start image, as `image` or a `first_frame` reference. |
+| `flf-to-video` | Also takes an end image, as a `last_frame` reference. Carried together with `image-to-video`. |
+| `ref-to-video` | Takes references for what the clip should look like. On TheNoise, also a `control` video. |
+| `video-edit` | Takes a `control` video on stable-diffusion.cpp. |
+
 **Characteristic labels:** informational, do not affect routing:
 
 | Label | Description |

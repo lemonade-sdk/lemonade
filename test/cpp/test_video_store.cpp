@@ -325,6 +325,7 @@ static void test_model_inputs() {
     using nlohmann::json;
     const std::vector<std::string> t2v = {"video"};
     const std::vector<std::string> i2v = {"video", "image-to-video"};
+    const std::vector<std::string> flf = {"video", "image-to-video", "flf-to-video"};
     const std::vector<std::string> edit = {"video", "video-edit"};
     const std::vector<std::string> ref = {"video", "ref-to-video"};
     const std::vector<std::string> edit_ref = {"video", "video-edit", "ref-to-video"};
@@ -335,9 +336,13 @@ static void test_model_inputs() {
         return store::check_model_inputs(r, "m", labels, recipe).empty();
     };
     check("gate: text only fits any video model", takes({{"prompt", "x"}}, t2v, "sd-cpp"));
-    check("gate: first_frame and last_frame need image-to-video",
-          !takes(refs("first_frame"), t2v, "sd-cpp") && takes(refs("first_frame"), i2v, "sd-cpp") &&
-              !takes(refs("last_frame"), t2v, "thenoise") && takes(refs("last_frame"), i2v, "thenoise"));
+    check("gate: first_frame needs image-to-video",
+          !takes(refs("first_frame"), t2v, "sd-cpp") && takes(refs("first_frame"), i2v, "sd-cpp"));
+    json both = refs("first_frame");
+    both["references"].push_back({{"media", "AAAA"}, {"role", "last_frame"}});
+    check("gate: last_frame needs flf-to-video",
+          !takes(both, i2v, "thenoise") && takes(both, flf, "thenoise") && !takes(both, i2v, "sd-cpp") &&
+              takes(both, flf, "sd-cpp"));
     check("gate: image needs image-to-video", !takes({{"image", "AAAA"}}, t2v, "sd-cpp"));
     check("gate: control needs video-edit, or ref-to-video on TheNoise",
           !takes(refs("control"), i2v, "sd-cpp") && takes(refs("control"), edit, "sd-cpp") &&
