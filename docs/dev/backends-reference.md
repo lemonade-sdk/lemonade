@@ -56,8 +56,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (arm64, x86_64) |
 | `llamacpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X, gfx908, gfx90a, gfx942, gfx950) |
 | `llamacpp` | cpu | core | native | linux, windows | cpu (arm64, x86_64) |
-| `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
+| `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1150, gfx1151) |
 | `loom` | system | experimental | native | linux, macos | amd_gpu |
 | `loom` | hrx | experimental | native | linux, macos, windows | amd_gpu |
@@ -282,16 +282,6 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `whispercpp_args` | `--whispercpp-args` | ARGS | "" | Custom arguments to pass to whisper-server |
 <!-- END GENERATED: backend-options -->
 
-### Windows ROCm device selection
-
-On Windows, llama.cpp's `--llamacpp-device` option also accepts a single AMD PCI
-ID from `/v1/system-info` with the native `rocm-stable` and `rocm-nightly`
-backends. Lemonade resolves it to the selected llama.cpp runtime's HIP index
-when the model loads. Windows discovery does not expose the PCI domain. If the
-physical bus/device/function is not unique or cannot be verified, use a
-runtime device name such as `ROCm0` instead. The selected GPU must still be
-visible to that HIP runtime.
-
 
 ## Implementation notes
 
@@ -327,7 +317,7 @@ Voice design is opt-in through the `voice_design_description` extension and is n
 
 ### llama.cpp (`llamacpp`)
 
-Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no-kv-unified` and a total `--ctx-size` of N × `ctx_size` when `parallel_requests` is N (see [Parallel Requests](../guide/configuration/multi-model.md#parallel-requests)), and leaves the upstream `--cache-ram` host prompt cache at its default. `LlamaCppServer` does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
+Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no-kv-unified` and a total `--ctx-size` of N × `ctx_size` when `parallel_requests` is N (see [Parallel Requests](../guide/configuration/multi-model.md#parallel-requests)), and leaves the upstream `--cache-ram` host prompt cache at its default. The llama.cpp backend does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
 
 ### Strata (`strata`)
 

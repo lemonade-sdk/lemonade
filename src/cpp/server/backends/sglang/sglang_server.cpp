@@ -332,7 +332,9 @@ void SGLangServer::uninstall(const std::string& backend) {
 
 SGLangServer::SGLangServer(const std::string& log_level, ModelManager* model_manager,
                            BackendManager* backend_manager)
-    : OpenAIProxyServer("sglang-server", log_level, model_manager, backend_manager) {}
+    : OpenAIProxyServer("sglang-server", log_level, model_manager, backend_manager) {
+    bind_legacy_operations(LegacyOperationProfile::Vllm, *this);
+}
 
 SGLangServer::~SGLangServer() {
     unload();

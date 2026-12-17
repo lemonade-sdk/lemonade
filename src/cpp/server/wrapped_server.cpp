@@ -1,20 +1,21 @@
-#include <lemon/wrapped_server.h>
-#include <lemon/runtime_config.h>
-#include <lemon/backends/backend_utils.h>
-#include <lemon/utils/container_manager.h>
-#include <lemon/utils/process_manager.h>
-#include <lemon/utils/url_utils.h>
-#include <lemon/utils/http_client.h>
-#include <lemon/streaming_proxy.h>
-#include <lemon/error_types.h>
-#include <httplib.h>
 #include <algorithm>
 #include <cctype>
-#include <thread>
 #include <chrono>
-#include <iostream>
 #include <cstdlib>
+#include <httplib.h>
+#include <iostream>
+#include <lemon/backends/backend_utils.h>
+#include <lemon/container_process.h>
+#include <lemon/error_types.h>
+#include <lemon/runtime_config.h>
+#include <lemon/streaming_proxy.h>
 #include <lemon/utils/aixlog.hpp>
+#include <lemon/utils/http_client.h>
+#include <lemon/utils/process_manager.h>
+#include <lemon/utils/url_utils.h>
+#include <lemon/wrapped_server.h>
+#include <random>
+#include <thread>
 
 namespace lemon {
 
@@ -28,6 +29,49 @@ json WrappedServer::read_reasoning_metadata(const std::string& path) const {
         LOG(DEBUG, "WrappedServer") << "Reasoning metadata unavailable: " << error.what() << std::endl;
     }
     return json();
+}
+
+json WrappedServer::dispatch_completion_operation(BackendOperation operation, const json& request) {
+    const bool supported = supports_operation(operation, OperationDelivery::Buffered, get_model_type());
+    if (supported && operation != BackendOperation::Responses) {
+        auto* adapter = operation_adapter<ICompletionServer>(*this, operation, OperationDelivery::Buffered, get_model_type());
+        return operation == BackendOperation::ChatCompletion
+            ? adapter->chat_completion(request) : adapter->completion(request);
+    }
+    if (operation == BackendOperation::Responses && supported) {
+        return operation_bindings_->adapters().responses(*this, request);
+    }
+    if (operation_bindings_ && operation <= BackendOperation::Responses) {
+        return operation_bindings_->adapters().completion_rejections[static_cast<size_t>(operation)](*this, request);
+    }
+    switch (operation) {
+        case BackendOperation::ChatCompletion: return chat_completion(request);
+        case BackendOperation::Completion: return completion(request);
+        case BackendOperation::Responses: return responses(request);
+        default: throw std::invalid_argument("Not a completion operation");
+    }
+}
+
+void WrappedServer::dispatch_streaming_operation(BackendOperation operation, const std::string& request_body,
+                                                httplib::DataSink& sink, bool sse, long timeout_seconds,
+                                                TelemetryCallback telemetry_callback) {
+    const char* endpoint = nullptr;
+    switch (operation) {
+        case BackendOperation::ChatCompletion: endpoint = "/v1/chat/completions"; break;
+        case BackendOperation::Completion: endpoint = "/v1/completions"; break;
+        case BackendOperation::Responses: endpoint = "/v1/responses"; break;
+        default: throw std::invalid_argument("Not a streaming completion operation");
+    }
+    if (!supports_operation(operation, OperationDelivery::Streaming, get_model_type()) &&
+        (!operation_bindings_ || !operation_bindings_->has_rejection({operation, OperationDelivery::Streaming, get_model_type()}))) {
+        const auto error = unsupported_capability_error("streaming completion");
+        const std::string frame = "data: " + error.dump() + "\n\n";
+        sink.write(frame.data(), frame.size());
+        sink.done();
+        return;
+    }
+    operation_bindings_->adapters().streaming_forwarder(
+        *this, endpoint, request_body, sink, sse, timeout_seconds, std::move(telemetry_callback));
 }
 
 static thread_local utils::RequestCancelToken t_request_cancel_ctx{};
@@ -214,12 +258,13 @@ std::vector<std::string> WrappedServer::get_launch_command() const {
     return process_ ? process_->command_line() : std::vector<std::string>{};
 }
 
-WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
+WrappedServer::ProcessInfo WrappedServer::get_process_info(bool include_backend_execution) const {
     std::lock_guard<std::mutex> lock(process_mutex_);
     if (!process_) {
         return {};
     }
-    return {process_->handle().pid, process_->command_line(), process_->in_container()};
+    return {process_->handle().pid, process_->command_line(), process_->in_container(),
+            include_backend_execution ? backend_execution_ : json()};
 }
 
 int WrappedServer::get_backend_port() const {
@@ -340,12 +385,6 @@ void WrappedServer::set_watchdog_health_endpoint(const std::string& endpoint) {
     watchdog_policy_.health_endpoint = normalize_endpoint(endpoint);
 }
 
-void WrappedServer::configure_backend_watchdog(const BackendWatchdogPolicy& policy) {
-    std::lock_guard<std::mutex> lock(watchdog_mutex_);
-    watchdog_policy_ = policy;
-    watchdog_policy_.health_endpoint = normalize_endpoint(watchdog_policy_.health_endpoint);
-}
-
 void WrappedServer::start_backend_watchdog(const std::string& health_endpoint) {
     BackendWatchdogPolicy policy;
     policy.health_endpoint = health_endpoint;
@@ -425,21 +464,45 @@ bool WrappedServer::has_backend_process_exited() const {
 
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
+    start_server_with_policy(std::move(process), command, timeout_seconds, {command.ready_endpoint});
+}
+
+void WrappedServer::start_server_with_policy(std::unique_ptr<ServerProcess> process,
+                                             const ServerCommand& command, long timeout_seconds,
+                                             const BackendWatchdogPolicy& watchdog,
+                                 json backend_execution) {
     ServerCommand launch = command;
     if (descriptor_ && descriptor_->common_gpu_visibility) {
         const std::string& recipe = descriptor_->recipe;
-        const std::string backend = recipe_options_.get_option(recipe + "_backend");
-        const std::string device = recipe_options_.get_option(recipe + "_device");
+        const auto backend_val = recipe_options_.get_option(recipe + "_backend");
+        const auto device_val = recipe_options_.get_option(recipe + "_device");
+        const std::string backend = backend_val.is_string() ? backend_val.get<std::string>() : "";
+        const std::string device = device_val.is_string() ? device_val.get<std::string>() : "";
         const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
-        backends::BackendUtils::apply_accelerator_device_env_vars(
-            launch.env, server_name_, runtime, device);
+        const bool configured_launch = !backend_execution.empty();
+        if (!configured_launch || (!device.empty() && device != "auto")) {
+            if (configured_launch) {
+                launch.env.erase(
+                    std::remove_if(launch.env.begin(), launch.env.end(), [](const auto& kv) {
+                        return kv.first == "CUDA_VISIBLE_DEVICES" || kv.first == "__NV_PRIME_RENDER_OFFLOAD";
+                    }),
+                    launch.env.end());
+            }
+            backends::BackendUtils::apply_accelerator_device_env_vars(
+                launch.env, server_name_, runtime, device);
+        }
     }
     const std::string host = process->start(launch);
+    if (auto* container = dynamic_cast<ContainerProcess*>(process.get()); container && !backend_execution.empty()) {
+        backend_execution["container_name"] = container->container_name();
+        backend_execution["container_runtime"] = process->command_line().front();
+    }
     std::unique_ptr<ServerProcess> previous;
     {
         std::lock_guard<std::mutex> lock(process_mutex_);
         previous = std::move(process_);
         process_ = std::move(process);
+        backend_execution_ = std::move(backend_execution);
         port_ = command.port;
         host_ = host;
     }
@@ -451,7 +514,7 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
         stop_server();
         throw std::runtime_error(server_name_ + " failed to start");
     }
-    start_backend_watchdog(command.ready_endpoint);
+    start_backend_watchdog(watchdog);
 }
 
 void WrappedServer::stop_server() {
@@ -590,8 +653,9 @@ void WrappedServer::backend_watchdog_loop() {
     }
 }
 
-int WrappedServer::choose_port() {
-    const int chosen_port = utils::ProcessManager::find_free_port(8001);
+int WrappedServer::choose_port(bool ephemeral) {
+    const int start = ephemeral ? 49152 + static_cast<int>(std::random_device{}() % 15000) : 8001;
+    const int chosen_port = utils::ProcessManager::find_free_port(start);
     if (chosen_port < 0) {
         throw std::runtime_error("Failed to find free port for " + server_name_);
     }
@@ -624,11 +688,13 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
                                 << "..." << std::endl;
 
     std::string container_name;
+    std::shared_ptr<const utils::ContainerManager> containers;
     bool track_address = false;
     {
         std::lock_guard<std::mutex> lock(process_mutex_);
         if (const auto* container = dynamic_cast<const ContainerProcess*>(process_.get())) {
-            container_name = container->name();
+            container_name = container->container_name();
+            containers = container->manager();
             // Rootless Podman is probed through a port published on 127.0.0.1,
             // where the container's own address says nothing about the probe.
             track_address = is_debug() && host_ != "127.0.0.1";
@@ -672,7 +738,7 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
             if (track_address) {
                 try {
                     container_note = "; " + container_name + " network address now: " +
-                                     utils::ContainerManager::global().describe_address(
+                                     containers->describe_address(
                                          container_name, kContainerDiagnosticTimeoutSeconds);
                 } catch (const std::exception& e) {
                     container_note = "; " + container_name + " address lookup failed: " + e.what();
@@ -687,11 +753,10 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
     LOG(ERROR, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
     // start_server() stops the container next, which removes it.
-    if (!container_name.empty()) {
+    if (containers) {
         std::string state;
         try {
-            state = utils::ContainerManager::global().describe(container_name,
-                                                               kContainerDiagnosticTimeoutSeconds);
+            state = containers->describe(container_name, kContainerDiagnosticTimeoutSeconds);
         } catch (const std::exception& e) {
             state = std::string("lookup failed: ") + e.what();
         }

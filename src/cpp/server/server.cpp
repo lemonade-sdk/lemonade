@@ -418,6 +418,8 @@ void Server::stop() {
             LOG(ERROR, "Server") << "Error during cleanup: " << e.what() << std::endl;
         }
 
+        listener_->join_threads();
+
         LOG(INFO, "Server") << "Shutting down telemetry queue..." << std::endl;
         lemon::telemetry::shutdown();
 

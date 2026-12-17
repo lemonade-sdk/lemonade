@@ -1,28 +1,33 @@
 #pragma once
 
-#include <string>
-#include <cstdint>
-#include <vector>
-#include <memory>
-#include <functional>
-#include <chrono>
-#include <mutex>
-#include <condition_variable>
-#include <thread>
-#include <atomic>
-#include <stdexcept>
-#include <nlohmann/json.hpp>
-#include <httplib.h>
-#include "utils/process_manager.h"
-#include "utils/http_client.h"
-#include "server_capabilities.h"
-#include "model_residency.h"
 #include "backend_manager.h"
-#include "recipe_options.h"
-#include "streaming_proxy.h"
+#include "backend_operation.h"
 #include "backends/backend_descriptor.h"
-#include "server_process.h"
 #include "model_manager_types.h"
+#include "model_residency.h"
+#include "operation_adapters.h"
+#include "recipe_options.h"
+#include "server_capabilities.h"
+#include "server_process.h"
+#include "streaming_proxy.h"
+#include "utils/http_client.h"
+#include "utils/process_manager.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <httplib.h>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace lemon {
 
@@ -102,6 +107,16 @@ public:
     uint64_t get_instance_id() const { return instance_id_; }
 
     virtual ~WrappedServer();
+
+    virtual bool supports_operation(BackendOperation operation, OperationDelivery delivery,
+                                    ModelType model_type) const noexcept {
+        return operation_bindings_ && operation_bindings_->supports({operation, delivery, model_type});
+    }
+
+    const OperationBindings* operation_bindings() const noexcept { return operation_bindings_.get(); }
+
+    json dispatch_completion_operation(BackendOperation operation, const json& request);
+
 
     void set_log_level(const std::string& log_level) { log_level_ = log_level; }
 
@@ -435,8 +450,9 @@ public:
         int pid = 0;
         std::vector<std::string> launch_command;
         bool in_container = false;
+        json backend_execution;
     };
-    ProcessInfo get_process_info() const;
+    ProcessInfo get_process_info(bool include_backend_execution = false) const;
 
     // Cheap liveness gate used by the router. On POSIX this relies on
     // ProcessManager::is_running(), which intentionally checks without reaping.
@@ -547,6 +563,10 @@ public:
 
     // parallel::Report::to_json() from the last load; empty when unknown.
     nlohmann::json parallel_report() const { return parallel_report_; }
+    void dispatch_streaming_operation(BackendOperation operation, const std::string& request_body,
+                                      httplib::DataSink& sink, bool sse = true,
+                                      long timeout_seconds = utils::HttpClient::kNoTimeout,
+                                      TelemetryCallback telemetry_callback = nullptr);
 
     // Get the server address
     std::string get_address() const {
@@ -585,6 +605,53 @@ public:
     }
 
 protected:
+    void bind_operations(OperationBindings bindings) {
+        if (operation_bindings_) throw std::logic_error("Operation bindings are already installed");
+        operation_bindings_ = std::make_unique<const OperationBindings>(std::move(bindings));
+    }
+
+    template<class Server>
+    static OperationAdapters operation_adapters_for(Server& server) {
+        OperationAdapters adapters;
+        adapters.completion = dynamic_cast<ICompletionServer*>(&server);
+        adapters.embeddings = dynamic_cast<IEmbeddingsServer*>(&server);
+        adapters.reranking = dynamic_cast<IRerankingServer*>(&server);
+        adapters.classification = dynamic_cast<IClassificationServer*>(&server);
+        adapters.transcription = dynamic_cast<ITranscriptionServer*>(&server);
+        adapters.streaming_transcription = dynamic_cast<IStreamingTranscriptionServer*>(&server);
+        adapters.text_to_speech = dynamic_cast<ITextToSpeechServer*>(&server);
+        adapters.image = dynamic_cast<IImageServer*>(&server);
+        adapters.upscale = dynamic_cast<IUpscaleServer*>(&server);
+        adapters.audio_generation = dynamic_cast<IAudioGenerationServer*>(&server);
+        adapters.model_3d = dynamic_cast<IModel3DServer*>(&server);
+        adapters.slots = dynamic_cast<ISlotsServer*>(&server);
+        adapters.tokenizer = dynamic_cast<ITokenizerServer*>(&server);
+        adapters.completion_implementations = {
+            !std::is_same_v<decltype(&Server::chat_completion), decltype(&WrappedServer::chat_completion)>,
+            !std::is_same_v<decltype(&Server::completion), decltype(&WrappedServer::completion)>,
+            !std::is_same_v<decltype(&Server::responses), decltype(&WrappedServer::responses)>
+        };
+        adapters.responses = [](WrappedServer& instance, const json& request) {
+            return instance.responses(request);
+        };
+        adapters.completion_rejections = {
+            [](WrappedServer& instance, const json& request) { return instance.chat_completion(request); },
+            [](WrappedServer& instance, const json& request) { return instance.completion(request); },
+            [](WrappedServer& instance, const json& request) { return instance.responses(request); }
+        };
+        adapters.streaming_forwarder = [](WrappedServer& instance, const std::string& endpoint,
+                                          const std::string& body, httplib::DataSink& sink,
+                                          bool sse, long timeout, TelemetryCallback callback) {
+            instance.forward_streaming_request(endpoint, body, sink, sse, timeout, std::move(callback));
+        };
+        return adapters;
+    }
+
+    template<class Server>
+    void bind_legacy_operations(LegacyOperationProfile profile, Server& server) {
+        operation_bindings_ = std::make_unique<const OperationBindings>(legacy_operation_bindings(profile, operation_adapters_for(server)));
+    }
+
     struct BackendWatchdogPolicy {
         std::string health_endpoint = "/health";
         bool enabled = true;
@@ -623,6 +690,9 @@ protected:
     // the load is cancelled or `timeout_seconds` passes first.
     void start_server(std::unique_ptr<ServerProcess> process, const ServerCommand& command,
                       long timeout_seconds = kDefaultStartupTimeoutSeconds);
+    void start_server_with_policy(std::unique_ptr<ServerProcess> process, const ServerCommand& command,
+                                  long timeout_seconds, const BackendWatchdogPolicy& watchdog,
+                      json backend_execution = {});
     // Stops the watchdog and the server. Safe to call when nothing is running.
     void stop_server();
 
@@ -630,12 +700,11 @@ protected:
     std::atomic<bool>* load_cancel_flag() const { return load_cancel_; }
 
     // Choose an available port
-    int choose_port();
+    int choose_port(bool ephemeral = false);
 
     // Configure/start the generic backend watchdog. Non-streaming requests are
     // always monitored so a hung backend becomes a reload+retry delay instead
     // of a stuck user request. Streaming can still avoid replaying partial data.
-    void configure_backend_watchdog(const BackendWatchdogPolicy& policy);
     void start_backend_watchdog(const std::string& health_endpoint);
     void start_backend_watchdog(const BackendWatchdogPolicy& policy);
     void stop_backend_watchdog();
@@ -676,6 +745,7 @@ protected:
     int port_;
     std::string host_ = "127.0.0.1";
     std::unique_ptr<ServerProcess> process_;
+    json backend_execution_;
     mutable std::mutex process_mutex_;
     Telemetry telemetry_;
     std::string log_level_;
@@ -750,6 +820,49 @@ private:
     std::atomic<int> active_backend_requests_{0};
     std::atomic<int> active_streaming_requests_{0};
     std::atomic<int> active_non_streaming_requests_{0};
+    std::unique_ptr<const OperationBindings> operation_bindings_;
+
 };
+
+template<class Interface>
+Interface* operation_adapter(WrappedServer& server, BackendOperation operation,
+                             OperationDelivery delivery, ModelType model_type) noexcept {
+    const auto* bindings = server.operation_bindings();
+    if (!bindings || !server.supports_operation(operation, delivery, model_type)) {
+        return nullptr;
+    }
+    return bindings->adapters().get<Interface>(operation);
+}
+
+template<class Interface>
+Interface* operation_adapter(WrappedServer* server, BackendOperation operation,
+                             OperationDelivery delivery, ModelType model_type) noexcept {
+    return server ? operation_adapter<Interface>(*server, operation, delivery, model_type) : nullptr;
+}
+
+template<class Interface>
+Interface* operation_rejection_adapter(WrappedServer& server, BackendOperation operation,
+                                       OperationDelivery delivery, ModelType model_type) noexcept {
+    const auto* bindings = server.operation_bindings();
+    return bindings && bindings->has_rejection({operation, delivery, model_type})
+        ? bindings->adapters().get<Interface>(operation) : nullptr;
+}
+
+template<class Interface>
+Interface* operation_metadata_adapter(WrappedServer* server, BackendOperation operation,
+                                      OperationDelivery delivery) noexcept {
+    static_assert(std::is_same_v<Interface, ITextToSpeechServer> || std::is_same_v<Interface, IAudioGenerationServer>);
+    if (!server || !valid_operation_delivery(operation, delivery)) {
+        return nullptr;
+    }
+    auto* adapter = operation_adapter<Interface>(*server, operation, delivery, server->get_model_type());
+    const auto* bindings = server->operation_bindings();
+    // Legacy format negotiation precedes the router's model-mode rejection.
+    if (adapter) {
+        return adapter;
+    }
+    return bindings && bindings->compiled_compatibility()
+        ? bindings->adapters().get<Interface>(operation) : nullptr;
+}
 
 } // namespace lemon

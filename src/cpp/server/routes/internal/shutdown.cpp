@@ -9,6 +9,7 @@
 #include "lemon/server.h"
 #include "lemon/server/api_route.h"
 #include "lemon/server/download_manager.h"
+#include "lemon/server/http_listener.h"
 
 namespace lemon {
 namespace {
@@ -67,13 +68,12 @@ public:
 
         res.set_content(json{{"status", "shutting down"}}.dump(), "application/json");
 
-        // Stopping from this thread would cut off the response, so stop shortly after it.
+        // Stopping from this thread would cut off the response, so request shutdown shortly after it.
         ServerContext* ctx = &ctx_;
         std::thread([ctx]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             ctx->downloads->cancel_all();
-            ctx->server->stop();
-            std::exit(0);
+            ctx->listener->set_shutdown_requested(true);
         }).detach();
     }
 };

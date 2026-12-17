@@ -1,5 +1,6 @@
 #include <lemon/server.h>
 
+#include <lemon/backends/configured/backend_catalog.h>
 #include <lemon/cli_parser.h>
 #include <lemon/config_file.h>
 #include <lemon/logging_config.h>
@@ -174,6 +175,7 @@ int main(int argc, char** argv) {
         utils::set_cache_dir(cli_config.cache_dir);
         utils::set_config_dir(cli_config.config_dir);
         utils::migrate_legacy_paths(cli_config.cache_dir, cli_config.config_dir);
+        backends::bootstrap_backend_catalog(cli_config.config_dir, cli_config.builtin_backends_only);
         json config_json = ConfigFile::load(cli_config.cache_dir,
                                             cli_config.config_dir);
 
@@ -248,22 +250,28 @@ int main(int argc, char** argv) {
 #ifdef SIGHUP
         std::signal(SIGHUP, signal_handler);
 
-        // Background thread: watches g_reload_requested and calls invalidate_recipes().
-        // Mutex-based code (like invalidate_recipes) must not be called directly from
-        // a signal handler, so we use this thread to do the actual work safely.
-        std::thread([]() {
-            while (!g_server_instance || !g_server_instance->should_shutdown()) {
+        std::atomic<bool> stop_sighup_thread{false};
+        std::thread sighup_thread([&stop_sighup_thread]() {
+            while (!stop_sighup_thread.load()) {
                 if (g_reload_requested.exchange(false)) {
                     LOG(INFO) << "SIGHUP received - rescanning hardware and recipes..." << std::endl;
                     SystemInfoCache::invalidate_recipes();
                     LOG(INFO) << "Hardware rescan complete" << std::endl;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                for (int i = 0; i < 10 && !stop_sighup_thread.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
             }
-        }).detach();
+        });
 #endif
 
         server.run();
+#ifdef SIGHUP
+        stop_sighup_thread.store(true);
+        if (sighup_thread.joinable()) {
+            sighup_thread.join();
+        }
+#endif
         g_server_instance = nullptr;
 
         // Startup aborted (e.g. port already in use): exit non-zero now and skip

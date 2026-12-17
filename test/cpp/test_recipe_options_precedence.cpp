@@ -2,7 +2,7 @@
 // one model's layers, inherit() folds the router's. Custom-argument scope
 // merging is separate, in resolve_scoped_custom_args().
 
-#include <lemon/backends/thenoise/thenoise.h>
+#include <lemon/backends/thenoise/thenoise_server.h>
 #include <lemon/recipe_options.h>
 #include <lemon/utils/custom_args.h>
 

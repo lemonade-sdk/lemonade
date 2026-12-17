@@ -40,6 +40,7 @@ public:
 
     // Returns whether the listener was running.
     bool stop();
+    void join_threads();
 
     // Applies the host, port, websocket_port and broadcast settings from RuntimeConfig to
     // the running listeners. Only what changed is restarted.
@@ -57,7 +58,6 @@ public:
 private:
     void create_servers();
     void stop_servers();
-    void join_threads();
     void start_beacon();
     void restart_websocket();
     void warn_if_unsecured(const std::string& host, const std::string& ipv4,

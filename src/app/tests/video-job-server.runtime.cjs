@@ -53,6 +53,27 @@ function json(body) {
     assert.equal(request.auth, 'Bearer key-a');
   }
 
+  // A settings change while the create is in flight must not drop the answer:
+  // the job already runs on the first server and would be left orphaned.
+  api.baseUrl = 'http://server-a:13305';
+  api.apiKey = 'key-a';
+  requests.length = 0;
+  global.fetch = async (url, init = {}) => {
+    requests.push({ url: String(url), auth: init.headers?.Authorization });
+    if (String(url).endsWith('/api/v1/videos')) {
+      api.baseUrl = 'http://server-b:13305';
+      api.apiKey = 'key-b';
+      return json({ id: 'job-4', status: 'queued' });
+    }
+    if (String(url).endsWith('/content')) return new Response(new Blob(['clip']), { status: 200 });
+    return json({ id: 'job-4', status: 'completed', output_format: 'webm' });
+  };
+  const switched = await api.videoGeneration('Wan', 'a cat', {}, {});
+  assert.equal(switched.blob.size, 4);
+  for (const request of requests) {
+    assert.ok(request.url.startsWith('http://server-a:13305/'), `${request.url} went to the wrong server`);
+  }
+
   // A resumed job without a remembered key goes back to its own server, and
   // the key for the server now in the settings is not sent there.
   api.baseUrl = 'http://server-b:13305';

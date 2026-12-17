@@ -17,6 +17,10 @@ const compiled = ts.transpileModule(`class Client {
   apiKey = '';
   clientSessionId = 'session /?';
   _healthData = { websocket_port: 9000 };
+  connectionSnapshot() { return {}; }
+  isCurrentConnection() { return true; }
+  assertCurrentConnection() {}
+  _bindSocketToConnection() { return () => true; }
   ${methods.map(member => member.getText(parsed)).join('\n')}
 }
 module.exports = Client;`, {
