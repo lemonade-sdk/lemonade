@@ -868,7 +868,10 @@ struct LemonadeNexusClient::Impl {
             avoid = avoid_nodes;
         }
         const std::string payload = post ? body->dump() : std::string{};
+        bool unrepeatable = false;
+        std::string unrepeatable_error;
         const auto attempt = [&](const ServerEndpoint& ep) -> std::optional<HttpReply> {
+            if (unrepeatable) return std::nullopt;
             httplib::Headers headers;
             {
                 // Only the server that issued the session sees it.
@@ -885,19 +888,30 @@ struct LemonadeNexusClient::Impl {
                                                    : cli.Get(path, headers);
                                    },
                                    failure);
-            if (!res) return std::nullopt;
+            if (!res) {
+                if (post && !request_not_sent(res.error())) {
+                    unrepeatable = true;
+                    unrepeatable_error =
+                        "no response from " + ep.host +
+                        (failure.empty() ? "" : " (" + failure + ")") +
+                        "; the request went out and may have been applied, so it is not "
+                        "sent to another server";
+                }
+                return std::nullopt;
+            }
             return HttpReply{res->status, res->body};
         };
         Tier1Server answered;
         std::string error;
         auto reply = tier1.send(attempt, pin, &answered, error, avoid);
-        if (!reply && pin.empty() && tier1.needs_refresh(kTier1MaxAgeMs)) {
+        if (!reply && !unrepeatable && pin.empty() && tier1.needs_refresh(kTier1MaxAgeMs)) {
             // Every verified server refused: the membership may have moved.
             if (refresh_tier1().ok) {
                 reply = tier1.send(attempt, pin, &answered, error, avoid);
             }
         }
         if (!reply) {
+            if (unrepeatable && !unrepeatable_error.empty()) error = unrepeatable_error;
             spdlog::warn("[LemonadeNexusClient] {} {} failed: {}", post ? "POST" : "GET", path,
                          error);
             return json{{"error", error}};
@@ -1288,7 +1302,17 @@ struct LemonadeNexusClient::Impl {
         }
         std::string fallback_failure;
         auto again = send_once({ep.host, fallback, ep.use_tls}, send, fallback_failure);
-        if (!again) return res;
+        if (!again) {
+            // Return the fallback attempt's error, not the advertised port's: if
+            // the advertised port refused the connect and the fallback port
+            // received the POST before dropping the response, callers need the
+            // fallback error so they do not treat the POST as unsent and replay
+            // it on another server.
+            if (!fallback_failure.empty()) {
+                failure += "; port " + std::to_string(fallback) + ": " + fallback_failure;
+            }
+            return again;
+        }
         std::lock_guard lock(transport_mtx);
         if (fallback_hosts.insert(ep.host).second) {
             spdlog::info("[LemonadeNexusClient] {}:{} got no response ({}): dialing port {} "
