@@ -302,6 +302,8 @@ void validate_repo_id(const std::string& repo_id) {
 }
 
 std::string device_target(const std::string& arch, const std::string& gpu_name, double vram_gb) {
+    if (arch == "gfx1103") return kPhoenixTarget;
+    if (arch == "gfx1150") return kStrixPointTarget;
     if (arch == "gfx1151") return kStrixHaloTarget;
     std::string lower = gpu_name;
     std::transform(lower.begin(), lower.end(), lower.begin(),

@@ -3982,6 +3982,17 @@
         ],
         "size": 18.1
     },
+    "Inkling-2-Mini-Loom-780M-890M": {
+        "checkpoint": "loom-fun/Inkling-2-Mini-Loom-780M-890M",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "tool-calling",
+            "reasoning"
+        ],
+        "size": 18.1
+    },
     "Laguna-XS-2.1-Loom": {
         "checkpoint": "loom-fun/ggml-org-Laguna-XS-2.1-loom",
         "recipe": "loom",
@@ -4449,6 +4460,20 @@
         ],
         "size": 38.2
     },
+    "Qwen4-35B-A3B-Loom-780M-890M": {
+        "checkpoint": "loom-fun/Qwen4-35B-A3B-loom-780M-890M",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp",
+            "hot"
+        ],
+        "size": 38.2
+    },
     "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": {
         "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
         "recipe": "loom",
@@ -4487,6 +4512,19 @@
             "mtp"
         ],
         "size": 65.2
+    },
+    "Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M": {
+        "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "vision",
+            "tool-calling",
+            "reasoning",
+            "mtp"
+        ],
+        "size": 33.6
     },
     "Sage-A1.5-Loom": {
         "checkpoint": "loom-fun/InternScience-Sage-A1.5-loom",

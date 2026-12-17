@@ -34,6 +34,8 @@ bool supports_card(const json& card);
 std::vector<std::string> sdk_tags_newest_first(const json& refs);
 
 // Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
+inline constexpr const char* kPhoenixTarget = "gfx1103";
+inline constexpr const char* kStrixPointTarget = "gfx1150";
 inline constexpr const char* kStrixHaloTarget = "strix-halo";
 inline constexpr const char* kRadeonR9700Target = "radeon-r9700";
 // gfx1201 is configured by VRAM class: radeon-r9700 is the 32 GB class (R9700),
