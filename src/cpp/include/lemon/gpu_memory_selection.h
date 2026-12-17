@@ -165,8 +165,12 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         auto target = gpu_indices_for_target(device, "ROCm");
         if (target.targets_vendor && !target.valid) return {};
         if (!target.indices.empty()) {
+#ifdef _WIN32
             const bool probed = std::any_of(devices.begin(), devices.end(),
                                             [](const GPUInfo* gpu) { return gpu->hip_index >= 0; });
+#else
+            const bool probed = false;
+#endif
             std::vector<GpuMemoryPool> pools;
             for (int index : target.indices) {
                 const GPUInfo* match = nullptr;

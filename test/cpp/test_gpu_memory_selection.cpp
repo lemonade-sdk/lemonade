@@ -496,6 +496,7 @@ int main() {
     uma_igpu.hip_index = 1;
     std::vector<GPUInfo> dgpu_first{gpu(16.0, 0.0)};
     dgpu_first[0].hip_index = 0;
+#ifdef _WIN32
     auto reversed_rocm0 = select_gpu_memory_pool(
         GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0");
     check(!reversed_rocm0.unified && reversed_rocm0.total_gb == 16.0 &&
@@ -517,6 +518,12 @@ int main() {
     check(select_gpu_memory_pool(GpuMemoryVendor::Amd, uma_igpu, duplicate_ordinal, {},
                                  unavailable, "ROCm1").total_gb == 0.0,
           "two GPUs with the same hip_index select no pool");
+#else
+    auto linux_rocm0 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0");
+    check(linux_rocm0.unified && linux_rocm0.total_gb == 112.0,
+          "Linux ROCm0 keeps iGPU-then-dGPU order, since a visibility mask renumbers hip_index");
+#endif
 
     auto cuda_list = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "CUDA0,CUDA1"), unavailable, amd, two_nvidia,
