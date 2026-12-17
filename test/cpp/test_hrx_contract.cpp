@@ -101,6 +101,20 @@ void check_launch_contract() {
     }
     check("HRX builds the exact process environment",
           hrx::build_server_environment() == expected_environment);
+
+    const std::vector<std::pair<std::string, std::string>> gfx1150_env = {
+        {"GGML_DISABLE_VULKAN", "1"},
+        {"HSA_OVERRIDE_GFX_VERSION", "11.5.1"},
+    };
+    const std::vector<std::pair<std::string, std::string>> default_env = {
+        {"GGML_DISABLE_VULKAN", "1"},
+    };
+    check("HRX sets HSA_OVERRIDE_GFX_VERSION=11.5.1 for gfx1150",
+          hrx::build_server_environment_for_arch("gfx1150") == gfx1150_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION for other architectures",
+          hrx::build_server_environment_for_arch("gfx1100") == default_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION when architecture is empty",
+          hrx::build_server_environment_for_arch("") == default_env);
 }
 
 void check_admission_contract() {
