@@ -8,12 +8,19 @@ DEB_BUILD_DIR := obj-$(DEB_HOST_GNU_TYPE)
 override_dh_auto_configure:
 	# BUILD_TESTING=OFF: override_dh_auto_test is a no-op and no test binary is
 	# packaged, so the unit-test targets would be built and discarded.
-	# The Nexus SDK's Rust crates come from debian/rust-vendor, which
-	# debian/vendor-rust-crates creates before the package is built. The SDK
-	# builds against the system cpp-httplib, like lemond.
-	test -d debian/rust-vendor || { echo "Run debian/vendor-rust-crates first" >&2; exit 1; }
+	# Offline Rust crates come from debian/rust-vendor (PPA / CI builds created
+	# with debian/vendor-rust-crates) or Debian's system /usr/share/cargo/registry
+	# when librust-*-dev packages are installed.
+	if [ -d debian/rust-vendor ]; then \
+		NEXUS_CARGO_ARG="-DLEMONADE_NEXUS_CARGO_VENDOR_DIR=$(CURDIR)/debian/rust-vendor"; \
+	elif [ -d /usr/share/cargo/registry ]; then \
+		NEXUS_CARGO_ARG="-DLEMONADE_NEXUS_CARGO_REGISTRY_DIR=/usr/share/cargo/registry"; \
+	else \
+		echo "Need debian/rust-vendor (run debian/vendor-rust-crates) or /usr/share/cargo/registry" >&2; \
+		exit 1; \
+	fi; \
 	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_WEB_APP=ON -DUSE_SYSTEM_NODEJS_MODULES=ON -DBUILD_TESTING=OFF \
-		-DLEMONADE_NEXUS_CARGO_VENDOR_DIR=$(CURDIR)/debian/rust-vendor
+		"$$NEXUS_CARGO_ARG"
 
 override_dh_auto_test:
 	# No tests configured

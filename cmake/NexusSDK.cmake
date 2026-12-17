@@ -1,6 +1,7 @@
 include(ExternalProject)
 set(LEMONADE_NEXUS_CMAKE_ARGS "" CACHE STRING "Additional client SDK CMake arguments")
-set(LEMONADE_NEXUS_CARGO_VENDOR_DIR "" CACHE PATH "Directory from cargo vendor; builds the Rust transport offline")
+set(LEMONADE_NEXUS_CARGO_VENDOR_DIR "" CACHE PATH "Directory from cargo vendor; builds the Rust transport offline with --locked")
+set(LEMONADE_NEXUS_CARGO_REGISTRY_DIR "" CACHE PATH "System Cargo crate directory (e.g. /usr/share/cargo/registry); builds offline without --locked")
 set(_nexus_prebuilt_env "$ENV{LEMONADE_NEXUS_PREBUILT_DIR}")
 set(LEMONADE_NEXUS_PREBUILT_DIR "${_nexus_prebuilt_env}" CACHE PATH
     "Directory holding a prebuilt lemonade_nexus_sdk library to reuse instead of building from source")
@@ -57,6 +58,7 @@ else()
             -DCMAKE_OSX_DEPLOYMENT_TARGET=${_nexus_deployment_target}
             -DNEXUS_CARGO_EXECUTABLE=${LEMONADE_CARGO_EXECUTABLE}
             -DNEXUS_CARGO_VENDOR_DIR=${LEMONADE_NEXUS_CARGO_VENDOR_DIR}
+            -DNEXUS_CARGO_REGISTRY_DIR=${LEMONADE_NEXUS_CARGO_REGISTRY_DIR}
             ${_nexus_launcher_args}
             ${LEMONADE_NEXUS_CMAKE_ARGS}
         # Cargo reads the deployment target from the environment.
