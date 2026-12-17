@@ -18,6 +18,8 @@
 namespace lemon {
 namespace utils {
 
+struct RangeChunk;
+
 struct HttpResponse {
     int status_code = 0;
     std::string body;
@@ -262,7 +264,21 @@ private:
                                            const DownloadOptions& options,
                                            bool initial_range_request,
                                            HttpSecurityPolicy policy,
-                                           const CancelToken& cancel);
+                                           const CancelToken& cancel,
+                                           RangeChunk* chunk = nullptr);
+
+    // Parallel range download into output_path from `prefix` on. Returns false
+    // when the caller should continue on one connection; otherwise `result`
+    // holds the outcome.
+    static bool download_parallel(const std::string& url,
+                                  const std::string& output_path,
+                                  size_t prefix,
+                                  const ProgressCallback& callback,
+                                  const std::map<std::string, std::string>& headers,
+                                  const DownloadOptions& options,
+                                  HttpSecurityPolicy policy,
+                                  const CancelToken& cancel,
+                                  DownloadResult& result);
 };
 
 // Creates a throttled progress callback that prints at most once per second.
