@@ -490,6 +490,34 @@ int main() {
           rocm0.physical_total_gb == 0.0,
           "ROCm iGPU pool does not mistake GPU aperture for physical RAM");
 
+    GPUInfo uma_igpu = gpu(96.0, 0.0);
+    uma_igpu.virtual_gb = 16.0;
+    uma_igpu.virtual_used_gb = 0.0;
+    uma_igpu.hip_index = 1;
+    std::vector<GPUInfo> dgpu_first{gpu(16.0, 0.0)};
+    dgpu_first[0].hip_index = 0;
+    auto reversed_rocm0 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0");
+    check(!reversed_rocm0.unified && reversed_rocm0.total_gb == 16.0 &&
+          reversed_rocm0.label == "AMD ROCm0",
+          "ROCm0 follows hip_index to a dGPU that HIP lists before the iGPU");
+    auto reversed_rocm1 = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm1");
+    check(reversed_rocm1.unified && reversed_rocm1.total_gb == 112.0,
+          "ROCm1 follows hip_index to the iGPU");
+    auto reversed_both = select_gpu_memory_pool(
+        GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {}, unavailable, "ROCm0,ROCm1");
+    check(!reversed_both.unified && reversed_both.total_gb == 16.0,
+          "a reversed ROCm list still uses the most constrained GPU");
+    check(select_gpu_memory_pool(GpuMemoryVendor::Amd, uma_igpu, dgpu_first, {},
+                                 unavailable, "ROCm2").total_gb == 0.0,
+          "a ROCm ordinal that no GPU reports selects no pool");
+    std::vector<GPUInfo> duplicate_ordinal{gpu(16.0, 0.0)};
+    duplicate_ordinal[0].hip_index = 1;
+    check(select_gpu_memory_pool(GpuMemoryVendor::Amd, uma_igpu, duplicate_ordinal, {},
+                                 unavailable, "ROCm1").total_gb == 0.0,
+          "two GPUs with the same hip_index select no pool");
+
     auto cuda_list = select_gpu_memory_pool(
         gpu_memory_vendor_for_target("system", "CUDA0,CUDA1"), unavailable, amd, two_nvidia,
         unavailable, "CUDA0,CUDA1");

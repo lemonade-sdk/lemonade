@@ -165,16 +165,24 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         auto target = gpu_indices_for_target(device, "ROCm");
         if (target.targets_vendor && !target.valid) return {};
         if (!target.indices.empty()) {
+            const bool probed = std::any_of(devices.begin(), devices.end(),
+                                            [](const GPUInfo* gpu) { return gpu->hip_index >= 0; });
             std::vector<GpuMemoryPool> pools;
-            // llama.cpp numbers ROCm devices by HSA-agent order. SystemInfo currently
-            // exposes the iGPU followed by dGPUs, which is the order used here until it
-            // carries a runtime ordinal for each AMD device.
             for (int index : target.indices) {
-                if (index >= static_cast<int>(devices.size())) continue;
-                const auto& gpu = *devices[index];
-                pools.push_back(pool_for(gpu, "AMD ROCm" + std::to_string(index),
+                const GPUInfo* match = nullptr;
+                if (probed) {
+                    for (const GPUInfo* gpu : devices) {
+                        if (gpu->hip_index != index) continue;
+                        if (match) return {};
+                        match = gpu;
+                    }
+                } else if (index < static_cast<int>(devices.size())) {
+                    match = devices[index];
+                }
+                if (!match) continue;
+                pools.push_back(pool_for(*match, "AMD ROCm" + std::to_string(index),
                                          GpuMemoryVendor::Amd,
-                                         &gpu == &amd_igpu));
+                                         match == &amd_igpu));
             }
             return most_constrained(pools);
         }
