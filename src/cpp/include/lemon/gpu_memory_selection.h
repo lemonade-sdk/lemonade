@@ -92,14 +92,25 @@ inline GpuMemoryVendor gpu_memory_vendor_for_target(const std::string& backend,
 inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
                                        const std::string& device,
                                        const std::vector<GPUInfo>& nvidia_gpus) {
+    const std::string lower_backend = gpu_memory_ascii_lower(backend);
+    const std::string lower_device = gpu_memory_ascii_lower(device);
+#ifdef _WIN32
+    // On Windows, HIP allocates from dedicated and shared memory like Vulkan
+    // (WDDM manages both); on Linux, ROCm sees only the KFD pool. HIP lists
+    // only AMD GPUs, so an NVIDIA GPU cannot take a ROCm load.
+    if (lower_backend.rfind("rocm", 0) == 0 ||
+        (lower_backend == "system" && lower_device.rfind("rocm", 0) == 0)) {
+        return true;
+    }
+#endif
+    const bool vulkan = lower_backend == "vulkan" || lower_backend == "nathanw" ||
+        (lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0);
+    if (!vulkan) return false;
     // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
     for (const auto& gpu : nvidia_gpus) {
         if (gpu.available) return false;
     }
-    const std::string lower_backend = gpu_memory_ascii_lower(backend);
-    if (lower_backend == "vulkan" || lower_backend == "nathanw") return true;
-    return lower_backend == "system" &&
-        gpu_memory_ascii_lower(device).rfind("vulkan", 0) == 0;
+    return true;
 }
 
 inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
@@ -154,16 +165,28 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         auto target = gpu_indices_for_target(device, "ROCm");
         if (target.targets_vendor && !target.valid) return {};
         if (!target.indices.empty()) {
+#ifdef _WIN32
+            const bool probed = std::any_of(devices.begin(), devices.end(),
+                                            [](const GPUInfo* gpu) { return gpu->hip_index >= 0; });
+#else
+            const bool probed = false;
+#endif
             std::vector<GpuMemoryPool> pools;
-            // llama.cpp numbers ROCm devices by HSA-agent order. SystemInfo currently
-            // exposes the iGPU followed by dGPUs, which is the order used here until it
-            // carries a runtime ordinal for each AMD device.
             for (int index : target.indices) {
-                if (index >= static_cast<int>(devices.size())) continue;
-                const auto& gpu = *devices[index];
-                pools.push_back(pool_for(gpu, "AMD ROCm" + std::to_string(index),
+                const GPUInfo* match = nullptr;
+                if (probed) {
+                    for (const GPUInfo* gpu : devices) {
+                        if (gpu->hip_index != index) continue;
+                        if (match) return {};
+                        match = gpu;
+                    }
+                } else if (index < static_cast<int>(devices.size())) {
+                    match = devices[index];
+                }
+                if (!match) continue;
+                pools.push_back(pool_for(*match, "AMD ROCm" + std::to_string(index),
                                          GpuMemoryVendor::Amd,
-                                         &gpu == &amd_igpu));
+                                         match == &amd_igpu));
             }
             return most_constrained(pools);
         }
