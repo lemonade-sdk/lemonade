@@ -257,6 +257,7 @@ private:
     using json = nlohmann::json;
     struct Session;
     void supervise();
+    bool enable_locked(std::string& error);
     void persist_enabled_locked();
     void retry_startup_enable_locked(const std::string& error);
     void update_snapshot_locked(const json& snapshot);

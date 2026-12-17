@@ -1321,19 +1321,20 @@ static int discover_local_server_port() {
 }
 
 // The Lemonade server on this computer: the --port when given, else the default
-// port when it answers, else the port its beacon announces.
+// port when it answers, else the port its beacon announces. Never sends
+// config.api_key because that key may belong to a remote --host target, and
+// neither /live nor the local Nexus status route requires an API key.
 static lemon_cli::ServerTarget local_server_target(const CliConfig& config) {
     lemon_cli::ServerTarget local{kLoopbackHost, config.port, false};
     if (config.port_explicit || config.no_discovery) return local;
-    if (try_live_check(local.host, local.port, config.api_key, local.is_ssl, kLocalLiveTimeoutMs)) return local;
+    if (try_live_check(local.host, local.port, "", local.is_ssl, kLocalLiveTimeoutMs)) return local;
     if (const int discovered = discover_local_server_port(); discovered > 0) local.port = discovered;
     return local;
 }
 
-static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, const std::string& api_key,
-                                       std::string& error) {
+static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, std::string& error) {
     try {
-        lemonade::LemonadeClient client(server.host, server.port, api_key, server.is_ssl);
+        lemonade::LemonadeClient client(server.host, server.port, "", server.is_ssl);
         const auto route = lemon::nexus_access::nexus_route(lemon::nexus_access::Operation::Status);
         return nlohmann::json::parse(client.make_request(route, kMethodGet, "", "", kNexusStatusConnectTimeoutMs,
                                                          kNexusStatusReadTimeoutMs));
@@ -1350,7 +1351,7 @@ static nlohmann::json read_mesh_status(const lemon_cli::ServerTarget& server, co
 static bool resolve_host(CliConfig& config) {
     const auto local = local_server_target(config);
     std::string error;
-    const auto status = read_mesh_status(local, config.api_key, error);
+    const auto status = read_mesh_status(local, error);
     lemon_cli::ServerTarget target;
     std::string message;
     switch (lemon_cli::resolve_host_target(status, config.host, local, target, message)) {
@@ -1661,7 +1662,7 @@ static int handle_scan_command(const CliConfig& config) {
     lemon_cli::ServerTarget local{kLoopbackHost, config.port, false};
     if (!config.port_explicit && local_beacon_port > 0) local.port = local_beacon_port;
     std::string error;
-    const auto status = read_mesh_status(local, config.api_key, error);
+    const auto status = read_mesh_status(local, error);
     std::cout << "\n" << lemon_cli::nexus_hosts_report(status, error) << std::flush;
 
     return 0;

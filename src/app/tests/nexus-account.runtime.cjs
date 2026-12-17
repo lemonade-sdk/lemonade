@@ -15,6 +15,7 @@ let desktop = true;
 let failPasskey = false;
 let registered = false;
 let unlock = 'passkey';
+let startupRecoveryPending = false;
 let meshUp = false;
 let refuseMembership = false;
 let deletePending = false;
@@ -29,7 +30,12 @@ let reply = {
 const request = async (path, body) => {
   calls.push({path,body});
   if (offline) throw offline;
-  if (path === 'status') return { available:true,enabled:true,registered,unlock,locked:!meshUp,mesh_up:meshUp,status:meshUp?'running':'locked',members:[] };
+  if (path === 'status') {
+    if (startupRecoveryPending) {
+      return { available:true,enabled:true,locked:true,mesh_up:false,status:'locked',members:[] };
+    }
+    return { available:true,enabled:true,registered,unlock,locked:!meshUp,mesh_up:meshUp,status:meshUp?'running':'locked',members:[] };
+  }
   if (path === 'account') return structuredClone(reply);
   if (path === 'account/avatar') {
     if (avatarError) throw new Error('Image service unavailable');
@@ -213,6 +219,13 @@ const input = { action:'create',deviceName:'Workstation',source };
   assert.equal(found.account.id, 'cluster', 'the account is picked up once the mesh is up');
   const asked = calls.length; await settle(); assert.equal(calls.length, asked, 'asking stops once the account is found');
   stop();
+  found = undefined; calls.length = 0; startupRecoveryPending = true; meshUp = false; unlock = 'device_key';
+  const stopRecovery = resumeNexusAccount(service, session => { found = session; }, 5);
+  await settle();
+  assert.equal(found, undefined); assert.ok(statusCalls() >= 2, 'pending startup recovery without identity_source/unlock keeps polling');
+  startupRecoveryPending = false; meshUp = true; await settle();
+  assert.equal(found.account.id, 'cluster', 'account reconnects once startup recovery completes');
+  stopRecovery();
   found = undefined; calls.length = 0; unlock = 'passkey';
   const stopPasskey = resumeNexusAccount(service, session => { found = session; }, 5);
   await settle(); stopPasskey();

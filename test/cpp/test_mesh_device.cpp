@@ -218,6 +218,13 @@ void test_host_target() {
     check("an offline member fails instead of becoming a hostname",
           lemon_cli::resolve_host_target(status, kMacMini, kLocal, target, message) == HostResolution::Failed &&
               message.find("offline") != std::string::npos);
+
+    auto shadowed = status_with_port(true);
+    mesh_urls(shadowed).push_back(mesh_url(kTwinId, kMacMiniId, kTwinUrl, false));
+    message.clear();
+    check("an offline member's exact node id is not shadowed by another reachable device's name",
+          lemon_cli::resolve_host_target(shadowed, kMacMiniId, kLocal, target, message) == HostResolution::Failed &&
+              message.find("offline") != std::string::npos);
 }
 
 void test_nexus_hosts_report() {

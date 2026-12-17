@@ -182,9 +182,13 @@ export function createNexusAccountService(dependencies = { controller: nexusAcco
       const controller = await dependencies.controller();
       if (!controller.local) return undefined;
       const status = await controller.request<NexusStatus>(NEXUS_ROUTES.status);
+      if (!status.available || !status.enabled) return undefined;
+      // While startup recovery is pending, lemond has not built a Session yet so
+      // identity_source and unlock may both be absent; keep polling until it finishes.
+      if (!status.identity_source && !status.unlock && (status.locked || !status.mesh_up)) return NEXUS_RESUME_STARTING;
       // A passkey device verifies its user when Mesh is enabled; a device key has nothing
       // to verify, so a server that is set up, unlocked and on its mesh is simply picked up.
-      if (!status.available || !status.enabled || !usesNexusDeviceKey(status)) return undefined;
+      if (!usesNexusDeviceKey(status)) return undefined;
       // lemond unlocks a device key and joins by itself after it starts, so a locked or
       // still-joining mesh is asked again rather than given up on.
       if (status.locked || !status.mesh_up) return NEXUS_RESUME_STARTING;

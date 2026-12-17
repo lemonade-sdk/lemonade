@@ -1768,9 +1768,24 @@ std::string sdk_string(char* value) {
 }
 struct NexusManager::Session {
     using IdentityPtr = std::unique_ptr<ln_identity_t, decltype(&ln_identity_destroy)>;
+    struct ClientPublication {
+        std::shared_ptr<ClientSlot> slot;
+        void publish(ln_client_t* value) {
+            std::lock_guard<std::mutex> lock(slot->mutex);
+            slot->client = value;
+        }
+        void withdraw() {
+            if (!slot) return;
+            std::lock_guard<std::mutex> lock(slot->mutex);
+            slot->client = nullptr;
+        }
+        ~ClientPublication() { withdraw(); }
+    };
     std::unique_ptr<ln_client_t, decltype(&ln_destroy)> client{nullptr, ln_destroy};
+    // Declared after `client` so destructor/unwind withdraws `client_slot->client` before
+    // `client` is destroyed, even if the Session constructor throws after publication.
+    ClientPublication client_publication;
     IdentityPtr identity{nullptr, ln_identity_destroy};
-    std::shared_ptr<ClientSlot> client_slot;
     const IdentitySource source;
     std::unique_ptr<ln_handoff_t, decltype(&ln_identity_handoff_destroy)> handoff{nullptr, ln_identity_handoff_destroy};
     json identity_store = nullptr;  // the SDK's user store status at the last load attempt (User only)
@@ -1812,7 +1827,7 @@ struct NexusManager::Session {
 
     Session(const std::string& data_root, int port, int local_port, int mesh_listener_port, nlohmann::ordered_json service_catalog,
             const ProcessRole& role, std::shared_ptr<ClientSlot> slot)
-        : client_slot(std::move(slot)), source(nexus_access::identity_source(role)), root(utils::path_from_utf8(data_root)),
+        : client_publication{std::move(slot)}, source(nexus_access::identity_source(role)), root(utils::path_from_utf8(data_root)),
           ingress_port(port), local_service_port(local_port), mesh_port(mesh_listener_port), catalog(std::move(service_catalog)) {
         std::filesystem::create_directories(root);
 #ifndef _WIN32
@@ -1897,14 +1912,8 @@ struct NexusManager::Session {
         if (client) ln_mesh_disable(client.get());
     }
     std::string seip_name() const { return region + kSeipLabel + domain; }
-    void publish_client() {
-        std::lock_guard<std::mutex> lock(client_slot->mutex);
-        client_slot->client = client.get();
-    }
-    void withdraw_client() {
-        std::lock_guard<std::mutex> lock(client_slot->mutex);
-        client_slot->client = nullptr;
-    }
+    void publish_client() { client_publication.publish(client.get()); }
+    void withdraw_client() { client_publication.withdraw(); }
     void adopt_identity(IdentityPtr next) {
         const auto key = sdk_string(ln_identity_pubkey(next.get()));
         if (key.empty()) throw NexusError(500, kMsgIdentityUnreadable);
@@ -3091,6 +3100,9 @@ bool NexusManager::enable(std::string& error) {
     // network I/O, so it is built under session_mutex_ alone (every writer of session_
     // holds it) and mutex_ is taken only to publish the result.
     std::lock_guard<std::mutex> session_lock(session_mutex_);
+    return enable_locked(error);
+}
+bool NexusManager::enable_locked(std::string& error) {
     std::unique_ptr<Session> failed;
     try {
         {
@@ -3189,10 +3201,21 @@ void NexusManager::supervise() {
             if (!stopping_ && !session_) retry_at = startup_retry_at_;
         }
         if (retry_at && std::chrono::steady_clock::now() >= *retry_at) {
-            std::string error;
-            if (!enable(error)) {
+            // Recheck startup_retry_at_ under session_mutex_ so a concurrent disable()
+            // cannot be undone by a stale retry timestamp captured above.
+            std::lock_guard<std::mutex> session_lock(session_mutex_);
+            bool due = false;
+            {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (!stopping_) retry_startup_enable_locked(error);
+                due = !stopping_ && !session_ && startup_retry_at_ &&
+                      std::chrono::steady_clock::now() >= *startup_retry_at_;
+            }
+            if (due) {
+                std::string error;
+                if (!enable_locked(error)) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!stopping_ && startup_retry_at_) retry_startup_enable_locked(error);
+                }
             }
         }
         {

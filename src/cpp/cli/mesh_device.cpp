@@ -129,10 +129,29 @@ MeshLookup resolve_mesh_device(const nlohmann::json& status, const std::string& 
         error = kMsgNoGroupDomain + parenthesized(reason) + kMsgSelectionOnly;
         return MeshLookup::NoGroupDomain;
     }
+    std::string available;
+    for (const auto& candidate : devices) {
+        if (candidate.self) continue;
+        available += (available.empty() ? "" : ", ") + named_id(candidate.device_name, candidate.node_id);
+    }
+    const auto listed = available.empty() ? std::string(kMsgNoneReachable) : fill(kMsgReachable, {available});
     for (const auto& candidate : devices) {
         if (lower(candidate.node_id) == name) {
             device = candidate;
             return MeshLookup::Found;
+        }
+    }
+    // Check exact node IDs against all known members before matching names, so an
+    // offline member's node ID never resolves to another device named after that ID.
+    const auto members = status.find(field::members);
+    if (members != status.end() && members->is_array()) {
+        for (const auto& member : *members) {
+            if (!member.is_object()) continue;
+            if (lower(text(member, field::node_id)) == name) {
+                const auto label = text(member, field::device_name);
+                error = fill(kMsgMemberUnreachable, {label.empty() ? wanted : label, listed});
+                return MeshLookup::NotReachable;
+            }
         }
     }
     std::vector<const MeshDevice*> named;
@@ -151,17 +170,10 @@ MeshLookup resolve_mesh_device(const nlohmann::json& status, const std::string& 
         error += kMsgPassNodeId;
         return MeshLookup::Ambiguous;
     }
-    std::string available;
-    for (const auto& candidate : devices) {
-        if (candidate.self) continue;
-        available += (available.empty() ? "" : ", ") + named_id(candidate.device_name, candidate.node_id);
-    }
-    const auto listed = available.empty() ? std::string(kMsgNoneReachable) : fill(kMsgReachable, {available});
-    const auto members = status.find(field::members);
     if (members != status.end() && members->is_array()) {
         for (const auto& member : *members) {
             if (!member.is_object()) continue;
-            if (lower(text(member, field::device_name)) == name || lower(text(member, field::node_id)) == name) {
+            if (lower(text(member, field::device_name)) == name) {
                 error = fill(kMsgMemberUnreachable, {text(member, field::device_name), listed});
                 return MeshLookup::NotReachable;
             }

@@ -1881,6 +1881,14 @@ int main() {
             set_environment("LEMONADE_NEXUS_DOMAIN", "");
             set_environment("LEMONADE_NEXUS_SERVER", "127.0.0.1");
             request("disable", "{}", 200);
+            set_environment("LEMONADE_NEXUS_GENESIS_PUBKEY", "not-a-valid-key");
+            request("enable", "{}", 503);
+            {
+                auto after_failed_enable = management.Get("/v1/nexus/status");
+                check(after_failed_enable && after_failed_enable->status == 200 &&
+                          !nlohmann::json::parse(after_failed_enable->body).at("enabled").get<bool>(),
+                      "Status stays safe after Session constructor throws following client publication");
+            }
             set_environment("LEMONADE_NEXUS_GENESIS_PUBKEY", std::string(43, 'A') + "=");
             auto pinned = request("enable", "{}", 200);
             if (pinned.value("needs_user_key", false)) {
