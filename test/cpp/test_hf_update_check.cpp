@@ -320,6 +320,48 @@ int main() {
               rf::active_local_snapshot("", base_dir / "models--vendor--empty").empty());
     }
 
+    // --- an update that adds one file reuses the unchanged ones (#4478) ---
+    {
+        const fs::path repo = base_dir / "partial_reuse";
+        const fs::path old_snapshot = repo / "snapshots" / "aaaa1111";
+        const fs::path new_snapshot = repo / "snapshots" / "bbbb2222";
+        make_file(old_snapshot / "model.hgn", "weights");
+        make_file(old_snapshot / "sub" / "table.hgn", "tbl");
+        make_file(old_snapshot / "changed.json", "old");
+        fs::create_directories(new_snapshot);
+
+        auto key = [](const std::string& f) { return rf::hf_file_metadata_key("vendor/repo", f); };
+        std::map<std::string, rf::HfFileMetadata> current, previous;
+        current[key("model.hgn")] = previous[key("model.hgn")] = metadata(7, "lfs:w");
+        current[key("sub/table.hgn")] = previous[key("sub/table.hgn")] = metadata(3, "lfs:t");
+        current[key("changed.json")] = metadata(3, "git:new");
+        previous[key("changed.json")] = metadata(3, "git:old");
+        current[key("drafter.hgn")] = metadata(5, "lfs:d");  // added upstream
+
+        const std::vector<std::string> planned = {"model.hgn", "sub/table.hgn", "changed.json",
+                                                  "drafter.hgn"};
+        check("one added file blocks whole-snapshot reuse",
+              !rf::can_reuse_previous_hf_snapshot("vendor/repo", planned, old_snapshot, current,
+                                                  previous));
+        const auto unchanged =
+            rf::unchanged_previous_hf_files("vendor/repo", planned, old_snapshot, current, previous);
+        check("only unchanged files are reusable one by one",
+              unchanged == std::vector<std::string>({"model.hgn", "sub/table.hgn"}));
+
+        check("unchanged files are linked into the new snapshot",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged) == 2);
+        std::error_code ec;
+        check("a linked file shares the old file's content",
+              fs::equivalent(old_snapshot / "model.hgn", new_snapshot / "model.hgn", ec) &&
+                  fs::equivalent(old_snapshot / "sub" / "table.hgn",
+                                 new_snapshot / "sub" / "table.hgn", ec));
+        check("changed and added files are left for the download",
+              !fs::exists(new_snapshot / "changed.json") &&
+                  !fs::exists(new_snapshot / "drafter.hgn"));
+        check("a file already in the new snapshot is not linked again",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged) == 0);
+    }
+
     // --- can_reuse_previous_hf_snapshot: identical content at both revisions ---
     {
         const fs::path snapshot = base_dir / "reuse" / "snapshots" / "aaaa1111";

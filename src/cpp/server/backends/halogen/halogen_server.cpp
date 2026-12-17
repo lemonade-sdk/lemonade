@@ -5,9 +5,14 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/halogen/halogen.h"
 #include "lemon/model_manager.h"
+#include "lemon/models/artifact_ref.h"
+#include "lemon/models/artifact_store.h"
+#include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/container_manager.h"
 #include "lemon/utils/http_client.h"
+#include "lemon/utils/path_utils.h"
+#include "lemon/utils/safe_fs.h"
 
 #include <lemon/utils/aixlog.hpp>
 
@@ -34,8 +39,108 @@ constexpr int kNativeContext = 262144;
 // floor; a larger global_timeout still raises it.
 constexpr long kStartupTimeoutSeconds = 1800;
 
+bool complete_file(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_regular_file(path, ec) &&
+           models::ModelArtifactStore::path_complete(utils::path_to_utf8(path));
+}
+
+fs::path local_dir_copy(const ModelInfo& info) {
+    const std::string main = models::variant_from_checkpoint(info.checkpoint("main"));
+    if (main.empty() || !info.source.empty()) return {};
+    std::string extra;
+    try {
+        if (const RuntimeConfig* config = RuntimeConfig::global()) {
+            extra = config->extra_models_dir();
+        }
+    } catch (const std::exception&) {
+        // A config without the key has no extra models directory.
+    }
+    if (extra.empty()) return {};
+
+    const fs::path root = utils::path_from_utf8(extra);
+    std::vector<fs::path> dirs;
+    std::error_code ec;
+    for (fs::directory_iterator it(root, utils::safe_dir_options, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code type_ec;
+        if (it->is_directory(type_ec)) dirs.push_back(it->path());
+    }
+    std::sort(dirs.begin(), dirs.end());
+    dirs.insert(dirs.begin(), root);
+    for (const auto& dir : dirs) {
+        if (complete_file(dir / utils::path_from_utf8(main))) return dir;
+    }
+    return {};
+}
+
+fs::path local_dir_file(const ModelInfo& info, const fs::path& dir, const std::string& type) {
+    if (dir.empty()) return {};
+    const std::string repo = models::repo_id_from_checkpoint(info.checkpoint("main"));
+    const auto variant_of = [&](const std::string& checkpoint) -> fs::path {
+        if (models::repo_id_from_checkpoint(checkpoint) != repo) return {};
+        const fs::path variant = utils::path_from_utf8(models::variant_from_checkpoint(checkpoint));
+        for (const auto& part : variant) {
+            if (!utils::is_safe_path_component(utils::path_to_utf8(part))) return {};
+        }
+        return variant;
+    };
+    const fs::path variant = variant_of(info.checkpoint(type));
+    if (variant.empty() || !complete_file(dir / variant)) return {};
+    if (variant.has_parent_path()) {
+        for (const auto& [other_type, other] : info.checkpoints) {
+            (void)other_type;
+            const fs::path sibling = variant_of(other);
+            if (sibling.parent_path() == variant.parent_path() && !complete_file(dir / sibling)) {
+                return {};
+            }
+        }
+    }
+    return (dir / variant).lexically_normal();
+}
+
 class HalogenOps : public BackendOps {
 public:
+    std::string resolve_checkpoint_path(const ModelInfo& info,
+                                        const CheckpointResolveContext& ctx) const override {
+        const std::string cached = BackendOps::resolve_checkpoint_path(info, ctx);
+        if (!cached.empty() && models::ModelArtifactStore::path_complete(cached)) return cached;
+        const fs::path copy = local_dir_file(info, local_dir_copy(info), ctx.type);
+        return copy.empty() ? cached : utils::path_to_utf8(copy);
+    }
+
+    // Files the operator's copy holds are read where they are; only the rest is
+    // fetched, so a release that adds one file downloads that file.
+    void download_model(const ModelInfo& info, bool do_not_upgrade,
+                        DownloadProgressCallback progress,
+                        const BackendOpsContext& ctx) const override {
+        const fs::path dir = local_dir_copy(info);
+        ModelInfo missing = info;
+        missing.checkpoints.clear();
+        missing.resolved_paths.clear();
+        for (const auto& [type, checkpoint] : info.checkpoints) {
+            if (local_dir_file(info, dir, type).empty()) missing.checkpoints[type] = checkpoint;
+        }
+        if (missing.checkpoints.size() == info.checkpoints.size()) {
+            BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
+            return;
+        }
+        LOG(INFO, "Halogen") << "Reusing " << info.checkpoints.size() - missing.checkpoints.size()
+                             << " of " << info.checkpoints.size() << " files of "
+                             << info.model_name << " from " << utils::path_to_utf8(dir)
+                             << std::endl;
+        if (missing.checkpoints.empty()) return;
+        // The fetch plans the repository from its main checkpoint, and the copy
+        // has that file, so a file it lacks stands in.
+        if (missing.checkpoints.count("main") == 0) {
+            const auto first = missing.checkpoints.begin();
+            const std::string checkpoint = first->second;
+            missing.checkpoints.erase(first);
+            missing.checkpoints["main"] = checkpoint;
+        }
+        BackendOps::download_model(missing, do_not_upgrade, std::move(progress), ctx);
+    }
+
     std::string validate_load(const ModelInfo& info) const override {
         // HALOGEN_TOKENIZER names the directory, not the individual files.
         const auto directory = fs::path(info.resolved_path("tokenizer")).parent_path();

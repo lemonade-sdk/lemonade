@@ -443,6 +443,23 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                     << repo_id << " at " << previous_ref
                     << " because selected artifacts are unchanged in " << current_ref
                     << std::endl;
+                continue;
+            }
+
+            // Some files changed. Carry the unchanged ones over so the update
+            // fetches only the difference instead of the whole model again.
+            std::vector<std::string> planned_files;
+            for (const auto& planned : selected) {
+                if (planned.repo_id == repo_id) planned_files.push_back(planned.file.name);
+            }
+            const std::vector<std::string> unchanged = registry_files::unchanged_previous_hf_files(
+                repo_id, planned_files, previous_snapshot, current_metadata, previous_metadata);
+            if (!unchanged.empty()) {
+                const std::size_t linked = registry_files::link_previous_hf_files(
+                    previous_snapshot, path_from_utf8(repo_snapshot_paths.at(repo_id)), unchanged);
+                LOG(INFO, "ModelManager") << "Reusing " << linked << " of " << planned_files.size()
+                    << " files of " << repo_id << " unchanged since " << previous_ref
+                    << std::endl;
             }
         }
     }

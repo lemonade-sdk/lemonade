@@ -9,6 +9,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
 #include "lemon/model_manager.h"
+#include "lemon/models/artifact_ref.h"
 #include "lemon/runtime_config.h"
 #include "lemon/recipe_options.h"
 #include "lemon/utils/custom_args.h"
@@ -586,6 +587,77 @@ int run() {
 
 }  // namespace llamacpp_parallel_pin
 
+namespace halogen_local_dir {
+
+namespace fs = std::filesystem;
+using lemon::ModelInfo;
+using lemon::utils::path_to_utf8;
+
+int run() {
+    int failures = 0;
+    auto check = [&](const std::string& name, bool ok) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name.c_str());
+        if (!ok) ++failures;
+    };
+    const fs::path root = fs::temp_directory_path() /
+        ("lemonade_halogen_local_dir_" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path extra = root / "extra";
+    const fs::path copy = extra / "halogen-model";
+    fs::create_directories(copy / "tokenizer");
+    for (const char* file : {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json"}) {
+        std::ofstream(copy / file).put('x');
+    }
+    std::ofstream(extra / "outside.hgn").put('x');
+
+    lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+    lemon::RuntimeConfig config(lemon::json{{"extra_models_dir", path_to_utf8(extra)}});
+    lemon::RuntimeConfig::set_global(&config);
+
+    ModelInfo info;
+    info.recipe = "halogen";
+    info.model_name = "user.halogen";
+    info.checkpoints = {{"main", "org/m:model.hgn"},
+                        {"draft", "org/m:draft.hgn"},
+                        {"tokenizer", "org/m:tokenizer/tokenizer.json"},
+                        {"vocab", "org/m:tokenizer/vocab.json"},
+                        {"merges", "org/m:tokenizer/merges.txt"},
+                        {"lookup_table", "org/m:../outside.hgn"},
+                        {"vision_tower", "org/other:model.hgn"}};
+    const auto* ops = lemon::backends::ops_for("halogen");
+    auto resolve = [&](const std::string& type) {
+        lemon::backends::CheckpointResolveContext ctx;
+        ctx.hf_cache = path_to_utf8(root / "hf");
+        ctx.checkpoint = info.checkpoint(type);
+        ctx.repo_id = lemon::models::repo_id_from_checkpoint(ctx.checkpoint);
+        ctx.main_repo_id = "org/m";
+        ctx.variant = lemon::models::variant_from_checkpoint(ctx.checkpoint);
+        ctx.model_cache_path = ctx.hf_cache + "/models--" + ctx.repo_id;
+        ctx.type = type;
+        return ops->resolve_checkpoint_path(info, ctx);
+    };
+
+    check("main resolves from the local-dir copy",
+          resolve("main") == path_to_utf8(copy / "model.hgn"));
+    check("a file the copy lacks stays unresolved", resolve("draft").empty());
+    check("tokenizer files wait for the whole set", resolve("tokenizer").empty());
+    std::ofstream(copy / "tokenizer" / "merges.txt").put('x');
+    check("a complete tokenizer set resolves from the copy",
+          resolve("tokenizer") == path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
+    check("a path out of the copy is refused", resolve("lookup_table").empty());
+    check("a file of another repository is not read from the copy",
+          resolve("vision_tower").empty());
+    info.source = "local_path";
+    check("a model with a local origin is not looked up", resolve("main").empty());
+
+    lemon::RuntimeConfig::set_global(previous);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return failures;
+}
+
+}  // namespace halogen_local_dir
+
 int main() {
     int failures = 0;
     std::printf("\n=== companion checkpoints ===\n");
@@ -602,5 +674,7 @@ int main() {
     failures |= flm_installation::run();
     std::printf("\n=== llama.cpp saved --parallel pin ===\n");
     failures |= llamacpp_parallel_pin::run();
+    std::printf("\n=== halogen local-dir copy ===\n");
+    failures |= halogen_local_dir::run();
     return failures;
 }
