@@ -422,7 +422,7 @@ private:
     fs::path dir_;
 };
 
-// The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
+// The iGPU is checked first so a Strix Point/Halo with an attached dGPU keeps the
 // target it had before the R9700 was supported.
 std::string detect_supported_gpu(std::vector<std::string>* found = nullptr) {
     try {
@@ -449,8 +449,12 @@ std::string require_supported_gpu() {
     std::string detail;
     for (const auto& arch : found) detail += (detail.empty() ? ", found " : ", ") + arch;
     throw std::runtime_error(
-        "Loom requires an AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700) or "
-        "Radeon gfx1201 16 GB (RX 9070 XT, RX 9070) GPU" + detail);
+        "Loom requires an AMD Phoenix (gfx1103)"
+        ", Strix Point (gfx1150)"
+        ", Strix Halo (gfx1151)"
+        ", Radeon gfx1201 32 GB (AI PRO R9700)"
+        ", or Radeon gfx1201 16 GB (RX 9070 XT, RX 9070) GPU"
+        + detail);
 }
 
 // The server process does not keep its console output, so a failed start is

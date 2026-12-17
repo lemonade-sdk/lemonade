@@ -232,6 +232,10 @@ void check_launch_contract() {
 }
 
 void check_device_targets() {
+    check("Phoenix runs the gfx1103 build",
+          loom::device_target("gfx1103", "110301") == loom::kPhoenixTarget);
+    check("Strix Point runs the gfx1150 build",
+          loom::device_target("gfx1150", "115001") == loom::kStrixPointTarget);
     check("Strix Halo runs the strix-halo build",
           loom::device_target("gfx1151", "110501") == loom::kStrixHaloTarget);
     check("A gfx1201 ISA runs the radeon-r9700 build",
@@ -616,10 +620,16 @@ void check_descriptor_contract() {
               support[1].tier == lemon::BackendTier::Experimental);
     for (const auto& row : support) {
         const auto gpus = row.devices.find("amd_gpu");
+        const std::string expected_gpu;
         const std::string expected_navi4 = row.backend == "system" ? "gfx1201" : "gfx120X";
-        check("Loom " + row.backend + " supports Strix Halo and the R9700's family",
-              gpus != row.devices.end() && gpus->second.size() == 2 &&
-                  gpus->second.count("gfx1151") == 1 && gpus->second.count(expected_navi4) == 1);
+
+        check("Loom " + row.backend + " supports Phonenix, Strix Point, Strix Halo, and the R9700's family",
+              gpus != row.devices.end()
+              && gpus->second.size == 4
+              && gpus->second.count("gfx1103") == 1
+              && gpus->second.count("gfx1150") == 1
+              && gpus->second.count("gfx1151") == 1
+              && gpus->second.count(expected_navi4) == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
 }
