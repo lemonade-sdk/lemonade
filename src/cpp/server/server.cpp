@@ -303,6 +303,7 @@ Server::Server(std::shared_ptr<RuntimeConfig> config,
             middleware_->install(server);
             registry_->apply(server);
             web_ui_->register_routes(server);
+            middleware_->install_not_found_routes(server);
         },
         [this]() { stop(); }, middleware_->api_key_set(), middleware_->admin_api_key_set());
     ctx_.listener = listener_.get();
