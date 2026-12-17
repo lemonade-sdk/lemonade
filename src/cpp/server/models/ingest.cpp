@@ -377,6 +377,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     // Unchanged artifacts keep refs/main on the previous snapshot; ModelScope has no
     // commit pin, so its snapshots advance with the tree.
     std::set<std::string> repos_reusing_previous_snapshot;
+    std::vector<fs::path> linked_this_run;
     if (source == models::huggingface_descriptor().id) {
         for (const auto& repo_id : repo_ids) {
             const std::string current_ref = repo_snapshot_ids.at(repo_id);
@@ -456,7 +457,8 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 repo_id, planned_files, previous_snapshot, current_metadata, previous_metadata);
             if (!unchanged.empty()) {
                 const std::size_t linked = registry_files::link_previous_hf_files(
-                    previous_snapshot, path_from_utf8(repo_snapshot_paths.at(repo_id)), unchanged);
+                    previous_snapshot, path_from_utf8(repo_snapshot_paths.at(repo_id)), unchanged,
+                    &linked_this_run);
                 LOG(INFO, "ModelManager") << "Reusing " << linked << " of " << planned_files.size()
                     << " files of " << repo_id << " unchanged since " << previous_ref
                     << std::endl;
@@ -494,7 +496,18 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     const fs::path manifest_path =
         path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
     JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
-    download_from_manifest(manifest, headers, progress_callback, cancel);
+    try {
+        download_from_manifest(manifest, headers, progress_callback, cancel);
+    } catch (...) {
+        // refs/main still names the previous snapshot, so nothing reads these
+        // links yet; left behind they would outlive a delete of the model. The
+        // next pull links them again.
+        for (const auto& link : linked_this_run) {
+            std::error_code ec;
+            fs::remove(link, ec);
+        }
+        throw;
+    }
     std::error_code manifest_ec;
     fs::remove(manifest_path, manifest_ec);
 

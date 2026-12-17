@@ -449,13 +449,15 @@ std::vector<std::string> unchanged_previous_hf_files(
 
 std::size_t link_previous_hf_files(const fs::path& previous_snapshot,
                                    const fs::path& new_snapshot,
-                                   const std::vector<std::string>& files) {
+                                   const std::vector<std::string>& files,
+                                   std::vector<fs::path>* created) {
     std::size_t linked = 0;
     for (const auto& filename : files) {
         const fs::path source = previous_snapshot / path_from_utf8(filename);
         const fs::path target = new_snapshot / path_from_utf8(filename);
         std::error_code ec;
         if (fs::exists(target, ec)) {
+            if (fs::equivalent(source, target, ec) && !ec) ++linked;
             continue;
         }
         const fs::path content = fs::canonical(source, ec);
@@ -467,6 +469,7 @@ std::size_t link_previous_hf_files(const fs::path& previous_snapshot,
         fs::create_hard_link(content, target, ec);
         if (!ec) {
             ++linked;
+            if (created != nullptr) created->push_back(target);
         }
     }
     return linked;

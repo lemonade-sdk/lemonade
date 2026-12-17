@@ -92,10 +92,14 @@ std::vector<std::string> unchanged_previous_hf_files(
     const std::map<std::string, HfFileMetadata>& previous_metadata);
 
 // Hard-links each file from previous_snapshot into new_snapshot, so an update
-// downloads only what changed without a second copy on disk.
+// downloads only what changed without a second copy on disk. Returns how many of
+// the files new_snapshot now shares with previous_snapshot, including links an
+// interrupted update already made. The links this call made are appended to
+// `created`, when given.
 std::size_t link_previous_hf_files(const std::filesystem::path& previous_snapshot,
                                    const std::filesystem::path& new_snapshot,
-                                   const std::vector<std::string>& files);
+                                   const std::vector<std::string>& files,
+                                   std::vector<std::filesystem::path>* created = nullptr);
 
 // Run-scoped cache of registry tree pages, keyed by repo/ref/subdir: one page
 // answers for every model and every selection that reads it.

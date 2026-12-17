@@ -348,8 +348,12 @@ int main() {
         check("only unchanged files are reusable one by one",
               unchanged == std::vector<std::string>({"model.hgn", "sub/table.hgn"}));
 
+        std::vector<fs::path> created;
         check("unchanged files are linked into the new snapshot",
-              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged) == 2);
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged, &created) == 2);
+        check("the links made are reported for a failed download to undo",
+              created == std::vector<fs::path>({new_snapshot / "model.hgn",
+                                                new_snapshot / "sub" / "table.hgn"}));
         std::error_code ec;
         check("a linked file shares the old file's content",
               fs::equivalent(old_snapshot / "model.hgn", new_snapshot / "model.hgn", ec) &&
@@ -358,8 +362,13 @@ int main() {
         check("changed and added files are left for the download",
               !fs::exists(new_snapshot / "changed.json") &&
                   !fs::exists(new_snapshot / "drafter.hgn"));
-        check("a file already in the new snapshot is not linked again",
-              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged) == 0);
+        created.clear();
+        check("a file an earlier run linked still counts as reused",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, unchanged, &created) == 2 &&
+                  created.empty());
+        make_file(new_snapshot / "changed.json", "new");
+        check("a different file already in the new snapshot is not counted",
+              rf::link_previous_hf_files(old_snapshot, new_snapshot, {"changed.json"}) == 0);
     }
 
     // --- can_reuse_previous_hf_snapshot: identical content at both revisions ---

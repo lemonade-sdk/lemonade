@@ -855,12 +855,21 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     const fs::path managed_root = utils::path_from_utf8(root());
 
+    // A copy the backend reads in place is its owner's to keep; the delete only
+    // stops reading it.
+    const backends::BackendOps* ops = backends::ops_for(info.recipe);
+    const std::vector<std::string> external = ops->external_copies(current, root());
+    const auto is_external = [&external](const std::string& path) {
+        return std::find(external.begin(), external.end(), path) != external.end();
+    };
+
     // A registered model is refused here, before anything is removed: the error the
     // caller gets has to mean a server that did nothing.
     bool outside = false;
     for (const std::string& type : ownership.cache_dir) {
         const std::string resolved = current.resolved_path(type);
-        if (!resolved.empty() && !path_inside(utils::path_from_utf8(resolved), managed_root)) {
+        if (!resolved.empty() && !is_external(resolved) &&
+            !path_inside(utils::path_from_utf8(resolved), managed_root)) {
             outside = true;
         }
     }
@@ -872,7 +881,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     for (const std::string& type : ownership.cache_dir) {
         const std::string checkpoint = info.checkpoint(type);
         const std::string resolved_str = current.resolved_path(type);
-        if (resolved_str.empty()) continue;
+        if (resolved_str.empty() || is_external(resolved_str)) continue;
         const fs::path resolved = utils::path_from_utf8(resolved_str);
 
         if (!path_inside(resolved, managed_root)) {
@@ -971,6 +980,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     if (outside) {
         report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
     }
+    if (!external.empty()) ops->forget_external_copies(info, root());
 
     return report;
 }
@@ -1283,6 +1293,9 @@ SupersededReport ModelArtifactStore::remove_superseded_files(
         // A link frees nothing itself; its bytes count only if its blob goes too.
         const std::uintmax_t size = fs::file_size(candidate.file, ec);
         std::uint64_t bytes = ec ? 0 : static_cast<std::uint64_t>(size);
+        // Another name for the same bytes, such as the next snapshot's link, keeps
+        // them on disk.
+        if (blob.empty() && fs::hard_link_count(candidate.file, ec) > 1 && !ec) bytes = 0;
 
         ec.clear();
         fs::remove(candidate.file, ec);

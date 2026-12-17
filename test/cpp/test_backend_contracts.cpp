@@ -8,6 +8,7 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
+#include "lemon/backends/hf_cache_util.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/runtime_config.h"
@@ -593,6 +594,10 @@ namespace fs = std::filesystem;
 using lemon::ModelInfo;
 using lemon::utils::path_to_utf8;
 
+long long mtime(const fs::path& path) {
+    return static_cast<long long>(fs::last_write_time(path).time_since_epoch().count());
+}
+
 int run() {
     int failures = 0;
     auto check = [&](const std::string& name, bool ok) {
@@ -604,11 +609,14 @@ int run() {
             std::chrono::steady_clock::now().time_since_epoch().count()));
     const fs::path extra = root / "extra";
     const fs::path copy = extra / "halogen-model";
+    const fs::path hf = root / "hf";
+    const fs::path repo_cache = hf / "models--org--m";
     fs::create_directories(copy / "tokenizer");
-    for (const char* file : {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json"}) {
+    fs::create_directories(repo_cache);
+    for (const char* file : {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json",
+                             "tokenizer/merges.txt"}) {
         std::ofstream(copy / file).put('x');
     }
-    std::ofstream(extra / "outside.hgn").put('x');
 
     lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
     lemon::RuntimeConfig config(lemon::json{{"extra_models_dir", path_to_utf8(extra)}});
@@ -625,30 +633,65 @@ int run() {
                         {"lookup_table", "org/m:../outside.hgn"},
                         {"vision_tower", "org/other:model.hgn"}};
     const auto* ops = lemon::backends::ops_for("halogen");
-    auto resolve = [&](const std::string& type) {
+    auto resolve = [&](const ModelInfo& model, const std::string& type) {
         lemon::backends::CheckpointResolveContext ctx;
-        ctx.hf_cache = path_to_utf8(root / "hf");
-        ctx.checkpoint = info.checkpoint(type);
+        ctx.hf_cache = path_to_utf8(hf);
+        ctx.checkpoint = model.checkpoint(type);
         ctx.repo_id = lemon::models::repo_id_from_checkpoint(ctx.checkpoint);
         ctx.main_repo_id = "org/m";
         ctx.variant = lemon::models::variant_from_checkpoint(ctx.checkpoint);
-        ctx.model_cache_path = ctx.hf_cache + "/models--" + ctx.repo_id;
+        ctx.model_cache_path = ctx.hf_cache + "/" +
+            lemon::backends::hf_cache::repo_id_to_cache_dir_name(ctx.repo_id, "huggingface");
         ctx.type = type;
-        return ops->resolve_checkpoint_path(info, ctx);
+        return ops->resolve_checkpoint_path(model, ctx);
+    };
+    auto write_record = [&](const std::string& model, const std::vector<std::string>& files) {
+        lemon::json entry{{"dir", path_to_utf8(copy)}, {"files", lemon::json::object()}};
+        for (const auto& file : files) {
+            entry["files"][file] = {{"size", fs::file_size(copy / file)},
+                                    {"mtime", mtime(copy / file)}};
+        }
+        std::ofstream(repo_cache / ".lemonade_local_dir.json")
+            << lemon::json{{"models", {{model, entry}}}}.dump();
     };
 
-    check("main resolves from the local-dir copy",
-          resolve("main") == path_to_utf8(copy / "model.hgn"));
-    check("a file the copy lacks stays unresolved", resolve("draft").empty());
-    check("tokenizer files wait for the whole set", resolve("tokenizer").empty());
-    std::ofstream(copy / "tokenizer" / "merges.txt").put('x');
-    check("a complete tokenizer set resolves from the copy",
-          resolve("tokenizer") == path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
-    check("a path out of the copy is refused", resolve("lookup_table").empty());
+    check("a copy no pull verified is not read",
+          resolve(info, "main").empty() && resolve(info, "tokenizer").empty());
+
+    write_record("user.halogen", {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json"});
+    check("a verified file resolves from the copy",
+          resolve(info, "main") == path_to_utf8(copy / "model.hgn"));
+    check("a file the copy lacks stays unresolved", resolve(info, "draft").empty());
+    check("tokenizer files wait for the whole verified set", resolve(info, "tokenizer").empty());
+    write_record("user.halogen", {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json",
+                                  "tokenizer/merges.txt"});
+    check("a verified tokenizer set resolves from the copy",
+          resolve(info, "tokenizer") == path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
+    check("a path out of the copy is refused", resolve(info, "lookup_table").empty());
     check("a file of another repository is not read from the copy",
-          resolve("vision_tower").empty());
+          resolve(info, "vision_tower").empty());
+
+    ModelInfo other = info;
+    other.model_name = "user.other";
+    check("another model with the same file names is not read from the copy",
+          resolve(other, "main").empty());
+
+    std::ofstream(copy / "model.hgn", std::ios::app).put('y');
+    check("a file changed since the pull verified it is not read",
+          resolve(info, "main").empty());
+
+    write_record("user.halogen", {"model.hgn"});
+    const auto external = ops->external_copies(info, path_to_utf8(hf));
+    check("the verified copy is reported as external",
+          external == std::vector<std::string>{path_to_utf8(copy / "model.hgn")});
+    ops->forget_external_copies(info, path_to_utf8(hf));
+    check("a forgotten copy is no longer read and its record is gone",
+          resolve(info, "main").empty() && !fs::exists(repo_cache));
+    check("forgetting leaves the copy in place", fs::exists(copy / "model.hgn"));
+
     info.source = "local_path";
-    check("a model with a local origin is not looked up", resolve("main").empty());
+    write_record("user.halogen", {"model.hgn"});
+    check("a model with a local origin is not looked up", resolve(info, "main").empty());
 
     lemon::RuntimeConfig::set_global(previous);
     std::error_code ec;
