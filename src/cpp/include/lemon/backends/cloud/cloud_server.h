@@ -162,6 +162,10 @@ public:
                                             const nlohmann::json& listing,
                                             const nlohmann::json* model_info);
 
+    /// Parse a provider's model pricing as USD per 1M tokens. Returns {input, output};
+    /// a component is -1 when the provider does not report it in USD.
+    static std::pair<double, double> parse_cloud_cost(const nlohmann::json& m);
+
 private:
     struct ResolvedCreds {
         std::string api_key;
