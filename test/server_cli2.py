@@ -36,7 +36,15 @@ import time
 import unittest
 import uuid
 
-from utils.server_base import _auth_headers, set_server_config, wait_for_server
+from utils.server_base import (
+    REGISTRY_THROTTLE_RETRY_SECONDS,
+    _auth_headers,
+    is_registry_throttle_message,
+    registry_throttle_budget_left,
+    set_server_config,
+    take_registry_throttle_delay,
+    wait_for_server,
+)
 from utils.test_models import (
     DELETE_TEST_MODEL,
     ENDPOINT_TEST_MODEL,
@@ -240,7 +248,10 @@ def _is_transient_cli_pull_failure(result):
     output = f"{result.stdout or ''}\n{result.stderr or ''}".lower()
     transient_statuses = {408, 409, 429, 500, 502, 503, 504}
     observed_statuses = {
-        int(match) for match in re.findall(r"(?:status\s*[:=]|http\s*)(\d{3})", output)
+        int(match)
+        for match in re.findall(
+            r"(?:status(?:\s+code)?\s*[:=]?\s*|http\s*)(\d{3})\b", output
+        )
     }
 
     if observed_statuses.intersection(transient_statuses):
@@ -264,6 +275,9 @@ def run_cli_pull_command_with_retry(args, timeout=TIMEOUT_MODEL_OPERATION, attem
 
     The command still has to succeed with exit code 0. This only retries failures
     that look transient, such as HF rate limits or temporary server/network errors.
+
+    A throttled registry is waited out on the process-wide budget instead: the
+    backoff below tops out around 6s, far shorter than a rate-limit window.
     """
     last_result = None
 
@@ -272,6 +286,20 @@ def run_cli_pull_command_with_retry(args, timeout=TIMEOUT_MODEL_OPERATION, attem
             time.sleep(min(30, 2 ** (attempt - 1)))
 
         result = run_cli_command(args, timeout=timeout)
+        while result.returncode != 0 and is_registry_throttle_message(
+            f"{result.stdout or ''}\n{result.stderr or ''}"
+        ):
+            # The CLI prints only the server's message, without its retry_after.
+            delay = take_registry_throttle_delay(REGISTRY_THROTTLE_RETRY_SECONDS)
+            if delay <= 0:
+                return result
+            print(
+                f"Registry unavailable for CLI pull. Retrying in {delay}s; "
+                f"{registry_throttle_budget_left()}s of retry budget left."
+            )
+            time.sleep(delay)
+            result = run_cli_command(args, timeout=timeout)
+
         if result.returncode == 0:
             return result
 

@@ -38,10 +38,10 @@ Lemonade uses [llama.cpp](https://github.com/ggerganov/llama.cpp) as its primary
 - **Hardware**: NVIDIA GPUs with Compute Capability 7.5+ (Turing, Ampere, Ada, Hopper, Blackwell)
 - **Use Case**: NVIDIA GPU-optimized inference
 - **Performance**: Optimized for NVIDIA hardware, typically outperforms Vulkan on supported GPUs
-- **Source**: Per-architecture builds from [lemonade-sdk/llama.cpp](https://github.com/lemonade-sdk/llama.cpp)
-- **Binaries**: Compute-capability-specific builds (sm_75, sm_80, sm_86, sm_89, sm_90, sm_100, sm_120)
+- **Source**: Per-architecture and universal builds from [lemonade-sdk/llama.cpp](https://github.com/lemonade-sdk/llama.cpp)
+- **Binaries**: Compute-capability-specific builds (sm_75, sm_80, sm_86, sm_89, sm_90, sm_100, sm_120, sm_121). Hosts with different supported SMs (e.g. RTX 4090 + RTX 5090) automatically install `sm_all` so both GPUs can participate in inference. A single supported SM retains the smaller archive. Older explicit CUDA release pins without `sm_all` retain the single-SM behavior.
 - **Runtime**: Bundled CUDA runtime libraries (no system-wide CUDA toolkit installation required)
-- **Driver**: The NVIDIA driver must be installed. The binaries are built with CUDA 12.9. Lemonade checks only for the CUDA 12 driver floor (528.33+ on Windows, 525.60.13+ on Linux), relying on CUDA minor-version compatibility, which has limitations (for example, no PTX JIT on older drivers). A driver at least as new as the CUDA 12.9 toolkit's (576.02+ on Windows, 575.51.03+ on Linux) is recommended. If no NVIDIA driver is detected, the CUDA backend is reported as unsupported. If the driver is older than that, the backend is reported as `action_required` with a link to NVIDIA's driver downloads. Either way, `auto` backend selection falls through to Vulkan.
+- **Driver**: The managed binaries are built with CUDA 13.2. Lemonade requires an NVIDIA R580 or newer driver on Windows and Linux, relying on [CUDA minor-version compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html), which has limitations (for example, no PTX JIT on older drivers). R595 or newer is recommended for full CUDA 13.2 support. Explicit legacy CUDA 12 pins/local binaries keep the previous driver floor. If no NVIDIA driver is detected, the CUDA backend is reported as unsupported. If the driver is too old, the backend is reported as `action_required` with a link to NVIDIA's driver downloads. Either way, `auto` backend selection falls through to Vulkan.
 - **Notes**: On Windows, .7z extraction requires the bsdtar bundled with Windows 11 22H2+. On Linux, the build is shipped as .tar.xz and extracts with the system `tar`.
 
 ### Metal
@@ -140,9 +140,11 @@ After changing channels, you'll need to reinstall the ROCm backend:
 lemonade backends install llamacpp:rocm
 ```
 
+`rocm_channel` is one setting for every ROCm backend: it also selects the [vLLM bundle](./vllm.md#rocm-channels).
+
 ### Reusing a System-Installed ROCm (Windows and Linux)
 
-On the stable channel Lemonade normally downloads its own ROCm runtime. By default it installs the ROCm runtime from AMD's pip wheels into a lemonade-managed virtual environment (under `therock-wheels/<arch>-<version>/` in the cache), and falls back to the TheRock tarball (under `therock/<arch>-<version>/`) when Python/venv/pip is unavailable or the wheel install can't serve your GPU. See [`rocm_install_method`](#choosing-the-rocm-install-method) to force one path.
+On the stable channel Lemonade normally downloads its own ROCm runtime. By default it installs the ROCm runtime from AMD's pip wheels into a lemonade-managed virtual environment (under `therock-wheels/<arch>-<version>/` in the cache), and falls back to the TheRock tarball (under `therock/<arch>-<version>/`) when Python/venv/pip is unavailable or the wheel install can't serve your GPU. See [`rocm_install_method`](#choosing-the-rocm-install-method) to force one path. When the pinned ROCm version changes, Lemonade deletes older runtimes from both folders at startup unless another running Lemonade server is using them, so a dev build that pins a different ROCm version should use its own cache by setting `LEMONADE_CACHE_DIR` (or passing a cache directory as the first argument to `lemond`).
 
 If you already have ROCm installed system-wide, Lemonade reuses it instead of downloading a second copy when it can find a matching version. It locates the install root in this order, using the first directory that contains the HIP runtime (`bin\amdhip64.dll` or `bin\amdhip64_<version>.dll` on Windows, `lib{,64}/libamdhip64.so` on Linux):
 

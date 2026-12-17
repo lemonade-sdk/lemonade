@@ -8,16 +8,33 @@
 #include <utility>
 #include <vector>
 #include "lemon/backends/backend_descriptor.h"
+#include "lemon/utils/long_path.h"
 
 namespace fs = std::filesystem;
 
 // Forward declare DownloadProgressCallback to avoid heavy model_manager.h include
 namespace lemon {
+    namespace utils { struct HttpResponse; }
     struct DownloadProgress;
     using DownloadProgressCallback = std::function<bool(const DownloadProgress&)>;
 }
 
 namespace lemon::backends {
+    struct BackendAsset {
+        std::string filename;
+        std::string directory;
+        std::vector<std::string> required_files;
+
+        bool is_complete(const std::string& root) const {
+            for (const auto& file : required_files) {
+                if (!fs::is_regular_file(utils::long_path(fs::path(root) / directory / file))) {
+                    return false;
+                }
+            }
+            return !required_files.empty();
+        }
+    };
+
     struct InstallParams {
         std::string repo;      // GitHub "org/repo"
         std::string filename;  // Release asset filename
@@ -43,11 +60,19 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
+                                                               const std::string& version);
+        AdditionalAssetsFn additional_assets_fn = nullptr;
+        using AssetHashFn = std::string(*)(const std::string& version, const std::string& filename);
+        AssetHashFn asset_hash_fn = nullptr;
+
+        using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
+        BuildMatchesFn build_matches;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
-                    bool split = false)
+                    bool split = false, BuildMatchesFn matches = nullptr)
             : recipe(std::move(r)), binary(std::move(b)),
-              supports_split_archive(split), install_params_fn(fn) {}
+              supports_split_archive(split), install_params_fn(fn), build_matches(matches) {}
 
         std::string log_name() const { return recipe + " Server"; };
     };
@@ -126,7 +151,8 @@ namespace lemon::backends {
                                         const std::string& backend,
                                         DownloadProgressCallback progress_cb = nullptr,
                                         const std::string& archive_subdir = "",
-                                        const std::string& url = "");
+                                        const std::string& url = "",
+                                        const std::string& release_dir = "");
 
         /** Replace `staging_dir` with its `subdir`, so only that part of an
          *  extracted archive is installed. Throws when `subdir` escapes the
@@ -239,12 +265,23 @@ namespace lemon::backends {
 
         /** The request's source, else LEMONADE_BACKEND_SOURCE, else the config key. */
         static std::string effective_backend_source();
+        static std::string latest_loom_tag(const BackendSpec& spec, const std::string& source,
+                                           const std::function<utils::HttpResponse(const std::string&)>& get);
 
         /** Download and install TheRock ROCm tarball for the specified architecture (Linux only) */
         static void install_therock(const std::string& arch, const std::string& version,
                                    DownloadProgressCallback progress_cb = nullptr);
 
-        /** Clean up stale TheRock versions, keeping only the pinned ones */
+        enum class RuntimePin { Held, Contended, Unavailable };
+
+        /** Take (once per process) the shared lock on the pinned TheRock version so no other
+         *  Lemonade process can delete it. Retries on each call after a failure. Contended
+         *  means another process is removing it right now; Unavailable means the lock file
+         *  could not be opened. */
+        static RuntimePin ensure_runtime_pin();
+
+        /** Remove TheRock runtimes that are neither the pinned version nor locked by a
+         *  running lemond. */
         static void cleanup_old_therock_versions();
 
         /** Back-compat single-directory accessor. See get_therock_lib_paths() for why multi-dir is needed. */
@@ -293,8 +330,28 @@ namespace lemon::backends {
         /** Get the path where the version indicator is installed. Does not check existence. */
         static std::string get_installed_version_file(const BackendSpec& spec, const std::string& backend);
 
+        // Managed llama.cpp CUDA archive's SM target, or "" for legacy/external binaries.
+        static std::string get_installed_llamacpp_cuda_asset_arch();
+
         /** Get the install directory for the backend. Generally only used internally by BackendUtils */
         static std::string get_install_directory(const std::string& dir_name, const std::string& backend);
+
+        /** The channel directory the install in <recipe_dir>/rocm belongs in:
+         *  rocm-nightly when its version.txt starts with `nightly_version_prefix`,
+         *  otherwise `active_backend`. */
+        static std::string unchanneled_rocm_install_backend(
+            const std::string& recipe_dir, const std::string& active_backend,
+            const std::string& nightly_version_prefix);
+
+        /** A recipe that gains ROCm channels installed into <recipe_dir>/rocm before.
+         *  Move that install to <recipe_dir>/<channel_backend> so it keeps working and
+         *  is upgraded in place. If that directory already exists, nothing can reach
+         *  the old install any more, so it is removed. An install that
+         *  `configured_bin` (the recipe's rocm_bin setting) points into is left
+         *  alone, since moving it would break that path. Never throws. */
+        static void adopt_unchanneled_rocm_install(const std::string& recipe_dir,
+                                                   const std::string& channel_backend,
+                                                   const std::string& configured_bin = "");
 
         /** Find the executable in the installation directory. Generally only used internally by BackendUtils */
         static std::string find_executable_in_install_dir(const std::string& install_dir, const std::string& binary_name);
@@ -323,9 +380,9 @@ namespace lemon::backends {
         /**
          * Append shared CUDA environment variables to env_vars.
          *
-         * Sets CUDA_VISIBLE_DEVICES to device indices matching the installed CUDA arch
-         * (unless skip_visible_devices is true or the variable is already set in the
-         * environment). On Linux, always sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
+         * Restricts CUDA_VISIBLE_DEVICES to GPUs compatible with installed_cuda_arch
+         * (default: highest supported single SM) only when needed, unless skipped or
+         * overridden by the user. On Linux, sets __NV_PRIME_RENDER_OFFLOAD=1 so the NVIDIA
          * dGPU is activated on Optimus/PRIME systems in On-Demand mode.
          *
          * Call this for every CUDA backend subprocess launch. Pass
@@ -335,7 +392,8 @@ namespace lemon::backends {
         static void apply_cuda_env_vars(
             std::vector<std::pair<std::string, std::string>>& env_vars,
             const std::string& log_tag,
-            bool skip_visible_devices = false);
+            bool skip_visible_devices = false,
+            const std::string& installed_cuda_arch = "");
 
         // Parse a single physical GPU selection like CUDA1 or ROCm0. Reject lists and
         // invalid indices: these backends run on a single selected device.

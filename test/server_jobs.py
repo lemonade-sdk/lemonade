@@ -12,6 +12,8 @@ import unittest
 
 import requests
 
+from utils.server_base import post_pull_with_registry_retry
+
 PORT = 13401
 HOST = "127.0.0.1"
 BASE = f"http://{HOST}:{PORT}/api/v1"
@@ -248,7 +250,7 @@ class JobEngineTests(unittest.TestCase):
         self.fail(f"job {job_id} cursor did not reach '{target_cursor}'")
 
     def installed_llamacpp_backend(self):
-        r = requests.get(f"{BASE}/system-info", timeout=10)
+        r = requests.get(f"{BASE}/system-info", timeout=(10, 60))
         self.assertEqual(r.status_code, 200, r.text)
         backends = r.json().get("recipes", {}).get("llamacpp", {}).get("backends", {})
         for name, info in backends.items():
@@ -261,9 +263,9 @@ class JobEngineTests(unittest.TestCase):
         if _TEST_MODEL_PREPARED:
             return
 
-        r = requests.post(
+        r = post_pull_with_registry_retry(
             f"{BASE}/pull",
-            json={
+            {
                 "model_name": TEST_MODEL_CANONICAL,
                 "checkpoint": TEST_MODEL_CHECKPOINT,
                 "recipe": "llamacpp",

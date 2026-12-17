@@ -17,7 +17,6 @@ Build-Depends:
  libcpp-httplib-dev (>> 0.26),
  libcurl4-openssl-dev,
  libjs-katex,
- libmbedtls-dev,
  libsodium-dev (>= 1.0.18),
  libspdlog-dev,
  libssl-dev,
@@ -63,6 +62,8 @@ Recommends:
  libsecret-1-0,
  podman | docker.io | docker-ce,
  crun,
+ libvulkan1,
+ mesa-vulkan-drivers,
 Description: Local LLM serving with GPU and NPU acceleration server
  Lemonade helps users run local LLMs with the highest performance by
  configuring state-of-the-art inference engines for their NPUs and GPUs.

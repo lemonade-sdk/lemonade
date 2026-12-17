@@ -33,6 +33,7 @@ inline const BackendDescriptor descriptor = {
     },
     /*supported_modes*/ {"transcription"},
     /*required_checkpoints*/ {"main"},
+    /*optional_checkpoints*/ {},
     /*default_capabilities*/ {"realtime-transcription"},
     /*web_display_name*/ "",
     /*rocm_channels*/   {},

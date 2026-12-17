@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <set>
 #include <string>
@@ -144,8 +145,9 @@ struct RoutingHelperTestHook {
     // Drive the residency-transition core with an already-canonical name (the
     // test's Router has no ModelManager, so it must skip resolve_model_name).
     static bool ensure_residency(Router& r, const std::string& model_name,
-                                 lemon::LoadPurpose load_purpose) {
-        return r.ensure_loaded_model_residency_canonical(model_name, load_purpose);
+                                 lemon::LoadPurpose load_purpose,
+                                 std::atomic<bool>* cancel = nullptr) {
+        return r.ensure_loaded_model_residency_canonical(model_name, load_purpose, cancel);
     }
 
     static void transition_residency(Router& r, const std::string& model_name,
@@ -670,6 +672,65 @@ static void test_transient_load_failure_skips_global_retry_and_allows_later_load
               subsequent_load_succeeded);
 }
 
+// ModelLoader checks residency before dispatching inference. Simulate
+// another backend's slow installation/startup with the load slot held, but
+// with load_mutex_ available, as in Router::load_model.
+static void test_resident_reuse_during_load(Router& router) {
+    using lemon::LoadPurpose;
+    RoutingHelperTestHook::add_server(router, make_standard("loading.standard"));
+    RoutingHelperTestHook::add_server(router, make_helper("loading.helper"));
+    RoutingHelperTestHook::reconcile(router, {"loading.helper"});
+    auto* dead = RoutingHelperTestHook::add_server(router, make_standard("loading.dead"));
+    dead->set_alive(false);
+
+    RoutingHelperTestHook::set_load_in_progress(router, true);
+    auto reuse = std::async(std::launch::async, [&] {
+        return RoutingHelperTestHook::ensure_residency(
+                   router, "loading.standard", LoadPurpose::UserInference) &&
+               RoutingHelperTestHook::ensure_residency(
+                   router, "loading.helper", LoadPurpose::RoutingDependency);
+    });
+    const bool completed_during_load =
+        reuse.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+
+    // A canceled waiter must not bypass admission for a missing/dead model or
+    // a residency transition while another load owns the slot.
+    auto requires_slot = [&](const std::string& model, LoadPurpose purpose) {
+        std::atomic<bool> cancel{true};
+        try {
+            RoutingHelperTestHook::ensure_residency(router, model, purpose, &cancel);
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what()) == "load cancelled";
+        }
+        return false;
+    };
+    const bool missing_waits = requires_slot("loading.missing", LoadPurpose::UserInference);
+    const bool dead_waits = requires_slot("loading.dead", LoadPurpose::UserInference);
+    const bool transition_waits = requires_slot("loading.helper", LoadPurpose::UserInference);
+
+    // Always release the simulated load before joining: the old implementation
+    // must fail the assertion, not hang the test suite.
+    RoutingHelperTestHook::set_load_in_progress(router, false);
+    const bool reused = reuse.get();
+    check("live models in their existing residency serve while another model loads",
+          completed_during_load && reused);
+    check("missing model still requires the load slot", missing_waits);
+    check("dead model still requires the load slot", dead_waits);
+    check("residency transition still requires the load slot", transition_waits &&
+          RoutingHelperTestHook::has_helper(router, "loading.helper"));
+
+    // A foreign exclusive owner must still prevent reuse, even during startup.
+    const bool exclusive = router.begin_exclusive();
+    RoutingHelperTestHook::set_load_in_progress(router, true);
+    auto foreign = std::async(std::launch::async, [&] {
+        return requires_slot("loading.standard", LoadPurpose::UserInference);
+    });
+    const bool foreign_blocked = foreign.get();
+    RoutingHelperTestHook::set_load_in_progress(router, false);
+    router.end_exclusive();
+    check("foreign exclusive session still blocks resident reuse", exclusive && foreign_blocked);
+}
+
 static void test_last_transient_lease_release_waits_for_load(Router& router) {
     const std::string model_name = "lease.load-slot";
     RoutingHelperTestHook::add_server(router, make_helper(model_name));
@@ -863,6 +924,11 @@ int main() {
         Router router(&config, &model_manager, nullptr);
         router.set_cloud_registry(&cloud_registry);
         test_transient_load_failure_skips_global_retry_and_allows_later_load(router);
+    }
+
+    {
+        Router router(&config, nullptr, nullptr);
+        test_resident_reuse_during_load(router);
     }
 
     {

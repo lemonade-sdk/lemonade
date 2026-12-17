@@ -17,13 +17,14 @@ the generator instead. Prose outside the markers is preserved. -->
 | `kokoro` | Kokoro | no | no | cpu, metal |
 | `llamacpp` | Llama.cpp GPU | yes | yes | cpu, cuda, halobox, metal, nathanw, rocm, system, vulkan |
 | `llamacpp-hrx` | HRX GPU | no | yes | hrx |
-| `loom` | Loom | no | no | hrx |
+| `loom` | Loom | yes | no | hrx, system |
 | `moonshine` | Moonshine | no | no | cpu |
 | `onnxruntime` | ONNX Runtime | no | no | cpu |
 | `openmoss` | OpenMOSS TTS | yes | no | cuda, vulkan |
 | `rocmfpx` | ROCm FPX | no | yes | rocm |
 | `ryzenai-llm` | Ryzen AI LLM | no | yes | npu |
 | `sd-cpp` | StableDiffusion.cpp | yes | no | cpu, cuda, metal, rocm, vulkan |
+| `strata` | Strata | yes | yes | cuda, metal, rocm, sycl |
 | `thenoise` | TheNoise | yes | no | cuda, rocm |
 | `thinksound` | ThinkSound | yes | no | cuda, rocm, vulkan |
 | `trellis` | TRELLIS.2 | yes | no | cuda, cuda12, rocm, vulkan |
@@ -57,6 +58,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1151) |
+| `loom` | system | experimental | native | linux | amd_gpu (gfx1151, gfx1201) |
 | `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1151, gfx120X) |
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
@@ -73,8 +75,13 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `sd-cpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `sd-cpp` | cpu | core | native | linux, windows | cpu (x86_64) |
+| `strata` | cuda | experimental | python | linux, windows | nvidia_gpu (sm_120, sm_75, sm_86, sm_89) |
+| `strata` | rocm | experimental | python | linux, windows | amd_gpu (gfx1030, gfx1031, gfx1100, gfx1101, gfx1102, gfx1151, gfx1200, gfx1201) |
+| `strata` | sycl | experimental | python | linux | intel_gpu (arc) |
+| `strata` | cuda | experimental | python | linux | nvidia_gpu (sm_121) |
+| `strata` | metal | experimental | python | macos | metal |
 | `thenoise` | rocm | core | python | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
-| `thenoise` | cuda | experimental | python | linux | nvidia_gpu |
+| `thenoise` | cuda | experimental | python | linux, windows | nvidia_gpu |
 | `thinksound` | cuda | experimental | native | linux, windows | nvidia_gpu |
 | `thinksound` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `thinksound` | rocm | experimental | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
@@ -127,6 +134,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 |--------|----------|------|---------|-------------|
 | `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
 | `gufo_args` | `--gufo-args` | ARGS | "" | Custom arguments to pass to gufo serve llm |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required |
 
 #### `llamacpp` — Llama.cpp GPU
 
@@ -136,6 +144,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp_backend` | `--llamacpp` | BACKEND | "" | LlamaCpp backend to use |
 | `llamacpp_device` | `--llamacpp-device` | DEVICES | "" | Comma-separated list of accelerator devices to use (e.g. Vulkan0) |
 | `llamacpp_args` | `--llamacpp-args` | ARGS | "" | Custom arguments to pass to llama-server |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required |
 
 #### `llamacpp-hrx` — HRX GPU
 
@@ -148,7 +157,9 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 
 | Option | CLI flag | Type | Default | Description |
 |--------|----------|------|---------|-------------|
+| `loom_backend` | `--loom` | BACKEND | "" | Loom backend to use |
 | `loom_args` | `--loom-args` | ARGS | "" | Custom arguments to pass to loom-serve |
+| `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required |
 
 #### `moonshine` — Moonshine
 
@@ -194,6 +205,15 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `video_frames` | — | SIZE | 33 | Number of video frames |
 | `fps` | — | SIZE | 16 | Video frames per second |
 | `soft_pixel_cap` | — | SIZE | 0 | Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default) |
+
+#### `strata` — Strata
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
+| `strata_backend` | `--strata` | BACKEND | "" | Strata backend to use |
+| `strata_parallel` | `--strata-parallel` | SIZE | 1 | Concurrent Strata slots (1-8); each slot allocates its own context |
+| `strata_args` | `--strata-args` | ARGS | "" | Additional Strata engine arguments; model, context and serving mode are managed by Lemonade |
 
 #### `thenoise` — TheNoise
 
@@ -284,8 +304,14 @@ Voice design is opt-in through the `voice_design_description` extension and is n
 
 ### llama.cpp (`llamacpp`)
 
-Lemonade launches `llama-server` with `--parallel 1` and leaves the upstream `--cache-ram` host prompt cache at its default. `LlamaCppServer` does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
+Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no-kv-unified` and a total `--ctx-size` of N × `ctx_size` when `parallel_requests` is N (see [Parallel Requests](../guide/configuration/multi-model.md#parallel-requests)), and leaves the upstream `--cache-ram` host prompt cache at its default. `LlamaCppServer` does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
+
+### Strata (`strata`)
+
+Experimental; maintained by Julian Xhokaxhiu. Runs supported Qwen models using shared weights and Strata's bundled Python preparation tools/server. Engine and Control follow `backend_versions.json`; models are registered in `server_models.json`. Flash MTP (~5.2 GB on first load, `--mtp off` to disable), KV streaming and slot telemetry use upstream support. Memory filtering uses model-compatible devices, with system RAM for integrated AMD GPUs and Apple Silicon and the device memory pool otherwise.
+
+To upgrade Strata, bump its release pins. Exact asset names and hashes come from that release's checksum and Control install manifests, cached in memory without GitHub API lookups. A complete pinned install can be reused on metadata fetch failure unless installation is forced.
 
 ### Backend auto-selection
 
-When a recipe's backend is not pinned in `config.json` (the `backend` key is absent or `"auto"`), the default backend reported in `system-info` — and used by `RecipeOptions` when resolving `*_backend` options — is chosen as follows: the first supported backend in `RECIPE_DEFS` preference order wins, unless a later supported backend is already locally installed (state `installed`, `update_available`, or `update_required`) while the earlier candidates are merely installable. In that case the first installed one wins. This makes explicitly installing a variant (e.g. the Vulkan build of a GPU backend) an effective override: auto-selection uses what is on disk instead of downloading the preference-order winner. An explicit `backend` value in `config.json` always takes precedence over both rules. The llamacpp `system` variant is never auto-selected unless `prefer_system` is set.
+When a recipe's backend is not pinned in `config.json` (the `backend` key is absent or `"auto"`), the default backend reported in `system-info` — and used by `RecipeOptions` when resolving `*_backend` options — is chosen as follows: the first supported backend in `RECIPE_DEFS` preference order wins, unless a later supported backend is already locally installed (state `installed`, `update_available`, or `update_required`) while the earlier candidates are merely installable, or has an explicit binary path override (`*_bin` in `config.json` or `LEMONADE_<SECTION>_<VARIANT>_BIN`). In those cases an explicit binary path override wins over non-overridden backends (including `system`), and otherwise the first installed one wins. This makes explicitly installing a variant (e.g. the Vulkan build of a GPU backend) or pointing `*_bin` at a custom binary an effective override: auto-selection uses what is configured on disk instead of downloading the preference-order winner. An explicit `backend` value in `config.json` always takes precedence over these rules. During auto-selection, a `system` variant (such as `llamacpp:system` or `loom:system`) is only preferred as `default_backend` when `prefer_system` is enabled for that recipe; when `prefer_system` is `false`, auto-selection omits it from `default_backend` in `system-info` (while an explicit `backend` such as `loom.backend=system` is still reported as `default_backend`), though `RecipeOptions` can still fall back to it if no other backend for the recipe is supported. When `loom:system` is auto-selected, model loading also checks `loom-serve --version` against the bundle's pinned Loom SDK release and falls back to the managed `loom:hrx` backend if the system SDK does not match.

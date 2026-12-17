@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -30,6 +32,90 @@ inline const std::set<std::string>& cuda_supported_archs() {
         "sm_121",  // Blackwell    (GB10 / Thor SoC)
     };
     return archs;
+}
+
+// b12644 is the first shipped CUDA 13.2 release with sm_all assets.
+inline int llamacpp_cuda_build_number(const std::string& tag) {
+    if (tag.size() < 2 || tag.size() > 10 || tag.front() != 'b' ||
+        !std::all_of(tag.begin() + 1, tag.end(),
+                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return 0;
+    }
+    return std::stoi(tag.substr(1));
+}
+
+inline bool llamacpp_cuda_has_sm_all(const std::string& tag) {
+    return llamacpp_cuda_build_number(tag) >= 12644;
+}
+
+// sm_all is an asset target, never a hardware family. Keep unshipped
+// architectures (including pre-Turing GPUs) out of every CUDA asset.
+inline bool cuda_asset_covers_arch(const std::string& asset,
+                                   const std::string& arch) {
+    return cuda_supported_archs().count(arch) &&
+           (asset == arch || asset == "sm_all");
+}
+
+// Return no mask when every available GPU is compatible. If some GPUs must
+// be hidden, use UUIDs rather than guessing CUDA's runtime ordinals. A missing
+// safe mask is distinct from "no filtering needed".
+inline std::optional<std::string> cuda_visibility_for_asset(
+        const std::string& asset,
+        const std::vector<std::pair<std::string, std::string>>& devices) {
+    bool incompatible = false;
+    std::string mask;
+    for (const auto& [arch, uuid] : devices) {
+        if (!cuda_asset_covers_arch(asset, arch)) {
+            incompatible = true;
+        } else if (!uuid.empty()) {
+            if (!mask.empty()) mask += ",";
+            mask += uuid;
+        }
+    }
+    if (!incompatible) return std::string{};
+    if (mask.empty()) return std::nullopt;
+    return mask;
+}
+
+inline std::string select_cuda_asset_arch(const std::vector<std::string>& archs,
+                                          bool allow_mixed) {
+    std::set<std::string> supported;
+    std::string best;
+    int best_sm = 0;
+    for (const auto& arch : archs) {
+        if (!cuda_supported_archs().count(arch)) continue;
+        supported.insert(arch);
+        const int sm = std::stoi(arch.substr(3));
+        if (sm > best_sm) {
+            best_sm = sm;
+            best = arch;
+        }
+    }
+    return allow_mixed && supported.size() > 1 ? "sm_all" : best;
+}
+
+inline std::string llamacpp_cuda_asset_arch(const std::string& filename) {
+    const auto pos = filename.find("-cuda-");
+    if (pos == std::string::npos) return "";
+    const auto start = pos + 6;
+    const auto end = filename.find('-', start);
+    if (end == std::string::npos) return "";
+    const auto arch = filename.substr(start, end - start);
+    return arch == "sm_all" || cuda_supported_archs().count(arch) ? arch : "";
+}
+
+// The version check is separate; comparing the complete asset filename also
+// protects against reusing an archive from a different host platform.
+inline bool llamacpp_cuda_asset_matches(const std::string& installed,
+                                       const std::string& requested) {
+    if (installed.empty()) return false;
+    if (installed == requested) return true;
+    const auto arch = llamacpp_cuda_asset_arch(requested);
+    if (llamacpp_cuda_asset_arch(installed) != "sm_all" ||
+        !cuda_supported_archs().count(arch)) return false;
+    auto equivalent = installed;
+    equivalent.replace(equivalent.find("-cuda-") + 6, 6, arch);
+    return equivalent == requested;
 }
 
 // Map a CUDA Compute Capability "MAJOR.MINOR" string to the sm_XX token used
@@ -185,17 +271,16 @@ inline std::string nvidia_driver_version_from_windows(const std::string& version
     return std::to_string(std::stoi(tail.substr(0, 3))) + "." + tail.substr(3);
 }
 
-// Oldest NVIDIA driver that can run a backend's CUDA binaries. Empty when no minimum
-// is enforced. llamacpp:cuda is built with CUDA 12.9 (lemonade-sdk/llama.cpp release
-// workflow), and CUDA minor-version compatibility lets any 12.x build run on the
-// CUDA 12.0 driver floor, so these are that floor rather than the 12.9 toolkit's own
-// minimum. They must move if the build switches CUDA major versions.
+// Oldest NVIDIA driver that can run a backend's CUDA binaries under minor
+// version compatibility. The managed llama.cpp CUDA 13.x builds require R580.
+// Preserve the previous CUDA 12 floor for explicit legacy pins/local binaries.
 inline std::string cuda_min_driver_version(const std::string& recipe,
                                            const std::string& backend,
-                                           const std::string& os) {
+                                           const std::string& os,
+                                           bool legacy_cuda = false) {
     if (recipe == "llamacpp" && backend == "cuda") {
-        if (os == "windows") return "528.33";
-        if (os == "linux") return "525.60.13";
+        if (os == "windows") return legacy_cuda ? "528.33" : "580";
+        if (os == "linux") return legacy_cuda ? "525.60.13" : "580";
     }
     return "";
 }
@@ -489,6 +574,106 @@ inline std::string kfd_gpu_properties(const std::filesystem::path& kfd_nodes_dir
         }
     }
     return "";
+}
+
+// Outcome of opening one /dev/accel node: `open_errno` is 0 when it opened, and `cols`
+// is the AIE column count the driver reported (0 when unknown).
+struct NpuOpenResult {
+    int open_errno = 0;
+    uint32_t cols = 0;
+};
+
+// `access_denied` is set only when no node yielded a compatible NPU and at least one
+// amdxdna node failed to open with EACCES or EPERM.
+struct NpuDetection {
+    std::string family;
+    bool access_denied = false;
+    int access_errno = 0;
+    std::string denied_device;
+    std::vector<std::string> missing_devices;
+};
+
+inline bool pci_has_xdna2_npu(const std::filesystem::path& pci_devices_dir) {
+    namespace fs = std::filesystem;
+
+    if (!fs::exists(pci_devices_dir) || !fs::is_directory(pci_devices_dir)) {
+        return false;
+    }
+    auto read_sysfs = [](const fs::path& p) {
+        std::ifstream is(p);
+        std::string s;
+        is >> s;
+        return s;
+    };
+    for (const auto& pci_entry : fs::directory_iterator(pci_devices_dir)) {
+        if (!pci_entry.is_directory()) continue;
+
+        const fs::path class_path = pci_entry.path() / "class";
+        const fs::path vendor_path = pci_entry.path() / "vendor";
+        const fs::path device_path = pci_entry.path() / "device";
+        const fs::path revision_path = pci_entry.path() / "revision";
+        if (!fs::exists(class_path) || !fs::exists(vendor_path) || !fs::exists(device_path) ||
+            !fs::exists(revision_path)) {
+            continue;
+        }
+        if (read_sysfs(class_path) != "0x118000" || read_sysfs(vendor_path) != "0x1022") {
+            continue;
+        }
+        const std::string revision = read_sysfs(revision_path);
+        if (read_sysfs(device_path) == "0x17f0" &&
+            (revision == "0x10" || revision == "0x11" || revision == "0x20")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Walks the amdxdna nodes under `accel_sysfs_dir`, opening each matching node in
+// `dev_accel_dir` through `open_node`. A node that opens and reports 8 columns, or
+// one that opens on a machine whose PCI IDs identify an XDNA2 NPU, is XDNA2.
+inline NpuDetection detect_npu_arch_linux(
+    const std::filesystem::path& accel_sysfs_dir,
+    const std::filesystem::path& dev_accel_dir,
+    const std::filesystem::path& pci_devices_dir,
+    const std::function<NpuOpenResult(const std::filesystem::path& device)>& open_node) {
+    namespace fs = std::filesystem;
+
+    NpuDetection result;
+    if (!fs::exists(accel_sysfs_dir) || !fs::is_directory(accel_sysfs_dir)) {
+        return result;
+    }
+
+    for (const auto& entry : fs::directory_iterator(accel_sysfs_dir)) {
+        if (!entry.is_directory() && !entry.is_symlink()) {
+            continue;
+        }
+        const fs::path driver_link = entry.path() / "device" / "driver";
+        if (!fs::exists(driver_link) || fs::read_symlink(driver_link).filename() != "amdxdna") {
+            continue;
+        }
+
+        const fs::path accel_dev = dev_accel_dir / entry.path().filename();
+        if (!fs::exists(accel_dev)) {
+            result.missing_devices.push_back(accel_dev.string());
+            continue;
+        }
+
+        const NpuOpenResult opened = open_node(accel_dev);
+        if (opened.open_errno != 0) {
+            if ((opened.open_errno == EACCES || opened.open_errno == EPERM) && !result.access_denied) {
+                result.access_denied = true;
+                result.access_errno = opened.open_errno;
+                result.denied_device = accel_dev.string();
+            }
+            continue;
+        }
+        if (opened.cols == 8 || pci_has_xdna2_npu(pci_devices_dir)) {
+            NpuDetection found;
+            found.family = "XDNA2";
+            return found;
+        }
+    }
+    return result;
 }
 
 }  // namespace lemon::system_info_detail

@@ -20,6 +20,9 @@ public:
     // `mesh_ingress` is true only for the listener behind the Nexus mesh: there the SDK's
     // X-Nexus-* peer headers are trusted; every other listener drops them.
     void install(httplib::Server& server, bool mesh_ingress = false);
+    // These routes leave out only the RouteRegistry's paths, so every POST, PUT, PATCH and
+    // DELETE route must be added to the registry, and before this is called.
+    void install_not_found_routes(httplib::Server& server);
 
     bool is_admin_request(const httplib::Request& req) const;
 

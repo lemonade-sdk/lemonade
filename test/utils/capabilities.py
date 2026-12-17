@@ -70,6 +70,7 @@ CAPABILITIES = {
                 "slots": True,
                 "tokenize": True,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "LFM2-1.2B-GGUF",
@@ -77,6 +78,25 @@ CAPABILITIES = {
                 "embedding": "nomic-embed-text-v2-moe-GGUF",
                 "reranking": "jina-reranker-v1-tiny-en-GGUF",
             },
+        },
+        "strata": {
+            "backends": ["cuda", "rocm"],
+            "supports": {
+                "chat_completions": True,
+                "chat_completions_streaming": True,
+                "chat_completions_async": True,
+                "responses_api": True,
+                "responses_api_streaming": True,
+                "tool_calls": True,
+                "tool_calls_streaming": True,
+                "static_max_context_window": True,
+            },
+            "test_models": {
+                "llm": "Qwen3.6-35B-A3B-Strata",
+                "tool_calling": "Qwen3.6-35B-A3B-Strata",
+            },
+            "chat_extra_body": {"enable_thinking": False},
+            "responses_extra_body": {"reasoning": {"effort": "none"}},
         },
         "llamacpp-hrx": {
             "backends": ["hrx"],
@@ -92,6 +112,7 @@ CAPABILITIES = {
             "supports": {
                 "chat_completions": True,
                 "chat_completions_streaming": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "Qwen3.5-0.8B-Loom",
@@ -143,7 +164,7 @@ CAPABILITIES = {
                 "static_max_context_window": True,
             },
             "test_models": {
-                "llm": "Qwen3.8-Flash-Next-Halogen",
+                "llm": "Qwen4-35B-A3B-Halogen",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},
@@ -248,6 +269,7 @@ CAPABILITIES = {
                 "generation_parameters": False,
                 "slots": False,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "llama3.2-1b-FLM",

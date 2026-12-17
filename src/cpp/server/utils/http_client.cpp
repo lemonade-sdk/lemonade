@@ -18,7 +18,7 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-#include <mbedtls/md.h>
+#include <openssl/evp.h>
 
 namespace fs = std::filesystem;
 
@@ -27,9 +27,10 @@ namespace utils {
 
 std::atomic<bool> g_download_cancelled{false};
 
-std::atomic<long> HttpClient::default_timeout_seconds_{300};
-
 std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
+std::atomic<long> HttpClient::inference_io_idle_timeout_seconds_{
+    HttpClient::kDefaultInferenceInactivityTimeoutSeconds};
+std::atomic<long> HttpClient::legacy_global_timeout_seconds_{0};
 
 // Serializes transfers so concurrent downloads cannot exceed the cap in aggregate.
 static std::mutex g_download_gate;
@@ -40,15 +41,14 @@ namespace {
 // full request timeout.
 constexpr long kConnectTimeoutSeconds = 30;
 
-// Resolves the 0-means-default convention shared by every request method.
-// Without this, curl reads 0 as "no timeout" and a silent upstream parks the
-// calling httplib worker permanently.
+// Only the previously global-dependent default inherits the legacy override.
+// Explicit deadlines and unlimited inference retain their own semantics.
 long effective_timeout(long timeout_seconds) {
     if (timeout_seconds == HttpClient::kNoTimeout) {
         return 0;
     }
     return timeout_seconds > 0 ? timeout_seconds
-                               : HttpClient::get_default_timeout();
+                               : HttpClient::legacy_timeout_or_default(HttpClient::kDefaultRequestTimeoutSeconds);
 }
 
 static std::string trim_copy(const std::string& value) {
@@ -148,48 +148,31 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const std::string& git_blob_prefix) {
     HashCheckResult result;
 
-    const mbedtls_md_type_t md_type =
-        (expected.algorithm == "sha256") ? MBEDTLS_MD_SHA256 :
-        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? MBEDTLS_MD_SHA1 :
-        MBEDTLS_MD_NONE;
+    const EVP_MD* md =
+        (expected.algorithm == "sha256") ? EVP_sha256() :
+        (expected.algorithm == "sha1" || expected.algorithm == "git-sha1") ? EVP_sha1() :
+        nullptr;
 
-    if (md_type == MBEDTLS_MD_NONE) {
+    if (!md) {
         result.error = "unsupported hash algorithm: " + expected.algorithm;
         return result;
     }
 
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(md_type);
-    if (!md_info) {
-        result.error = "mbedTLS digest algorithm is unavailable: " + expected.algorithm;
-        return result;
-    }
-
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    auto cleanup = [&ctx]() {
-        mbedtls_md_free(&ctx);
-    };
-
-    if (mbedtls_md_setup(&ctx, md_info, 0) != 0 ||
-        mbedtls_md_starts(&ctx) != 0) {
-        cleanup();
-        result.error = "failed to initialize mbedTLS digest context";
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(
+        EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1) {
+        result.error = "failed to initialize OpenSSL digest context";
         return result;
     }
 
     if (!git_blob_prefix.empty() &&
-        mbedtls_md_update(&ctx,
-                          reinterpret_cast<const unsigned char*>(git_blob_prefix.data()),
-                          git_blob_prefix.size()) != 0) {
-        cleanup();
-        result.error = "failed to hash Git blob prefix with mbedTLS";
+        EVP_DigestUpdate(ctx.get(), git_blob_prefix.data(), git_blob_prefix.size()) != 1) {
+        result.error = "failed to hash Git blob prefix with OpenSSL";
         return result;
     }
 
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
-        cleanup();
         result.error = "failed to open file for hash verification";
         return result;
     }
@@ -200,29 +183,24 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
-            mbedtls_md_update(&ctx, buffer.data(), static_cast<size_t>(count)) != 0) {
-            cleanup();
-            result.error = "failed while hashing file with mbedTLS";
+            EVP_DigestUpdate(ctx.get(), buffer.data(), static_cast<size_t>(count)) != 1) {
+            result.error = "failed while hashing file with OpenSSL";
             return result;
         }
     }
     if (file.bad()) {
-        cleanup();
         result.error = "failed while reading file for hash verification";
         return result;
     }
 
-    unsigned char digest[MBEDTLS_MD_MAX_SIZE] = {};
-    if (mbedtls_md_finish(&ctx, digest) != 0) {
-        cleanup();
-        result.error = "failed to finalize mbedTLS digest";
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
+    unsigned int digest_len = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &digest_len) != 1) {
+        result.error = "failed to finalize OpenSSL digest";
         return result;
     }
 
-    const size_t digest_len = static_cast<size_t>(mbedtls_md_get_size(md_info));
-    cleanup();
-
-    result.actual = bytes_to_hex(digest, digest_len);
+    result.actual = bytes_to_hex(digest, static_cast<size_t>(digest_len));
     result.ok = (lower_copy(result.actual) == expected.value);
     return result;
 }
@@ -376,33 +354,62 @@ static bool redirect_target_allowed(HttpSecurityPolicy policy, const std::string
     return policy == HttpSecurityPolicy::AllowInsecureHttp && origin.rfind("http://", 0) == 0;
 }
 
-static int post_cancel_xferinfo_callback(void* clientp, curl_off_t, curl_off_t, curl_off_t,
-                                         curl_off_t) {
-    if (!clientp) return 0;
-    auto* token = static_cast<const RequestCancelToken*>(clientp);
+struct ResponseProgress {
+    const RequestCancelToken* cancel = nullptr;
+    const std::function<bool()>* should_cancel = nullptr;
+    long inactivity_seconds = 0;
+    curl_off_t received_bytes = 0;
+    curl_off_t uploaded_bytes = 0;
+    std::chrono::steady_clock::time_point last_received = std::chrono::steady_clock::now();
+    bool timed_out = false;
+};
+
+static int response_progress_callback(void* clientp, curl_off_t, curl_off_t dlnow,
+                                      curl_off_t, curl_off_t ulnow) {
+    auto* data = static_cast<ResponseProgress*>(clientp);
+    if (!data) return 0;
+
     try {
-        return token->cancelled();
+        if ((data->cancel && data->cancel->cancelled()) ||
+            (data->should_cancel && *data->should_cancel && (*data->should_cancel)())) {
+            return 1;
+        }
     } catch (...) {
-        // Never allow a C++ exception to cross libcurl's C callback boundary.
-        // Failing closed is safer than leaving an orphaned upstream request.
+        // A cancellation callback must never throw through libcurl.
         return 1;
     }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (dlnow > data->received_bytes || ulnow > data->uploaded_bytes) {
+        data->received_bytes = dlnow;
+        data->uploaded_bytes = ulnow;
+        data->last_received = now;
+    }
+    if (data->inactivity_seconds > 0 &&
+        std::chrono::duration_cast<std::chrono::seconds>(now - data->last_received).count() >=
+            data->inactivity_seconds) {
+        data->timed_out = true;
+        return 1;
+    }
+    return 0;
 }
 
-static int stream_cancel_xferinfo_callback(void* clientp, curl_off_t, curl_off_t,
-                                           curl_off_t, curl_off_t) {
-    auto* should_cancel = static_cast<std::function<bool()>*>(clientp);
-    if (!should_cancel || !*should_cancel) {
-        return 0;
-    }
+struct ResponseHeaderData {
+    std::map<std::string, std::string>* headers;
+    ResponseProgress* progress;
+};
 
-    try {
-        return (*should_cancel)() ? 1 : 0;
-    } catch (...) {
-        // Never allow a C++ exception to cross libcurl's C callback boundary.
-        // Failing closed is safer than leaving an orphaned upstream request.
-        return 1;
-    }
+static size_t response_activity_header_callback(
+    char* buffer, size_t size, size_t nitems, void* userdata) {
+    auto* data = static_cast<ResponseHeaderData*>(userdata);
+    data->progress->last_received = std::chrono::steady_clock::now();
+    return response_header_callback(buffer, size, nitems, data->headers);
+}
+
+static void enable_response_progress(CURL* curl, ResponseProgress& progress) {
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, response_progress_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 }
 
 namespace {
@@ -453,7 +460,6 @@ struct ProgressData {
     bool cancelled = false;
     bool stalled = false;
     long stalled_after = 0;
-    bool waiting_for_first_byte = false;
     bool expect_partial_response = false;
     bool range_ignored = false;
     // A resumed transfer accepts a body from the one offset it asked for.
@@ -461,7 +467,9 @@ struct ProgressData {
     bool range_offset_matches = false;
     bool range_mismatch = false;
     long current_response_code = 0;
-    int no_progress_timeout = 0;
+    long no_progress_timeout = 0;
+    long legacy_first_byte_timeout = 0;
+    bool waiting_for_first_byte = false;
     curl_off_t last_downloaded = 0;
     std::chrono::steady_clock::time_point last_progress_time = std::chrono::steady_clock::now();
 };
@@ -546,7 +554,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
             data->current_response_code != 304;
 
         if (response_can_have_body) {
-            data->waiting_for_first_byte = true;
+            data->waiting_for_first_byte = data->legacy_first_byte_timeout > 0;
             data->last_progress_time = std::chrono::steady_clock::now();
         }
     }
@@ -590,10 +598,8 @@ static int progress_callback(void* clientp, curl_off_t dltotal, curl_off_t dlnow
         const auto idle_seconds = std::chrono::duration_cast<std::chrono::seconds>(
             now - data->last_progress_time).count();
 
-        const long stall_timeout =
-            data->waiting_for_first_byte
-                ? static_cast<long>(data->no_progress_timeout) * 5L
-                : static_cast<long>(data->no_progress_timeout);
+        const long stall_timeout = data->waiting_for_first_byte
+            ? data->legacy_first_byte_timeout : data->no_progress_timeout;
 
         if (idle_seconds >= stall_timeout) {
             data->stalled = true;
@@ -729,10 +735,10 @@ HttpResponse perform_request(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
 
+    ResponseProgress progress;
+    progress.cancel = &cancel;
     if (cancel.flag != nullptr || cancel.should_cancel != nullptr) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, post_cancel_xferinfo_callback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancel);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        enable_response_progress(curl, progress);
     }
 
     // Add custom headers
@@ -816,11 +822,15 @@ HttpResponse HttpClient::post(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, effective_timeout(timeout_seconds));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
-
-    if (cancel.flag != nullptr || cancel.should_cancel != nullptr) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, post_cancel_xferinfo_callback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancel);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    ResponseProgress progress;
+    progress.cancel = &cancel;
+    progress.inactivity_seconds = timeout_seconds == kNoTimeout
+        ? inference_io_idle_timeout_seconds() : 0;
+    ResponseHeaderData header_data{&response.headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
+    if (progress.inactivity_seconds > 0 || cancel.flag || cancel.should_cancel) {
+        enable_response_progress(curl, progress);
     }
 
     // Add custom headers
@@ -845,6 +855,9 @@ HttpResponse HttpClient::post(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
 
     CURLcode res = curl_easy_perform(curl);
+    if (progress.timed_out) {
+        res = CURLE_OPERATION_TIMEDOUT;
+    }
 
     if (res != CURLE_OK) {
         std::string error = "CURL error: " + std::string(curl_easy_strerror(res));
@@ -900,11 +913,6 @@ HttpResponse HttpClient::post_multipart(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_header_callback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response.headers);
-    if (cancel.flag != nullptr || cancel.should_cancel != nullptr) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, post_cancel_xferinfo_callback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancel);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    }
     if (!apply_http_security_policy(curl, policy, false)) {
         curl_mime_free(mime);
         curl_easy_cleanup(curl);
@@ -913,8 +921,21 @@ HttpResponse HttpClient::post_multipart(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, effective_timeout(timeout_seconds));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
+    ResponseProgress progress;
+    progress.cancel = &cancel;
+    progress.inactivity_seconds = timeout_seconds == kNoTimeout
+        ? inference_io_idle_timeout_seconds() : 0;
+    ResponseHeaderData header_data{&response.headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
+    if (progress.inactivity_seconds > 0 || cancel.flag || cancel.should_cancel) {
+        enable_response_progress(curl, progress);
+    }
 
     CURLcode res = curl_easy_perform(curl);
+    if (progress.timed_out) {
+        res = CURLE_OPERATION_TIMEDOUT;
+    }
 
     if (res != CURLE_OK) {
         std::string error = "CURL error: " + std::string(curl_easy_strerror(res));
@@ -944,6 +965,7 @@ struct StreamCallbackData {
     CURL* curl = nullptr;
     std::function<void(int)>* on_status = nullptr;
     bool status_reported = false;
+    bool callback_stopped = false;
 };
 
 // Static C-style callback function
@@ -965,6 +987,7 @@ static size_t stream_write_callback(char* ptr, size_t size, size_t nmemb, void* 
         }
 
         if (!(*(data->callback))(ptr, total_size)) {
+            data->callback_stopped = true;
             return 0; // Signal error to stop transfer
         }
 
@@ -986,7 +1009,8 @@ HttpResponse HttpClient::post_stream(const std::string& url,
                                      std::function<void(int)> on_status,
                                      HttpSecurityPolicy policy,
                                      std::function<bool()> should_cancel,
-                                     std::map<std::string, std::string>* out_response_headers) {
+                                     std::map<std::string, std::string>* out_response_headers,
+                                     const StreamRequestOptions& options) {
     CURL* curl = curl_easy_init();
     if (!curl) {
         throw std::runtime_error("Failed to initialize CURL");
@@ -1014,18 +1038,23 @@ HttpResponse HttpClient::post_stream(const std::string& url,
         curl_easy_cleanup(curl);
         throw std::runtime_error("Failed to apply HTTP security policy");
     }
-    // A total timeout would kill a long but healthy generation, so the timeout
-    // bounds upstream silence instead of duration.
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, effective_timeout(timeout_seconds));
+    // An idle deadline is not a total generation deadline. Count received
+    // upstream bytes, not average throughput or downstream SSE heartbeats.
+    ResponseProgress progress;
+    progress.should_cancel = &should_cancel;
+    progress.inactivity_seconds = timeout_seconds == kNoTimeout
+        ? inference_io_idle_timeout_seconds() : effective_timeout(timeout_seconds);
+    ResponseHeaderData header_data{out_response_headers, &progress};
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_activity_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    if (options.total_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.total_timeout_ms);
+    if (options.connection_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connection_timeout_ms);
+    if (options.direct_connection) curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
-
-    if (should_cancel) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, stream_cancel_xferinfo_callback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &should_cancel);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    }
+    enable_response_progress(curl, progress);
 
     // Add custom headers
     bool has_content_type = false;
@@ -1049,6 +1078,9 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
 
     CURLcode res = curl_easy_perform(curl);
+    if (progress.timed_out) {
+        res = CURLE_OPERATION_TIMEDOUT;
+    }
 
     // Get response code before checking for errors
     long response_code;
@@ -1061,6 +1093,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     // to classify. CURLE_ABORTED_BY_CALLBACK is the expected result when the
     // downstream cancellation predicate fires before the backend emits data.
     if (res != CURLE_OK &&
+        !(res == CURLE_OPERATION_TIMEDOUT && options.total_timeout_ms > 0) &&
         res != CURLE_PARTIAL_FILE &&
         res != CURLE_RECV_ERROR &&
         res != CURLE_WRITE_ERROR &&
@@ -1074,7 +1107,7 @@ HttpResponse HttpClient::post_stream(const std::string& url,
 
     // Log if we got a non-OK CURL code but continue so the stream layer can make
     // the protocol-aware decision.
-    if (res != CURLE_OK) {
+    if (res != CURLE_OK && !(options.total_timeout_ms > 0 && callback_data.callback_stopped)) {
         LOG(WARNING, "HttpClient") << "Stream ended with: " << response.curl_error
                   << " (response code: " << response_code << ")" << std::endl;
     }
@@ -1146,11 +1179,23 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         curl_easy_setopt(curl, CURLOPT_RANGE, "0-");
     }
 
-    const int no_progress_timeout = static_cast<int>(effective_timeout(options.no_progress_timeout));
+    // Only the automatic download policy used to inherit global_timeout.
+    // Explicit per-download limits (including -1 = disabled) are unchanged.
+    const long legacy = legacy_global_timeout_seconds();
+    const long no_progress_timeout = options.no_progress_timeout < 0
+        ? 0L : (options.no_progress_timeout > 0 ? options.no_progress_timeout
+            : (legacy > 0 ? legacy : DownloadOptions::kDefaultNoProgressTimeoutSeconds));
     auto prog_data = std::make_unique<ProgressData>();
     prog_data->callback = callback;
     prog_data->cancel = &cancel;
     prog_data->no_progress_timeout = no_progress_timeout;
+    if (options.no_progress_timeout == 0 && legacy > 0) {
+        // The old default also allowed 5x global_timeout after response headers
+        // until the first body byte. Do not silently shorten that grace period.
+        const long limit = (std::numeric_limits<long>::max)();
+        const long grace = legacy > limit / 5 ? limit : legacy * 5;
+        prog_data->legacy_first_byte_timeout = (std::max)(no_progress_timeout, grace);
+    }
     prog_data->last_progress_time = std::chrono::steady_clock::now();
     DownloadSink sink;
     sink.file = fp;
@@ -1745,20 +1790,33 @@ bool HttpClient::is_reachable(const std::string& url,
                               int timeout_seconds,
                               HttpSecurityPolicy policy,
                               bool accept_redirect) {
+    std::string outcome;
+    return is_reachable(url, timeout_seconds, policy, accept_redirect, outcome);
+}
+
+bool HttpClient::is_reachable(const std::string& url,
+                              int timeout_seconds,
+                              HttpSecurityPolicy policy,
+                              bool accept_redirect,
+                              std::string& outcome) {
     CURL* curl = curl_easy_init();
     if (!curl) {
+        outcome = "curl_easy_init failed";
         return false;
     }
 
     std::string response_body;
+    char error_buffer[CURL_ERROR_SIZE] = {};
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lemon.cpp/1.0");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
     if (!apply_http_security_policy(curl, policy, false)) {
         curl_easy_cleanup(curl);
+        outcome = "HTTP security policy could not be applied";
         return false;
     }
 
@@ -1766,13 +1824,19 @@ bool HttpClient::is_reachable(const std::string& url,
 
     if (res != CURLE_OK) {
         curl_easy_cleanup(curl);
+        outcome = "curl error " + std::to_string(static_cast<int>(res)) + " (" +
+                  curl_easy_strerror(res) + ")";
+        if (error_buffer[0] != '\0') {
+            outcome += ": " + std::string(error_buffer);
+        }
         return false;
     }
 
     // Check HTTP status code
-    long response_code;
+    long response_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
     curl_easy_cleanup(curl);
+    outcome = "HTTP " + std::to_string(response_code);
 
     if (accept_redirect && response_code >= 300 && response_code < 400) {
         return true;

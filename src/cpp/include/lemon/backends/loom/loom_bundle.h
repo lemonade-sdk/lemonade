@@ -15,13 +15,23 @@ using json = nlohmann::json;
 inline constexpr const char* kCardFile = "model.json";
 inline constexpr const char* kLockFile = "model.json.lock";
 inline constexpr const char* kInfoFile = "info.json";
-inline constexpr const char* kCompleteMarker = ".lemonade-loom.json";
+inline constexpr const char* kConfigFile = "llm_config.json";
 // Bound on the card, lock, and info.json read while inspecting a repository.
 inline constexpr std::uint64_t kMaxMetadataBytes = 8 * 1024 * 1024;
-// Loom release the bundles are fetched for: the loom-fun tag of the cards this
-// loom-serve reads, and the backend_versions.json pin. A snapshot Lemonade recorded
-// for another release (an older card loom-serve rejects) is fetched again.
-inline constexpr const char* kBundleRevision = "v0.2.0";
+
+struct SdkRelease {
+    std::string version;
+    std::string tag;
+};
+
+SdkRelease sdk_release(const json& config, const json& info);
+
+// Newest model.json schema_version this Lemonade reads.
+inline constexpr int kCardSchemaVersion = 1;
+bool supports_card(const json& card);
+// The SDK tags of a Hugging Face refs listing, newest first. loom-fun tags a
+// bundle's last revision for an SDK when its default branch moves to the next.
+std::vector<std::string> sdk_tags_newest_first(const json& refs);
 
 // Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
 inline constexpr const char* kStrixHaloTarget = "strix-halo";
@@ -74,8 +84,8 @@ void validate_repo_id(const std::string& repo_id);
 // what identify_rocm_arch_from_name gives for `gpu_name`: the exact ISA on Linux,
 // but only the gfx120X family on Windows, where the name tells gfx1201 (Navi 48:
 // R9700, RX 9070) from gfx1200 (RX 9060). gfx1201 is chosen by VRAM class
-// (`vram_gb`, 0 when unknown): >= 30 GiB is the 32 GB class (radeon-r9700),
-// 14 to 30 GiB the 16 GB class (gfx1201-16gb), less has no build. An unknown
+// (`vram_gb`, 0 when unknown): >= 24 GiB is the 32 GB class (radeon-r9700),
+// 14 to 24 GiB the 16 GB class (gfx1201-16gb), less has no build. An unknown
 // size is taken as the 32 GB class.
 std::string device_target(const std::string& arch, const std::string& gpu_name,
                           double vram_gb = 0.0);
@@ -110,8 +120,8 @@ bool records_quick_start(const json& info, const std::string& target);
 // 8 MiB RLIMIT_MEMLOCK on Linux).
 inline constexpr const char* kPreloadFlag = "--parameter_mode=preload";
 
-// loom-serve rejects a memory limit on a fixed pool, so a custom --memory_bytes
-// drops the recorded backing and size before custom arguments are appended.
+// Fixed pools reject a memory limit and prewarm. A custom limit may be smaller
+// than the recorded prewarm, so either override replaces all three pool settings.
 std::vector<std::string> serve_args(const QuickStart& quick_start,
                                     bool preload, const std::string& custom_args);
 
@@ -142,6 +152,18 @@ ReadinessState parse_readiness(const json& models, const json& status,
 // loom-serve reports device and card errors on its console before it listens,
 // so a failed start is explained by the last lines it printed.
 std::string startup_failure_detail(const std::vector<std::string>& output_lines);
+std::string parse_system_version(const std::string& output);
+bool system_version_matches_release(const std::string& system_version, const SdkRelease& release);
+
+enum class RuntimeChoice { System, ManagedHrx };
+
+// Auto-selected `system` only runs when no explicit `hrx_bin` override is set
+// and the PATH binary's SDK version matches the bundle's pin.
+RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
+                                     bool explicit_backend,
+                                     bool has_external_hrx_override,
+                                     const std::string& system_version,
+                                     const SdkRelease& release);
 
 // So a bundle found by search registers like the curated rows Lemonade ships.
 std::vector<std::string> suggested_labels(const json& info, const std::string& name);

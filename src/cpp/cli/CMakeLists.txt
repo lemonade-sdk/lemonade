@@ -7,9 +7,7 @@
 # Download digest verification dependency
 # ============================================================
 # http_client.cpp is compiled into both lemonade-server-core and the lemonade
-# CLI.  Digest verification must therefore be wired to both targets from here.
-# Prefer a distro-provided mbedcrypto package, but fall back to FetchContent so
-# local Lemonade builds do not require developers to install a new package.
+# CLI, so digest verification must be wired to both targets.
 if(TARGET lemonade-server-core)
     target_link_libraries(lemonade-server-core PUBLIC lemonade-digest-crypto)
 endif()

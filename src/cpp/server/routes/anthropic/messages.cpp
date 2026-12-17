@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "lemon/anthropic_conversion.h"
 #include "lemon/anthropic_error.h"
 #include "lemon/anthropic_relay_headers.h"
 #include "lemon/backends/cloud/cloud_server.h"
@@ -326,8 +327,11 @@ void forward_anthropic_upstream(AnthropicUpstream upstream,
                                        httplib::Response& res) {
     if (!stream) {
         try {
+            auto cancel = cancel_on_disconnect(req);
             auto response = utils::HttpClient::post(
-                upstream.url, upstream.body, upstream.headers, 0, upstream.policy);
+                upstream.url, upstream.body, upstream.headers,
+                utils::HttpClient::kNoTimeout, upstream.policy,
+                WrappedServer::current_request_cancel_context());
             res.status = response.status_code;
             relay_response_headers(response.headers, res);
             res.set_content(response.body, "application/json");
@@ -373,7 +377,7 @@ void forward_anthropic_upstream(AnthropicUpstream upstream,
                         }
                         return sink.write(data, length);
                     },
-                    upstream.headers, 0,
+                    upstream.headers, utils::HttpClient::kNoTimeout,
                     [&upstream_status](int status) { upstream_status = status; },
                     upstream.policy,
                     [&sink]() { return sink.is_writable && !sink.is_writable(); },
@@ -439,6 +443,7 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
 
             json content_parts = json::array();
             std::vector<std::string> text_parts;
+            std::vector<std::string> reasoning_parts;
             bool has_non_text = false;
             json assistant_tool_calls = json::array();
             std::vector<json> tool_result_messages;
@@ -455,6 +460,27 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
                         const std::string text = block["text"].get<std::string>();
                         content_parts.push_back({{"type", "text"}, {"text", text}});
                         text_parts.push_back(text);
+                        continue;
+                    }
+
+                    if (type == "thinking") {
+                        if (role != "assistant") {
+                            add_warning(warnings, "Ignored thinking block outside assistant role");
+                            continue;
+                        }
+                        if (block.contains("thinking") && block["thinking"].is_string()) {
+                            const std::string thinking = block["thinking"].get<std::string>();
+                            if (!thinking.empty()) {
+                                reasoning_parts.push_back(thinking);
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (type == "redacted_thinking") {
+                        if (role != "assistant") {
+                            add_warning(warnings, "Ignored redacted_thinking block outside assistant role");
+                        }
                         continue;
                     }
 
@@ -557,12 +583,16 @@ json convert_anthropic_to_openai_chat(ServerContext& ctx, const RouteRequest& re
             if (!assistant_tool_calls.empty()) {
                 openai_msg["tool_calls"] = assistant_tool_calls;
             }
+            if (!reasoning_parts.empty()) {
+                openai_msg["reasoning_content"] = join_strings(reasoning_parts);
+            }
 
             bool has_content = !content_parts.empty();
             bool has_tool_calls = !assistant_tool_calls.empty();
+            bool has_reasoning = !reasoning_parts.empty();
 
             bool is_tool_result_only = (role == "user" && !has_content && !has_tool_calls && !tool_result_messages.empty());
-            if (!is_tool_result_only && (role == "assistant" || has_content || has_tool_calls)) {
+            if (!is_tool_result_only && (role == "assistant" || has_content || has_tool_calls || has_reasoning)) {
                 messages.push_back(openai_msg);
             }
 
@@ -693,6 +723,7 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
                                       const std::vector<std::string>& warnings) {
     std::vector<std::string> mutable_warnings = warnings;
     std::string response_text;
+    json openai_message = json::object();
     json content_blocks = json::array();
     std::string stop_reason = "end_turn";
     std::string response_id = openai_response.value("id", anthropic_message_id());
@@ -703,7 +734,8 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
         stop_reason = anthropic_stop_reason(choice);
 
         if (choice.contains("message") && choice["message"].is_object()) {
-            const auto& message = choice["message"];
+            openai_message = choice["message"];
+            const auto& message = openai_message;
             if (message.contains("content") && message["content"].is_string()) {
                 response_text = message["content"].get<std::string>();
             } else if (message.contains("content") && message["content"].is_array()) {
@@ -744,17 +776,7 @@ json convert_openai_chat_to_anthropic(const json& openai_response,
         }
     }
 
-    if (!response_text.empty() || content_blocks.empty()) {
-        json merged_blocks = json::array();
-        merged_blocks.push_back({
-            {"type", "text"},
-            {"text", response_text}
-        });
-        for (const auto& block : content_blocks) {
-            merged_blocks.push_back(block);
-        }
-        content_blocks = merged_blocks;
-    }
+    anthropic::populate_anthropic_content_blocks(openai_message, response_text, content_blocks);
 
     if (stop_reason == "end_turn") {
         for (const auto& block : content_blocks) {
@@ -841,8 +863,10 @@ public:
                     "type": "object",
                     "required": ["type"],
                     "properties": {
-                        "type": {"type": "string", "description": "`text` or `tool_use`. A relayed provider can add its own block types, such as `thinking`."},
+                        "type": {"type": "string", "description": "`text`, `thinking` or `tool_use`. A relayed provider can add its own block types, such as `redacted_thinking`."},
                         "text": {"type": "string", "description": "In a `text` block: the text."},
+                        "thinking": {"type": "string", "description": "In a `thinking` block: the reasoning text."},
+                        "signature": {"type": "string", "description": "In a `thinking` block: the signature (empty for converted local responses)."},
                         "id": {"type": "string", "description": "In a `tool_use` block: the tool call's ID."},
                         "name": {"type": "string", "description": "In a `tool_use` block: the tool's name."},
                         "input": {"type": "object", "description": "In a `tool_use` block: the call's arguments."}
@@ -868,11 +892,11 @@ public:
             "type": "object",
             "required": ["type"],
             "properties": {
-                "type": {"type": "string", "description": "Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A relayed provider can also send `ping`."},
+                "type": {"type": "string", "description": "Matches the event's name: `message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop` or `error`. A `ping` can be sent while content is buffered, during prompt processing, or by a relayed provider."},
                 "message": {"type": "object", "description": "In `message_start`: the message, with empty `content` and zero `usage`."},
                 "index": {"type": "integer", "description": "In `content_block_start`, `content_block_delta` and `content_block_stop`: the block's position in the message's `content`."},
-                "content_block": {"type": "object", "description": "In `content_block_start`: the block, with empty `text` or `input`."},
-                "delta": {"type": "object", "description": "In `content_block_delta`: the block's next `text_delta` text or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`."},
+                "content_block": {"type": "object", "description": "In `content_block_start`: the block, with empty `text`, `thinking` or `input`."},
+                "delta": {"type": "object", "description": "In `content_block_delta`: `text_delta` text, `thinking_delta` reasoning, `signature_delta` signature or `input_json_delta` partial JSON. In `message_delta`: the `stop_reason` and `stop_sequence`."},
                 "usage": {"type": "object", "description": "In `message_delta`: token counts. Both are `0` when the backend's stream carries no usage, as with llama.cpp."},
                 "warnings": {"type": "array", "items": {"type": "string"}, "description": "In `message_delta`: what Lemonade ignored while converting; present only when there is something to report."},
                 "error": {"type": "object", "description": "In `error`, sent when the backend or provider fails after the stream started: the error's `type` and `message`."}

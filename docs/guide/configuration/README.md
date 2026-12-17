@@ -50,6 +50,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "auto_evict_threshold_pct": 0.9,
   "auto_update_models": false,
   "backend_source": "github",
+  "backend_startup_timeout_seconds": 0,
   "broadcast": true,
   "cloud_providers": [],
   "config_version": 2,
@@ -64,9 +65,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "extra_models_dir": "",
   "flm": {
     "args": "",
-    "prefer_system": false
+    "prefer_system": false,
+    "runtime": "xrt"
   },
-  "global_timeout": 600,
+  "global_timeout": 0,
   "gufo": {
     "args": ""
   },
@@ -75,6 +77,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "args": "",
     "hrx_bin": "builtin"
   },
+  "inference_io_idle_timeout_seconds": -1,
   "inhibit_suspend": true,
   "kokoro": {
     "cpu_bin": "builtin"
@@ -98,7 +101,9 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "log_max_files": 5,
   "loom": {
     "args": "",
-    "hrx_bin": "builtin"
+    "backend": "auto",
+    "hrx_bin": "builtin",
+    "prefer_system": true
   },
   "max_loaded_models": 1,
   "model_catalogs": [],
@@ -144,6 +149,15 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "vulkan_args": "",
     "vulkan_bin": "builtin",
     "width": 512
+  },
+  "strata": {
+    "args": "",
+    "backend": "auto",
+    "cuda_bin": "builtin",
+    "metal_bin": "builtin",
+    "parallel": 1,
+    "rocm_bin": "builtin",
+    "sycl_bin": "builtin"
   },
   "telemetry": {
     "enabled": false,
@@ -229,8 +243,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `log_file` | string | "auto" | File logging mode: "auto" (console-only for direct server runs, lemonade-server.log for embedded tray app), "disabled", "enabled", or custom target file path |
 | `log_max_file_size_mb` | int | 10 | Max active log file size in MB before triggering rotation (steady-state footprint bounded to ~`log_max_file_size_mb * (log_max_files + 1)`) |
 | `log_max_files` | int | 5 | Max number of rotated log backup files to retain (.1 through .N); legacy oversized files are rotated into .1 and pruned over cycles |
-| `global_timeout` | int | 600 | Timeout in seconds for HTTP, inference, and readiness checks |
 | `max_loaded_models` | int | 1 | Max models per type slot. Use -1 for unlimited |
+| `global_timeout` | int | 0 | **Deprecated.** Positive legacy values override automatic HTTP/download timeouts and extend, but never lower, automatic inference inactivity and backend startup timeouts. `0` restores automatic defaults. No total inference deadline is restored. Reads and writes remain supported; writes return a deprecation message. |
+| `backend_startup_timeout_seconds` | int | 0 | Backend readiness deadline: `0` uses backend-specific defaults (600s generally, 1800s for vLLM and Halogen), extended by a larger legacy `global_timeout`; 1–86400 explicitly overrides all backends on subsequent starts. Set via `lemonade config set backend_startup_timeout_seconds=3600`. Not an inference time limit. |
+| `inference_io_idle_timeout_seconds` | int | -1 | Per-inference idle threshold: `-1` is automatic (1800s, extended by a larger legacy `global_timeout`), `0` disables the guard, and 1–86400 explicitly overrides it. No total inference deadline. Transferred request/response bytes reset the timer. Pure backend computation without network activity cannot be detected. Remote SSE heartbeats also count as received bytes. Takes effect on new requests. Set via `lemonade config set inference_io_idle_timeout_seconds=3600`. |
 | `auto_evict` | bool | false | Enable dynamic VRAM management based on idle time and global GPU memory pressure. Can be overridden per model. |
 | `auto_evict_threshold_pct` | number | 0.90 | Global VRAM fraction at which pressure eviction is evaluated. Must be greater than 0 and at most 1.0; `0.90` means 90%. |
 | `broadcast` | bool | true | Enable or disable UDP broadcasting for server discovery |
@@ -247,7 +263,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `disable_model_filtering` | bool | false | Show all models regardless of hardware capabilities |
 | `inhibit_suspend` | bool | true | Prevent the OS from suspending while inference is active. Linux only (uses systemd-logind); no-op on Windows/macOS/non-systemd environments. |
 | `enable_dgpu_gtt` | bool | false | Include GTT for hardware-based model filtering |
-| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". See [llama.cpp Backend](./llamacpp.md) for details |
+| `rocm_channel` | string | "stable" | ROCm backend channel: "stable" (default) or "nightly". It applies to `llamacpp:rocm` and `vllm:rocm`. See [llama.cpp Backend](./llamacpp.md#rocm-channel-configuration) and [vLLM Backend](./vllm.md#rocm-channels) for details |
 | `rocm_install_method` | string | "auto" | How to install the bundled ROCm runtime: "auto" (pip wheels, tarball fallback), "wheel" (wheels only), or "tarball" (no Python/pip). See [llama.cpp Backend](./llamacpp.md#choosing-the-rocm-install-method) for details |
 
 Run `lemonade config set default_model_source=auto` to check both registry APIs in the background at startup or when entering auto mode. The check also runs when leaving offline mode with `auto` active. Hugging Face is preferred. If its API fails and ModelScope's API responds, source-less pulls use ModelScope. A source-less pull waits for a check if the source is still unknown. If neither probe succeeds, the next source-less pull checks again. The selected registry must host the requested checkpoint and variant.
@@ -268,11 +284,11 @@ lemonade config set default_model_source=modelscope
 - Each file must match the SHA-256 pinned for it in `checksums.modelscope`; a file without one is refused. GitHub downloads do not use these hashes.
 - Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
 - `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
-- `vllm` is published by AMD rather than on GitHub, so it always downloads from AMD's server, still checked against its pinned SHA-256.
+- `vllm` is published by AMD rather than on GitHub, so on either ROCm channel it always downloads from AMD's servers, still checked against its pinned SHA-256.
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 
-When a pin changes on `main`, a workflow uploads the new release to the mirror and opens a PR that adds its GitHub digests to `checksums.modelscope`. Until that PR merges, ModelScope refuses the new version; GitHub is unaffected.
+A PR that changes a pin must add the new release's GitHub digests to `checksums.modelscope` (`python tools/modelscope_mirror/modelscope_mirror.py --write-checksums`); the `ModelScope checksums` check fails without them. Once it merges, a workflow uploads the new release to the mirror.
 
 Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POST /internal/set`](../../api/internal.md#post-internalset). Existing `extra_models_dir` paths are preflighted as directories and must be enumerable by the `lemond` process. Nonexistent paths are accepted so the directory watcher can observe them if they are created later.
 
@@ -281,6 +297,7 @@ Both `models_dir` and `extra_models_dir` can be changed at runtime through [`POS
 Backend-specific settings are nested under their backend name:
 
 **llamacpp** — LLM inference via llama.cpp:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -291,6 +308,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **whispercpp** — Audio transcription:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -299,6 +317,7 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **sdcpp** — Image generation:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `backend` | "auto" | Backend to use: "auto" means "choose for me" |
@@ -311,17 +330,23 @@ Backend-specific settings are nested under their backend name:
 | `*_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **flm** — FastFlowLM NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `args` | "" | Custom arguments to pass to flm serve |
 | `prefer_system` | false | Prefer system-installed FLM (on PATH) over auto-installed portable binary |
+| `runtime` | "xrt" | Managed binary build: "xrt" or "hrx". A different installed build requires an update. |
+
+Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` downloads and verifies the selected build before replacing the old one. Loading a FastFlowLM model does the same when the installed build is missing or does not match, unless `flm.prefer_system` is `true` and `flm` is on `PATH`. In that case, Lemonade loads the PATH binary and ignores `flm.runtime`. If the update fails, the old build stays on disk but is not used to load a model with the new selection. You can switch back to the installed build without downloading it again.
 
 **ryzenai** — RyzenAI NPU inference:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `server_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
 
 **kokoro** — Text-to-speech:
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cpu_bin` | "builtin" | Backend binary selection — see [Backend binary selection](#backend-binary-selection) |
