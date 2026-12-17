@@ -3318,9 +3318,20 @@ void WindowsSystemInfo::load_dxdiag_cache() {
         DeleteFileA(temp_path);
         return;
     }
-    WaitForSingleObject(pi.hProcess, 10000);
+    // dxdiag writes the report only when it exits; some machines need 20 s or more.
+    const DWORD wait_result = WaitForSingleObject(pi.hProcess, 30000);
+    if (wait_result != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+    }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (wait_result != WAIT_OBJECT_0) {
+        LOG(WARNING, "SystemInfo") << "dxdiag did not finish within 30 s; not using it for VRAM size"
+                                   << std::endl;
+        DeleteFileA(temp_path);
+        return;
+    }
 
     std::ifstream file(temp_path);
     if (!file.is_open()) {

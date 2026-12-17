@@ -237,7 +237,7 @@ uint64_t get_property_uint64(IWbemClassObject* pObj, const std::wstring& prop_na
         } else if (vtProp.vt == VT_UI4) {
             result = vtProp.ulVal;
         } else if (vtProp.vt == VT_I4) {
-            result = static_cast<uint64_t>(vtProp.lVal);
+            result = static_cast<uint32_t>(vtProp.lVal);
         }
     } catch (const std::exception& e) {
         // Parsing failed - return 0 instead of crashing
