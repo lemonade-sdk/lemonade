@@ -11,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # files after an update is published (404s, "Mirror sync in progress?"), and a
 # later attempt usually reaches a server that is in sync.
 RUN for attempt in 1 2 3 4 5; do \
-        apt-get update && apt-get install -y \
+        apt-get update -o APT::Update::Error-Mode=any && apt-get install -y \
             build-essential \
             cmake \
             ninja-build \
@@ -55,7 +55,7 @@ FROM ubuntu:24.04
 # vLLM/Triton JIT-compiles native launcher modules at runtime.
 # apt is retried for the same reason as in the build stage.
 RUN for attempt in 1 2 3 4 5; do \
-        apt-get update && apt-get install -y \
+        apt-get update -o APT::Update::Error-Mode=any && apt-get install -y \
             build-essential \
             libcurl4 \
             curl \
