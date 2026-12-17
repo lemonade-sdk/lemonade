@@ -1,0 +1,241 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp-hrx/hrx": "hrx-b129"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM-V-4.6-gguf:MiniCPM-V-4_6-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "MiniCPM-V-4.6-HRX",
+      "results": [
+        {
+          "backend": "hrx",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp-hrx",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1353.549701,
+                "mean": 1345.3002916666667,
+                "min": 1337.470562,
+                "p50": 1344.880612,
+                "p95": 1352.6827921
+              },
+              "failed_runs": 0,
+              "input_tokens": 3216,
+              "memory_peak_gb": 4.9,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 3963.1535167442,
+                "mean": 3955.4894057835186,
+                "method": "backend",
+                "min": 3946.7483506126296,
+                "p50": 3956.5663499937255,
+                "p95": 3962.494800069152,
+                "samples": 3
+              },
+              "tps": {
+                "max": 37.07150703480624,
+                "mean": 36.29650933770795,
+                "method": "backend",
+                "min": 35.69730936227696,
+                "p50": 36.12071161604064,
+                "p95": 36.97642749292967,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 814.848,
+                "mean": 813.0496666666667,
+                "method": "backend_prefill",
+                "min": 811.475,
+                "p50": 812.826,
+                "p95": 814.6458,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.1598701477050781
+            }
+          ]
+        },
+        {
+          "backend": "hrx",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp-hrx",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 7799.139719,
+                "mean": 7406.587569666666,
+                "min": 6834.30202,
+                "p50": 7586.32097,
+                "p95": 7777.8578441
+              },
+              "failed_runs": 0,
+              "input_tokens": 24796,
+              "memory_peak_gb": 5.4,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 4191.076300034819,
+                "mean": 3879.675550577009,
+                "method": "backend",
+                "min": 3677.801127012586,
+                "p50": 3770.1492246836215,
+                "p95": 4148.983592499699,
+                "samples": 3
+              },
+              "tps": {
+                "max": 21.6572343711708,
+                "mean": 19.903790041304877,
+                "method": "backend",
+                "min": 18.594200175372666,
+                "p50": 19.459935577371166,
+                "p95": 21.437504491790836,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 6742.072,
+                "mean": 6411.793333333334,
+                "method": "backend_prefill",
+                "min": 5916.38,
+                "p50": 6576.928,
+                "p95": 6725.5576,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.6273574829101562
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-17T04:57:38Z",
+      "accuracy": {
+        "passed": 30,
+        "total": 45,
+        "score": 0.6667,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": " widgets, which is 1 widget per machine per minute).\n\nNow, we need to find out how long it takes for 100 machines to make 100 widgets.\n\nSince each machine makes 1 widget per minute, 100 machines would make 100 widgets in 100 minutes.\n\nTherefore, the time required is 100 minutes.\n\nAnswer: 100 minutes",
+            "cut_off": false
+          },
+          {
+            "id": "reason-batball",
+            "response": " cents).\n\nThe total cost is $1.10, which is 110 cents. So, we have the equation:\n\n\\[ b + (b + 10) = 110 \\]\n\nSimplify the equation:\n\n\\[ 2b + 10 = 110 \\]\n\nSubtract 10 from both sides:\n\n\\[ 2b = 100 \\]\n\nDivide both sides by 2:\n\n\\[ b = 50 \\]\n\nSo, the ball costs 50 cents.\n\nAnswer: The ball costs 50 cents.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "others. So, each of Alice's brothers has one sister besides themselves (since Alice is also a sister). Therefore, each of Alice's brothers has one sister, which is Alice.\n\nThus, each of Alice's brothers has one sister, which is Alice.\n\nAnswer: Each of Alice's brothers has one sister, which is Alice.",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "We know that adding 10 days to a Monday brings us to Friday, because Monday is the 1st, Tuesday the 2nd, ..., and 10 days later is the 10th, which is a Friday.\n\nTherefore, the day of the week 10 days after a Monday is a Friday.\n\nAnswer: Friday",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "To convert Fahrenheit to Celsius, we use the formula:\n\n\u00b0C = (\u00b0F - 32) \u00d7 5/9\n\nFor 100\u00b0F:\n\n\u00b0C = (100 - 32) \u00d7 5/9  \n\u00b0C = 68 \u00d7 5/9  \n\u00b0C = 350/9  \n\u00b0C \u2248 38.888...\n\nRounded to the nearest whole number, that's 39.\n\nAnswer: 39",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-backwards",
+            "response": "To spell the word \"banana\" backwards, we need to reverse the order of its letters. The word \"banana\" is b-a-n-a-n-a, so when spelled backwards, it becomes a-n-a-n-ba.\n\nAnswer: a-n-a-n-ba",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-count-r",
+            "response": " let's go through it:\n1. 'r' appears in \"straw\" \u2192 first 'r'\n2. \"berry\" has two 'r's? Let's check: b-e-r-r-y \u2192 there are two 'r's.\n\nSo, counting: \n- First 'r' in \"straw\"\n- Then two 'r's in \"berry\"\n\nThus, the letter 'r' appears 4 times.\n\nAnswer: The letter 'r' appears 4 times in the word \"strawberry\".",
+            "cut_off": false
+          },
+          {
+            "id": "json-primes",
+            "response": "[\"2\", \"3\", \"5\", \"7\", \"11\"]",
+            "cut_off": false
+          },
+          {
+            "id": "turn-list",
+            "response": "rder. Original: apples, bread, milk, eggs. Remove bread, so apples, milk, eggs. Add cheese, so apples, milk, eggs, cheese. So the items are in order: 1. apples, 2. milk, 3. eggs, 4. cheese. So the third item is eggs.\n\nAnswer: the third item on the list after removing bread and adding cheese is eggs.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "Let's analyze the question. THE CAPITAL OF FRANCE IS PARIS.\n\nTHE ANSWER IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "Based on the information provided, your flight leaves at 3pm. However, considering the earlier correction, it actually leaves two hours later than initially stated.\n\nAnswer: Your flight leaves at 3pm, but it actually leaves two hours later than initially mentioned.",
+            "cut_off": false
+          },
+          {
+            "id": "py-palindrome",
+            "response": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(char for char in s if char.isalnum())\n    return cleaned == cleaned[::-1]\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-anagram",
+            "response": "```python\ndef is_anagram(a, b):\n    # Remove spaces and convert to lower case\n    cleaned_a = a.replace(\" \", \"\").lower()\n    cleaned_b = b.replace(\" \", \"\").lower()\n    # Check if the cleaned strings are equal\n    return cleaned_a == cleaned_b\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-intervals",
+            "response": "rged = []\n    for interval in sorted_intervals:\n        # Check if this interval can be merged with the previous one\n        if merged and merged[-1][0] >= interval[0]:\n            merged[-1][1] = max(merged[-1][1], interval[1])\n        else:\n            merged.append(interval)\n    return merged\n```",
+            "cut_off": false
+          },
+          {
+            "id": "py-roman",
+            "response": "is before the next, subtract twice the value of the previous\n        if i > 0 and roman_map[s[i-1]] > roman_map[s[i]]:\n            integer -= roman_map[s[i-1]]\n        # Otherwise, add the value of the current character\n        else:\n            integer += roman_map[s[i]]\n    \n    return integer\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-17T04:57:32Z",
+  "fork_id": "llamacpp-hrx",
+  "fork_label": "llama.cpp HRX (ROCm/ggml-staging-automation)",
+  "fork_repo": "ROCm/ggml-staging-automation",
+  "fork_version": "hrx-b148",
+  "rocm_version": null,
+  "fork_backend": "hrx",
+  "experimental": true,
+  "run_id": "49956546339",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49956546339",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s03-d01-153981109821"
+}

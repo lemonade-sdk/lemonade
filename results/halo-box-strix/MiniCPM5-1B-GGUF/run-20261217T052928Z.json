@@ -1,0 +1,241 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "OpenBMB/MiniCPM5-1B-GGUF:MiniCPM5-1B-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "MiniCPM5-1B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 391.973251,
+                "mean": 390.178308,
+                "min": 386.882753,
+                "p50": 391.67892,
+                "p95": 391.9438179
+              },
+              "failed_runs": 0,
+              "input_tokens": 3071,
+              "memory_peak_gb": 4.9,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 10138.626151778964,
+                "mean": 10046.928784932186,
+                "method": "backend",
+                "min": 9993.719349285535,
+                "p50": 10008.440853732063,
+                "p95": 10125.607621974275,
+                "samples": 3
+              },
+              "tps": {
+                "max": 239.62668684575607,
+                "mean": 238.85763855032005,
+                "method": "backend",
+                "min": 237.9074164506718,
+                "p50": 239.0388123545323,
+                "p95": 239.5678993966337,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 307.293,
+                "mean": 305.67833333333334,
+                "method": "backend_prefill",
+                "min": 302.901,
+                "p50": 306.841,
+                "p95": 307.2478,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.0349044799804688
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 4096.720474,
+                "mean": 4080.7310949999996,
+                "min": 4067.991415,
+                "p50": 4077.481396,
+                "p95": 4094.7965661999997
+              },
+              "failed_runs": 0,
+              "input_tokens": 23655,
+              "memory_peak_gb": 5.5,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 6034.052411439981,
+                "mean": 6014.6291426582275,
+                "method": "backend",
+                "min": 5991.196701967153,
+                "p50": 6018.638314567547,
+                "p95": 6032.511001752738,
+                "samples": 3
+              },
+              "tps": {
+                "max": 145.33771896274766,
+                "mean": 145.31808224560825,
+                "method": "backend",
+                "min": 145.30548566446672,
+                "p50": 145.3110421096104,
+                "p95": 145.33505127743393,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 3948.293,
+                "mean": 3932.945,
+                "method": "backend_prefill",
+                "min": 3920.251,
+                "p50": 3930.291,
+                "p95": 3946.4928,
+                "samples": 3
+              },
+              "vram_peak_gb": 1.7615966796875
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-17T05:51:13Z",
+      "accuracy": {
+        "passed": 30,
+        "total": 45,
+        "score": 0.6667,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-widgets",
+            "response": " of it as a proportion.\nThe number of machines, the number of widgets, and the time are all in the same ratio.\nSo, if 5 machines make 5 widgets in 5 minutes, then 100 machines make 100 widgets in 100 * 5 minutes.\n\n100 machines * 5 minutes = 500 minutes.\n\nThe final answer is 500 minutes.\n\nAnswer: 500",
+            "cut_off": false
+          },
+          {
+            "id": "reason-sisters",
+            "response": "thers, each brother has at least one sister (Alice).\n\n4. The information about Alice having 3 brothers and 1 sister does not provide any additional information about the siblings of the brothers.\n\n5. Therefore, we can conclude that each of Alice's brothers has at least one sister (Alice).\n\nAnswer: 1",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-fwd",
+            "response": "Answer: Wednesday",
+            "cut_off": false
+          },
+          {
+            "id": "fact-light",
+            "response": "imately 299,792 kilometers per second, but this value can change over time due to experimental measurements and theoretical advancements.\n\nIf you provide the specific speed of light you're referring to, I can help you calculate or explain it.\n\nAnswer: I need more information to answer your question.",
+            "cut_off": false
+          },
+          {
+            "id": "code-powassoc",
+            "response": "pression:\n\n1. `2 ** 3` means 2 raised to the power of 3, which equals 8.\n2. `8 ** 2` means 8 raised to the power of 2, which equals 64.\n\nSo, the code will print `64`.\n\nHere's the step-by-step calculation:\n\n- `2 ** 3` = 2 * 2 * 2 = 8\n- `8 ** 2` = 8 * 8 = 64\n\nTherefore, the output of the code is `64`.",
+            "cut_off": false
+          },
+          {
+            "id": "code-typeof",
+            "response": "of a variable. In this case, the variable `null` is a primitive value, and its type is `\"object\"`.\n\nThe `console.log` function is used to print output to the console. In this case, the output will be `\"object\"`.\n\nHere is the code:\n\n```javascript\nconsole.log(typeof null);\n```\n\nOutput:\n\n```\nobject\n```",
+            "cut_off": false
+          },
+          {
+            "id": "code-bool",
+            "response": "The code `print(bool(\"\"))` will print `False` because the boolean value of an empty string is `False`.",
+            "cut_off": false
+          },
+          {
+            "id": "unit-miles",
+            "response": "n the prompt.\n\nI cannot answer the question \"How many kilometers are in 5 miles, to one decimal place?\" because I do not have the necessary information to perform the calculation.\n\nI would need the actual distance in miles to calculate the number of kilometers.\n\nAnswer: I cannot answer the question.",
+            "cut_off": false
+          },
+          {
+            "id": "unit-fahrenheit",
+            "response": "Answer: 37",
+            "cut_off": false
+          },
+          {
+            "id": "fmt-backwards",
+            "response": "Answer: anaburn",
+            "cut_off": false
+          },
+          {
+            "id": "json-sum",
+            "response": "```json\n{\"sum\": 2 + 3}\n```",
+            "cut_off": false
+          },
+          {
+            "id": "turn-dog",
+            "response": "I'm sorry, but I don't have information about your dog's name.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-remember",
+            "response": "I don't have access to the number you asked me to remember, so I can't add 100 to it.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-uppercase",
+            "response": "THE CAPITAL OF FRANCE IS PARIS.",
+            "cut_off": false
+          },
+          {
+            "id": "turn-correction",
+            "response": "I'm sorry, but I don't have access to your personal information or the specific details of your flight. I can only provide general information about flights and their departure times. If you need help with anything else, feel free to ask!",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-17T05:51:13Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1094",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "49956546339",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49956546339",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s01-d06-153981109988"
+}

@@ -1,0 +1,185 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/gemma-4-E2B-it-GGUF:Q4_K_M",
+        "mmproj": "unsloth/gemma-4-E2B-it-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Gemma-4-E2B-it-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 701.690501,
+                "mean": 694.9495763333334,
+                "min": 691.445882,
+                "p50": 691.712346,
+                "p95": 700.6926855
+              },
+              "failed_runs": 0,
+              "input_tokens": 3125,
+              "memory_peak_gb": 8.2,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 6654.231239326614,
+                "mean": 6598.858972525378,
+                "method": "backend",
+                "min": 6496.138695159597,
+                "p50": 6646.206983089923,
+                "p95": 6653.428813702945,
+                "samples": 3
+              },
+              "tps": {
+                "max": 89.92252464587091,
+                "mean": 89.87305780078248,
+                "method": "backend",
+                "min": 89.83324113605954,
+                "p50": 89.86340762041698,
+                "p95": 89.91661294332552,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 481.055,
+                "mean": 473.62466666666666,
+                "method": "backend_prefill",
+                "min": 469.626,
+                "p50": 470.193,
+                "p95": 479.9688,
+                "samples": 3
+              },
+              "vram_peak_gb": 3.048370361328125
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 4566.64861,
+                "mean": 4549.428749666667,
+                "min": 4521.351229,
+                "p50": 4560.28641,
+                "p95": 4566.012390000001
+              },
+              "failed_runs": 0,
+              "input_tokens": 24041,
+              "memory_peak_gb": 8.6,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 5674.357808136794,
+                "mean": 5648.110535849221,
+                "method": "backend",
+                "min": 5626.280282416288,
+                "p50": 5643.693516994582,
+                "p95": 5671.291379022573,
+                "samples": 3
+              },
+              "tps": {
+                "max": 76.0742484665033,
+                "mean": 75.91313335126583,
+                "method": "backend",
+                "min": 75.79988829490146,
+                "p50": 75.86526329239271,
+                "p95": 76.05334994909225,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 4272.983,
+                "mean": 4256.520333333334,
+                "method": "backend_prefill",
+                "min": 4236.779,
+                "p50": 4259.799,
+                "p95": 4271.6646,
+                "samples": 3
+              },
+              "vram_peak_gb": 3.238903045654297
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-17T03:44:57Z",
+      "accuracy": {
+        "passed": 42,
+        "total": 45,
+        "score": 0.9333,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "fact-light",
+            "response": "in the hundreds place). Wait, the thousands place is the '9' in the hundreds place.\n$299,792.458$.\nThousands place is the '9' in the hundreds place.\nThe digit to the right is '7' (in the hundreds place).\n$299,792.458$. The thousands digit is 9. The hundreds digit is 7.\n$299,792.458 \\rightarrow 299,8",
+            "cut_off": true
+          },
+          {
+            "id": "needle-32k-late",
+            "response": "s: \"section 85 checked at 10:34, all nominal.\"\nEntry 00959 states: \"section 86 checked at 17:47, all nominal.\"\nEntry 00960 states: \"section 87 checked at 00:00, all nominal.\"\nEntry 00961 states: \"section 88 checked at 07:13, all nominal.\"\nEntry 00962 states: \"section 89 checked at 14:26, all nominal",
+            "cut_off": true
+          },
+          {
+            "id": "py-roman",
+            "response": "            result += (next_value - current_value)\n                # Skip the next character as it has been processed\n                i += 1\n            else:\n                result += current_value\n        else:\n            # Last character\n            result += current_value\n\n    return result\n```",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "arith-paren",
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 2
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-17T03:44:57Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13190",
+  "rocm_version": "10.2.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "49956546339",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/49956546339",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s04-d04-153981109747"
+}
