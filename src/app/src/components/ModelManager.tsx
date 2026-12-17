@@ -32,6 +32,12 @@ import { isRouterModelInfo, preflightRouter, routerPreflightError } from '../fea
 import { useServerModelState } from '../features/models/modelState';
 import { findRegisteredRemoteModel } from '../features/models/registeredRemoteModel';
 import { useI18n } from '../i18n';
+import { loadThroughCatalog } from '../features/backends/catalogLoad';
+import { catalogRecipeCapabilities, externalCheckpointRoles, externalCheckpoints, externalRecipeChoices } from '../features/backends/catalogRecipeOptions';
+import { ExternalCheckpointFields } from './ExternalCheckpointFields';
+import { own } from '../features/backends/backendSchema';
+import { catalogRecipes, serverRecipeDisplayName } from '../features/backends/catalogState';
+import { useBackendCatalog } from '../hooks/useBackendCatalog';
 import {
   ModelDetailPanelPreloaded as ModelDetailPanel,
   RouterEditorPanelPreloaded as RouterEditorPanel,
@@ -376,8 +382,10 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
     };
     return [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
   }
-  const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
+  const explicit = own(CUSTOM_RECIPE_CAPABILITIES, recipe);
   if (explicit) return explicit;
+  const declared = catalogRecipeCapabilities(recipe);
+  if (declared) return declared;
   const key = recipe.toLowerCase();
   if (key.includes('trellis') || key.includes('3d')) return ['model3d'];
   if (key.includes('acestep') || key.includes('ace-step') || key.includes('thinksound') || key.includes('sound-generation') || key.includes('music-generation')) return ['audio-generation'];
@@ -1189,6 +1197,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   const [externalModelDeleteNotice, setExternalModelDeleteNotice] = useState<ExternalModelDeleteNotice | null>(null);
   const [customDraft, setCustomDraft] = useState<CustomModelDraftState>(() => createEmptyCustomDraft());
   const [dynamicRecipeOptions, setDynamicRecipeOptions] = useState<Partial<Record<CustomModelCapability, CustomRecipeOption[]>>>({});
+  const backendCatalog = useBackendCatalog();
   const [customRecipeAvailabilityLoaded, setCustomRecipeAvailabilityLoaded] = useState(false);
   const [systemInfo, setSystemInfo] = useState<Record<string, unknown> | null>(() => api.systemInfoData);
   const pinnedModels = useMemo(
@@ -1711,7 +1720,9 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
         }
       }
     }
-    await api.loadModel(name, options, info, argumentSource);
+    if (!(await loadThroughCatalog(name, info, overrideOptions, custom))) {
+      await api.loadModel(name, options, info, argumentSource);
+    }
     visited.delete(key);
   };
 
@@ -1772,8 +1783,13 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     const info = allModels.find(m => modelName(m) === name) ?? null;
     markBusy(name);
     try {
-      await api.reloadModel(name, recipeOptions, info,
-        recipeOptions === undefined ? 'local-overrides' : 'server-config');
+      const argumentSource = recipeOptions === undefined ? 'local-overrides' : 'server-config';
+      if (catalogRecipes().some(row => row.source === 'external' && row.recipe === String(info?.recipe || ''))) {
+        await api.unloadModel(name);
+        await loadThroughCatalog(name, info, recipeOptions, info ? customLoadOptions(info) : undefined);
+      } else {
+        await api.reloadModel(name, recipeOptions, info, argumentSource);
+      }
     } finally {
       await refresh();
       clearBusy(name);
@@ -2212,7 +2228,10 @@ ${t('Shared model files are kept while another registration references them.')}`
       return recipeOptionsForCustomDraft(capability, omniSource);
     }
 
-    const dynamic = dynamicRecipeOptions[capability] || [];
+    const external = externalRecipeChoices()
+      .filter(choice => choice.capabilities.includes(capability))
+      .map(choice => customRecipeOption(choice.recipe, choice.label, choice.hint));
+    const dynamic = dedupeRecipeOptions([...(dynamicRecipeOptions[capability] || []), ...external]);
     if (dynamic.length > 0) return dynamic;
 
     // Fallback only when /system-info is unavailable. If /system-info.recipes
@@ -2221,7 +2240,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     if (customRecipeAvailabilityLoaded) return [];
 
     return recipeOptionsForCustomDraft(capability, omniSource);
-  }, [customRecipeAvailabilityLoaded, dynamicRecipeOptions]);
+  }, [backendCatalog, customRecipeAvailabilityLoaded, dynamicRecipeOptions]);
 
   const defaultRecipeForCapability = (capability: CustomModelCapability, omniSource: 'single' | 'collection' = customDraft.omniSource) => {
     const options = recipeOptionsForDraft(capability, omniSource);
@@ -2368,12 +2387,19 @@ ${t('Shared model files are kept while another registration references them.')}`
       const selectedRecipe = selectedRecipeOption.recipe;
       const checkpoint = customDraft.checkpoint.trim();
       const labels = customDraft.labels.split(',');
-      const fields = isOmniCollection ? [] : companionCheckpointFields(
+      const declared = isOmniCollection || !externalCheckpointRoles(selectedRecipe)
+        ? null
+        : externalCheckpoints(selectedRecipe, checkpoint, customDraft.companionCheckpoints);
+      if (declared && declared.missing.length > 0) {
+        setCustomError(`${backendLabel(selectedRecipe)} needs a checkpoint for: ${declared.missing.join(', ')}.`);
+        return;
+      }
+      const fields = isOmniCollection || declared ? [] : companionCheckpointFields(
         selectedRecipe, customDraft.capability, systemInfo,
         customImagePurpose(selectedRecipe, labels) === 'upscaling',
         customDraft.companionCheckpoints,
       );
-      const extraCheckpoints: Record<string, string> = isOmniCollection ? {} : collectCompanionCheckpoints(
+      const extraCheckpoints: Record<string, string> = isOmniCollection || declared ? {} : collectCompanionCheckpoints(
         fields, customDraft.companionCheckpoints, (kind, roles) => kind === 'unsupported'
           ? t('Selected recipe does not support checkpoint roles: {roles}. Choose another recipe or clear those fields.', { roles })
           : t('Missing required checkpoint roles: {roles}.', { roles }),
@@ -2384,9 +2410,11 @@ ${t('Shared model files are kept while another registration references them.')}`
         customImageCompanionCheckpoints(selectedRecipe, labels,
           extraCheckpoints.text_encoder ?? '', extraCheckpoints.vae ?? '');
       }
-      const checkpoints = checkpoint && Object.keys(extraCheckpoints).length > 0
-        ? { main: checkpoint, ...extraCheckpoints }
-        : undefined;
+      const checkpoints = declared
+        ? declared.checkpoints
+        : checkpoint && Object.keys(extraCheckpoints).length > 0
+          ? { main: checkpoint, ...extraCheckpoints }
+          : undefined;
       const saveName = editingCustomModelName || implicitCustomModelName(customDraft.displayName, customDraft.checkpoint, customDraft.capability === 'omni' ? 'omni-model' : 'custom-model');
       const saved = buildCustomModelRecord({
         name: saveName,
@@ -2723,7 +2751,7 @@ ${t('Shared model files are kept while another registration references them.')}`
     const remotePull = activeRemotePull(provider, result.id, variants);
     const pullPercent = remotePull?.percent;
     const isPulling = pullPercent !== undefined;
-    const recipeBadge = variants ? (RECIPE_BADGES[variants.recipe] || variants.recipe) : '';
+    const recipeBadge = variants ? (serverRecipeDisplayName(variants.recipe) || own(RECIPE_BADGES, variants.recipe) || variants.recipe) : '';
     const isSelected = selectedRemoteModel?.id === result.id && selectedRemoteProvider === provider;
 
     // Provider identity stays on the zone header, so the row spends its lead
@@ -2813,9 +2841,11 @@ ${t('Shared model files are kept while another registration references them.')}`
           : 'mikkoph/upscalers:esrgan/4x-remacri.safetensors',
         note: 'Standalone pixel upscalers need only the main checkpoint.',
       }
-    : CUSTOM_RECIPE_SUGGESTIONS[selectedCustomRecipeName];
-  const primaryCheckpointPlaceholder = selectedCustomRecipeSuggestion?.checkpoint || t('org/model:Q4_K_M.gguf or /path/to/model.gguf');
-  const companionFields = isCustomOmniCollectionDraft ? [] : companionCheckpointFields(
+    : own(CUSTOM_RECIPE_SUGGESTIONS, selectedCustomRecipeName);
+  const selectedExternalRoles = isCustomOmniCollectionDraft ? undefined : externalCheckpointRoles(selectedCustomRecipeName);
+  const primaryCheckpointPlaceholder = selectedCustomRecipeSuggestion?.checkpoint
+    || (selectedExternalRoles ? t('Checkpoint accepted by this server recipe') : t('org/model:Q4_K_M.gguf or /path/to/model.gguf'));
+  const companionFields = isCustomOmniCollectionDraft || selectedExternalRoles ? [] : companionCheckpointFields(
     selectedCustomRecipeName, customDraft.capability, systemInfo, isStandaloneUpscaler,
     customDraft.companionCheckpoints,
   );
@@ -3205,6 +3235,11 @@ ${t('Shared model files are kept while another registration references them.')}`
                       placeholder={primaryCheckpointPlaceholder}
                     />
                   </label>
+                  <ExternalCheckpointFields
+                    roles={selectedExternalRoles ?? []}
+                    values={customDraft.companionCheckpoints}
+                    onChange={companionCheckpoints => handleCustomDraftChange({ companionCheckpoints })}
+                  />
                   {companionFields.map(field => {
                     const { role, supported } = field;
                     const example = selectedCustomRecipeSuggestion?.extraCheckpoints?.find(item => item.key === role);

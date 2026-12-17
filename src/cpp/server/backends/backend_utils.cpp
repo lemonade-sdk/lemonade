@@ -1,6 +1,11 @@
+#include "lemon/backends/backend_registry.h"  // spec_for() — descriptor->install spec, no server includes
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/configured/backend_catalog.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
+#include "lemon/backends/configured/container_execution.h"
 #include "lemon/backends/install_staging.h"
 #include "lemon/error_types.h"
+#include "lemon/model_manager.h"  // For DownloadProgress, DownloadProgressCallback
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "../system_info_utils.h"
@@ -50,11 +55,18 @@
 
 using json = nlohmann::json;
 
+#include "backend_container_selectors_internal.h"
+
 namespace lemon::backends {
 
-    const BackendSpec* try_get_spec_for_recipe(const std::string& recipe) {
-        // Each backend exposes its install/download spec through the registry.
-        return spec_for(recipe);
+    const BackendSpec* try_get_spec_for_recipe(const std::string& recipe, const std::string& backend) {
+        const auto* selected = select_backend_registration(all_registrations(), recipe, backend);
+        return selected ? selected->spec : nullptr;
+    }
+
+    const BackendDescriptor* try_get_descriptor_for_recipe(const std::string& recipe, const std::string& backend) {
+        const auto* selected = select_backend_registration(all_registrations(), recipe, backend);
+        return selected ? selected->descriptor : nullptr;
     }
 
     static std::string hash_string_from_json(const json& node) {
@@ -256,7 +268,7 @@ namespace lemon::backends {
         if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
             throw std::runtime_error("Cannot resolve the latest Loom SDK with executable downloads disabled");
         }
-        const auto repo = spec.install_params_fn("hrx", "").repo;
+        const auto repo = spec.install_params_fn(configured_install_context(spec, "hrx", "", "", native_platform())).repo;
         const bool mirror = backend_source::is_modelscope(source);
         const auto endpoint = modelscope_endpoint();
         const std::string base = mirror
@@ -282,7 +294,7 @@ namespace lemon::backends {
                 if (mirror) {
                     if (entry.value("Type", "") == "tree") mirror_tags.push_back(tag);
                 } else if (!entry.value("prerelease", false) && !entry.value("draft", false) &&
-                           !release_file_digest(entry, false, spec.install_params_fn("hrx", tag).filename).empty()) {
+                           !release_file_digest(entry, false, configured_install_params_for_version(spec, "hrx", tag).filename).empty()) {
                     return tag;
                 }
             }
@@ -300,7 +312,7 @@ namespace lemon::backends {
                 throw std::runtime_error("Cannot read ModelScope manifest for Loom " + tag + " (HTTP " +
                                          std::to_string(manifest.status_code) + ")");
             }
-            const auto wheel = spec.install_params_fn("hrx", tag).filename;
+            const auto wheel = configured_install_params_for_version(spec, "hrx", tag).filename;
             if (!release_file_digest(json::parse(manifest.body), true, wheel).empty()) return tag;
         }
         throw std::runtime_error("No stable Loom SDK with a checksummed wheel for this platform on " + source);
@@ -684,6 +696,7 @@ namespace lemon::backends {
     }
 
     std::string BackendUtils::get_backend_binary_path(const BackendSpec& spec, const std::string& backend) {
+        if (configured_container_policy(spec, backend)) throw std::logic_error("OCI container has no host executable");
         if (backend == "system") {
             // Check if binary exists in PATH
             std::string path = utils::find_executable_in_path(spec.binary);
@@ -735,6 +748,7 @@ namespace lemon::backends {
     }
 
     std::string BackendUtils::get_installed_version_file(const BackendSpec& spec, const std::string& backend) {
+        if (configured_container_policy(spec, backend)) return "";
         if (backend == "system") {
             return "";
         }
@@ -795,7 +809,7 @@ namespace lemon::backends {
             throw std::runtime_error("backend_versions.json pins " + recipe + ":" + backend +
                                      " to '" + pin + "', which is not <tag>@sha256:<digest>");
         }
-        return policy->image + "@" + parsed->digest;
+        return policy->repository + "@" + parsed->digest;
     }
 
     std::string BackendUtils::get_installed_backend_image(const std::string& recipe,
@@ -808,7 +822,7 @@ namespace lemon::backends {
         std::string pin;
         std::getline(file, pin);
         const auto parsed = parse_container_pin(pin.substr(0, pin.find_last_not_of(" \t\r\n") + 1));
-        return parsed ? policy->image + "@" + parsed->digest : "";
+        return parsed ? policy->repository + "@" + parsed->digest : "";
     }
 
     std::vector<std::string> BackendUtils::get_installed_backend_images(const std::string& recipe,
@@ -851,6 +865,10 @@ namespace lemon::backends {
 
         json config = utils::JsonUtils::load_from_file(config_path);
 
+        if (!config.contains(recipe) || !config[recipe].contains(resolved_backend)) {
+            const auto fallback = external_default_version(recipe, resolved_backend, config);
+            if (!fallback.empty()) return fallback;
+        }
         if (!config.contains(recipe) || !config[recipe].is_object()) {
             throw std::runtime_error("backend_versions.json is missing '" + recipe + "' section");
         }
@@ -874,7 +892,8 @@ namespace lemon::backends {
                                            DownloadProgressCallback progress_cb,
                                            const std::string& archive_subdir,
                                            const std::string& url,
-                                           const std::string& release_dir) {
+                                           const std::string& release_dir,
+                                           const std::string& expected_hash) {
         std::string install_dir;
         std::string version_file;
         std::string exe_path = find_external_backend_binary(spec.recipe, backend);
@@ -1131,7 +1150,9 @@ namespace lemon::backends {
                 }
 
                 utils::DownloadOptions archive_download_opts;
-                archive_download_opts.expected_hash = expected_hash_for(filename);
+                archive_download_opts.expected_hash = expected_hash.empty()
+                    ? expected_hash_for(filename)
+                    : expected_hash;
                 archive_download_opts.resume_partial = false;
                 // AMD's frameworks CDN intermittently answers a valid file with 403.
                 archive_download_opts.retry_forbidden = !url.empty();

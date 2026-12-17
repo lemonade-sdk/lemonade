@@ -1,0 +1,397 @@
+{
+  "engine": "nathanw",
+  "definition": {
+    "schema_version": 2,
+    "id": "diagnostics-nathanw",
+    "recipe": "gufo",
+    "merge": {
+      "kind": "container",
+      "metadata": {
+        "display_name": "Gufo",
+        "server_name": "gufo",
+        "binary": "gufo",
+        "support": [
+          {
+            "id": "nathanw",
+            "backend": "nathanw",
+            "tier": "experimental",
+            "format": "container",
+            "supported_os": [
+              "linux"
+            ],
+            "devices": {
+              "gpu": [
+                "gfx1151"
+              ]
+            },
+            "device_summary": "Strix Halo"
+          }
+        ],
+        "supported_modes": [
+          "chat"
+        ],
+        "options": [
+          {
+            "id": "args",
+            "name": "gufo_args",
+            "value_type": "string",
+            "default_value": ""
+          }
+        ],
+        "log_category": "LlamaCpp"
+      },
+      "containers": {
+        "nathanw": {
+          "repository": "ghcr.io/peonist-ai/gufo",
+          "pin": {
+            "source": "backend_versions",
+            "recipe": "gufo",
+            "backend": "rocm"
+          },
+          "devices": [
+            "/dev/dri",
+            "/dev/kfd"
+          ],
+          "cap_add": [],
+          "policy": "lemonade-isolated-v1",
+          "network": "private_internal",
+          "teardown": "stop_remove_reap",
+          "stop_grace_seconds": 10
+        }
+      },
+      "install": {
+        "strategy": "oci"
+      },
+      "artifacts": {
+        "main": {
+          "role": "main",
+          "strategy": "resolved_path",
+          "missing_error": "GGUF checkpoint is required"
+        }
+      },
+      "launch": {
+        "prepare_order": [
+          "backend",
+          "install",
+          "artifacts",
+          "program",
+          "ports"
+        ],
+        "backend": {
+          "fixed": "nathanw"
+        },
+        "execution": {
+          "cases": [
+            {
+              "id": "rocm-container",
+              "backends": [
+                "nathanw"
+              ],
+              "kind": "container",
+              "container": "nathanw",
+              "program": {
+                "source": "image_command",
+                "name": "gufo"
+              }
+            }
+          ]
+        },
+        "mounts": [
+          {
+            "id": "main",
+            "artifact": "main",
+            "expand": "gguf_shards",
+            "destination": "/mnt/models"
+          }
+        ],
+        "address": {
+          "source": "process_start"
+        },
+        "ports": [
+          {
+            "name": "http",
+            "reject_zero": true,
+            "error": "No HTTP port available"
+          }
+        ],
+        "argv": [
+          {
+            "id": "serve",
+            "args": [
+              "serve",
+              "llm"
+            ]
+          },
+          {
+            "id": "model",
+            "flag": "--model",
+            "value": {
+              "ref": "/artifacts/main"
+            }
+          },
+          {
+            "id": "name",
+            "flag": "--served-model-name",
+            "value": {
+              "ref": "/model/name"
+            }
+          },
+          {
+            "id": "host",
+            "flag": "--host",
+            "value": "0.0.0.0"
+          },
+          {
+            "id": "port",
+            "flag": "--port",
+            "value": {
+              "string": {
+                "ref": "/launch/ports/http"
+              }
+            }
+          }
+        ],
+        "environment": {
+          "preset": "inherit"
+        },
+        "working_directory": "inherit",
+        "output": {
+          "inherit_levels": [
+            "info",
+            "debug",
+            "trace"
+          ],
+          "filter": false
+        },
+        "readiness": {
+          "port": "http",
+          "path": "/ready",
+          "timeout": "global"
+        },
+        "watchdog": {
+          "policy": "standard",
+          "port": "http",
+          "path": "/ready"
+        },
+        "direct_stream_policy": "builtin_container_legacy",
+        "custom_args": {
+          "option": "args",
+          "reserved": [
+            "--model"
+          ],
+          "error_prefix": "Invalid custom arguments: ",
+          "defaults": []
+        },
+        "load_log_policy": "none",
+        "diagnostics": [
+          {
+            "id": "loading",
+            "phase": "loading",
+            "level": "info",
+            "category": "LlamaCpp",
+            "format": "Loading model: {model:string}",
+            "when": "always"
+          },
+          {
+            "id": "settings",
+            "phase": "loading",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Per-model settings: {settings:options}",
+            "when": "always"
+          },
+          {
+            "id": "backend",
+            "phase": "backend",
+            "level": "info",
+            "category": "LlamaCpp",
+            "format": "Using LlamaCpp Backend: {backend:string}",
+            "when": "always"
+          },
+          {
+            "id": "gguf",
+            "phase": "artifacts",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Using GGUF: {main:path}",
+            "when": "main_present"
+          },
+          {
+            "id": "gpu",
+            "phase": "arguments",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Using backend: {backend:string}\n[LlamaCpp] Use GPU: {gpu:boolean}",
+            "when": "always"
+          },
+          {
+            "id": "mmproj",
+            "phase": "arguments",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Skipping mmproj argument since GPU mode is not enabled",
+            "when": "mmproj_cpu"
+          },
+          {
+            "id": "embedding",
+            "phase": "arguments",
+            "level": "info",
+            "category": "LlamaCpp",
+            "format": "Model supports embeddings, adding --embeddings flag",
+            "when": "embedding"
+          },
+          {
+            "id": "reranking",
+            "phase": "arguments",
+            "level": "info",
+            "category": "LlamaCpp",
+            "format": "Model supports reranking, adding --reranking flag",
+            "when": "reranking"
+          },
+          {
+            "id": "custom",
+            "phase": "custom_args",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Adding custom arguments: {custom:string}",
+            "when": "custom_present"
+          },
+          {
+            "id": "starting",
+            "phase": "starting",
+            "level": "info",
+            "category": "LlamaCpp",
+            "format": "Starting llama-server...",
+            "when": "always"
+          },
+          {
+            "id": "loaded",
+            "phase": "success",
+            "level": "debug",
+            "category": "LlamaCpp",
+            "format": "Model loaded on port {loaded_port:integer}",
+            "when": "always"
+          }
+        ]
+      },
+      "operations": [
+        {
+          "id": "chat.streaming",
+          "operation": "chat_completion",
+          "delivery": "streaming",
+          "model_modes": [
+            "*"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "timeout": "global",
+            "stream_codec": "openai_sse.v1"
+          },
+          "request": {
+            "base": "identity",
+            "hooks": [
+              {
+                "id": "llamacpp.max_tokens_alias",
+                "params": {}
+              },
+              {
+                "id": "llamacpp.tool_schema_limits",
+                "params": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "completion.streaming",
+          "operation": "completion",
+          "delivery": "streaming",
+          "model_modes": [
+            "*"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "timeout": "global",
+            "stream_codec": "openai_sse.v1"
+          },
+          "request": {
+            "base": "identity"
+          }
+        },
+        {
+          "id": "responses.streaming",
+          "operation": "responses",
+          "delivery": "streaming",
+          "model_modes": [
+            "*"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "timeout": "global",
+            "stream_codec": "openai_sse.v1"
+          },
+          "request": {
+            "base": "identity",
+            "hooks": [
+              {
+                "id": "llamacpp.tool_schema_limits",
+                "params": {}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "rewrite_domain": "canonical_path",
+  "expected": [
+    {
+      "level": "info",
+      "category": "LlamaCpp",
+      "line": "Loading model: fixture"
+    },
+    {
+      "level": "debug",
+      "category": "LlamaCpp",
+      "line": "Per-model settings: auto_evict=(none), evict_idle_timeout=300, downsize_idle_timeout=60, evict_weight_factor=1.000000, pinned=false, auto_update=(none)"
+    },
+    {
+      "level": "info",
+      "category": "LlamaCpp",
+      "line": "Using LlamaCpp Backend: nathanw"
+    },
+    {
+      "level": "debug",
+      "category": "LlamaCpp",
+      "line": "Using GGUF: @MAIN@"
+    },
+    {
+      "level": "debug",
+      "category": "LlamaCpp",
+      "line": "Using backend: nathanw\n[LlamaCpp] Use GPU: true"
+    },
+    {
+      "level": "debug",
+      "category": "LlamaCpp",
+      "line": "Adding custom arguments: --fixture 7"
+    },
+    {
+      "level": "info",
+      "category": "LlamaCpp",
+      "line": "Starting llama-server..."
+    },
+    {
+      "level": "debug",
+      "category": "LlamaCpp",
+      "line": "Model loaded on port @PORT@"
+    }
+  ]
+}

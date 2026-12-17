@@ -1,0 +1,153 @@
+{
+  "active": false,
+  "registry_validated": false,
+  "repository": "ghcr.io/gufo-org/toolboxes/gufo-runtime",
+  "pin": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+  "owner_digest": "sha256:c055a152e576238f4aa8c7cbf1385c5f70579562f232bb5fe8fde373cdf7ecf6",
+  "argv": [
+    "serve",
+    "llm",
+    "--model",
+    "/mnt/models/checkpoint.bin",
+    "--served-model-name",
+    "production-fixture",
+    "--context",
+    "8192",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "1",
+    "--mmproj",
+    "/mnt/models/2/checkpoint.bin",
+    "--speculative",
+    "$mode",
+    "$draft_flag",
+    "/mnt/models/3/checkpoint.bin"
+  ],
+  "speculative": {
+    "dflash2": "--dflash-model",
+    "mtp": "--mtp-model",
+    "dspark": "--dspark-model"
+  },
+  "mounts": [
+    "/mnt/models/checkpoint.bin",
+    "/mnt/models/2/checkpoint.bin",
+    "/mnt/models/3/checkpoint.bin"
+  ],
+  "devices": [
+    "/dev/dri",
+    "/dev/kfd"
+  ],
+  "cap_add": [],
+  "readiness": {
+    "path": "/ready",
+    "timeout": "global",
+    "filter": true
+  },
+  "protocols": [
+    {
+      "operation": "chat_completion",
+      "delivery": "buffered",
+      "path": "/v1/chat/completions",
+      "request": "identity"
+    },
+    {
+      "operation": "chat_completion",
+      "delivery": "streaming",
+      "path": "/v1/chat/completions",
+      "request": "identity"
+    },
+    {
+      "operation": "completion",
+      "delivery": "buffered",
+      "path": "/v1/completions",
+      "request": "identity"
+    },
+    {
+      "operation": "completion",
+      "delivery": "streaming",
+      "path": "/v1/completions",
+      "request": "identity"
+    },
+    {
+      "operation": "responses",
+      "delivery": "buffered",
+      "path": "/v1/responses",
+      "request": "identity"
+    },
+    {
+      "operation": "responses",
+      "delivery": "streaming",
+      "path": "/v1/responses",
+      "request": "identity"
+    }
+  ],
+  "capability_mask": 0,
+  "defaults": {
+    "args": ""
+  },
+  "models": {
+    "Qwen3.8-27B-Gufo": {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.8-27B-GGUF:Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        "draft": "z-lab/Qwen3.8-27B-DFlash2-GGUF:Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "mmproj": "unsloth/Qwen3.8-27B-GGUF:mmproj-BF16.gguf"
+      },
+      "recipe": "gufo",
+      "suggested": true,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "vision"
+      ],
+      "size": 19.6
+    },
+    "Qwen3.8-Flash-Next-Gufo": {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL",
+        "draft": "unsloth/Qwen3.8-Flash-Next-GGUF:MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+        "mmproj": "unsloth/Qwen3.8-Flash-Next-GGUF:mmproj-BF16.gguf"
+      },
+      "recipe": "gufo",
+      "suggested": true,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "vision"
+      ],
+      "size": 115.0
+    },
+    "DeepSeek-V4-Flash-IQ2XXS-Gufo": {
+      "checkpoints": {
+        "main": "antirez/deepseek-v4-gguf:DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf",
+        "draft": "antirez/deepseek-v4-gguf:DeepSeek-V4-Flash-DSpark-support-0731.gguf"
+      },
+      "recipe": "gufo",
+      "suggested": true,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling"
+      ],
+      "size": 92.7
+    },
+    "Qwen4-35B-A3B-Gufo": {
+      "checkpoints": {
+        "main": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+        "mmproj": "unsloth/Qwen4-35B-A3B-GGUF:mmproj-BF16.gguf"
+      },
+      "recipe": "gufo",
+      "suggested": true,
+      "labels": [
+        "chat",
+        "reasoning",
+        "tool-calling",
+        "vision",
+        "mtp"
+      ],
+      "size": 37.1
+    }
+  }
+}

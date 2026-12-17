@@ -55,7 +55,7 @@ THRESHOLDS = {
 
 
 def get_therock_ver() -> str:
-    """Read therock major.minor from backend_versions.json — mirrors llamacpp_server.cpp."""
+    """Read therock major.minor from backend_versions.json — mirrors the llamacpp install hook."""
     data = json.loads(BACKEND_VERSIONS_PATH.read_text())
     v = data["therock"]["version"].lstrip("v").split(".")
     return ".".join(v[:2])

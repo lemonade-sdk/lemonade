@@ -85,6 +85,11 @@
           "trellis-cuda12-windows-x64.zip": "sha256:8b948b62fc857cab0e064d0962b9f7961a246620bddabbc8a0c00521db78dfb5"
         }
       },
+      "lemonade-sdk/ds4-rocm": {
+        "b0001": {
+          "ds4-b0001-linux-rocm-gfx1151-x64.tar.gz": "sha256:e63b7c9428fd10de75b3f69164eccd564a8e7261c2f9087cd8bec2b4b19a8ad1"
+        }
+      },
       "ROCm/ggml-staging-automation": {
         "hrx-b129": {
           "llama-hrx-b129-bin-manylinux-hrx-x64.tar.gz": "sha256:309e124c2c532980c5541cc2857f187a2a3f5cc82b781d01c05ebb498b524058"
@@ -586,7 +591,7 @@
     "rocm": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
   },
   "ds4": {
-    "rocm": "rocm-10.0@sha256:686650eed951f80d861905642b3d1d4347b44c0369aa2de5d1db1033bb72813f"
+    "rocm": "b0001"
   },
   "therock": {
     "version": "10.2.0",
@@ -719,5 +724,8 @@
     "vulkan": "v0.3.0",
     "cuda": "v0.3.0"
   },
-  "clear_bin_if_lemonade_below": "9.4.0"
+  "clear_bin_if_lemonade_below": "9.4.0",
+  "ds4_rocm": {
+    "rocm": "rocm-10.0@sha256:31b4e7e3584684768ee060e3dfeb62c1d716219da468090f3483977fdf6dfb47"
+  }
 }

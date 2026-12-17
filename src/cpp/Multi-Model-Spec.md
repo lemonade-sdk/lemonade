@@ -22,7 +22,7 @@ Examples:
 - `--max-loaded-models 5` → up to 5 of each type
 - `--max-loaded-models -1` → unlimited (no eviction based on slot count)
 
-ModelInfo and WrappedServer include an explicit enum field for tracking the model type. This field is used throughout the codebase (e.g., in `llamacpp_server.cpp`) to adjust settings based on model type.
+ModelInfo and WrappedServer include an explicit enum field for tracking the model type. This field is used throughout the codebase (e.g., in the llama.cpp backend definition) to adjust settings based on model type.
 
 ### Least Recently Used Cache
 

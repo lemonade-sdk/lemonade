@@ -8,8 +8,25 @@
 
 #include <httplib.h>
 
+#include <lemon/backends/configured/configured_server.h>
 #include <lemon/backends/sdcpp/sdcpp_server.h>
 #include <lemon/utils/http_client.h>
+
+namespace lemon::backends {
+struct ConfiguredServerTestAccess {
+    struct AliveProcess final : ServerProcess {
+        AliveProcess() : ServerProcess({}) {}
+        std::string start(const ServerCommand&) override { return "127.0.0.1"; }
+        bool running() const override { return true; }
+        void stop() override {}
+    };
+    static void attach(ConfiguredServer& server, int port) {
+        server.port_ = port;
+        server.process_ = std::make_unique<AliveProcess>();
+        server.set_state(ModelState::READY);
+    }
+};
+}
 
 namespace {
 
@@ -20,14 +37,23 @@ void check(const char* name, bool ok) {
     if (!ok) ++g_failures;
 }
 
-class FakeSdServer : public lemon::backends::SDServer {
+class FakeSdServer {
 public:
-    explicit FakeSdServer(int port) : lemon::backends::SDServer("error", nullptr, nullptr) {
-        port_ = port;
-        set_state(lemon::ModelState::READY);
+    explicit FakeSdServer(int port)
+        : server_(lemon::backends::sdcpp::configured_entry(), lemon::backends::BackendContext{"error"}) {
+        lemon::backends::ConfiguredServerTestAccess::attach(server_, port);
     }
 
-    bool is_backend_alive() const override { return true; }
+    lemon::json video_generations(const lemon::json& request, std::atomic<bool>* cancel = nullptr,
+                                  const lemon::IVideoServer::ProgressFn& progress = {}) {
+        return server_.video_generations(request, cancel, progress);
+    }
+    lemon::json image_generations(const lemon::json& request) { return server_.image_generations(request); }
+    lemon::json image_edits(const lemon::json& request) { return server_.image_edits(request); }
+    lemon::json image_variations(const lemon::json& request) { return server_.image_variations(request); }
+
+private:
+    lemon::backends::ConfiguredServer server_;
 };
 
 constexpr long kGlobalTimeoutSeconds = 1;
@@ -237,6 +263,52 @@ void test_a_few_failed_polls_are_tolerated() {
           lemon::json::parse(backend.last_body).value("init_image", "") == "aW1hZ2U=");
 }
 
+lemon::json submitted_body(const lemon::json& req, lemon::json* result = nullptr, int* submits = nullptr) {
+    FakeBackend backend(0);
+    FakeSdServer sd(backend.port);
+    const lemon::json answer = sd.video_generations(req);
+    if (result) *result = answer;
+    if (submits) *submits = backend.submits.load();
+    std::lock_guard<std::mutex> lock(backend.body_mutex);
+    return backend.last_body.empty() ? lemon::json() : lemon::json::parse(backend.last_body);
+}
+
+void test_references_are_mapped() {
+    auto req = request();
+    req["reference_media"] = lemon::json::array({{{"media", "UkVG"}}});
+    req["end_image"] = "RU5E";
+    req["control_video"] = "Q1RM";
+    req["conditioning_strength"] = 0.5;
+    const lemon::json body = submitted_body(req);
+    check("references: a plain reference becomes init_image", body.value("init_image", "") == "UkVG");
+    check("references: the last frame becomes end_image", body.value("end_image", "") == "RU5E");
+    check("references: the control video is passed on", body.value("control_video", "") == "Q1RM");
+    check("references: conditioning_strength becomes vace_strength",
+          body.value("vace_strength", 0.0) == 0.5 && !body.contains("conditioning_strength"));
+
+    const lemon::json refused[] = {
+        lemon::json::array({{{"media", "UkVG"}}, {{"media", "UkVG"}}}),
+        lemon::json::array({{{"media", "UkVG"}, {"frame", 0}}}),
+    };
+    for (const auto& references : refused) {
+        auto bad = request();
+        bad["reference_media"] = references;
+        lemon::json result;
+        int submits = -1;
+        (void)submitted_body(bad, &result, &submits);
+        check("references: two references or a framed one are refused before submission",
+              result.contains("error") && submits == 0);
+    }
+    auto with_image = request();
+    with_image["image"] = "aW1hZ2U=";
+    with_image["reference_media"] = lemon::json::array({{{"media", "UkVG"}}});
+    lemon::json result;
+    int submits = -1;
+    (void)submitted_body(with_image, &result, &submits);
+    check("references: a reference with a first frame is refused before submission",
+          result.contains("error") && submits == 0);
+}
+
 void test_progress_is_reported() {
     ProgressBackend backend({
         R"({"id":"j1","status":"generating","error":null,"progress":{"stage":"conditioning","detail":"positive_prompt","pass":0,"completed":null,"total":null,"unit":null}})",
@@ -336,6 +408,7 @@ void test_negative_seed_becomes_random() {
 
 int main() {
     test_a_few_failed_polls_are_tolerated();
+    test_references_are_mapped();
     test_progress_is_reported();
     test_persistent_failed_polls_give_up();
     test_cancel_before_submit_skips_the_backend();

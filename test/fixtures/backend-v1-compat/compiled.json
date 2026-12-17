@@ -1,0 +1,587 @@
+{
+  "definitions": {
+    "hrx": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "hrx",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/artifacts/main/hook/id"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "hrx",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/request/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/request/hooks/1/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/response/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/1/request/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/1/response/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/2/request/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/2/response/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/3/request/hooks/0/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/3/request/hooks/1/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "hrx",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/5/request/hooks/0/id"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "hrx",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "hrx",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "hrx",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:950b3228717243174310e8f38e1950e81b96b3b2b2ec0d1f8c506fa32227da8c",
+      "expressions": "sha256:354a34aaabc28f9189a99975464e76c53dfdb79aeda72392dee23de32e9bb89e",
+      "programs": "sha256:96bd08a98e572be4449efbc829eba597d0ad888580c83e0d0487f13ac9488e2e",
+      "records": "sha256:950b3228717243174310e8f38e1950e81b96b3b2b2ec0d1f8c506fa32227da8c",
+      "source_bytes": "sha256:ac1af7bb3c363d7355784215b3924bcddaf6c115dc16ead2f48f71cb0932c46a"
+    },
+    "kokoro": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "kokoro",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "reserved_hook",
+            "definition": "kokoro",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/hooks/launch/id"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "kokoro",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "kokoro",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "kokoro",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:a7ff8b51e43c8e38ef02b37d5bb2f1a1072b60affcf8d5071cba428598b25459",
+      "expressions": "sha256:155ad6696279da0ebea2d3c7a086a1953b197358a0aef1b91ac528da161c2936",
+      "programs": "sha256:db185b85a46794a9eea13f0e25adcec5675bc003055482538039098e67ce7cca",
+      "records": "sha256:a7ff8b51e43c8e38ef02b37d5bb2f1a1072b60affcf8d5071cba428598b25459",
+      "source_bytes": "sha256:598bb14c8465a25db3a672aca40e14e86508935a66c738ca06fd00b6a4954fb3"
+    },
+    "moonshine": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "moonshine",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "reserved_hook",
+            "definition": "moonshine",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/hooks/launch/id"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "moonshine",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "moonshine",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/handler/id"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "moonshine",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "moonshine",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "moonshine",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:153c6e1275f76b44d3bdf3982d2a2b2b91072cf69a61f354e3a1e639fa58b6cc",
+      "expressions": "sha256:d3153fba10c163b3ee8554a1a53942ca3936eb598830a1856c6272b5a115327b",
+      "programs": "sha256:92f0682255dfff7240d513bb90fd350bb6b117eb947884a5e74cab6d47581892",
+      "records": "sha256:153c6e1275f76b44d3bdf3982d2a2b2b91072cf69a61f354e3a1e639fa58b6cc",
+      "source_bytes": "sha256:06e6b02e3a3f051c456c937ecae4863c72abdd7e93d159b540ce8e5b802275c1"
+    },
+    "onnxruntime": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "onnxruntime",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "reserved_hook",
+            "definition": "onnxruntime",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/artifacts/main/hook/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "onnxruntime",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/hooks/launch/id"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "onnxruntime",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/hooks/start_failure/id"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "onnxruntime",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "onnxruntime",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/handler/id"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "onnxruntime",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "onnxruntime",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "onnxruntime",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:b8333d19439d3e694f25c7072a411a161490a08f7f51ab28e1761875286b515a",
+      "expressions": "sha256:1150646417654a7d554a78a7f67956b4fb5f5d240ba60c7e1fd7e83b9fbd9752",
+      "programs": "sha256:5391d5fc1007072509c7b9d8abc8d153cf53983d3817121bb278b67d00cb1f0a",
+      "records": "sha256:b8333d19439d3e694f25c7072a411a161490a08f7f51ab28e1761875286b515a",
+      "source_bytes": "sha256:9e144a88557565ef08456c061f73879c5b7333ddaec3f34eaf76561cadd2a91c"
+    },
+    "ryzenai": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "ryzenai",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "ryzenai",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "ryzenai",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "ryzenai",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:2d84b12a9405a5df814a31179a934bb60f17a4dd5ac1cade50c32e3e6ef62495",
+      "expressions": "sha256:a1e4def668eaec7483034be5a687b2b86be65c39dedea1b56213a191a088739f",
+      "programs": "sha256:246a8cc3392a97efd195ddc81a81182caec206b7abf756d156f389bb0ac99b0a",
+      "records": "sha256:2d84b12a9405a5df814a31179a934bb60f17a4dd5ac1cade50c32e3e6ef62495",
+      "source_bytes": "sha256:3f1f44c5513c2f0a608426eb44068258167da183f6974b6060856e3c6f621dac"
+    },
+    "thinksound": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "thinksound",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "invalid_value",
+            "definition": "thinksound",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "thinksound",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/1/cli_flag"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "thinksound",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "thinksound",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "thinksound",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:338ac28081f97b2d0e8c714e7d2765c10e0f3cf48ebdc68752bde479e66933bc",
+      "expressions": "sha256:30993c8241a3335284053545b1f51aeff8f8bb7d1968607cb58b46482c9d2712",
+      "programs": "sha256:2ae7c770980890c8be82851608555bfbe72db928fdb3689f45b3f25b389def53",
+      "records": "sha256:338ac28081f97b2d0e8c714e7d2765c10e0f3cf48ebdc68752bde479e66933bc",
+      "source_bytes": "sha256:014c76c6a0c9be897f8a02d1758c653d42439e6353c93999de1c2d9121aacd83"
+    },
+    "trellis": {
+      "diagnostics": {
+        "duplicate": [
+          {
+            "code": "duplicate_key",
+            "definition": "trellis",
+            "message": "Duplicate object key",
+            "pointer": "/id"
+          }
+        ],
+        "external": [
+          {
+            "code": "invalid_value",
+            "definition": "trellis",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/0/cli_flag"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "trellis",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/1/cli_flag"
+          },
+          {
+            "code": "invalid_value",
+            "definition": "trellis",
+            "message": "External named flags are forbidden",
+            "pointer": "/metadata/options/2/cli_flag"
+          },
+          {
+            "code": "reserved_hook",
+            "definition": "trellis",
+            "message": "Compiled hooks are reserved for built-in definitions",
+            "pointer": "/operations/0/handler/id"
+          }
+        ],
+        "required": [
+          {
+            "code": "invalid_relationship",
+            "definition": "trellis",
+            "message": "Local definition requires only launch",
+            "pointer": "/launch"
+          }
+        ],
+        "unknown": [
+          {
+            "code": "unknown_key",
+            "definition": "trellis",
+            "message": "Unknown field",
+            "pointer": "/unknown~0~1key"
+          }
+        ],
+        "version": [
+          {
+            "code": "invalid_value",
+            "definition": "trellis",
+            "message": "Incorrect constant",
+            "pointer": "/schema_version"
+          }
+        ]
+      },
+      "digest": "sha256:3f562d13d8baed1764164090d9948ea0acfee6d6edfb50ea558d9275d8205015",
+      "expressions": "sha256:c18f562ebff47f290469d5cb8e5c6dc56d4ce59783f7fb2612ac549ee9073bc0",
+      "programs": "sha256:08317cfe87571f392d393d0cd3518dbbe5b3da46ec396dface2bbebf30ebbf9c",
+      "records": "sha256:3f562d13d8baed1764164090d9948ea0acfee6d6edfb50ea558d9275d8205015",
+      "source_bytes": "sha256:764da2cf4d93a432c88aabd9cbe46a358789b3247341ae8cf86e5edb6d950ff8"
+    }
+  },
+  "features": {
+    "artifact": [
+      "default",
+      "active_snapshot",
+      "sentinel_directory:first_existing",
+      "sentinel_file:first_existing",
+      "extension_file:sorted_first",
+      "layout:sibling",
+      "acquires_lazily",
+      "optional",
+      "check:nonempty",
+      "files_from:variant_directory",
+      "companion_placement:same_directory"
+    ],
+    "definition_schema_version": 1,
+    "expressions": [
+      "literal",
+      "ref",
+      "concat",
+      "string",
+      "coalesce",
+      "present",
+      "eq",
+      "gt",
+      "all",
+      "any",
+      "not",
+      "when",
+      "parent_path",
+      "path_join"
+    ],
+    "hook_origins": [
+      "builtin"
+    ],
+    "hooks": [
+      "artifacts:llamacpp.gguf",
+      "request:llamacpp.max_tokens_alias",
+      "request:llamacpp.tool_schema_limits",
+      "response:llamacpp.client_model",
+      "launch:kokoro.voice_index",
+      "launch:moonshine.model_arch",
+      "operation:moonshine.transcription:transcription",
+      "artifacts:onnxruntime.model_directory",
+      "launch:onnxruntime.servable_directory",
+      "operation:onnxruntime.classify:classification",
+      "start_failure:onnxruntime.startup_error",
+      "sink_operation:trellis.mesh:model_3d_generation"
+    ],
+    "install": [
+      "github_release",
+      "direct_url",
+      "external_only",
+      "none",
+      "machine_arch"
+    ],
+    "launch": [
+      "install_phase",
+      "hook_phase",
+      "custom_args_phase",
+      "platform_requirement",
+      "custom_arg_defaults",
+      "fixed_backend_by_os",
+      "device_by_backend",
+      "no_gpu_args",
+      "posix_executable_loader_path",
+      "posix_rocm_loader_path",
+      "environment_order"
+    ],
+    "operations": [
+      "chat_completion",
+      "completion",
+      "responses",
+      "embeddings",
+      "reranking",
+      "classification",
+      "transcription",
+      "streaming_transcription",
+      "text_to_speech",
+      "audio_generation",
+      "image_generation",
+      "image_edits",
+      "image_variations",
+      "upscale",
+      "model_3d_generation",
+      "slots",
+      "slot_action",
+      "tokenize"
+    ],
+    "ports": [
+      "standard",
+      "probe",
+      "offset"
+    ],
+    "schema": "sha256:dc666b4313118a0aca72be1a02c4fc6101bbe1d6267e9209765e05b9a396da7c",
+    "transports": [
+      "http_json:json.v1",
+      "http_json:json.v1:get",
+      "http_sse:openai_sse.v1",
+      "http_bytes:raw_bytes.v1",
+      "http_async_job:raw_bytes.v1",
+      "sdcpp_image_json:json.v1",
+      "sdcpp_image_multipart:json.v1",
+      "thenoise_job:json.v1",
+      "thenoise_job:raw_bytes.v1",
+      "cli_upscale:base64.v1",
+      "remote_openai_json:json.v1",
+      "remote_openai_sse:openai_sse.v1",
+      "flm_json:json.v1",
+      "flm_sse:openai_sse.v1",
+      "flm_transcription:transcription_body.v1",
+      "loom_chat_json:json.v1",
+      "loom_chat_sse:openai_sse.v1",
+      "multipart:transcription_body.v1",
+      "realtime:jsonl.v1:tcp"
+    ],
+    "unsupported_messages": [
+      "chat_completion",
+      "completion",
+      "responses"
+    ]
+  }
+}

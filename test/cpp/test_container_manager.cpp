@@ -1,1058 +1,901 @@
-// Asserts the container backends spec's Command Contract and setup checks
-// against ContainerManager, with a fake host in place of Podman and Docker, and
-// checks every container backend's descriptor and pin.
-
-#include "lemon/backends/backend_descriptor_registry.h"
-#include "lemon/backends/backend_ops.h"
-#include "lemon/backends/backend_registry.h"
-#include "lemon/backends/backend_utils.h"
-#include "lemon/backends/ds4/ds4.h"
-#include "lemon/backends/gufo/gufo.h"
-#include "lemon/backends/gufo/gufo_server.h"
-#include "lemon/backends/halogen/halogen_server.h"
-#include "lemon/system_info.h"
-#include "lemon/utils/aixlog.hpp"
+#include "configured_fixture.h"
+#include "lemon/backends/configured/configured_server.h"
+#include "lemon/container_process.h"
 #include "lemon/utils/container_manager.h"
-#include "lemon/utils/path_utils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
-#include <nlohmann/json.hpp>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef __linux__
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
 
-using lemon::utils::ContainerHost;
-using lemon::utils::ContainerManager;
-using lemon::utils::ContainerRunSpec;
-using lemon::utils::ContainerUser;
-
 namespace {
 
+namespace fs = std::filesystem;
+using namespace lemon;
+using namespace lemon::utils;
+using json = nlohmann::json;
+int checks = 0;
 int failures = 0;
 
-void check(const std::string& what, bool ok) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
-    if (!ok) ++failures;
+void check(bool ok, const std::string& label) {
+    ++checks;
+    if (!ok)
+        ++failures;
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", label.c_str());
 }
 
-std::string join(const std::vector<std::string>& argv) {
-    std::string out;
-    for (const auto& arg : argv) {
-        if (!out.empty()) out += ' ';
-        out += arg;
-    }
-    return out;
-}
-
-struct FakeHost {
-    std::set<std::string> tools;
-    bool gpu_access = false;
-    // The groups owning the device nodes a run passes in.
-    std::vector<std::string> device_gids = {"990"};
-    std::string account = "alice";
-    std::map<std::string, std::string> subids;  // getsubids arguments -> output
-    // `docker info`'s exit code and its OperatingSystem|SecurityOptions answer.
-    int docker_info_exit = 0;
-    std::string docker_info = "Ubuntu 24.04 LTS|[\"name=apparmor,profile=default\"]";
-    // `podman info`'s exit code and its Host.Security.Rootless answer.
-    int podman_info_exit = 0;
-    std::string podman_rootless = "true";
-    std::string network_backend = "netavark";
-    std::string oci_runtime = "crun";
-    // What Podman prints on stderr, which reaches `output` only when captured.
-    std::string stderr_noise =
-        "time=\"2026-10-17T00:57:31Z\" level=warning msg=\"Falling back to --cgroup-manager=cgroupfs\"\n";
-    std::map<std::string, std::string> files = {{"/etc/os-release", "ID=ubuntu\nID_LIKE=debian\n"}};
-    std::map<std::string, std::string> env;
-    bool root = false;
-    std::set<std::string> images;  // references `image inspect` finds
-    lemon::utils::CommandResult rmi = {0, ""};
-    lemon::utils::CommandResult inspect = {0, ""};  // `inspect --type container`
-    // How many commands the manager has run on the host.
-    mutable int commands = 0;
-    mutable std::vector<std::vector<std::string>> runs;
-    mutable std::vector<int> timeouts;
-
-    ContainerHost host() const {
-        ContainerHost h;
-        h.on_path = [this](const std::string& name) { return tools.count(name) > 0; };
-        h.gpu_devices_accessible = [this]() { return gpu_access; };
-        h.account = [this]() { return account; };
-        h.device_group_ids = [this](const std::vector<std::string>&) { return device_gids; };
-        h.env = [this](const std::string& name) {
-            const auto it = env.find(name);
-            return it == env.end() ? std::string() : it->second;
-        };
-        h.is_root = [this]() { return root; };
-        h.read_file = [this](const std::string& path) {
-            const auto it = files.find(path);
-            return it == files.end() ? std::string() : it->second;
-        };
-        h.run = [this](const std::vector<std::string>& argv, int timeout_seconds,
-                       bool capture_stderr) {
-            ++commands;
-            runs.push_back(argv);
-            timeouts.push_back(timeout_seconds);
-            lemon::utils::CommandResult result;
-            if (argv.size() > 1 && (argv[0] == "podman" || argv[0] == "podman-remote") &&
-                argv[1] == "info") {
-                result.exit_code = podman_info_exit;
-                result.output = podman_rootless + " " + network_backend + " " + oci_runtime + "\n";
-            } else if (argv.size() > 1 && argv[1] == "network") {
-                result.exit_code = 0;
-            } else if (argv.size() > 1 && argv[1] == "rmi") {
-                result = rmi;
-            } else if (argv.size() > 1 && argv[1] == "inspect") {
-                result = inspect;
-            } else if (argv.size() > 2 && argv[1] == "image" && argv[2] == "inspect") {
-                result.exit_code = images.count(argv.back()) ? 0 : 1;
-            } else if (argv.front() == "getsubids") {
-                const auto it = subids.find(join({argv.begin() + 1, argv.end()}));
-                result.exit_code = it == subids.end() ? 1 : 0;
-                if (it != subids.end()) result.output = it->second;
-            }
-            if (argv.size() > 1 && argv[0] == "docker" && argv[1] == "info") {
-                result = {docker_info_exit, docker_info + "\n"};
-            }
-            if (capture_stderr) result.output += stderr_noise;
-            return result;
-        };
-        return h;
-    }
-};
-
-// The spec's Complete Example: Qwen3-4B-GGUF on llamacpp:nathanw.
-ContainerRunSpec example_spec() {
-    ContainerRunSpec spec;
-    spec.name = "lemonade-13305-llamacpp-nathanw-Qwen3-4B-GGUF";
-    spec.recipe = "llamacpp";
-    spec.backend = "nathanw";
-    spec.model = "Qwen3-4B-GGUF";
-    spec.port = 8001;
-    spec.network = spec.name;
-    spec.devices = {"/dev/dri"};
-    spec.mounts = {{"/home/alice/model.gguf", "/mnt/models/Qwen3-4B-Q4_K_M.gguf"}};
-    spec.image = "docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:abc";
-    spec.command = {"llama-server", "-m", "/mnt/models/Qwen3-4B-Q4_K_M.gguf", "--ctx-size",
-                    "8192", "--port", "8001", "--host", "0.0.0.0"};
-    return spec;
-}
-
-void test_run_command() {
-    const std::string common =
-        " run --rm --init --name lemonade-13305-llamacpp-nathanw-Qwen3-4B-GGUF"
-        " --label ai.lemonade"
-        " --label ai.lemonade.recipe=llamacpp"
-        " --label ai.lemonade.backend=nathanw"
-        " --label ai.lemonade.model=Qwen3-4B-GGUF"
-        " --label ai.lemonade.port=8001"
-        " --cap-drop=all --security-opt=no-new-privileges"
-        " --pull=never --network=lemonade-13305-llamacpp-nathanw-Qwen3-4B-GGUF"
-        " --device /dev/dri";
-    const std::string mount_and_home =
-        " -v /home/alice/model.gguf:/mnt/models/Qwen3-4B-Q4_K_M.gguf:ro,z"
-        " --env HOME=/tmp";
-    const std::string image_and_program =
-        " docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:abc"
-        " llama-server -m /mnt/models/Qwen3-4B-Q4_K_M.gguf --ctx-size 8192 --port 8001"
-        " --host 0.0.0.0";
-
-    FakeHost podman;
-    podman.tools = {"podman", "docker"};
-    const std::string podman_command = join(ContainerManager(podman.host()).run_command(example_spec()));
-    check("podman run matches the spec's Complete Example",
-          podman_command == "podman" + common + " --group-add keep-groups" + mount_and_home +
-                                " -p 127.0.0.1:8001:8001" + image_and_program);
-
-    FakeHost user_socket;
-    user_socket.tools = {"podman"};
-    user_socket.env = {{"CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock"},
-                       {"XDG_RUNTIME_DIR", "/run/user/1000"}};
-    const std::string user_socket_command =
-        join(ContainerManager(user_socket.host()).run_command(example_spec()));
-    check("podman run through the account's podman.socket keeps groups by annotation",
-          user_socket_command == "podman" + common +
-                                     " --annotation run.oci.keep_original_groups=1" +
-                                     mount_and_home + " -p 127.0.0.1:8001:8001" +
-                                     image_and_program);
-
-    FakeHost docker;
-    docker.tools = {"docker"};
-    const std::string docker_command = join(ContainerManager(docker.host()).run_command(example_spec()));
-    check("docker run adds the device nodes' group IDs and publishes no port",
-          docker_command == "docker" + common + " --group-add 990" +
-                                mount_and_home + image_and_program);
-
-    FakeHost rootful;
-    rootful.tools = {"podman"};
-    rootful.podman_rootless = "false";
-    const ContainerManager rootful_manager(rootful.host());
-    check("rootful podman run takes Docker's group IDs and publishes no port",
-          !rootful_manager.rootless_podman() &&
-              join(rootful_manager.run_command(example_spec())) ==
-                  "podman" + common + " --group-add 990" + mount_and_home +
-                      image_and_program);
-
-    ContainerRunSpec policy = example_spec();
-    policy.devices = {"/dev/dri", "/dev/kfd"};
-    policy.cap_add = {"SYS_PTRACE"};
-    policy.env = {{"HIP_VISIBLE_DEVICES", "0"}, {"ROCBLAS_USE_HIPBLASLT", "1"}};
-    const std::string policy_command = join(ContainerManager(podman.host()).run_command(policy));
-    check("a policy's permissions and the command's variables follow the devices",
-          policy_command.find(" --device /dev/dri --device /dev/kfd --group-add keep-groups"
-                              " --cap-add SYS_PTRACE -v ") != std::string::npos &&
-              policy_command.find(" --env HOME=/tmp --env HIP_VISIBLE_DEVICES=0"
-                                  " --env ROCBLAS_USE_HIPBLASLT=1 -p ") != std::string::npos);
-
-    FakeHost video_kfd;
-    video_kfd.tools = {"docker"};
-    video_kfd.device_gids = {"44", "990"};
-    check("docker run adds every group that owns a device node",
-          join(ContainerManager(video_kfd.host()).run_command(policy))
-                  .find(" --device /dev/dri --device /dev/kfd --group-add 44 --group-add 990"
-                        " --cap-add SYS_PTRACE ") != std::string::npos);
-
-    FakeHost root_owned;
-    root_owned.tools = {"docker"};
-    root_owned.device_gids = {};
-    check("docker run adds no group when no device node has one",
-          join(ContainerManager(root_owned.host()).run_command(example_spec()))
-                  .find("--group-add") == std::string::npos);
-
-    ContainerRunSpec non_root = example_spec();
-    non_root.user = ContainerUser{1000, 1000};
-    check("rootless podman maps the account onto an image's own user",
-          join(ContainerManager(podman.host()).run_command(non_root)) ==
-              "podman" + common + " --group-add keep-groups --userns=keep-id:uid=1000,gid=1000" +
-                  mount_and_home + " -p 127.0.0.1:8001:8001" + image_and_program);
-    check("rootless podman through the account's podman.socket maps the image's user too",
-          join(ContainerManager(user_socket.host()).run_command(non_root))
-                  .find(" --annotation run.oci.keep_original_groups=1"
-                        " --userns=keep-id:uid=1000,gid=1000 -v ") != std::string::npos);
-    check("docker and rootful podman run an image's own user unmapped",
-          join(ContainerManager(docker.host()).run_command(non_root)).find("--userns") ==
-                  std::string::npos &&
-              join(rootful_manager.run_command(non_root)).find("--userns") == std::string::npos);
-
-    ContainerRunSpec colon = example_spec();
-    colon.mounts = {{"/home/alice/a:b.gguf", "/mnt/models/a:b.gguf"}};
-    bool refused = false;
+template <class F> void rejects(F action, const std::string& label) {
+    bool threw = false;
     try {
-        ContainerManager(podman.host()).run_command(colon);
-    } catch (const std::runtime_error&) {
-        refused = true;
+        action();
+    } catch (const std::exception&) {
+        threw = true;
     }
-    check("a model path containing ':' is refused, since -v would split it", refused);
+    check(threw, label);
 }
 
-void test_tool_choice_and_setup() {
-    FakeHost none;
-    const ContainerManager no_tool(none.host());
-    check("no tool is chosen when neither is on PATH", !no_tool.tool());
-    const lemon::utils::SetupReport fresh{no_tool.check_host()};
-    check("with no tool, every host step is reported at once: install Podman, then its groups",
-          fresh.ids() == std::vector<std::string>({"container_tool", "device_groups"}));
-    check("the host checks run no command", none.commands == 0);
-    check("the steps are numbered, logging out last",
-          fresh.action() ==
-              "1. sudo apt install podman\n2. sudo usermod -aG render $USER\n"
-              "3. Log out and back in");
-    check("error text lists the problems, then the steps",
-          fresh.text() ==
-              "\n  - podman is not on PATH\n  - Account cannot open the GPU devices\n"
-              "To fix it:\n  1. sudo apt install podman\n"
-              "  2. sudo usermod -aG render $USER\n  3. Log out and back in");
-
-    FakeHost both;
-    both.tools = {"podman", "docker"};
-    const lemon::utils::SetupReport groups{ContainerManager(both.host()).check_host()};
-    check("Podman needs the account to open the GPU devices",
-          groups.ids() == std::vector<std::string>({"device_groups"}) &&
-              groups.message() == "Account cannot open the GPU devices" &&
-              groups.action() == "1. sudo usermod -aG render $USER\n"
-                                 "2. Log out and back in");
-    both.gpu_access = true;
-    check("Podman passes once the account can open the GPU devices", ContainerManager(both.host()).check_host().empty());
-
-    FakeHost remote;
-    remote.tools = {"podman"};
-    remote.env["CONTAINER_HOST"] = "unix:///run/podman/podman.sock";
-    check("before podman info runs, Podman behind CONTAINER_HOST needs neither group",
-          ContainerManager(remote.host()).check_host().empty() && remote.commands == 0);
-    FakeHost own_socket;
-    own_socket.tools = {"podman"};
-    own_socket.env = {{"CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock"},
-                      {"XDG_RUNTIME_DIR", "/run/user/1000"}};
-    check("before podman info runs, the account's own podman.socket needs the GPU devices",
-          lemon::utils::SetupReport{ContainerManager(own_socket.host()).check_host()}.ids() ==
-                  std::vector<std::string>({"device_groups"}) &&
-              own_socket.commands == 0);
-    FakeHost as_root;
-    as_root.tools = {"podman"};
-    as_root.root = true;
-    check("before podman info runs, Podman run as root needs neither group",
-          ContainerManager(as_root.host()).check_host().empty());
-
-    FakeHost rootful;
-    rootful.tools = {"podman"};
-    rootful.podman_rootless = "false";
-    const ContainerManager rootful_manager(rootful.host());
-    check("rootful Podman passes podman info", !rootful_manager.check_podman());
-    check("once podman info says rootful, Podman needs neither group",
-          rootful_manager.check_host().empty());
-
-    FakeHost noisy;
-    noisy.tools = {"podman"};
-    check("Podman's stderr warnings do not hide that it is rootless",
-          ContainerManager(noisy.host()).rootless_podman());
-
-    FakeHost broken;
-    broken.tools = {"podman"};
-    broken.gpu_access = true;
-    broken.podman_info_exit = 125;
-    const auto silent = ContainerManager(broken.host()).check_podman();
-    check("Podman must answer podman info",
-          silent && silent->id == "podman_info" && silent->message == "`podman info` fails" &&
-              lemon::utils::SetupReport{{*silent}}.action() ==
-                  "Run `podman info` and fix the error it prints");
-
-    FakeHost no_socket = broken;
-    no_socket.env = {{"CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock"},
-                     {"XDG_RUNTIME_DIR", "/run/user/1000"}};
-    const auto unreachable = ContainerManager(no_socket.host()).check_podman();
-    check("an unreachable podman.socket of the account's own asks to start it",
-          unreachable && unreachable->id == "podman_info" &&
-              lemon::utils::SetupReport{{*unreachable}}.action() ==
-                  "systemctl --user enable --now podman.socket");
-
-    FakeHost elsewhere = broken;
-    elsewhere.env = {{"CONTAINER_HOST", "unix:///run/podman-lemonade.sock"}};
-    const auto remote_info = ContainerManager(elsewhere.host()).check_podman();
-    check("a failing Podman behind another CONTAINER_HOST names it",
-          remote_info && remote_info->id == "podman_info" &&
-              lemon::utils::SetupReport{{*remote_info}}.action() ==
-                  "Run `podman info` with CONTAINER_HOST=unix:///run/podman-lemonade.sock and fix "
-                  "the error it prints");
-
-    FakeHost docker;
-    docker.tools = {"docker"};
-    docker.docker_info_exit = 1;
-    const lemon::utils::SetupReport refused{ContainerManager(docker.host()).check_host()};
-    check("Docker needs the daemon to accept the account",
-          refused.ids() == std::vector<std::string>({"docker_access"}) &&
-              refused.message() == "The Docker daemon refuses the account" &&
-              refused.action() == "1. sudo usermod -aG docker $USER\n2. Log out and back in");
-    docker.docker_info_exit = 0;
-    check("Docker passes once the daemon accepts the account",
-          ContainerManager(docker.host()).check_host().empty());
-    docker.docker_info = "Docker Desktop|[\"name=seccomp,profile=unconfined\"]";
-    const lemon::utils::SetupReport desktop{ContainerManager(docker.host()).check_host()};
-    check("Docker Desktop is refused, with Podman as the fix",
-          desktop.ids() == std::vector<std::string>({"docker_desktop"}) &&
-              desktop.action() == "sudo apt install podman");
-    docker.docker_info = "Ubuntu 24.04 LTS|[\"name=seccomp,profile=builtin\",\"name=rootless\"]";
-    const lemon::utils::SetupReport rootless{ContainerManager(docker.host()).check_host()};
-    check("rootless Docker is refused, with Podman as the fix",
-          rootless.ids() == std::vector<std::string>({"docker_rootless"}) &&
-              rootless.action() == "sudo apt install podman");
-
-    lemon::utils::SetupReport both_relogins{groups.failures};
-    both_relogins.failures.push_back(refused.failures.front());
-    check("logging out and back in is listed once, last",
-          both_relogins.action() ==
-              "1. sudo usermod -aG render $USER\n2. sudo usermod -aG docker $USER\n"
-              "3. Log out and back in");
-}
-
-// lemond.service runs as the lemonade account, so each fix names it and
-// restarts the service.
-void test_system_service_setup() {
-    FakeHost podman;
-    podman.account = "lemonade";
-    podman.tools = {"podman", "getsubids"};
-    podman.subids = {{"lemonade", "0: lemonade 165536 65536\n"}};
-    const lemon::utils::SetupReport groups{ContainerManager(podman.host()).check_host()};
-    check("the service's group fix names lemonade and restarts lemond",
-          groups.ids() == std::vector<std::string>({"device_groups"}) &&
-              groups.action() == "1. sudo usermod -aG render lemonade\n"
-                                 "2. sudo systemctl restart lemond");
-    check("check_host runs no commands",
-          podman.commands == 0);
-
-    const auto subids = ContainerManager(podman.host()).check_podman();
-    check("the service needs subordinate GIDs as well as UIDs",
-          subids && subids->id == "subordinate_ids" &&
-              lemon::utils::SetupReport{{*subids}}.action() ==
-                  "1. Ask the host's administrator to allocate 65,536 subordinate UIDs and "
-                  "GIDs to lemonade\n"
-                  "2. sudo systemctl restart lemond");
-    podman.subids["-g lemonade"] = "0: lemonade 165536 65536\n";
-    podman.gpu_access = true;
-    const ContainerManager ready(podman.host());
-    check("the service passes with both ranges and GPU access",
-          ready.check_host().empty() && !ready.check_podman());
-
-    FakeHost user = podman;
-    user.account = "alice";
-    user.subids.clear();
-    check("a user-started lemond skips the subordinate ID check",
-          !ContainerManager(user.host()).check_podman());
-
-    FakeHost docker;
-    docker.account = "lemonade";
-    docker.tools = {"docker"};
-    docker.docker_info_exit = 1;
-    const lemon::utils::SetupReport refused{ContainerManager(docker.host()).check_host()};
-    check("the service's Docker fix names lemonade and restarts lemond",
-          refused.action() == "1. sudo usermod -aG docker lemonade\n"
-                              "2. sudo systemctl restart lemond");
-}
-
-// The network create command, as run for each tool.
-std::string network_create(const FakeHost& fake) {
-    const ContainerManager manager(fake.host());
-    manager.create_network("lemonade-n");
-    for (const auto& argv : fake.runs) {
-        if (argv.size() > 2 && argv[1] == "network" && argv[2] == "create") return join(argv);
+template <class F> std::string error_of(F action) {
+    try {
+        action();
+    } catch (const std::exception& error) {
+        return error.what();
     }
     return "";
 }
 
-void test_create_network() {
-    FakeHost podman;
-    podman.tools = {"podman"};
-    check("rootless Podman's per-model network is internal and has no DNS server",
-          network_create(podman) ==
-              "podman network create --internal --label ai.lemonade --disable-dns lemonade-n");
+bool contains(const std::vector<std::string>& argv, const std::string& value) {
+    return std::find(argv.begin(), argv.end(), value) != argv.end();
+}
+
+std::vector<std::string> values(const std::vector<std::string>& argv, const std::string& option) {
+    std::vector<std::string> result;
+    for (size_t i = 0; i + 1 < argv.size(); ++i)
+        if (argv[i] == option)
+            result.push_back(argv[i + 1]);
+    return result;
+}
+
+ContainerRunSpec spec() {
+    ContainerRunSpec result;
+    result.recipe = "fixture";
+    result.backend = "rocm";
+    result.model = "org/model";
+    result.name = ContainerManager::container_name(result.recipe, result.backend, result.model);
+    result.network = result.name;
+    result.port = 32123;
+    result.image = "docker.io/kyuz0/toolbox@sha256:" + std::string(64, 'a');
+    return result;
+}
+
+struct FakeHost {
+    bool podman = true;
+    bool podman_remote = false;
+    bool docker = true;
+    bool root = false;
+    bool gpu = true;
+    bool subids = true;
+    bool cancelled_stream = false;
+    int info_status = 0;
+    int inspect_status = 0;
+    int stream_status = 0;
+    int network_status = 0;
+    std::string podman_info = "true netavark crun";
+    std::string docker_info = "Linux|[]";
+    std::string user = "fixture-user";
+    std::string fail_command;
+    std::string inspect;
+    std::vector<std::vector<std::string>> commands;
+    std::vector<int> timeouts;
+    std::vector<std::string> groups;
+    std::vector<std::string> stream_lines;
+    std::map<std::string, std::string> env;
+    std::map<std::string, std::string> files;
+    std::map<std::string, std::string> links;
+    std::map<std::string, ContainerFileKind> kinds;
+    std::vector<std::string> inventory;
+    int sleeps = 0;
+
+    FakeHost() { inspection(); }
+    void inspection() {
+        auto s = spec();
+        json container;
+        container["Name"] = "/" + s.name;
+        container["Config"]["Labels"]["ai.lemonade"] = "";
+        container["NetworkSettings"]["Networks"][s.network]["IPAddress"] = "10.88.0.4";
+        inspect = json::array({container}).dump();
+    }
+    ContainerHost host() {
+        ContainerHost result;
+        result.on_path = [this](const auto& name) {
+            return (name == "podman" && podman) || (name == "podman-remote" && podman_remote) ||
+                   (name == "docker" && docker) || name == "getsubids";
+        };
+        result.gpu_devices_accessible = [this] { return gpu; };
+        result.device_group_ids = [this](const auto& paths) {
+            groups = paths;
+            return std::vector<std::string>{"109"};
+        };
+        result.account = [this] { return user; };
+        result.env = [this](const auto& name) { return env[name]; };
+        result.is_root = [this] { return root; };
+        result.read_file = [this](const auto& path) { return files[path]; };
+        result.run = [this](const auto& argv, int timeout, bool) {
+            commands.push_back(argv);
+            timeouts.push_back(timeout);
+            if (contains(argv, fail_command))
+                throw std::runtime_error("injected host failure");
+            if (argv.at(1) == "info")
+                return CommandResult{info_status,
+                                     argv.front() == "docker" ? docker_info : podman_info};
+            if (argv.front() == "getsubids")
+                return CommandResult{0, subids ? "0: lemonade 100000 65536" : ""};
+            if (argv.at(1) == "inspect")
+                return CommandResult{inspect_status, inspect};
+            if (argv.at(1) == "network" && argv.at(2) == "create")
+                return CommandResult{network_status, "fixture failure"};
+            return CommandResult{0, ""};
+        };
+        result.stream = [this](const auto& argv, int timeout, const auto& on_line) {
+            commands.push_back(argv);
+            timeouts.push_back(timeout);
+            for (const auto& line : stream_lines)
+                if (!on_line(line)) {
+                    cancelled_stream = true;
+                    return -1;
+                }
+            return stream_status;
+        };
+        result.canonical = [this](const auto& path) {
+            if (!links.count(path))
+                throw std::runtime_error("Missing fake file");
+            return links.at(path);
+        };
+        result.file_kind = [this](const auto& path) {
+            return kinds.count(path) ? kinds.at(path) : ContainerFileKind::Other;
+        };
+        result.files = [this](const auto&) { return inventory; };
+        result.sleep = [this](auto) { ++sleeps; };
+        return result;
+    }
+    bool ran(const std::vector<std::string>& command) const {
+        return std::find(commands.begin(), commands.end(), command) != commands.end();
+    }
+};
+
+void pins_and_commands() {
+    for (const auto& repo :
+         {"docker.io/kyuz0/toolbox", "ghcr.io/peonist-ai/halogen-flash-server"}) {
+        check(ContainerManager::allowed_image(repo),
+              "Accepted image namespace " + std::string(repo));
+        check(container_image(repo, "latest@sha256:" + std::string(64, 'a')) ==
+                  std::string(repo) + "@sha256:" + std::string(64, 'a'),
+              "Pin resolves to immutable identity");
+    }
+    for (const auto& repo :
+         {"docker.io/other/toolbox", "docker.io/kyuz0/", "docker.io/kyuz0evil/toolbox",
+          "ghcr.io/peonist-ai/../evil", "https://docker.io/kyuz0/toolbox",
+          "docker.io/kyuz0/toolbox:latest", "docker.io/kyuz0/toolbox\n"}) {
+        check(!ContainerManager::allowed_image(repo),
+              "Rejected image repository " + std::string(repo));
+    }
+    check(parse_container_pin("latest@sha256:" + std::string(64, 'a')).has_value(),
+          "Valid lowercase SHA256 pin");
+    for (const auto& pin : std::vector<std::string>{
+             "latest", "@sha256:" + std::string(64, 'a'), "latest@sha256:" + std::string(64, 'A'),
+             "latest@sha256:" + std::string(63, 'a'), "latest@sha512:" + std::string(64, 'a'),
+             "a/b@sha256:" + std::string(64, 'a')}) {
+        check(!parse_container_pin(pin), "Malformed pin rejected");
+    }
+    check(short_container_pin("latest@sha256:" + std::string(64, 'a')) == "latest@aaaaaaaaaaaa",
+          "Short pin retains channel");
+    check(short_container_pin("invalid") == "invalid", "Invalid short pin unchanged");
+    FakeHost host;
+    ContainerManager manager(host.host());
+    auto run = spec();
+    run.devices = {"/dev/dri", "/dev/kfd"};
+    run.cap_add = {"SYS_PTRACE"};
+    run.mounts = {{"/cache/blob", "/mnt/models/main"}};
+    run.env = {{"ENGINE", "a b"}};
+    run.command = {"engine", "--pull=always", "a b", ";echo ignored"};
+    auto argv = manager.run_command(run);
+    check(argv.front() == "podman", "Podman preferred over Docker");
+    check(contains(argv, "--rm") && contains(argv, "--init"),
+          "Attached run retains init and automatic removal");
+    check(contains(argv, "--pull=never"), "Run never pulls");
+    check(contains(argv, "--cap-drop=all"), "All capabilities dropped");
+    check(values(argv, "--cap-add") == run.cap_add, "Only granted capabilities added");
+    check(std::find(argv.begin(), argv.end(), "--cap-drop=all") <
+              std::find(argv.begin(), argv.end(), "--cap-add"),
+          "Drop precedes capability grants");
+    check(contains(argv, "--security-opt=no-new-privileges"), "No new privileges");
+    check(!contains(argv, "--privileged") && !contains(argv, "--security-opt=seccomp=unconfined"),
+          "Default seccomp and no privileged mode");
+    check(values(argv, "--device") == run.devices, "Exact granted devices");
+    check(values(argv, "--group-add") == std::vector<std::string>{"keep-groups"} && host.groups.empty(),
+          "Rootless Podman retains host supplementary groups");
+    FakeHost socket_host;
+    socket_host.env["CONTAINER_HOST"] = "unix:///run/user/1000/podman/podman.sock";
+    ContainerManager socket_manager(socket_host.host());
+    const auto socket_args = socket_manager.run_command(run);
+    check(values(socket_args, "--annotation") == std::vector<std::string>{"run.oci.keep_original_groups=1"} &&
+          values(socket_args, "--group-add").empty(), "Podman socket uses the crun group annotation");
+    FakeHost runc_host;
+    runc_host.podman_info = "true netavark runc";
+    ContainerManager runc_manager(runc_host.host());
+    const auto problem = runc_manager.check_podman();
+    check(problem && problem->id == "oci_runtime", "Setup reports rootless GPU crun requirement");
+    rejects([&] { runc_manager.run_command(run); }, "Rootless GPU run without crun is refused");
+    runc_host.podman_info = "true netavark crun";
+    check(!runc_manager.check_podman(), "A newly installed crun is detected");
+    check(values(argv, "-p") == std::vector<std::string>{"127.0.0.1:32123:32123"},
+          "Rootless loopback publication only");
+    check(values(argv, "-v") == std::vector<std::string>{"/cache/blob:/mnt/models/main:ro,z"},
+          "Read only SELinux mount");
+    check(values(argv, "--env") == std::vector<std::string>{"HOME=/var/tmp", "TMPDIR=/var/tmp", "ENGINE=a b"},
+          "Environment remains separate argv values");
+    auto image = std::find(argv.begin(), argv.end(), run.image);
+    check(image != argv.end() && std::vector<std::string>(image + 1, argv.end()) == run.command,
+          "Engine flags occur after immutable image");
+    check(contains(argv, "--network=" + run.network), "Owned network attached");
+    for (const auto& bad :
+         std::vector<std::string>{"docker.io/kyuz0/toolbox:latest", "docker.io/kyuz0/toolbox",
+                                  "docker.io/other/toolbox@sha256:" + std::string(64, 'a'),
+                                  "docker.io/kyuz0/toolbox@sha256:" + std::string(63, 'a')}) {
+        auto invalid = spec();
+        invalid.image = bad;
+        rejects([&] { manager.run_command(invalid); },
+                "Mutable or untrusted image cannot reach run");
+    }
+    auto invalid = run;
+    invalid.cap_add = {"ALL"};
+    rejects([&] { manager.run_command(invalid); }, "All-capability wildcard rejected");
+    invalid = run;
+    invalid.network = "host";
+    rejects([&] { manager.run_command(invalid); }, "Unowned run network rejected");
+    for (const auto& mount : std::vector<ContainerMount>{{"/cache/a:rw", "/mnt/models/a"},
+                                                         {"/cache/a", "/mnt/models/../a"},
+                                                         {"/cache/a", "/mnt/models/a:rw"}}) {
+        invalid = run;
+        invalid.mounts = {mount};
+        rejects([&] { manager.run_command(invalid); }, "Mount syntax escape rejected");
+    }
+    for (bool docker : {false, true}) {
+        FakeHost rootful;
+        rootful.podman = !docker;
+        rootful.podman_info = "false netavark runc";
+        ContainerManager runtime(rootful.host());
+        argv = runtime.run_command(run);
+        check(values(argv, "--group-add") == std::vector<std::string>{"109"} &&
+                  rootful.groups == run.devices,
+              "Groups are derived from the granted device nodes");
+        check(values(argv, "-p").empty(), "Rootful runtime never publishes host port");
+        check(argv.front() == (docker ? "docker" : "podman"), "Rootful tool selection");
+    }
+    check(ContainerManager::container_name("r", "b", "A/_ snow") == "lemonade-r-b-A_2f___20snow",
+          "Container name byte escaping");
+    check(ContainerManager::container_name("llamacpp", "nathanw", "user.My Model:Q4/x", 13305) ==
+              "lemonade-13305-llamacpp-nathanw-user.My_20Model_3aQ4_2fx",
+          "Instance-scoped name is lemonade-<instance>-<recipe>-<backend>-<model>");
+    check(ContainerManager::container_name("llamacpp", "nathanw", "Qwen3-4B-GGUF", 13305) !=
+              ContainerManager::container_name("llamacpp", "nathanw", "Qwen3-4B-GGUF", 13306),
+          "Two lemond instances loading the same model get distinct containers");
+}
+
+void host_checks() {
+    for (const auto& info : {"Docker Desktop|[]", "Linux|[\"name=rootless\"]"}) {
+        FakeHost host;
+        host.podman = false;
+        host.docker_info = info;
+        ContainerManager manager(host.host());
+        check(manager.check_host().size() == 1, "Unsupported Docker host diagnosed");
+        rejects([&] { manager.run_command(spec()); }, "Unsupported Docker rejected before run");
+    }
+    for (const auto& info : {"false cni runc", "garbage", "false unknown", "true netavark crun trailing"}) {
+        FakeHost host;
+        host.podman_info = info;
+        ContainerManager manager(host.host());
+        check(manager.check_podman().has_value(), "Unsafe or unknown Podman mode diagnosed");
+        rejects([&] { manager.run_command(spec()); }, "Unsafe or unknown Podman mode rejected");
+    }
+    FakeHost host;
+    host.podman = false;
+    host.info_status = 1;
+    ContainerManager docker(host.host());
+    check(docker.check_host().front().id == "docker_access", "Docker daemon access checked");
+    host.podman = true;
+    ContainerManager podman(host.host());
+    check(podman.check_podman()->id == "podman_info",
+          "Unusable preferred Podman does not fall back");
+    host.podman = host.docker = false;
+    ContainerManager absent(host.host());
+    check(!absent.tool(), "No runtime detected");
+    rejects([&] { absent.run_command(spec()); }, "No runtime fails closed");
+    host.podman = true;
+    host.info_status = 0;
+    host.gpu = false;
+    host.user = "lemonade";
+    ContainerManager inaccessible(host.host());
+    auto failures = inaccessible.check_host();
+    check(failures.front().steps == std::vector<std::string>{"sudo usermod -aG render lemonade"},
+          "Setup requests render only");
+    host.subids = false;
+    check(inaccessible.check_podman()->id == "subordinate_ids", "Service subordinate IDs checked");
+    host.subids = true;
+    host.gpu = true;
+    host.files["/sys/fs/selinux/enforce"] = "1";
+    host.files["/sys/fs/selinux/booleans/container_use_devices"] = "0 0";
+    check(inaccessible.check_selinux()->id == "selinux", "SELinux device permission checked");
+    auto run = spec();
+    run.devices = {"/dev/kfd"};
+    rejects([&] { inaccessible.run_command(run); }, "KFD run enforces SELinux check");
+    const auto install_podman = [](const std::string& os_release) {
+        return ContainerManager::install_command(os_release, "podman", "Podman");
+    };
+    check(install_podman("ID=ubuntu\nID_LIKE=debian") == "sudo apt install podman",
+          "Distro ancestor selects apt");
+    check(install_podman("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n") == "sudo dnf install podman",
+          "Quoted ID_LIKE selects dnf");
+    check(install_podman("ID=fedora") == "sudo dnf install podman", "Fedora selects dnf");
+    check(install_podman("ID=arch") == "sudo pacman -S podman", "Arch selects pacman");
+    check(install_podman("ID=gentoo\n") == "Install Podman with the host's package manager",
+          "Unknown distribution gets the generic step");
+    check(ContainerManager::install_command("ID=ubuntu\nID_LIKE=debian\n", "crun", "crun") ==
+                  "sudo apt install crun" &&
+              ContainerManager::install_command("ID=gentoo\n", "crun", "crun") ==
+                  "Install crun with the host's package manager",
+          "crun installs through the same package manager");
+    rejects([] { ContainerManager incomplete(ContainerHost{}); },
+            "Incomplete effects never fall back to host");
+}
+
+void mounts_images_networks() {
+    FakeHost host;
+    ContainerManager manager(host.host());
+    host.links = {{"/snapshot", "/snapshot"},
+                  {"/snapshot/a", "/blobs/a"},
+                  {"/snapshot/sub/b", "/blobs/b"},
+                  {"/alias", "/blobs/a"}};
+    host.kinds = {{"/snapshot", ContainerFileKind::Directory},
+                  {"/blobs/a", ContainerFileKind::File},
+                  {"/blobs/b", ContainerFileKind::File}};
+    host.inventory = {"/snapshot/sub/b", "/snapshot/a"};
+    auto mounts = manager.model_mounts("/snapshot", "/mnt/models/bundle");
+    check(mounts.size() == 2 && mounts[0].source == "/blobs/a" &&
+              mounts[0].destination == "/mnt/models/bundle/a" && mounts[1].source == "/blobs/b" &&
+              mounts[1].destination == "/mnt/models/bundle/sub/b",
+          "HF links materialize as sorted individual files");
+    check(manager.model_mounts("/alias", "/mnt/models/main")[0].source == "/blobs/a",
+          "Single model symlink resolved");
+    check(error_of([&] { manager.model_mounts("/missing", "/mnt/models/main"); }) ==
+              "Model file '/missing' does not exist",
+          "Missing model rejected");
+    host.links["/socket"] = "/socket";
+    check(error_of([&] { manager.model_mounts("/socket", "/mnt/models/main"); }) ==
+              "Model file '/socket' is not a regular file",
+          "Model path that is neither a file nor a directory rejected");
+    host.inventory.push_back("/snapshot/a");
+    rejects([&] { manager.model_mounts("/snapshot", "/mnt/models/bundle"); },
+            "Duplicate mount target rejected");
+    host.inventory = {"/elsewhere/a"};
+    rejects([&] { manager.model_mounts("/snapshot", "/mnt/models/bundle"); },
+            "Escaped inventory rejected");
+    host.inventory = {"/snapshot/a"};
+    host.kinds["/blobs/a"] = ContainerFileKind::Other;
+    check(error_of([&] { manager.model_mounts("/snapshot", "/mnt/models/bundle"); }) ==
+              "Model file '/snapshot/a' is not a regular file",
+          "Unsupported model type rejected");
+    host.kinds["/blobs/a"] = ContainerFileKind::File;
+    host.inventory = {"/snapshot/broken"};
+    check(error_of([&] { manager.model_mounts("/snapshot", "/mnt/models/bundle"); }) ==
+              "Model file '/snapshot/broken' links to a file that does not exist",
+          "Broken model link rejected");
+    const auto s = spec();
+    check(manager.has_image(s.image), "Image presence uses fake host");
+    manager.remove_image(s.image);
+    host.stream_lines = {"Copying blob aaa", "Copying blob aaa done", "bbb: Pulling fs layer",
+                         "bbb: Pull complete"};
+    std::vector<int> progress;
+    manager.pull(s.image, [&](const DownloadProgress& p) {
+        progress.push_back(p.percent);
+        return true;
+    });
+    check(progress.front() == 0 && progress.back() == 100, "Pull progress ends at 100");
+    check(host.ran({"podman", "pull", s.image}) && host.ran({"podman", "rmi", s.image}),
+          "Pinned image pull/remove exact argv");
+    rejects([&] { manager.pull(s.image, [](const auto&) { return false; }); },
+            "Pull cancellation before host execution");
+    rejects([&] { manager.pull(s.image, [](const auto& p) { return p.percent == 0; }); },
+            "Pull cancellation during stream");
+    check(host.cancelled_stream, "Host stream receives cancellation");
+    host.stream_status = 2;
+    rejects([&] { manager.pull(s.image, {}); }, "Failed pull rejected");
+    manager.create_network(s.network);
+    check(host.ran({"podman", "network", "create", "--internal", "--label", "ai.lemonade",
+                    "--disable-dns", s.network}),
+          "Labelled internal network created");
+    manager.stop(s.name);
+    check(host.ran({"podman", "stop", "--time", "10", s.name}) &&
+              host.ran({"podman", "rm", "-f", s.name}) &&
+              host.ran({"podman", "network", "rm", s.network}),
+          "Stop removes container and owned network");
+    host.fail_command = "stop";
+    const auto before = host.commands.size();
+    manager.stop(s.name);
+    check(host.commands.size() == before + 3, "Cleanup continues after host stop exception");
+    host.fail_command = "rm";
+    manager.stop(s.name);
+    check(host.commands.back() == std::vector<std::string>{"podman", "network", "rm", s.network},
+          "Network cleanup survives container remove exception");
     FakeHost rootful;
-    rootful.tools = {"podman"};
-    rootful.podman_rootless = "false";
-    check("rootful Podman's per-model network keeps its DNS server",
-          network_create(rootful) == "podman network create --internal --label ai.lemonade lemonade-n");
-    FakeHost docker;
-    docker.tools = {"docker"};
-    check("Docker's per-model network is internal",
-          network_create(docker) == "docker network create --internal --label ai.lemonade lemonade-n");
+    rootful.podman_info = "false netavark runc";
+    ContainerManager root_manager(rootful.host());
+    root_manager.create_network(s.network);
+    check(rootful.ran(
+              {"podman", "network", "create", "--internal", "--label", "ai.lemonade", s.network}),
+          "Rootful network retains DNS gateway");
 }
 
-// Rootful Podman through CONTAINER_HOST never uses lemonade's local subordinate
-// IDs, so their absence must not block it.
-void test_rootful_service() {
-    FakeHost rootful_service;
-    rootful_service.account = "lemonade";
-    rootful_service.tools = {"podman", "getsubids"};
-    rootful_service.env = {{"CONTAINER_HOST", "unix:///run/podman-lemonade.sock"}};
-    rootful_service.podman_rootless = "false";
-    const auto failure = ContainerManager(rootful_service.host()).check_podman();
-    check("rootful Podman via CONTAINER_HOST needs no local subordinate IDs",
-          !failure || failure->id != "subordinate_ids");
+void addresses() {
+    FakeHost host;
+    ContainerManager manager(host.host());
+    const auto s = spec();
+    check(manager.address(s.name, s.network) == "10.88.0.4", "Owned network address returned");
+    check(host.ran({"podman", "inspect", "--type", "container", s.name}) &&
+              host.timeouts.back() == 5,
+          "Inspector targets owned container with bound");
+    auto original = json::parse(host.inspect);
+    auto wrong = original;
+    wrong[0]["NetworkSettings"]["Networks"]["aaa-other"] = {{"IPAddress", "10.99.0.8"}};
+    host.inspect = wrong.dump();
+    check(manager.address(s.name, s.network) == "10.88.0.4", "Wrong network address ignored");
+    wrong[0]["NetworkSettings"]["Networks"].erase(s.network);
+    host.inspect = wrong.dump();
+    rejects([&] { manager.address(s.name, s.network); }, "Missing expected network fails closed");
+    wrong = original;
+    wrong[0]["Name"] = "/another-container";
+    host.inspect = wrong.dump();
+    rejects([&] { manager.address(s.name, s.network); }, "Wrong container rejected");
+    wrong = original;
+    wrong[0]["Config"]["Labels"] = json::object();
+    host.inspect = wrong.dump();
+    rejects([&] { manager.address(s.name, s.network); }, "Unlabelled container rejected");
+    wrong = original;
+    wrong.push_back(original[0]);
+    host.inspect = wrong.dump();
+    rejects([&] { manager.address(s.name, s.network); }, "Ambiguous inspection array rejected");
+    wrong = original;
+    wrong[0]["NetworkSettings"]["Networks"][s.network]["GlobalIPv6Address"] = "fd00::1";
+    host.inspect = wrong.dump();
+    rejects([&] { manager.address(s.name, s.network); }, "Ambiguous dual address rejected");
+    host.inspect = original.dump();
+    auto pos = host.inspect.find("\"IPAddress\":\"10.88.0.4\"");
+    host.inspect.replace(pos, std::string("\"IPAddress\":\"10.88.0.4\"").size(),
+                         "\"IPAddress\":\"10.88.0.4\",\"IPAddress\":\"10.88.0.5\"");
+    rejects([&] { manager.address(s.name, s.network); }, "Duplicate inspection keys rejected");
+    for (const auto& address :
+         {"", "127.0.0.1", "0.1.2.3", "224.1.2.3", "169.254.2.3", "10.1.2.999", "10.1.2.3.4",
+          "10.1.2.3.", "10.01.2.3", "10.1.2.3\n10.1.2.4", "http://10.1.2.3", "10.1.2.3:8000"}) {
+        wrong = original;
+        wrong[0]["NetworkSettings"]["Networks"][s.network]["IPAddress"] = address;
+        host.inspect = wrong.dump();
+        rejects([&] { manager.address(s.name, s.network); },
+                "Invalid or missing address rejected " + std::string(address));
+    }
+    host.inspect = "garbage";
+    rejects([&] { manager.address(s.name, s.network); }, "Malformed inspection rejected");
+    rejects([&] { manager.address(s.name, "unowned-network"); },
+            "Unowned address request rejected");
 }
 
-void test_remote_podman_client() {
+void remote_podman() {
     FakeHost remote;
-    remote.account = "lemonade";
-    remote.tools = {"podman-remote", "getsubids"};
+    remote.podman = false;
+    remote.docker = false;
+    remote.podman_remote = true;
+    remote.user = "lemonade";
     remote.env["XDG_RUNTIME_DIR"] = "/run/lemonade";
-
-    check("an unconfigured remote-only client is not a local engine",
-          !ContainerManager(remote.host()).tool());
-    const lemon::utils::SetupReport missing_endpoint{ContainerManager(remote.host()).check_host()};
-    check("the remote-only client asks for an endpoint instead of local Podman setup",
-          missing_endpoint.ids() == std::vector<std::string>({"container_tool"}) &&
-              missing_endpoint.action() == "Set CONTAINER_HOST to the host Podman socket");
-    remote.tools.insert("docker");
-    check("an unconfigured remote-only client does not shadow Docker",
-          ContainerManager(remote.host()).tool() == lemon::utils::ContainerTool::Docker);
+    check(!ContainerManager(remote.host()).tool(), "Unconfigured podman-remote is not a local engine");
+    const SetupReport missing{ContainerManager(remote.host()).check_host()};
+    check(missing.ids() == std::vector<std::string>{"container_tool"} &&
+              missing.action() == "Set CONTAINER_HOST to the host Podman socket",
+          "Unconfigured podman-remote asks for an endpoint instead of local Podman setup");
+    remote.docker = true;
+    check(ContainerManager(remote.host()).tool() == ContainerTool::Docker,
+          "Unconfigured podman-remote does not shadow Docker");
 
     remote.env["CONTAINER_HOST"] = "unix:///run/host-podman/podman.sock";
-    const ContainerManager manager(remote.host());
-    check("an explicit remote Podman endpoint takes precedence over Docker",
-          manager.tool() == lemon::utils::ContainerTool::Podman);
-    check("rootless remote Podman answers info without local subordinate IDs",
-          !manager.check_podman() && manager.rootless_podman() &&
-              remote.runs.size() == 1 && remote.runs.front().front() == "podman-remote");
-    check("cached rootless info does not introduce client-side GPU group checks",
-          manager.check_host().empty() && !manager.check_podman() &&
-              remote.runs.size() == 1);
-
-    const std::string command = join(manager.run_command(example_spec()));
-    check("remote client uses the existing rootless GPU annotation and loopback port",
-          command.rfind("podman-remote run ", 0) == 0 &&
-              command.find(" --annotation run.oci.keep_original_groups=1") != std::string::npos &&
-              command.find(" --group-add keep-groups") == std::string::npos &&
-              command.find(" -p 127.0.0.1:8001:8001") != std::string::npos);
-    check("remote image inspection uses the selected client",
-          !manager.has_image("missing-image") &&
-              remote.runs.back().front() == "podman-remote");
+    remote.subids = false;
+    remote.gpu = false;
+    remote.commands.clear();
+    ContainerManager manager(remote.host());
+    check(manager.tool() == ContainerTool::Podman,
+          "Explicit remote Podman endpoint takes precedence over Docker");
+    check(!manager.check_podman() && manager.rootless_podman() && remote.commands.size() == 1 &&
+              remote.commands.front().front() == "podman-remote",
+          "Rootless remote Podman answers info without local subordinate IDs");
+    check(manager.check_host().empty() && !manager.check_podman() && remote.commands.size() == 1,
+          "Cached remote info adds no client-side GPU group checks");
+    auto run = spec();
+    run.devices = {"/dev/dri"};
+    const auto argv = manager.run_command(run);
+    check(argv.front() == "podman-remote" &&
+              values(argv, "--annotation") ==
+                  std::vector<std::string>{"run.oci.keep_original_groups=1"} &&
+              values(argv, "--group-add").empty() &&
+              values(argv, "-p") == std::vector<std::string>{"127.0.0.1:32123:32123"},
+          "Remote client uses the rootless GPU annotation and loopback port");
+    manager.has_image(run.image);
+    check(remote.commands.back().front() == "podman-remote",
+          "Remote image inspection uses the selected client");
 
     FakeHost unreachable = remote;
-    unreachable.podman_info_exit = 125;
+    unreachable.info_status = 125;
     const auto failure = ContainerManager(unreachable.host()).check_podman();
-    check("remote-only setup names the actual client and its endpoint",
-          failure && failure->id == "podman_info" &&
+    check(failure && failure->id == "podman_info" &&
               failure->message == "`podman-remote info` fails" &&
-              lemon::utils::SetupReport{{*failure}}.action() ==
+              SetupReport{{*failure}}.action() ==
                   "Run `podman-remote info` with CONTAINER_HOST=unix:///run/host-podman/podman.sock"
-                  " and fix the error it prints");
+                  " and fix the error it prints",
+          "Remote-only setup names the actual client and its endpoint");
 
     FakeHost runc = remote;
-    runc.oci_runtime = "runc";
+    runc.podman_info = "true netavark runc";
     const auto runtime_failure = ContainerManager(runc.host()).check_podman();
-    check("remote rootless Podman requires crun on the daemon host",
-          runtime_failure && runtime_failure->id == "oci_runtime" &&
-              lemon::utils::SetupReport{{*runtime_failure}}.action() ==
-                  "Install crun on the Podman host and configure Podman to use it");
+    check(runtime_failure && runtime_failure->id == "oci_runtime" &&
+              runtime_failure->message ==
+                  "Rootless Podman runs containers with runc, which cannot give them the GPU" &&
+              SetupReport{{*runtime_failure}}.action() ==
+                  "Install crun on the Podman host and configure Podman to use it",
+          "Remote rootless Podman requires crun on the daemon host");
 
-    remote.tools.insert("podman");
-    check("the full Podman CLI still takes precedence when present",
-          join(ContainerManager(remote.host()).run_command(example_spec()))
-              .rfind("podman run ", 0) == 0);
+    remote.podman = true;
+    check(ContainerManager(remote.host()).run_command(run).front() == "podman",
+          "The full Podman CLI still takes precedence when present");
 }
 
-void test_rootful_cni() {
-    // Rootful lemond connects to the container's address, which an internal
-    // network on Podman 4's CNI backend leaves unreachable. Either the port is
-    // published or setup reports the problem, instead of a load that times out.
-    FakeHost cni;
-    cni.tools = {"podman"};
-    cni.podman_rootless = "false";
-    cni.network_backend = "cni";
-    const ContainerManager cni_manager(cni.host());
-    const bool published =
-        join(cni_manager.run_command(example_spec())).find(" -p 127.0.0.1:") != std::string::npos;
-    check("rootful Podman on CNI publishes the port or reports a setup failure",
-          published || cni_manager.check_podman().has_value());
+void podman_sockets() {
+    FakeHost own;
+    own.user = "lemonade";
+    own.subids = false;
+    own.env["XDG_RUNTIME_DIR"] = "/run/user/1000";
+    own.env["CONTAINER_HOST"] = "unix:///run/user/1000/podman/podman.sock";
+    const auto own_ids = ContainerManager(own.host()).check_podman();
+    check(own_ids && own_ids->id == "subordinate_ids",
+          "The account's own podman.socket still needs local subordinate IDs");
+    own.subids = true;
+    own.info_status = 1;
+    const auto own_info = ContainerManager(own.host()).check_podman();
+    check(own_info && own_info->id == "podman_info" &&
+              SetupReport{{*own_info}}.action() == "systemctl --user enable --now podman.socket",
+          "A failing own podman.socket is enabled through the user manager");
+    own.info_status = 0;
+    own.podman_info = "true netavark runc";
+    own.files["/etc/os-release"] = "ID=fedora\n";
+    const auto own_runtime = ContainerManager(own.host()).check_podman();
+    check(own_runtime && own_runtime->id == "oci_runtime" &&
+              SetupReport{{*own_runtime}}.action() == "sudo dnf install crun",
+          "The account's own podman.socket on runc installs crun locally");
+    own.gpu = false;
+    own.podman_info = "true netavark crun";
+    check(SetupReport{ContainerManager(own.host()).check_host()}.ids() ==
+              std::vector<std::string>{"device_groups"},
+          "The account's own podman.socket checks local GPU access");
 
-    FakeHost cni_service = cni;
-    cni_service.account = "lemonade";
-    cni_service.env = {{"CONTAINER_HOST", "unix:///run/podman-lemonade.sock"}};
-    const auto cni_failure = ContainerManager(cni_service.host()).check_podman();
-    check("the service's CNI fix removes CONTAINER_HOST and restarts lemond",
-          cni_failure && cni_failure->id == "rootful_cni" &&
-              lemon::utils::SetupReport{{*cni_failure}}.action() ==
+    FakeHost local;
+    local.info_status = 1;
+    const auto local_info = ContainerManager(local.host()).check_podman();
+    check(local_info && local_info->message == "`podman info` fails" &&
+              SetupReport{{*local_info}}.action() ==
+                  "Run `podman info` and fix the error it prints",
+          "Local Podman failure names podman info");
+
+    FakeHost rootful_service;
+    rootful_service.user = "lemonade";
+    rootful_service.subids = false;
+    rootful_service.gpu = false;
+    rootful_service.podman_info = "false netavark runc";
+    rootful_service.env["CONTAINER_HOST"] = "unix:///run/podman-lemonade.sock";
+    ContainerManager rootful_manager(rootful_service.host());
+    check(!rootful_manager.check_podman() && rootful_manager.check_host().empty(),
+          "Rootful Podman through CONTAINER_HOST needs no local subordinate IDs or GPU groups");
+    check(std::none_of(rootful_service.commands.begin(), rootful_service.commands.end(),
+                       [](const auto& argv) { return argv.front() == "getsubids"; }),
+          "A foreign Podman socket never asks getsubids");
+
+    FakeHost cni = rootful_service;
+    cni.podman_info = "false cni runc";
+    const auto cni_failure = ContainerManager(cni.host()).check_podman();
+    check(cni_failure && cni_failure->id == "rootful_cni" &&
+              SetupReport{{*cni_failure}}.action() ==
                   "1. Remove CONTAINER_HOST from /etc/default/lemond to use rootless Podman\n"
-                  "2. sudo systemctl restart lemond");
-    FakeHost remote_only = cni_service;
-    remote_only.tools = {"podman-remote"};
+                  "2. sudo systemctl restart lemond",
+          "The service's CNI fix removes CONTAINER_HOST and restarts lemond");
+    FakeHost remote_only = cni;
+    remote_only.podman = false;
+    remote_only.docker = false;
+    remote_only.podman_remote = true;
     const auto remote_failure = ContainerManager(remote_only.host()).check_podman();
-    check("remote-only Podman on rootful CNI asks for a rootless endpoint and restart",
-          remote_failure && remote_failure->id == "rootful_cni" &&
-              lemon::utils::SetupReport{{*remote_failure}}.action() ==
+    check(remote_failure && remote_failure->id == "rootful_cni" &&
+              SetupReport{{*remote_failure}}.action() ==
                   "1. Set CONTAINER_HOST to a rootless Podman socket on the host "
                   "(in /etc/default/lemond for lemond.service)\n"
                   "2. Restart lemond with the updated environment (sudo systemctl restart lemond "
-                  "for lemond.service, or recreate the Docker container if applicable)");
-    remote_only.account = "alice";
+                  "for lemond.service, or recreate the Docker container if applicable)",
+          "Remote-only Podman on rootful CNI asks for a rootless endpoint and restart");
+    remote_only.user = "alice";
     const auto user_failure = ContainerManager(remote_only.host()).check_podman();
-    check("a user-started remote-only client also needs a configured endpoint and restart",
-          user_failure && user_failure->id == "rootful_cni" &&
-              lemon::utils::SetupReport{{*user_failure}}.action() ==
+    check(user_failure && user_failure->id == "rootful_cni" &&
+              SetupReport{{*user_failure}}.action() ==
                   "1. Set CONTAINER_HOST to a rootless Podman socket on the host\n"
                   "2. Restart lemond with the updated environment (sudo systemctl restart lemond "
-                  "for lemond.service, or recreate the Docker container if applicable)");
-
-    FakeHost netavark = cni;
-    netavark.network_backend = "netavark";
-    check("rootful Podman on netavark passes the setup check",
-          !ContainerManager(netavark.host()).check_podman());
-    FakeHost rootless_cni = cni;
-    rootless_cni.podman_rootless = "true";
-    check("rootless Podman on CNI passes the setup check, since it publishes a port",
-          !ContainerManager(rootless_cni.host()).check_podman());
+                  "for lemond.service, or recreate the Docker container if applicable)",
+          "A user-started remote-only client also needs a configured endpoint and restart");
 }
 
-void test_install_commands() {
-    const auto podman = [](const std::string& os_release) {
-        return ContainerManager::install_command(os_release, "podman", "Podman");
-    };
-    check("Rocky Linux matches fedora through ID_LIKE",
-          podman("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n") == "sudo dnf install podman");
-    check("Fedora matches on ID", podman("ID=fedora\n") == "sudo dnf install podman");
-    check("an unknown distribution gets the generic step",
-          podman("ID=gentoo\n") == "Install Podman with the host's package manager");
-    check("crun installs through the same package manager",
-          ContainerManager::install_command("ID=ubuntu\nID_LIKE=debian\n", "crun", "crun") ==
-                  "sudo apt install crun" &&
-              ContainerManager::install_command("ID=gentoo\n", "crun", "crun") ==
-                  "Install crun with the host's package manager");
+void diagnostic_lookups() {
+    FakeHost host;
+    host.podman = false;
+    ContainerManager manager(host.host());
+    host.inspect = "172.18.0.2\n";
+    check(manager.describe_address("c", 5) == "172.18.0.2" && host.timeouts.back() == 5 &&
+              host.commands.back() ==
+                  std::vector<std::string>{"docker", "inspect", "--type", "container", "--format",
+                                           "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                                           "c"},
+          "describe_address answers the address within its own timeout");
+    host.inspect = "\n";
+    check(manager.describe_address("c", 5) == "none",
+          "describe_address of a container without an address says none");
+    host.inspect = "";
+    host.inspect_status = -1;
+    check(manager.describe_address("c", 5) == "inspect did not finish within 5 s or was killed",
+          "describe_address of an inspect that timed out does not say none");
+    host.inspect_status = 1;
+    check(manager.describe_address("c", 5) == "inspect exited with 1",
+          "describe_address of a failed inspect gives its exit code");
+
+    host.inspect_status = 0;
+    host.inspect = "State={\"Status\":\"running\"} Networks={}\n";
+    check(manager.describe("c", 5) == "State={\"Status\":\"running\"} Networks={}" &&
+              host.timeouts.back() == 5 &&
+              host.commands.back() ==
+                  std::vector<std::string>{"docker", "inspect", "--type", "container", "--format",
+                                           "State={{json .State}} Networks={{json "
+                                           ".NetworkSettings.Networks}}",
+                                           "c"},
+          "describe prints the container's state and networks");
+    host.inspect_status = 1;
+    host.inspect = "Error response from daemon: No such container: c\n";
+    check(manager.describe("c", 5) ==
+              "inspect exited with 1: Error response from daemon: No such container: c",
+          "describe of a missing container gives the tool's error");
+    host.inspect_status = -1;
+    host.inspect = "";
+    check(manager.describe("c", 5) == "inspect did not finish within 5 s or was killed",
+          "describe of an inspect that timed out says so");
+
+    FakeHost none;
+    none.podman = none.docker = false;
+    ContainerManager without_tool(none.host());
+    check(without_tool.describe("c", 5) == "neither podman nor docker is on PATH" &&
+              without_tool.describe_address("c", 5) == "neither podman nor docker is on PATH" &&
+              none.commands.empty(),
+          "describe without a container tool says so");
 }
 
-void test_oci_runtime() {
-    FakeHost runc;
-    runc.tools = {"podman"};
-    runc.gpu_access = true;
-    runc.oci_runtime = "runc";
-    const ContainerManager manager(runc.host());
-    const auto failure = manager.check_podman();
-    check("rootless Podman on runc asks for crun",
-          failure && failure->id == "oci_runtime" &&
-              failure->message ==
-                  "Rootless Podman runs containers with runc, which cannot give them the GPU" &&
-              lemon::utils::SetupReport{{*failure}}.action() == "sudo apt install crun");
-    runc.oci_runtime = "crun";
-    check("installing crun clears the failure without restarting lemond", !manager.check_podman());
-
-    FakeHost fedora = runc;
-    fedora.oci_runtime = "runc";
-    fedora.files["/etc/os-release"] = "ID=fedora\n";
-    const auto dnf = ContainerManager(fedora.host()).check_podman();
-    check("Fedora is told to install crun with dnf",
-          dnf && lemon::utils::SetupReport{{*dnf}}.action() == "sudo dnf install crun");
-
-    FakeHost rootful = runc;
-    rootful.oci_runtime = "runc";
-    rootful.podman_rootless = "false";
-    check("rootful Podman on runc passes, since it adds the device nodes' groups by ID",
-          !ContainerManager(rootful.host()).check_podman());
-
-    FakeHost own_socket = runc;
-    own_socket.oci_runtime = "runc";
-    own_socket.env = {{"CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock"},
-                      {"XDG_RUNTIME_DIR", "/run/user/1000"}};
-    const auto api = ContainerManager(own_socket.host()).check_podman();
-    check("the account's podman.socket on runc asks for crun", api && api->id == "oci_runtime");
-}
-
-void test_helpers() {
-    check("characters a container name rejects are escaped as _ plus hex",
-          ContainerManager::container_name(13305, "llamacpp", "nathanw", "user.My Model:Q4/x") ==
-              "lemonade-13305-llamacpp-nathanw-user.My_20Model_3aQ4_2fx");
-    check("names that differ only in rejected characters keep distinct containers",
-          ContainerManager::container_name(13305, "llamacpp", "nathanw", "user.foo/bar") !=
-                  ContainerManager::container_name(13305, "llamacpp", "nathanw", "user.foo-bar") &&
-              ContainerManager::container_name(13305, "llamacpp", "nathanw", "user.foo_2fbar") ==
-                  "lemonade-13305-llamacpp-nathanw-user.foo__2fbar");
-    check("two lemond instances loading the same model get distinct containers",
-          ContainerManager::container_name(13305, "llamacpp", "nathanw", "Qwen3-4B-GGUF") !=
-              ContainerManager::container_name(13306, "llamacpp", "nathanw", "Qwen3-4B-GGUF"));
-
-    FakeHost ubuntu;
-    check("a host without SELinux passes the SELinux check",
-          !ContainerManager(ubuntu.host()).check_selinux());
-    FakeHost fedora;
-    fedora.files["/sys/fs/selinux/enforce"] = "1";
-    fedora.files["/sys/fs/selinux/booleans/container_use_devices"] = "0 0";
-    const auto selinux = ContainerManager(fedora.host()).check_selinux();
-    check("enforcing SELinux without container_use_devices fails with its fix",
-          selinux &&
-              selinux->message ==
-                  "SELinux is enforcing and the container_use_devices boolean is off" &&
-              selinux->steps ==
-                  std::vector<std::string>({"sudo setsebool -P container_use_devices 1"}));
-    fedora.files["/sys/fs/selinux/booleans/container_use_devices"] = "1 1";
-    check("the SELinux check passes once container_use_devices is on",
-          !ContainerManager(fedora.host()).check_selinux());
-    fedora.files["/sys/fs/selinux/booleans/container_use_devices"] = "0 0";
-    fedora.files["/sys/fs/selinux/enforce"] = "0";
-    check("permissive SELinux passes the SELinux check",
-          !ContainerManager(fedora.host()).check_selinux());
-
-    check("other publishers are refused",
-          !ContainerManager::allowed_image("docker.io/library/ubuntu") &&
-              !ContainerManager::allowed_image("docker.io/kyuz0x/image") &&
-              !ContainerManager::allowed_image("docker.io/kyuz0/"));
-
-    const std::string digest =
-        "sha256:e79f876de3be84200172552b7abe5686a230f1fce02caa65dbba90372e3255c6";
-    const auto pin = lemon::backends::parse_container_pin("vulkan-radv-performance@" + digest);
-    check("a pin splits into tag and digest",
-          pin && pin->tag == "vulkan-radv-performance" && pin->digest == digest);
-    check("a pin needs a full sha256 digest",
-          !lemon::backends::parse_container_pin("vulkan-radv-performance@sha256:e79f") &&
-              !lemon::backends::parse_container_pin("vulkan-radv-performance") &&
-              !lemon::backends::parse_container_pin("b0001"));
-}
-
-#ifndef _WIN32
-// A Hugging Face cache, where each snapshot file links into blobs/.
-void test_model_mounts() {
-    namespace fs = std::filesystem;
-    const fs::path repo = fs::temp_directory_path() / "lemonade-test-model-mounts";
-    fs::remove_all(repo);
-    const fs::path blobs = repo / "blobs";
-    const fs::path snapshot = repo / "snapshots" / "abc";
-    fs::create_directories(blobs);
-    fs::create_directories(snapshot / "tokenizer" / "extra");
-    for (const char* blob : {"b1", "b2", "b3"}) std::ofstream(blobs / blob) << blob;
-    fs::create_symlink("../../blobs/b1", snapshot / "model.hgn");
-    fs::create_symlink("../../../blobs/b2", snapshot / "tokenizer" / "vocab.json");
-    fs::create_symlink("../../../../blobs/b3", snapshot / "tokenizer" / "extra" / "merges.txt");
-    const std::string real_blobs = fs::canonical(blobs).string();
-
-    const auto file = ContainerManager::model_mounts((snapshot / "model.hgn").string(),
-                                                     "/mnt/models/model.hgn");
-    check("a linked file mounts its blob",
-          file.size() == 1 && file[0].source == real_blobs + "/b1" &&
-              file[0].destination == "/mnt/models/model.hgn");
-
-    const auto dir = ContainerManager::model_mounts((snapshot / "tokenizer").string(),
-                                                    "/mnt/models/tokenizer");
-    check("a directory mounts each file inside it, at the same relative path",
-          dir.size() == 2 && dir[0].source == real_blobs + "/b3" &&
-              dir[0].destination == "/mnt/models/tokenizer/extra/merges.txt" &&
-              dir[1].source == real_blobs + "/b2" &&
-              dir[1].destination == "/mnt/models/tokenizer/vocab.json");
-
-    bool threw = false;
-    try {
-        ContainerManager::model_mounts((repo / "missing").string(), "/mnt/models/missing");
-    } catch (const std::exception&) {
-        threw = true;
-    }
-    check("a missing model file is refused", threw);
-
-    check("a FIFO is created", ::mkfifo((repo / "fifo").c_str(), 0600) == 0);
+#ifdef __linux__
+void special_model_files() {
+    const auto root = fs::temp_directory_path() /
+                      ("lemonade-container-mounts-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "dir");
+    std::ofstream(root / "model.gguf") << "GGUF";
+    std::ofstream(root / "dir" / "vocab.json") << "{}";
+    check(::mkfifo((root / "fifo").c_str(), 0600) == 0, "A FIFO is created");
     const int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", (repo / "podman.sock").c_str());
-    check("a socket is created",
-          sock >= 0 && ::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    fs::create_symlink("fifo", repo / "model.gguf");
-    for (const char* name : {"fifo", "podman.sock", "model.gguf"}) {
-        std::string error;
-        try {
-            ContainerManager::model_mounts((repo / name).string(), "/mnt/models/x");
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        check(std::string("a model file that is not a regular file is refused: ") + name,
-              error.find("is not a regular file") != std::string::npos);
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", (root / "podman.sock").c_str());
+    check(sock >= 0 && ::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0,
+          "A socket is created");
+    fs::create_symlink("fifo", root / "link.gguf");
+    fs::create_symlink("model.gguf", root / "alias.gguf");
+    const ContainerManager manager(ContainerHost::real());
+    for (const char* name : {"fifo", "podman.sock", "link.gguf"}) {
+        check(error_of([&] { manager.model_mounts((root / name).string(), "/mnt/models/x"); })
+                      .find("is not a regular file") != std::string::npos,
+              std::string("A model path that is not a regular file is refused: ") + name);
     }
-    if (sock >= 0) ::close(sock);
-    fs::remove_all(repo);
+    const auto alias = manager.model_mounts((root / "alias.gguf").string(), "/mnt/models/x");
+    check(alias.size() == 1 && alias[0].source == fs::canonical(root / "model.gguf").string(),
+          "A model symlink mounts the regular file it resolves to");
+    const auto directory = manager.model_mounts((root / "dir").string(), "/mnt/models/tokenizer");
+    check(directory.size() == 1 && directory[0].destination == "/mnt/models/tokenizer/vocab.json",
+          "A model directory mounts each regular file inside it");
+    fs::create_symlink("../fifo", root / "dir" / "pipe");
+    check(error_of([&] { manager.model_mounts((root / "dir").string(), "/mnt/models/tokenizer"); })
+                  .find("is not a regular file") != std::string::npos,
+          "A model directory holding a link to a FIFO is refused");
+    check(error_of([&] { manager.model_mounts((root / "missing").string(), "/mnt/models/x"); })
+                  .find("does not exist") != std::string::npos,
+          "A missing model path is refused");
+    if (sock >= 0)
+        ::close(sock);
+    fs::remove_all(root);
 }
 #endif
 
-void test_halogen_kernel_check() {
-    // A Strix Halo on Linux 7.0: SVM set, cwsr_size = 16384 + 40 * 479232.
-    const std::string node = "gfx_target_version 110501\ncapability 671326848\n"
-                             "simd_count 80\nctl_stack_size 16384\ncwsr_size 19185664\n";
-    check("Halogen passes a kernel with SVM and the gfx1151 fixes",
-          !lemon::backends::halogen::check_kfd_node(node));
-    const auto no_svm = lemon::backends::halogen::check_kfd_node(
-        "capability 537109120\nsimd_count 80\nctl_stack_size 16384\ncwsr_size 19185664\n");
-    check("Halogen refuses a kernel built without SVM",
-          no_svm && no_svm->steps == std::vector<std::string>(
-                        {"Install Linux 6.18.4 or newer, built with CONFIG_HSA_AMD_SVM"}));
-    const auto old_cwsr = lemon::backends::halogen::check_kfd_node(
-        "capability 671326848\nsimd_count 80\nctl_stack_size 16384\ncwsr_size 19169280\n");
-    check("Halogen refuses a kernel whose CWSR size predates the gfx1151 fixes",
-          old_cwsr && old_cwsr->steps ==
-                          std::vector<std::string>({"Install Linux 6.18.4 or newer"}));
-    check("Halogen refuses a kernel too old to report the CWSR sizes",
-          lemon::backends::halogen::check_kfd_node("capability 671326848\nsimd_count 80\n")
-              .has_value());
-}
+struct ClientState {
+    ServerCommand invocation;
+    bool alive = true;
+    bool throw_start = false;
+    int starts = 0;
+    int stops = 0;
+};
+class FakeClient : public ServerProcess {
+public:
+    explicit FakeClient(std::shared_ptr<ClientState> state)
+        : ServerProcess({}), state_(std::move(state)) {}
+    ~FakeClient() override { handle_ = {nullptr, 0}; }
+    std::string start(const ServerCommand& invocation) override {
+        ++state_->starts;
+        state_->invocation = invocation;
+        if (state_->throw_start)
+            throw std::runtime_error("injected spawn failure");
+        handle_.pid = 4242;
+        return "unused-client-host";
+    }
+    void stop() override {
+        ++state_->stops;
+        state_->alive = false;
+        handle_ = {nullptr, 0};
+    }
+    bool running() const override { return handle_.pid && state_->alive; }
 
-void test_gufo_argv() {
-    const std::string argv = join(lemon::backends::gufo::build_server_argv(
-        "Qwen3.8-27B-Gufo", "/mnt/models/target.gguf", "/mnt/models/mmproj-BF16.gguf",
-        "/mnt/models/draft.gguf", "dflash2", 8192, "0.0.0.0", 8001, "--think off"));
-    check("gufo serves the target under Lemonade's model name, with its projector and its "
-          "DFlash2 draft",
-          argv == "serve llm --model /mnt/models/target.gguf --served-model-name "
-                  "Qwen3.8-27B-Gufo --context 8192 --host 0.0.0.0 --port 8001 --mmproj "
-                  "/mnt/models/mmproj-BF16.gguf --speculative dflash2 --dflash-model "
-                  "/mnt/models/draft.gguf --think off");
-    check("gufo passes an MTP draft through --mtp-model and a DSpark draft through --dspark-model",
-          join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf", "mtp", 0,
-                                                        "127.0.0.1", 1, ""))
-                      .find("--speculative mtp --mtp-model d.gguf") != std::string::npos &&
-              join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "d.gguf",
-                                                            "dspark", 0, "127.0.0.1", 1, ""))
-                      .find("--speculative dspark --dspark-model d.gguf") != std::string::npos);
-    const std::string own_head = join(lemon::backends::gufo::build_server_argv(
-        "m", "t.gguf", "", "", "mtp", 0, "127.0.0.1", 1, ""));
-    check("gufo drafts with the target's own MTP head when it has no MTP draft",
-          own_head.find("--speculative mtp") != std::string::npos &&
-              own_head.find("--mtp-model") == std::string::npos);
-    const auto gguf = std::filesystem::temp_directory_path() / "lemonade_gufo_mtp_test.gguf";
+private:
+    std::shared_ptr<ClientState> state_;
+};
+
+void processes() {
+#ifdef __linux__
+    const auto s = spec();
+    ServerCommand command;
+    command.program = "engine";
+    command.args = {"--port", "32123"};
+    command.port = s.port;
+    command.env = {{"ENGINE", "1"}};
+    for (bool rootless : {true, false}) {
+        FakeHost host;
+        host.podman_info = rootless ? "true netavark crun" : "false netavark runc";
+        auto manager = std::make_shared<ContainerManager>(host.host());
+        auto client = std::make_shared<ClientState>();
+        {
+            ContainerProcess process({}, s, manager, std::make_unique<FakeClient>(client));
+            check(host.commands.empty(), "Container process construction is inert");
+            check(process.manager() == manager && process.container_name() == s.name,
+                  "Readiness diagnostics reach the process's own manager and container");
+            check(process.start(command) == (rootless ? "127.0.0.1" : "10.88.0.4"),
+                  "Process returns mode specific host");
+            check(process.running() && process.handle().pid == 4242,
+                  "Process seam reports client liveness and handle");
+            check(client->invocation.program == "podman" && client->invocation.env.empty(),
+                  "Only container client spawned without engine host environment");
+            check(contains(process.command_line(), "ENGINE=1") &&
+                      process.command_line().back() == "32123",
+                  "Start command bound to image invocation");
+            rejects([&] { process.start(command); }, "Repeated start rejected");
+        }
+        check(!client->alive && host.ran({"podman", "stop", "--time", "10", s.name}),
+              "Destructor stops owned container and client");
+    }
+    for (const auto& failure : {"spawn", "network", "address", "exited", "timeout", "cancelled"}) {
+        FakeHost host;
+        host.podman_info = "false netavark runc";
+        auto client = std::make_shared<ClientState>();
+        auto now = std::chrono::steady_clock::time_point{};
+        bool cancelled = false;
+        ContainerProcessServices services{[&] { return cancelled; }, [&] { return now; },
+                                          [&](auto duration) {
+                                              now += duration;
+                                              if (std::string(failure) == "cancelled")
+                                                  cancelled = true;
+                                          }};
+        if (std::string(failure) == "spawn")
+            client->throw_start = true;
+        if (std::string(failure) == "network")
+            host.network_status = 1;
+        if (std::string(failure) == "address")
+            host.inspect = "[]";
+        if (std::string(failure) == "exited")
+            client->alive = false;
+        if (std::string(failure) == "timeout" || std::string(failure) == "cancelled")
+            host.inspect_status = 1;
+        ContainerProcess process({}, s, std::make_shared<ContainerManager>(host.host()),
+                                 std::make_unique<FakeClient>(client), services);
+        const auto error = error_of([&] { process.start(command); });
+        check(!error.empty(), "Failed process start " + std::string(failure));
+        if (std::string(failure) == "exited") {
+            check(error == s.name + " exited before it started; its error is in the log above",
+                  "A client that exits during start points at its own error");
+        } else if (std::string(failure) == "timeout") {
+            check(error == s.name + " got no address on its network",
+                  "A container without an address names itself");
+        }
+        check(!process.running() && process.handle().pid == 0 && !client->alive &&
+                  std::count(host.commands.begin(), host.commands.end(),
+                             std::vector<std::string>{"podman", "rm", "-f", s.name}) == 2 &&
+                  std::count(host.commands.begin(), host.commands.end(),
+                             std::vector<std::string>{"podman", "network", "rm", s.name}) == 2,
+              "Partial start cleans up " + std::string(failure));
+    }
     {
-        std::string bytes("GGUF", 4);
-        const auto put = [&bytes](auto value) {
-            bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
-        };
-        const auto put_string = [&](const std::string& value) {
-            put(static_cast<uint64_t>(value.size()));
-            bytes.append(value);
-        };
-        put(uint32_t{3});
-        put(uint64_t{0});
-        put(uint64_t{2});
-        put_string("general.architecture");
-        put(uint32_t{8});
-        put_string("qwen4exp");
-        put_string("qwen4exp.nextn_predict_layers");
-        put(uint32_t{4});
-        put(uint32_t{1});
-        std::ofstream(gguf, std::ios::binary | std::ios::trunc) << bytes;
+        thinksound_oracle::HttpFixture http;
+        thinksound_oracle::EffectsFixture effects(http.port);
+        FakeHost host;
+        auto manager = std::make_shared<ContainerManager>(host.host());
+        auto client = std::make_shared<ClientState>();
+        int factories = 0;
+        auto run = s;
+        run.port = 0;
+        backends::ConfiguredServer server(
+            thinksound_oracle::entry(), backends::BackendContext{"error"},
+            {std::make_shared<thinksound_oracle::FixtureLaunchServices>(effects),
+             [&](ProcessOutput output, const std::string&) {
+                 ++factories;
+                 return std::make_unique<ContainerProcess>(output, run, manager,
+                                                           std::make_unique<FakeClient>(client));
+             }});
+        auto options = thinksound_oracle::empty_options();
+        server.load("fixture", thinksound_oracle::model(), options);
+        check(factories == 1 && client->starts == 1 && client->invocation.program == "podman",
+              "ConfiguredServer make_process seam launches container adapter");
+        server.unload();
+        check(!client->alive && host.ran({"podman", "network", "rm", s.name}),
+              "Configured unload owns container teardown");
     }
-    lemon::ModelInfo found;
-    found.recipe = "gufo";
-    found.resolved_paths["main"] = lemon::utils::path_to_utf8(gguf);
-    lemon::ModelInfo declared = found;
-    declared.labels = {"mtp"};
-    lemon::backends::gufo::ops()->populate_metadata(found, {});
-    lemon::backends::gufo::ops()->populate_metadata(declared, {});
-    std::filesystem::remove(gguf);
-    check("gufo reads a GGUF's metadata but takes its mtp label only from the registry",
-          found.gguf.caps.mtp &&
-              std::find(found.labels.begin(), found.labels.end(), "mtp") == found.labels.end() &&
-              declared.labels == std::vector<std::string>{"mtp"});
-    check("gufo runs without speculative decoding when it has no mode",
-          join(lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "", "", 0,
-                                                        "127.0.0.1", 1, ""))
-                  .find("--speculative") == std::string::npos);
-    using lemon::backends::gufo::speculative_mode;
-    check("gufo reads a draft's mode from its GGUF architecture",
-          speculative_mode("dflash", "qwen35") == "dflash2" &&
-              speculative_mode("deepseek4-dspark", "deepseek4") == "dspark" &&
-              speculative_mode("qwen4exp", "qwen4exp") == "mtp");
-    bool threw = false;
-    try {
-        speculative_mode("llama", "qwen35");
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    check("gufo refuses a draft of an architecture it cannot run", threw);
-    threw = false;
-    try {
-        lemon::backends::gufo::build_server_argv("m", "t.gguf", "", "", "", 0, "127.0.0.1", 1,
-                                                 "--port 9");
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    check("gufo_args cannot move the port", threw);
-    using lemon::backends::gufo::release_tag;
-    check("gufo's host build comes from the release its image pin is tagged with",
-          release_tag("0.34.0@sha256:49b1fce40cb43e33c46d91595e300cb320cdec768fcd976f8c8da24b402fc133") ==
-                  "v0.34.0" &&
-              release_tag("v0.35.0") == "v0.35.0");
-    using lemon::backends::gufo::installed_version;
-    const std::string pin =
-        "0.35.0@sha256:99e9b5471b7a0000000000000000000000000000000000000000000000000000";
-    check("a host install of the pinned gufo release reports the pin",
-          installed_version("v0.35.0", pin, "") == pin &&
-              installed_version("v0.35.0", pin, "builtin") == pin &&
-              installed_version("v0.34.0", pin, "") == "v0.34.0");
-    check("a gufo release the user pinned is reported as that release",
-          installed_version("v0.35.0", pin, "v0.35.0") == "v0.35.0" &&
-              installed_version("v0.34.0", pin, "v0.34.0") == "v0.34.0");
-}
-
-void test_ds4_memory_plan() {
-    using lemon::backends::ds4::memory_plan;
-    // The IQ2XXS model (80.8 GiB) with its DSpark support file (5.6 GiB).
-    const auto small_pool = memory_plan(62.0, 86.4);
-    check("ds4 streams on a 62 GiB pool with the expert, model and free budgets it was tuned for",
-          !small_pool.resident && small_pool.expert_cache_gb == 24 &&
-              small_pool.model_cache_gb == 12 && small_pool.free_reserve_gb == 37);
-    const auto large_pool = memory_plan(115.0, 86.4);
-    check("ds4 runs resident on a 115 GiB pool and leaves 16 GiB free",
-          large_pool.resident && large_pool.expert_cache_gb == 0 &&
-              large_pool.free_reserve_gb == 16);
-    check("ds4 streams a model that would leave less than 16 GiB free",
-          !memory_plan(115.0, 100.0).resident);
-}
-
-void test_descriptors_and_pins() {
-    std::ifstream in(BACKEND_VERSIONS_JSON_PATH);
-    const nlohmann::json versions = nlohmann::json::parse(in);
-    for (const auto* desc : lemon::backends::all_descriptors()) {
-        for (const auto& row : desc->support) {
-            // A backend can run in a container on one OS and on the host on another.
-            if (row.supported_os.count(lemon::get_current_os()) == 0) {
-                continue;
-            }
-            const bool container = desc->container_for(row.backend) != nullptr;
-            check(desc->recipe + ":" + row.backend + " is labeled container exactly when it has a policy",
-                  container == (row.format == lemon::BackendFormat::Container));
-        }
-        for (const auto& [backend, policy] : desc->containers) {
-            const std::string id = desc->recipe + ":" + backend;
-            check(id + " pulls an allowed image",
-                  ContainerManager::allowed_image(policy.image));
-            const bool pinned = versions.contains(desc->recipe) &&
-                                versions[desc->recipe].contains(backend) &&
-                                versions[desc->recipe][backend].is_string();
-            check(id + " is pinned to <tag>@<digest>",
-                  pinned && lemon::backends::parse_container_pin(
-                                versions[desc->recipe][backend].get<std::string>()));
-        }
-    }
-#ifdef _WIN32
-    check("gufo:rocm runs the release's Windows build on the host",
-          lemon::backends::gufo::descriptor.container_for("rocm") == nullptr);
-#else
-    const auto& gufo_user = lemon::backends::gufo::descriptor.container_for("rocm")->user;
-    check("gufo:rocm declares the gufo-org image's 1000:1000 user",
-          gufo_user && gufo_user->uid == 1000 && gufo_user->gid == 1000);
 #endif
 }
 
-// A version marker holds only a tag and digest, so an install made before a
-// backend changed repositories still names an image under the old one.
-void test_installed_images() {
-    const fs::path cache = fs::temp_directory_path() / "lemonade-test-installed-images";
-    fs::remove_all(cache);
-    fs::create_directories(cache / "bin" / "gufo" / "rocm");
-    const std::string previous_cache = lemon::utils::get_cache_dir();
-    lemon::utils::set_cache_dir(cache.string());
-    using lemon::backends::BackendUtils;
-
-    check("a backend with no version marker names no installed image",
-          BackendUtils::get_installed_backend_images("gufo", "rocm").empty());
-
-    const std::string digest =
-        "sha256:2d7e9995ff2dfd7035f610a419b4f38d5d1604c0c7ab7f3b81415ad6f3e8db8b";
-    const std::string current = "ghcr.io/gufo-org/toolboxes/gufo-runtime@" + digest;
-    const std::string former = "docker.io/kyuz0/amd-strix-halo-toolboxes@" + digest;
-    std::ofstream(cache / "bin" / "gufo" / "rocm" / "version.txt") << "rocm-10.0-gufo@" << digest
-                                                                    << "\n";
-    check("an install's digest is named under the current repository, then the former one",
-          BackendUtils::get_installed_backend_images("gufo", "rocm") ==
-              std::vector<std::string>{current, former});
-
-    FakeHost host;
-    host.tools = {"podman"};
-    host.images = {former, "docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:other"};
-    check("a gufo:rocm install from kyuz0's image is found under that repository only",
-          BackendUtils::get_present_installed_images(ContainerManager(host.host()), "gufo",
-                                                     "rocm") == std::vector<std::string>{former});
-    host.images = {};
-    check("an install whose image is gone has no present image",
-          BackendUtils::get_present_installed_images(ContainerManager(host.host()), "gufo",
-                                                     "rocm")
-              .empty());
-
-    lemon::utils::set_cache_dir(previous_cache);
-    fs::remove_all(cache);
 }
-
-// Upgrade and uninstall remove every repository's name for an install, most of
-// which never existed, so only a tool that cannot answer is worth a warning.
-void test_remove_image() {
-    std::vector<std::string> warnings;
-    AixLog::Log::init({std::make_shared<AixLog::SinkCallback>(
-        AixLog::Severity::warning,
-        [&warnings](const AixLog::Metadata&, const std::string& message) {
-            if (message.find("Could not remove image") != std::string::npos) {
-                warnings.push_back(message);
-            }
-        })});
-    const std::string image = "docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:abc";
-
-    FakeHost podman;
-    podman.tools = {"podman"};
-    podman.rmi = {125, "Error: " + image + ": image not known\n"};
-    ContainerManager(podman.host()).remove_image(image);
-    FakeHost docker;
-    docker.tools = {"docker"};
-    docker.rmi = {1, "Error response from daemon: No such image: " + image + "\n"};
-    ContainerManager(docker.host()).remove_image(image);
-    check("removing an image Podman or Docker does not have logs no warning", warnings.empty());
-
-    docker.rmi = {1, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
-                     "Is the docker daemon running?\n"};
-    ContainerManager(docker.host()).remove_image(image);
-    check("removing an image when the tool cannot answer still warns", warnings.size() == 1);
-    AixLog::Log::init();
-}
-
-// Readiness diagnostics run between health probes, so they take a short
-// timeout of their own.
-void test_diagnostic_lookups() {
-    FakeHost host;
-    host.tools = {"docker"};
-    host.stderr_noise = "";
-    const ContainerManager manager(host.host());
-
-    host.inspect = {0, "172.18.0.2\n"};
-    check("address answers the container's address",
-          manager.address("c") == "172.18.0.2" && host.timeouts.back() == 60);
-    check("describe_address answers the address within its own timeout",
-          manager.describe_address("c", 5) == "172.18.0.2" && host.timeouts.back() == 5 &&
-              join(host.runs.back()) ==
-                  "docker inspect --type container --format "
-                  "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}} c");
-    host.inspect = {0, "\n"};
-    check("describe_address of a container without an address says none",
-          manager.describe_address("c", 5) == "none");
-    host.inspect = {-1, ""};
-    check("describe_address of an inspect that timed out does not say none",
-          manager.describe_address("c", 5) ==
-              "inspect did not finish within 5 s or was killed");
-    host.inspect = {1, ""};
-    check("describe_address of a failed inspect gives its exit code",
-          manager.describe_address("c", 5) == "inspect exited with 1");
-
-    host.inspect = {0, "State={\"Status\":\"running\"} Networks={}\n"};
-    check("describe prints the container's state and networks",
-          manager.describe("c", 5) == "State={\"Status\":\"running\"} Networks={}" &&
-              host.timeouts.back() == 5 &&
-              join(host.runs.back()) ==
-                  "docker inspect --type container --format State={{json .State}} "
-                  "Networks={{json .NetworkSettings.Networks}} c");
-
-    host.inspect = {1, "Error response from daemon: No such container: c\n"};
-    check("describe of a missing container gives the tool's error",
-          manager.describe("c", 5) ==
-              "inspect exited with 1: Error response from daemon: No such container: c");
-    host.inspect = {-1, ""};
-    check("describe of an inspect that timed out says so",
-          manager.describe("c", 5) == "inspect did not finish within 5 s or was killed");
-
-    FakeHost none;
-    const ContainerManager without_tool(none.host());
-    check("describe without a container tool says so",
-          without_tool.describe("c", 5) == "neither podman nor docker is on PATH" &&
-              without_tool.describe_address("c", 5) == "neither podman nor docker is on PATH" &&
-              none.commands == 0);
-}
-
-}  // namespace
 
 int main() {
-    test_run_command();
-    test_tool_choice_and_setup();
-    test_system_service_setup();
-    test_create_network();
-    test_rootful_service();
-    test_remote_podman_client();
-    test_rootful_cni();
-    test_install_commands();
-    test_oci_runtime();
-    test_helpers();
-#ifndef _WIN32
-    test_model_mounts();
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    try {
+#ifdef __linux__
+        pins_and_commands();
+        host_checks();
+        mounts_images_networks();
+        addresses();
+        remote_podman();
+        podman_sockets();
+        diagnostic_lookups();
+        special_model_files();
+        processes();
+#else
+        FakeHost host;
+        auto client = std::make_shared<ClientState>();
+        ContainerProcess process({}, spec(), std::make_shared<ContainerManager>(host.host()),
+                                 std::make_unique<FakeClient>(client));
+        rejects([&] { process.start({}); }, "Non-Linux container start rejected");
+        check(host.commands.empty() && client->starts == 0,
+              "Non-Linux rejection precedes host effects");
 #endif
-
-    test_halogen_kernel_check();
-    test_gufo_argv();
-    test_ds4_memory_plan();
-    test_descriptors_and_pins();
-    test_installed_images();
-    test_remove_image();
-    test_diagnostic_lookups();
-
-    if (failures == 0) {
-        std::printf("\nAll container manager checks passed.\n");
-        return 0;
+    } catch (const std::exception& error) {
+        check(false, std::string("Unexpected exception: ") + error.what());
     }
-    std::printf("\n%d container manager check(s) failed.\n", failures);
-    return 1;
+    std::printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
 }
