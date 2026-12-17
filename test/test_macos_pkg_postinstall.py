@@ -165,8 +165,14 @@ def main(argv):
         terminate(label, jobs[label]["pid"])
         return 0
     if cmd == "bootstrap":
+        if os.environ.get("STUB_BOOTSTRAP_FAIL") == "1":
+            sys.stderr.write("Bootstrap failed: 5: Input/output error\n")
+            return 5
         return start(argv[3], "Bootstrap")
     if cmd == "load":
+        if os.environ.get("STUB_BOOTSTRAP_FAIL") == "1":
+            sys.stderr.write("Load failed: 5: Input/output error\n")
+            return 5
         return start(argv[-1], "Load")
     if cmd == "unload":
         label = label_of_plist(argv[-1])
@@ -179,7 +185,10 @@ def main(argv):
     if cmd == "kickstart":
         return 0 if label_of(argv[-1]) in read_jobs() else 113
     if cmd == "asuser":
-        return subprocess.call([sys.executable, os.path.abspath(__file__)] + argv[3:])
+        log("asuser", argv=argv[3:])
+        if os.environ.get("STUB_ASUSER_FAIL") == "1":
+            return 1
+        return subprocess.call(argv[3:])
     sys.stderr.write("launchctl stub: unsupported command %r\n" % (argv[1:]))
     return 64
 
@@ -208,11 +217,18 @@ def log(event):
         fh.write(json.dumps(dict(event=event, t=time.time(), pid=os.getpid())) + "\n")
 
 
-listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind(("127.0.0.1", PORT))
-listener.listen(8)
-log("daemon_start")
+if os.environ.get("STUB_EXIT_IMMEDIATELY") == "1":
+    log("daemon_exit")
+    sys.exit(1)
+
+if os.environ.get("STUB_NO_BIND") == "1":
+    log("daemon_loaded_no_bind")
+else:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", PORT))
+    listener.listen(8)
+    log("daemon_start")
 
 draining = False
 
@@ -247,6 +263,9 @@ import time
 STATE = os.environ["STUB_STATE_DIR"]
 with open(os.path.join(STATE, "events.jsonl"), "a") as fh:
     fh.write(json.dumps(dict(event="dialog", argv=sys.argv[1:], t=time.time())) + "\n")
+delay = os.environ.get("STUB_DIALOG_SLEEP")
+if delay:
+    time.sleep(float(delay))
 """
 
 
@@ -358,9 +377,19 @@ class PkgHarness:
 
     # -- driving ----------------------------------------------------------
 
-    def write_config(self, port):
+    def write_config(self, port, legacy=False):
         """The CLI's config.json: the postinstall reads the server port from it."""
-        config = self.root / "usr" / "local" / "etc" / "lemonade" / "config.json"
+        if legacy:
+            config = self.root / "usr" / "local" / "etc" / "lemonade" / "config.json"
+        else:
+            config = (
+                self.root
+                / "Library"
+                / "Application Support"
+                / "lemonade"
+                / ".config"
+                / "config.json"
+            )
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"port": port}) + "\n", encoding="utf-8")
 
@@ -372,8 +401,16 @@ class PkgHarness:
         env.pop("LEMONADE_PKG_DAEMON_PORT", None)
         if _port_env:
             env["LEMONADE_PKG_DAEMON_PORT"] = str(self.port)
-        env.pop("STUB_DRAIN_SECONDS", None)
-        env.pop("STUB_IGNORE_SIGTERM", None)
+        for key in (
+            "STUB_DRAIN_SECONDS",
+            "STUB_IGNORE_SIGTERM",
+            "STUB_NO_BIND",
+            "STUB_EXIT_IMMEDIATELY",
+            "STUB_DIALOG_SLEEP",
+            "STUB_ASUSER_FAIL",
+            "STUB_BOOTSTRAP_FAIL",
+        ):
+            env.pop(key, None)
         env.update({key: str(value) for key, value in extra.items()})
         return env
 
@@ -444,6 +481,19 @@ class PkgHarness:
 
     def dialogs(self):
         return [item["argv"] for item in self.events_named("dialog")]
+
+    def wait_for_event(self, event, timeout=5.0, count=1):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            items = self.events_named(event)
+            if len(items) >= count:
+                return items
+            time.sleep(0.02)
+        raise AssertionError("timed out waiting for %d %s event(s)" % (count, event))
+
+    def wait_for_dialogs(self, count=1, timeout=5.0):
+        self.wait_for_event("dialog", timeout=timeout, count=count)
+        return self.dialogs()
 
     def events_named(self, event, label=None):
         return [
@@ -541,13 +591,17 @@ class PostinstallUpgradeTests(unittest.TestCase):
             (self.pkg.root / "Library" / "Application Support" / "Lemonade" / "server_models.json").exists()
         )
 
-        dialogs = self.pkg.dialogs()
+        dialogs = self.pkg.wait_for_dialogs()
         self.assertEqual(len(dialogs), 1, "no recovery dialog was shown")
-        title, message = dialogs[0][-2], dialogs[0][-1]
+        title, message, command = dialogs[0][-3], dialogs[0][-2], dialogs[0][-1]
         self.assertIn("installed", title)
+        self.assertIn("sudo kill -9 %d" % old_pid, message)
+        self.assertIn("sudo launchctl bootout system/" + DAEMON_LABEL, message)
         self.assertIn("launchctl bootstrap system", message)
         self.assertIn(str(daemon_plist), message)
         self.assertIn("nothing is broken", message.lower())
+        self.assertNotIn("Quit Lemonade", message)
+        self.assertIn("sudo kill -9 %d" % old_pid, command)
 
     def test_port_held_by_an_unmanaged_process_reports_recovery(self):
         holder = subprocess.Popen(
@@ -565,7 +619,7 @@ class PostinstallUpgradeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("held by PID(s)", result.stderr)
         self.assertEqual(self.pkg.events_named("bootstrap", DAEMON_LABEL), [])
-        self.assertEqual(len(self.pkg.dialogs()), 1)
+        self.assertEqual(len(self.pkg.wait_for_dialogs()), 1)
 
     def test_port_comes_from_config_json(self):
         """A server moved off the packaged port must not fail the start check."""
@@ -588,7 +642,129 @@ class PostinstallUpgradeTests(unittest.TestCase):
         # cannot see this harness's fake daemon and reports the recovery path instead
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("13305", result.stderr + result.stdout)
-        self.assertEqual(len(self.pkg.dialogs()), 1)
+        quiet = self.pkg.wait_for_dialogs()
+        self.assertEqual(len(quiet), 1)
+        self.assertIn("kickstart -k system/" + DAEMON_LABEL, quiet[0][-2])
+
+
+    def test_port_comes_from_application_support_config(self):
+        """The root server's real macOS config path is Application Support/lemonade/.config."""
+        self.pkg.write_config(self.pkg.port)
+        result = self.pkg.run_postinstall(_port_env=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("port: %d" % self.pkg.port, result.stdout)
+
+    def test_port_falls_back_to_legacy_config_path(self):
+        self.pkg.write_config(self.pkg.port, legacy=True)
+        result = self.pkg.run_postinstall(_port_env=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("port: %d" % self.pkg.port, result.stdout)
+
+    def test_loaded_but_dead_daemon_uses_kickstart(self):
+        result = self.pkg.run_postinstall(
+            STUB_EXIT_IMMEDIATELY="1", LEMONADE_PKG_START_TIMEOUT=2
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dialogs = self.pkg.wait_for_dialogs()
+        self.assertEqual(len(dialogs), 1)
+        message, command = dialogs[0][-2], dialogs[0][-1]
+        self.assertIn("sudo launchctl kickstart -k system/" + DAEMON_LABEL, message)
+        self.assertIn("sudo launchctl kickstart -k system/" + DAEMON_LABEL, command)
+        self.assertNotIn("launchctl bootstrap system", message)
+
+    def test_bootstrap_failure_dialog_uses_bootstrap_when_unregistered(self):
+        result = self.pkg.run_postinstall(STUB_BOOTSTRAP_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dialogs = self.pkg.wait_for_dialogs()
+        self.assertEqual(len(dialogs), 1)
+        message, command = dialogs[0][-2], dialogs[0][-1]
+        self.assertIn("sudo launchctl bootstrap system", message)
+        self.assertIn("sudo launchctl bootstrap system", command)
+        self.assertNotIn("kickstart -k", message)
+
+    def test_dialog_is_backgrounded(self):
+        started = time.time()
+        result = self.pkg.run_postinstall(
+            STUB_BOOTSTRAP_FAIL="1", STUB_DIALOG_SLEEP="5"
+        )
+        elapsed = time.time() - started
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(elapsed, 3.0, "postinstall waited for the dialog")
+        self.pkg.wait_for_dialogs(timeout=2.0)
+
+    def test_dialog_has_copy_button_and_passes_command(self):
+        result = self.pkg.run_postinstall(STUB_BOOTSTRAP_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dialogs = self.pkg.wait_for_dialogs()
+        argv = dialogs[0]
+        joined = "\n".join(argv)
+        self.assertIn("set the clipboard to", joined)
+        self.assertIn('buttons {"Close", "Copy"}', joined)
+        self.assertIn("launchctl bootstrap system", argv[-1])
+
+    def test_asuser_routes_dialog_and_records_event(self):
+        result = self.pkg.run_postinstall(STUB_BOOTSTRAP_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.pkg.wait_for_dialogs()
+        deadline = time.time() + 5
+        asuser = []
+        while time.time() < deadline:
+            asuser = [
+                e
+                for e in self.pkg.events_named("asuser")
+                if "osascript" in e["argv"][0]
+            ]
+            if asuser:
+                break
+            time.sleep(0.02)
+        dialogs = self.pkg.events_named("dialog")
+        self.assertTrue(asuser, "asuser did not route the dialog")
+        self.assertLessEqual(asuser[0]["t"], dialogs[0]["t"])
+
+    def test_show_dialog_falls_back_directly_when_asuser_fails(self):
+        result = self.pkg.run_postinstall(
+            STUB_BOOTSTRAP_FAIL="1", STUB_ASUSER_FAIL="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dialogs = self.pkg.wait_for_dialogs()
+        self.assertTrue(self.pkg.events_named("asuser"))
+        self.assertEqual(len(dialogs), 1)
+
+    def test_start_check_ignores_another_process_listener(self):
+        holder = None
+        proc = subprocess.Popen(
+            ["/bin/bash", str(self.pkg.script), "/tmp/fake.pkg", str(self.pkg.root)],
+            env=self.pkg.env(
+                STUB_NO_BIND="1", LEMONADE_PKG_START_TIMEOUT="2"
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if self.pkg.events_named("bootstrap", DAEMON_LABEL):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("daemon was never bootstrapped")
+            holder = subprocess.Popen(
+                [sys.executable, str(self.pkg.root / "usr" / "local" / "bin" / "lemond")],
+                env=self.pkg.env(),
+                start_new_session=True,
+            )
+            self.pkg.wait_listening()
+            stdout, stderr = proc.communicate(timeout=20)
+        finally:
+            if holder is not None:
+                holder.kill(); holder.wait()
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn("not listening on port", stderr)
+        self.assertNotIn("SUCCESS", stdout)
+        self.assertTrue(self.pkg.wait_for_dialogs())
 
 
 class PostinstallScriptShapeTests(unittest.TestCase):
@@ -596,7 +772,9 @@ class PostinstallScriptShapeTests(unittest.TestCase):
 
     def setUp(self):
         self.text = SCRIPT.read_text(encoding="utf-8")
-        self.load_at = self.text.index('launchctl bootstrap system "$DAEMON_PLIST"')
+        self.load_at = self.text.index(
+            'if launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null; then'
+        )
 
     def test_waits_on_job_pid_and_port_before_loading(self):
         wait_at = self.text.index('wait_for_daemon_exit "$OLD_DAEMON_PID"')
