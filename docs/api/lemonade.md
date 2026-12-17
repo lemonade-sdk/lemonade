@@ -1927,51 +1927,45 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.52.0~1949.0c167ad4",
+  "version": "2026.52.0~1941.a65974dd",
   "model_loaded": "Qwen3-0.6B-GGUF",
-  "update_check_done": true,
-  "models_generation": 4,
+  "update_check_done": false,
+  "models_generation": 1,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
-      "model_name": "nomic-embed-text-v1-GGUF",
-      "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 53265925,
-      "type": "embedding",
+      "model_name": "Qwen3-0.6B-GGUF",
+      "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
+      "last_use": 501728587,
+      "type": "llm",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7900,
-      "launch_command": [
-        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
-        "-m",
-        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
-        "--ctx-size",
-        "8192",
-        "--parallel",
-        "1",
-        "--port",
-        "8002",
-        "--jinja",
-        "--metrics",
-        "-lv",
-        "4",
-        "--embeddings"
-      ],
+      "pid": 1820628,
+      "memory_used_bytes": 5521346560,
+      "launch_command": ["~/.cache/lemonade/bin/llamacpp/vulkan/llama-server", "-m", "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "--ctx-size", "40960", "--parallel", "1", "--port", ... 13 more],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
+      "recipe_options": {
+        "ctx_size": 40960,
+        "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0"
+      },
       "residency_class": "standard",
-      "slot_pool": "standard/embedding",
+      "slot_pool": "standard/llm",
       "status": "ready",
       "backend_alive": true,
       "backend_health": "ready",
       "loaded": true,
       "watchdog_reset": false,
-      "max_context_window": 2048
-    },
-    ... 1 more
+      "max_context_window": 40960,
+      "parallel": {
+        "requests": 1,
+        "context_tokens": 40960,
+        "kv": "per_request",
+        "verified": true
+      }
+    }
   ],
   "pinned_models": {"classification": 0, ... 6 more},
   "max_models": {
@@ -1983,7 +1977,7 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9000,
+  "websocket_port": 9001,
   "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
@@ -2011,6 +2005,7 @@ This endpoint does not take any parameters.
   - `is_streaming` - Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes.
   - `backend_url` - URL of the backend process serving the model.
   - `pid` - Process ID of the backend process serving the model.
+  - `memory_used_bytes` - Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends.
   - `launch_command` - The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
   - `recipe_options` - Options the model was loaded with, such as `ctx_size` or `llamacpp_args`.
