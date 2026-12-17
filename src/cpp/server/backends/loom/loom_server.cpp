@@ -191,55 +191,124 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
     return {};
 }
 
-class ScratchDirectory {
+void require_directory(const fs::path& dir) {
+    const auto status = fs::symlink_status(dir);
+    if (fs::exists(status) && !fs::is_directory(status)) {
+        throw ConfigurationException("Expected a directory in the Loom cache: " +
+                                     utils::path_to_utf8(dir));
+    }
+}
+
+class StageLock {
 public:
-    explicit ScratchDirectory(const fs::path& parent) {
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        for (int attempt = 0; attempt < 32; ++attempt) {
-            const auto candidate = parent / (".lemonade-loom-" + std::to_string(stamp) +
-                                              "-" + std::to_string(attempt));
-            if (fs::create_directory(candidate)) {
-                path_ = candidate;
-                return;
-            }
+    explicit StageLock(const fs::path& dir, const char* name = loom::kUpdateLockFile) {
+        const auto lock = dir / name;
+        require_directory(dir);
+        fs::create_directory(dir);
+        if (!fs::is_empty(dir) && !fs::is_regular_file(fs::symlink_status(lock))) {
+            throw ConfigurationException("Unrecognized Loom staging directory: " + utils::path_to_utf8(dir));
         }
-        throw ConfigurationException("Cannot create a Loom scratch directory in " +
-                                     utils::path_to_utf8(parent));
+#ifdef _WIN32
+        handle_ = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle_ != INVALID_HANDLE_VALUE) return;
+        const DWORD err = GetLastError();
+        const bool busy = err == ERROR_SHARING_VIOLATION;
+        const std::string detail = std::system_category().message(static_cast<int>(err));
+#else
+        fd_ = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
+        if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
+        const int err = errno;
+        const bool busy = fd_ >= 0 && err == EWOULDBLOCK;
+        if (fd_ >= 0) ::close(fd_);
+        const std::string detail = std::strerror(err);
+#endif
+        throw ConfigurationException(
+            std::string(busy ? "Loom update already in progress: "
+                             : "Cannot lock Loom update directory: ") +
+            utils::path_to_utf8(dir) + (busy ? "" : " (" + detail + ")"));
     }
 
-    ScratchDirectory(const ScratchDirectory&) = delete;
-    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+    StageLock(const StageLock&) = delete;
+    StageLock& operator=(const StageLock&) = delete;
 
-    ~ScratchDirectory() {
+    ~StageLock() {
+#ifdef _WIN32
+        CloseHandle(handle_);
+#else
+        ::close(fd_);
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    HANDLE handle_;
+#else
+    int fd_;
+#endif
+};
+
+// The lock and its directory survive a crash. Only the lock holder owns the
+// payload below it, so recovery never has to guess ownership from a name prefix.
+class LockedWorkspace {
+public:
+    explicit LockedWorkspace(const fs::path& dir)
+        : lock_(dir, kOwner), path_(dir / "payload") {
+        fs::remove_all(path_);
+    }
+
+    ~LockedWorkspace() {
         std::error_code ec;
         fs::remove_all(path_, ec);
     }
 
     const fs::path& path() const { return path_; }
 
+    static void reclaim(const fs::path& dir) {
+        if (fs::is_regular_file(fs::symlink_status(dir / kOwner)) &&
+            fs::exists(fs::symlink_status(dir / "payload"))) {
+            LockedWorkspace abandoned(dir);
+        }
+    }
+
 private:
+    static constexpr const char* kOwner = ".lemonade-scratch-v1";
+    StageLock lock_;
     fs::path path_;
 };
 
+fs::path repository_lock(const fs::path& cache) {
+    return cache.parent_path() / (".lemonade-loom-" + utils::path_to_utf8(cache.filename()));
+}
+
+fs::path copy_workspace(const fs::path& snapshots) {
+    return snapshots / ".lemonade-loom-copy";
+}
+
 fs::path copy_to_scratch(const fs::path& source, const fs::path& scratch,
                          const utils::CancelToken& cancel, const std::string& sha256 = "") {
+    fs::create_directory(scratch);
+    const auto target = scratch / "file";
+    std::error_code ec;
+    fs::create_hard_link(source, target, ec);
+    if (!ec) return target;
     const models::DownloadFile file{
         "file", "file://" + utils::path_to_utf8(source), 0, "sha256", sha256, "", true};
     models::LocalCopyFileTransfer().transfer(file, utils::path_to_utf8(scratch), {}, {}, cancel);
     if (cancel.cancelled()) throw models::TransferError("Download cancelled", true);
-    return scratch / file.name;
+    return target;
 }
 
 void install_file(const fs::path& source, const fs::path& target, bool replace);
 
-bool link_or_copy(const fs::path& source, const fs::path& target, const std::string& sha256,
-                  const utils::CancelToken& cancel) {
+bool link_or_copy(const fs::path& source, const fs::path& target, const fs::path& workspace,
+                  const std::string& sha256, const utils::CancelToken& cancel) {
     fs::remove(target);
     fs::create_directories(target.parent_path());
     std::error_code ec;
     fs::create_hard_link(source, target, ec);
     if (ec) {
-        ScratchDirectory scratch(target.parent_path());
+        LockedWorkspace scratch(workspace);
         try {
             install_file(copy_to_scratch(source, scratch.path(), cancel, sha256), target, false);
         } catch (const models::TransferError& error) {
@@ -260,34 +329,44 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
     if (file_matches(target, file.size, "sha256", "", cancel)) return true;
     const auto source = cached_origin_copy(file, true, roots, cancel);
     if (source.empty()) return false;
-    return link_or_copy(source, target, file.sha256, cancel);
+    return link_or_copy(source, target, copy_workspace(dir.parent_path()), file.sha256, cancel);
+}
+
+// A missing input also tells the installer which file to publish last.
+// Older servers know the bundle format but do not consult pending markers.
+fs::path missing_input(const fs::path& dir, bool may_materialize,
+                       const std::vector<fs::path>& roots,
+                       const fs::path& deferred = {}, const fs::path& prepared = {}) {
+    fs::path input = loom::kCardFile;
+    const auto path = [&] { return input == deferred ? prepared : dir / input; };
+    try {
+        std::error_code ec;
+        if (!fs::is_regular_file(path(), ec)) return input;
+        const json card = read_json_file(path());
+        if (!loom::supports_card(card)) return input;
+        input = loom::kLockFile;
+        const auto plan = loom::plan_bundle(card, read_json_file(path()));
+        for (const auto& program : loom::program_files(card)) {
+            input = utils::path_from_utf8(program);
+            if (!fs::is_regular_file(path(), ec)) return input;
+        }
+        for (const auto& file : plan.locked_files) {
+            input = utils::path_from_utf8(file.path);
+            if (!file_matches(path(), file.size, "sha256", "")) return input;
+        }
+        for (const auto& file : plan.origin_files) {
+            input = utils::path_from_utf8(file.path);
+            if (file_matches(path(), file.size, "sha256", "")) continue;
+            if (!may_materialize || cached_origin_copy(file, false, roots).empty()) return input;
+        }
+        return {};
+    } catch (const std::exception&) {
+        return input;
+    }
 }
 
 bool snapshot_ready(const fs::path& dir, bool may_materialize, const std::vector<fs::path>& roots) {
-    std::error_code ec;
-    try {
-        if (!fs::is_regular_file(dir / loom::kCardFile, ec) || ec) return false;
-        const json card = read_json_file(dir / loom::kCardFile);
-        if (!loom::supports_card(card)) return false;
-        const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
-        for (const auto& path : loom::program_files(card)) {
-            if (!fs::is_regular_file(dir / utils::path_from_utf8(path), ec) || ec) return false;
-        }
-        for (const auto& file : plan.locked_files) {
-            if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "")) {
-                return false;
-            }
-        }
-        for (const auto& file : plan.origin_files) {
-            if (file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", "")) {
-                continue;
-            }
-            if (!may_materialize || cached_origin_copy(file, false, roots).empty()) return false;
-        }
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
+    return missing_input(dir, may_materialize, roots).empty();
 }
 
 // Test the marker last. A writer may have started installing during the readiness check.
@@ -429,62 +508,6 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
                              " and no SDK tag has a supported card");
 }
 
-class StageLock {
-public:
-    explicit StageLock(const fs::path& dir) {
-        const auto lock = dir / loom::kUpdateLockFile;
-        fs::create_directory(dir);
-        if (!fs::is_empty(dir) && !fs::is_regular_file(fs::symlink_status(lock))) {
-            throw ConfigurationException("Unrecognized Loom staging directory: " + utils::path_to_utf8(dir));
-        }
-#ifdef _WIN32
-        handle_ = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (handle_ != INVALID_HANDLE_VALUE) return;
-        const DWORD err = GetLastError();
-        const bool busy = err == ERROR_SHARING_VIOLATION;
-        const std::string detail = std::system_category().message(static_cast<int>(err));
-#else
-        fd_ = ::open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
-        if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
-        const int err = errno;
-        const bool busy = fd_ >= 0 && err == EWOULDBLOCK;
-        if (fd_ >= 0) ::close(fd_);
-        const std::string detail = std::strerror(err);
-#endif
-        throw ConfigurationException(
-            std::string(busy ? "Loom update already in progress: "
-                             : "Cannot lock Loom update directory: ") +
-            utils::path_to_utf8(dir) + (busy ? "" : " (" + detail + ")"));
-    }
-
-    StageLock(const StageLock&) = delete;
-    StageLock& operator=(const StageLock&) = delete;
-
-    ~StageLock() {
-#ifdef _WIN32
-        CloseHandle(handle_);
-#else
-        ::close(fd_);
-#endif
-    }
-
-private:
-#ifdef _WIN32
-    HANDLE handle_;
-#else
-    int fd_;
-#endif
-};
-
-void require_directory(const fs::path& dir) {
-    const auto status = fs::symlink_status(dir);
-    if (fs::exists(status) && !fs::is_directory(status)) {
-        throw ConfigurationException("Expected a directory in the Loom cache: " +
-                                     utils::path_to_utf8(dir));
-    }
-}
-
 void check_parents(const fs::path& root, const fs::path& relative) {
     auto parent = root;
     for (const auto& part : relative.parent_path()) {
@@ -526,7 +549,7 @@ void install_file(const fs::path& source, const fs::path& target, bool replace) 
 }
 
 void install_verified(const fs::path& source, const fs::path& target, bool replace,
-                      const utils::CancelToken& cancel) {
+                      const fs::path& workspace, const utils::CancelToken& cancel) {
     fs::create_directories(target.parent_path());
     try {
         install_file(source, target, replace);
@@ -538,7 +561,7 @@ void install_verified(const fs::path& source, const fs::path& target, bool repla
         if (error.code() != std::errc::cross_device_link) throw;
 #endif
     }
-    ScratchDirectory scratch(target.parent_path());
+    LockedWorkspace scratch(workspace);
     install_file(copy_to_scratch(source, scratch.path(), cancel), target, replace);
 }
 
@@ -549,6 +572,7 @@ struct UpdatePaths {
     fs::path work = stage / loom::kWorkDir;
     fs::path staged = work / revision;
     fs::path destination = cache / "snapshots" / revision;
+    fs::path copies = copy_workspace(destination.parent_path());
     fs::path pending = loom::pending_marker(destination);
     fs::path main = cache / "refs" / "main";
 
@@ -758,6 +782,7 @@ private:
 
     void update_cache(const std::vector<fs::path>& roots, BundleLocation location,
                       const models::RepoListing& listing, const std::string& revision) {
+        const auto owner = repository_lock(repo_cache_in(roots.front(), repo_id_));
         for (;;) {
             const UpdatePaths paths{location.cache, revision};
             // Operators may relocate the managed Hugging Face cache or its snapshots.
@@ -769,6 +794,7 @@ private:
                                     paths.pending.parent_path()}) {
                 require_directory(dir);
             }
+            if (!location.managed) LockedWorkspace::reclaim(owner);
             const auto selected = [&] { return locate_bundle_in(roots, repo_id_, revision); };
             if (!location.managed && paths.clean_current() &&
                 snapshot_ready(paths.destination, false, roots)) {
@@ -776,14 +802,23 @@ private:
                 if (paths.clean_current() && selected().cache == paths.cache) return;
             }
 
+            // Deleting a managed cache must never unlink a live writer's lock.
+            std::optional<LockedWorkspace> lifetime;
+            if (location.managed) {
+                fs::create_directories(paths.cache.parent_path());
+                lifetime.emplace(owner);
+            }
             fs::create_directories(paths.cache);
             StageLock lock(paths.stage);
             location = selected();
             if (location.cache != paths.cache) continue;
 
             require_directory(paths.destination);
+            LockedWorkspace::reclaim(paths.copies);
+            LockedWorkspace::reclaim(paths.stage / "copy");
             const bool pending = fs::exists(fs::symlink_status(paths.pending));
-            const bool visible = !pending && snapshot_ready(paths.destination, location.managed, roots);
+            const auto missing = missing_input(paths.destination, location.managed, roots);
+            const bool visible = !pending && missing.empty();
             const bool verify_only = !location.managed && visible;
             const bool current = hf_cache::active_snapshot_path(paths.cache) == paths.destination;
             if (!current || !visible) require_writable(paths.main.parent_path());
@@ -795,7 +830,7 @@ private:
             }
             const auto changes = reconcile(paths, listing, roots, location, verify_only);
             if (!visible || !current || !changes.empty()) {
-                publish(paths, changes, visible, roots);
+                publish(paths, changes, visible, missing, roots);
             }
             std::error_code ec;
             fs::remove_all(paths.work, ec);
@@ -804,27 +839,50 @@ private:
     }
 
     void publish(const UpdatePaths& paths, const Changes& changes, bool visible,
-                 const std::vector<fs::path>& roots) const {
-        auto ref = write_ref_temp(paths.stage, paths.revision);
+                 const fs::path& missing, const std::vector<fs::path>& roots) const {
+        const auto ref = write_ref_temp(paths.stage, paths.revision);
         check_cancelled();
         if (!visible) {
-            // Moving this marker to refs/main publishes B and unhides it in one rename.
             fs::rename(ref, paths.pending);
-            ref = paths.pending;
+            write_ref_temp(paths.stage, paths.revision);
         }
-        for (const auto& [rel, action] : changes) {
+        const auto last = changes.find(missing);
+        for (auto it = changes.begin(); it != changes.end(); ++it) {
             check_cancelled();
+            if (it == last) continue;
+            const auto& [rel, action] = *it;
             check_parents(paths.destination, rel);
             install_verified(paths.staged / rel, paths.destination / rel,
-                             action == Placement::Repair, cancel_);
+                             action == Placement::Repair, paths.copies, cancel_);
         }
-        if (!snapshot_ready(paths.destination, false, roots)) conflict(paths.destination);
+
+        // Keep the last required file out of reach of older readers until the
+        // ref is in place. Finish any cross-device copy before changing the ref.
+        std::optional<LockedWorkspace> prepared;
+        auto source = paths.staged / missing;
+        const auto target = paths.destination / missing;
+        if (last != changes.end()) {
+            check_parents(paths.destination, missing);
+            fs::create_directories(target.parent_path());
+            if (last->second == Placement::Install && fs::exists(fs::symlink_status(target))) {
+                conflict(target);
+            }
+            prepared.emplace(paths.copies);
+            source = copy_to_scratch(source, prepared->path(), cancel_);
+        }
+        const auto deferred = last == changes.end() ? fs::path{} : missing;
+        if (!missing_input(paths.destination, false, roots, deferred, source).empty()) {
+            conflict(paths.destination);
+        }
         check_cancelled();
         fs::rename(ref, paths.main);
+        if (last != changes.end()) install_file(source, target, last->second == Placement::Repair);
+        if (!visible) fs::remove(paths.pending);
     }
 
     bool reuse_origin(const loom::OriginFile& origin, const fs::path& previous,
-                      const fs::path& target, const std::vector<fs::path>& roots) const {
+                      const fs::path& workspace, const fs::path& target,
+                      const std::vector<fs::path>& roots) const {
         const auto candidate = previous / utils::path_from_utf8(origin.path);
         const auto valid = [&](const fs::path& path) {
             return verified_file(path, origin.size, "sha256", origin.sha256, cancel_);
@@ -834,7 +892,7 @@ private:
             : cached_origin_copy(origin, true, roots, cancel_);
         check_cancelled();
         if (source.empty()) return false;
-        return link_or_copy(source, target, origin.sha256, cancel_);
+        return link_or_copy(source, target, workspace, origin.sha256, cancel_);
     }
 
     models::DownloadFile download(const std::string& name, const PlannedEntry& entry,
@@ -897,7 +955,8 @@ private:
             if (plan.files.empty()) return {};
 
             fs::create_directories(roots.front());
-            ScratchDirectory scratch(roots.front());
+            LockedWorkspace scratch(repository_lock(repo_cache_in(roots.front(), repo_id_)));
+            fs::create_directory(scratch.path());
             plan.download_path = utils::path_to_utf8(scratch.path());
             execute(plan, nullptr);
             for (std::size_t i = 0; i < compared.size(); ++i) {
@@ -910,6 +969,7 @@ private:
         }
 
         Changes changes;
+        bool downloading = false;
         std::vector<std::string> compare;
         std::set<fs::path> keep;
         for (const auto& [name, entry] : files) {
@@ -936,7 +996,8 @@ private:
             if (fs::is_regular_file(fs::symlink_status(staged)) &&
                 (control(name) || !entry.digest().empty()) && matches(staged, entry)) continue;
             fs::remove(staged);
-            if (entry.origin && reuse_origin(*entry.origin, location.snapshot, staged, roots)) continue;
+            if (entry.origin && reuse_origin(*entry.origin, location.snapshot,
+                                             paths.stage / "copy", staged, roots)) continue;
 
             const auto partial = models::ArtifactTransfer::partial_path(staged);
             if (fs::exists(fs::symlink_status(partial)) &&
@@ -951,6 +1012,7 @@ private:
                     keep.insert(partial);
                 }
             }
+            downloading = true;
             plan.files.push_back(download(name, entry, listing.revision));
         }
         for (const auto& entry : fs::recursive_directory_iterator(dir)) {
@@ -958,7 +1020,7 @@ private:
                 fs::remove(entry.path());
             }
         }
-        execute(plan, changes.empty() ? nullptr : progress_);
+        execute(plan, downloading ? progress_ : nullptr);
         verify(paths, files, changes);
         for (const auto& name : compare) {
             const auto rel = utils::path_from_utf8(name);
@@ -1402,7 +1464,11 @@ public:
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {
-        const auto bundle = locate_bundle_for_deletion(cache_roots(), bundle_repo_id(info.checkpoint()));
+        const auto roots = cache_roots();
+        const auto repo = bundle_repo_id(info.checkpoint());
+        fs::create_directories(roots.front());
+        LockedWorkspace lifetime(repository_lock(repo_cache_in(roots.front(), repo)));
+        const auto bundle = locate_bundle_for_deletion(roots, repo);
         if (!bundle.managed) {
             throw std::runtime_error(
                 "Deleting a Loom bundle in extra_models_dir is not supported. To remove all "

@@ -1395,6 +1395,12 @@ void check_bundle_update() {
     check("Failed ref replacement keeps the new snapshot hidden behind pending",
           rejected() && fs::is_directory(main) && fs::exists(pending) &&
               FixtureHub::resolved() == old);
+    check("Readers without pending support still see an incomplete snapshot",
+          !fs::exists(incoming / "model.json") && fs::exists(incoming / weight));
+    const auto abandoned = cache / "snapshots/.lemonade-loom-copy/payload/file.partial";
+    const auto unrelated = incoming / ".lemonade-loom-123-0/file.partial";
+    FixtureHub::write(abandoned, "interrupted");
+    FixtureHub::write(unrelated, "operator");
     fs::remove(main);
     const auto outside = remote / "outside";
     FixtureHub::write(outside, "preview");
@@ -1411,6 +1417,8 @@ void check_bundle_update() {
     check("Retrying after ref replacement failure commits without transferring weights again",
           !transferred_on_pending_commit && !fs::exists(pending) && ref() == revision &&
               FixtureHub::resolved() == incoming);
+    check("Retry reclaims only the updater's interrupted copy",
+          !fs::exists(abandoned) && fs::exists(unrelated));
     check("Activation replaces the ref without writing through it",
           !fs::equivalent(main, outside) && fs::file_size(outside) == 7);
 
@@ -1477,7 +1485,18 @@ void check_bundle_update() {
                         FixtureHub::kGgufRevision / "model.gguf";
     FixtureHub::write(origin, "GGUFa");
     FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+    bool delete_blocked = false;
+    context.cancel.should_cancel = [&] {
+        if (!delete_blocked && fs::exists(managed / ".lemonade-loom-update/work")) {
+            delete_blocked = throws_exception([] {
+                loom::ops()->remove_self_managed_model(FixtureHub::model());
+            });
+        }
+        return false;
+    };
     pull();
+    context.cancel = {};
+    check("A delete cannot remove the managed cache during an update", delete_blocked);
     check("A nested managed cache takes precedence and gains its missing weight",
           FixtureHub::resolved() == managed / "snapshots" / ref() &&
               fs::exists(FixtureHub::resolved() / weight));
