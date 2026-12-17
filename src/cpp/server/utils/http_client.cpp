@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <fstream>
 #include <memory>
@@ -25,7 +26,6 @@
 #include <io.h>
 #include <windows.h>
 #else
-#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -193,7 +193,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
     while (file.good()) {
-        if (cancel.cancelled()) throw std::runtime_error("Download cancelled");
+        if (cancel.cancelled()) throw HttpClientCancellationException(
+            CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
@@ -202,6 +203,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
             return result;
         }
     }
+    if (cancel.cancelled()) throw HttpClientCancellationException(
+        CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
     if (file.bad()) {
         result.error = "failed while reading file for hash verification";
         return result;
@@ -308,6 +311,7 @@ struct ProgressData;
 struct DownloadSink {
     FILE* file = nullptr;
     ProgressData* prog = nullptr;
+    int write_errno = 0;
 };
 
 // Lowercased scheme://host[:port] with the default port made explicit; the
@@ -496,10 +500,13 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
     if (sink->prog != nullptr && (sink->prog->range_ignored || sink->prog->range_mismatch)) {
         return 0;
     }
-    if (sink->prog != nullptr && sink->prog->redirecting_body) {
+    if (sink->prog != nullptr &&
+        (sink->prog->redirecting_body ||
+         (sink->prog->expect_partial_response && sink->prog->current_response_code == 416))) {
         return size * nmemb;
     }
     size_t written = fwrite(ptr, size, nmemb, sink->file);
+    if (written != nmemb) sink->write_errno = errno;
     return written;
 }
 
@@ -1348,6 +1355,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
     const bool write_error = ferror(fp) != 0;
     const int close_status = fclose(fp);
+    const int close_errno = close_status != 0 ? errno : 0;
     curl_slist_free_all(header_list);
     curl_slist_free_all(range_list);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_code);
@@ -1356,13 +1364,6 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.curl_error = curl_easy_strerror(res);
 
     curl_easy_cleanup(curl);
-
-    if ((close_status != 0 || write_error) && !was_cancelled && !was_stalled) {
-        result.permanent = true;
-        result.filesystem_error = true;
-        result.error_message = "Failed to write file: " + output_path;
-        return result;
-    }
 
     if (was_stalled) {
         size_t current_file_size = 0;
@@ -1412,10 +1413,18 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         return result;
     }
 
-    if (res != CURLE_OK) {
+    const bool local_write_failure = close_status != 0 || write_error;
+    if (res != CURLE_OK || local_write_failure) {
         bool retryable = false;
-        bool disk_full = false;
-        const fs::path disk_space_probe_path = get_disk_space_probe_path(output_path_fs);
+        std::error_code space_error;
+        fs::space_info space{};
+        if (local_write_failure || res == CURLE_WRITE_ERROR) {
+            space = fs::space(get_disk_space_probe_path(output_path_fs), space_error);
+            result.disk_full = sink.write_errno == ENOSPC || close_errno == ENOSPC ||
+                               (!space_error && space.available < 1024 * 1024);
+        }
+        result.permanent = local_write_failure;
+        result.filesystem_error = local_write_failure;
         switch (res) {
             case CURLE_COULDNT_CONNECT:
             case CURLE_COULDNT_RESOLVE_HOST:
@@ -1437,37 +1446,24 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 result.permanent = true;
                 retryable = false;
                 break;
-            case CURLE_WRITE_ERROR: {
-                // CURLE_WRITE_ERROR (23) typically means disk full.
-                // Check available disk space to confirm.
-                std::error_code ec;
-                auto si = fs::space(disk_space_probe_path, ec);
-                if (!ec && si.available < 1024 * 1024) {  // Less than 1 MB free
-                    disk_full = true;
-                }
-                retryable = false;
-                break;
-            }
             default:
                 retryable = false;
         }
 
-        size_t current_file_size = 0;
-        if (fs::exists(output_path_fs)) {
-            current_file_size = fs::file_size(output_path_fs);
-        }
-        result.can_resume = retryable && (current_file_size > 0);
-        result.disk_full = disk_full;
+        std::error_code size_error;
+        const auto actual_size = fs::file_size(output_path_fs, size_error);
+        const auto current_file_size = size_error ? 0 : actual_size;
+        result.can_resume = !local_write_failure && retryable && (current_file_size > 0);
 
         std::ostringstream oss;
-        if (disk_full) {
+        if (result.disk_full) {
             oss << "Disk full: not enough space to complete download";
-            std::error_code ec;
-            auto si = fs::space(disk_space_probe_path, ec);
-            if (!ec) {
+            if (!space_error) {
                 oss << " (" << std::fixed << std::setprecision(1)
-                    << (si.available / (1024.0 * 1024.0)) << " MB free)";
+                    << (space.available / (1024.0 * 1024.0)) << " MB free)";
             }
+        } else if (local_write_failure) {
+            oss << "Failed to write file: " << output_path;
         } else {
             oss << "Download failed: " << result.curl_error << " (CURL code: " << result.curl_code << ")";
         }
@@ -1514,8 +1510,10 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 }
 
                 CURLcode head_res = curl_easy_perform(head_curl);
+                long head_status = 0;
+                curl_easy_getinfo(head_curl, CURLINFO_RESPONSE_CODE, &head_status);
 
-                if (head_res == CURLE_OK) {
+                if (head_res == CURLE_OK && head_status >= 200 && head_status < 300) {
                     curl_off_t remote_size = 0;
                     curl_easy_getinfo(head_curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &remote_size);
 
@@ -1531,12 +1529,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                         result.bytes_downloaded = 0;
                         return result;
                     } else {
-                        // Local file is smaller than remote, or size unknown - corrupted or needs restart
                         std::ostringstream oss;
                         oss << "Resume failed - local file (" << (resume_from / (1024.0 * 1024.0))
                             << " MB) doesn't match remote size (" << (remote_size / (1024.0 * 1024.0)) << " MB)";
                         result.error_message = oss.str();
-                        result.can_resume = false;  // Force fresh download
+                        result.restart_from_zero = remote_size >= 0;
                         return result;
                     }
                 }
@@ -1594,7 +1591,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                                          const std::map<std::string, std::string>& headers,
                                          const DownloadOptions& options,
                                          HttpSecurityPolicy policy,
-                                         const CancelToken& cancel) {
+                                         const CancelToken& cancel) try {
     DownloadResult final_result;
     int retry_delay_ms = options.initial_retry_delay_ms;
     const ExpectedHash expected_hash = parse_expected_hash(options);
@@ -1813,6 +1810,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
         bool is_permanent_4xx = (final_result.http_code >= 400 && final_result.http_code < 500
                                  && final_result.http_code != 408
                                  && final_result.http_code != 429
+                                 && !(final_result.restart_from_zero && attempt < options.max_retries)
                                  && !(options.retry_forbidden && final_result.http_code == 403));
         if (is_permanent_4xx) {
             LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
@@ -1855,6 +1853,12 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     final_result.error_message = oss.str();
     return final_result;
+} catch (const HttpClientCancellationException& error) {
+    DownloadResult result;
+    result.cancelled = true;
+    result.can_resume = options.resume_partial;
+    result.error_message = error.what();
+    return result;
 }
 
 bool HttpClient::is_reachable(const std::string& url,

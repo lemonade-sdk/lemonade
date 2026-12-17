@@ -18,6 +18,7 @@ inline constexpr const char* kLockFile = "model.json.lock";
 inline constexpr const char* kInfoFile = "info.json";
 inline constexpr const char* kConfigFile = "llm_config.json";
 inline constexpr const char* kUpdateDir = ".lemonade-loom-update";
+inline constexpr const char* kUpdateLockFile = "lock";
 inline constexpr const char* kPendingDir = "pending";
 inline constexpr const char* kWorkDir = "work";
 

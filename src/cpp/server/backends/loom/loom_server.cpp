@@ -191,19 +191,64 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
     return {};
 }
 
-bool link_or_copy(const fs::path& source, const fs::path& target, bool* hard_linked = nullptr) {
+class ScratchDirectory {
+public:
+    explicit ScratchDirectory(const fs::path& parent) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            const auto candidate = parent / (".lemonade-loom-" + std::to_string(stamp) +
+                                              "-" + std::to_string(attempt));
+            if (fs::create_directory(candidate)) {
+                path_ = candidate;
+                return;
+            }
+        }
+        throw ConfigurationException("Cannot create a Loom scratch directory in " +
+                                     utils::path_to_utf8(parent));
+    }
+
+    ScratchDirectory(const ScratchDirectory&) = delete;
+    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+
+    ~ScratchDirectory() {
+        std::error_code ec;
+        fs::remove_all(path_, ec);
+    }
+
+    const fs::path& path() const { return path_; }
+
+private:
+    fs::path path_;
+};
+
+fs::path copy_to_scratch(const fs::path& source, const fs::path& scratch,
+                         const utils::CancelToken& cancel, const std::string& sha256 = "") {
+    const models::DownloadFile file{
+        "file", "file://" + utils::path_to_utf8(source), 0, "sha256", sha256, "", true};
+    models::LocalCopyFileTransfer().transfer(file, utils::path_to_utf8(scratch), {}, {}, cancel);
+    if (cancel.cancelled()) throw models::TransferError("Download cancelled", true);
+    return scratch / file.name;
+}
+
+void install_file(const fs::path& source, const fs::path& target, bool replace);
+
+bool link_or_copy(const fs::path& source, const fs::path& target, const std::string& sha256,
+                  const utils::CancelToken& cancel) {
     fs::remove(target);
     fs::create_directories(target.parent_path());
     std::error_code ec;
     fs::create_hard_link(source, target, ec);
-    if (!ec) {
-        if (hard_linked != nullptr) *hard_linked = true;
-        LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << std::endl;
-        return true;
+    if (ec) {
+        ScratchDirectory scratch(target.parent_path());
+        try {
+            install_file(copy_to_scratch(source, scratch.path(), cancel, sha256), target, false);
+        } catch (const models::TransferError& error) {
+            if (error.cancelled) throw;
+            return false;
+        } catch (const fs::filesystem_error&) {
+            return false;
+        }
     }
-    ec.clear();
-    if (!fs::copy_file(source, target, fs::copy_options::none, ec)) return false;
-    if (hard_linked != nullptr) *hard_linked = false;
     LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << std::endl;
     return true;
 }
@@ -215,14 +260,7 @@ bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
     if (file_matches(target, file.size, "sha256", "", cancel)) return true;
     const auto source = cached_origin_copy(file, true, roots, cancel);
     if (source.empty()) return false;
-    bool linked = false;
-    if (!link_or_copy(source, target, &linked)) return false;
-    if (!linked && !verified_file(target, file.size, "sha256", file.sha256, cancel)) {
-        std::error_code ec;
-        fs::remove(target, ec);
-        return false;
-    }
-    return true;
+    return link_or_copy(source, target, file.sha256, cancel);
 }
 
 bool snapshot_ready(const fs::path& dir, bool may_materialize, const std::vector<fs::path>& roots) {
@@ -283,18 +321,43 @@ struct BundleLocation {
     bool managed;
 };
 
+bool recorded_update(const fs::path& cache, const std::string& revision) {
+    if (fs::exists(fs::symlink_status(loom::pending_marker(cache / "snapshots" / revision)))) {
+        return true;
+    }
+    const auto stage = cache / loom::kUpdateDir;
+    const auto work = stage / loom::kWorkDir;
+    return fs::is_directory(fs::symlink_status(stage)) &&
+           fs::is_regular_file(fs::symlink_status(stage / loom::kUpdateLockFile)) &&
+           fs::is_directory(fs::symlink_status(work)) &&
+           fs::is_directory(fs::symlink_status(work / revision));
+}
+
 BundleLocation locate_bundle_in(const std::vector<fs::path>& roots, const std::string& repo_id,
                                 const std::string& revision = {}) {
     for (std::size_t index = 0; index < roots.size(); ++index) {
         const auto cache = repo_cache_in(roots[index], repo_id);
         const auto snapshot = ready_snapshot(cache, index == 0, roots);
         if (!snapshot.empty()) return {cache, snapshot, index == 0};
-        if (index != 0 && !revision.empty() && fs::exists(fs::symlink_status(
-                loom::pending_marker(cache / "snapshots" / revision)))) {
+        if (index != 0 && !revision.empty() && recorded_update(cache, revision)) {
             return {cache, {}, false};
         }
     }
     return {repo_cache_in(roots.front(), repo_id), {}, true};
+}
+
+BundleLocation locate_bundle_for_deletion(const std::vector<fs::path>& roots,
+                                          const std::string& repo_id) {
+    auto location = locate_bundle_in(roots, repo_id);
+    if (!location.snapshot.empty()) return location;
+    for (std::size_t index = 1; index < roots.size(); ++index) {
+        const auto cache = repo_cache_in(roots[index], repo_id);
+        const auto pending = cache / loom::kUpdateDir / loom::kPendingDir;
+        if (fs::is_directory(fs::symlink_status(pending)) && !fs::is_empty(pending)) {
+            return {cache, {}, false};
+        }
+    }
+    return location;
 }
 
 fs::path bundle_dir(const std::string& checkpoint) try {
@@ -369,7 +432,7 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
 class StageLock {
 public:
     explicit StageLock(const fs::path& dir) {
-        const auto lock = dir / "lock";
+        const auto lock = dir / loom::kUpdateLockFile;
         fs::create_directory(dir);
         if (!fs::is_empty(dir) && !fs::is_regular_file(fs::symlink_status(lock))) {
             throw ConfigurationException("Unrecognized Loom staging directory: " + utils::path_to_utf8(dir));
@@ -437,13 +500,17 @@ void require_writable(const fs::path& dir) {
     }
 }
 
-// A concurrent cache writer may fill the same path after inspection.
-void install_missing(const fs::path& source, const fs::path& target) {
-    fs::create_directories(target.parent_path());
+void install_file(const fs::path& source, const fs::path& target, bool replace) {
 #ifdef _WIN32
-    if (MoveFileExW(source.c_str(), target.c_str(), 0)) return;
+    if (MoveFileExW(source.c_str(), target.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) return;
     const std::error_code ec(GetLastError(), std::system_category());
-#elif defined(__linux__)
+#else
+    if (replace) {
+        fs::rename(source, target);
+        return;
+    }
+    // A concurrent cache writer may fill a missing path after inspection.
+#if defined(__linux__)
     if (::renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0) return;
     const std::error_code ec(errno, std::generic_category());
 #elif defined(__APPLE__)
@@ -454,7 +521,25 @@ void install_missing(const fs::path& source, const fs::path& target) {
     fs::create_hard_link(source, target, ec);
     if (!ec) return;
 #endif
+#endif
     throw fs::filesystem_error("Cannot install Loom file", source, target, ec);
+}
+
+void install_verified(const fs::path& source, const fs::path& target, bool replace,
+                      const utils::CancelToken& cancel) {
+    fs::create_directories(target.parent_path());
+    try {
+        install_file(source, target, replace);
+        return;
+    } catch (const fs::filesystem_error& error) {
+#ifdef _WIN32
+        if (error.code().value() != ERROR_NOT_SAME_DEVICE) throw;
+#else
+        if (error.code() != std::errc::cross_device_link) throw;
+#endif
+    }
+    ScratchDirectory scratch(target.parent_path());
+    install_file(copy_to_scratch(source, scratch.path(), cancel), target, replace);
 }
 
 struct UpdatePaths {
@@ -730,11 +815,8 @@ private:
         for (const auto& [rel, action] : changes) {
             check_cancelled();
             check_parents(paths.destination, rel);
-            if (action == Placement::Repair) {
-                fs::rename(paths.staged / rel, paths.destination / rel);
-            } else {
-                install_missing(paths.staged / rel, paths.destination / rel);
-            }
+            install_verified(paths.staged / rel, paths.destination / rel,
+                             action == Placement::Repair, cancel_);
         }
         if (!snapshot_ready(paths.destination, false, roots)) conflict(paths.destination);
         check_cancelled();
@@ -752,10 +834,7 @@ private:
             : cached_origin_copy(origin, true, roots, cancel_);
         check_cancelled();
         if (source.empty()) return false;
-        bool linked = false;
-        if (link_or_copy(source, target, &linked) && (linked || valid(target))) return true;
-        fs::remove(target);
-        return false;
+        return link_or_copy(source, target, origin.sha256, cancel_);
     }
 
     models::DownloadFile download(const std::string& name, const PlannedEntry& entry,
@@ -769,12 +848,12 @@ private:
 
     Placement placement(const fs::path& path, const PlannedEntry& entry, bool managed) const {
         if (!fs::exists(fs::symlink_status(path))) return Placement::Install;
-        if (!managed) {
-            return entry.listed && entry.digest().empty() ? Placement::Compare : Placement::Keep;
+        if (managed) {
+            // An unreadable managed file is not evidence that the file is corrupt.
+            if (!fs::is_regular_file(path) || !std::ifstream(path, std::ios::binary)) conflict(path);
+            if (!matches(path, entry)) return Placement::Repair;
         }
-        // An unreadable managed file is not evidence that the file is corrupt.
-        if (!fs::is_regular_file(path) || !std::ifstream(path, std::ios::binary)) conflict(path);
-        return matches(path, entry) ? Placement::Keep : Placement::Repair;
+        return entry.digest().empty() ? Placement::Compare : Placement::Keep;
     }
 
     Changes reconcile(const UpdatePaths& paths, const models::RepoListing& listing,
@@ -807,11 +886,31 @@ private:
         apply_lock(files, bundle, card);
         if (verify_only) {
             verify(paths, files);
+            std::vector<fs::path> compared;
+            for (const auto& [name, entry] : files) {
+                if (!entry.digest().empty()) continue;
+                auto file = download(name, entry, listing.revision);
+                compared.push_back(paths.destination / utils::path_from_utf8(name));
+                file.name = std::to_string(plan.files.size());
+                plan.files.push_back(std::move(file));
+            }
+            if (plan.files.empty()) return {};
+
+            fs::create_directories(roots.front());
+            ScratchDirectory scratch(roots.front());
+            plan.download_path = utils::path_to_utf8(scratch.path());
+            execute(plan, nullptr);
+            for (std::size_t i = 0; i < compared.size(); ++i) {
+                if (!files_byte_equal(compared[i], scratch.path() / plan.files[i].name, cancel_)) {
+                    conflict(compared[i]);
+                }
+            }
+            check_cancelled();
             return {};
         }
 
         Changes changes;
-        std::vector<fs::path> compare;
+        std::vector<std::string> compare;
         std::set<fs::path> keep;
         for (const auto& [name, entry] : files) {
             check_cancelled();
@@ -824,7 +923,7 @@ private:
             if (action == Placement::Keep) continue;
             keep.insert(staged);
             if (action == Placement::Compare) {
-                compare.push_back(rel);
+                compare.push_back(name);
                 if (!control(name)) {
                     fs::remove(staged);
                     fs::remove(models::ArtifactTransfer::partial_path(staged));
@@ -861,10 +960,16 @@ private:
         }
         execute(plan, changes.empty() ? nullptr : progress_);
         verify(paths, files, changes);
-        for (const auto& rel : compare) {
+        for (const auto& name : compare) {
+            const auto rel = utils::path_from_utf8(name);
             const auto installed = paths.destination / rel;
-            if (!files_byte_equal(installed, dir / rel, cancel_)) conflict(installed);
+            const auto staged = dir / rel;
+            if (files_byte_equal(installed, staged, cancel_)) continue;
+            if (!location.managed || !fs::is_regular_file(fs::symlink_status(staged)) ||
+                !matches(staged, files.at(name))) conflict(installed);
+            changes.emplace(rel, Placement::Repair);
         }
+        check_cancelled();
         return changes;
     }
 
@@ -1297,7 +1402,7 @@ public:
     }
 
     void remove_self_managed_model(const ModelInfo& info) const override {
-        const auto bundle = locate_bundle_in(cache_roots(), bundle_repo_id(info.checkpoint()));
+        const auto bundle = locate_bundle_for_deletion(cache_roots(), bundle_repo_id(info.checkpoint()));
         if (!bundle.managed) {
             throw std::runtime_error(
                 "Deleting a Loom bundle in extra_models_dir is not supported. To remove all "

@@ -55,6 +55,7 @@ struct DownloadResult {
     bool disk_full = false;            // True if download failed due to insufficient disk space
     bool permanent = false;            // Non-recoverable failure (e.g. unsupported protocol, malformed URL); do not retry
     bool filesystem_error = false;     // Local filesystem open/write/rename failure
+    bool restart_from_zero = false;
 };
 
 class HttpClientException : public std::runtime_error {

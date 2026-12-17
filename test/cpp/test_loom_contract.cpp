@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -1508,6 +1509,7 @@ struct RecordedRequest {
     std::string range;
     int status = 0;
     std::size_t bytes_sent = 0;
+    bool complete = false;
 };
 
 void check_bundle_http_resume() {
@@ -1563,7 +1565,9 @@ void check_bundle_http_resume() {
     FixtureHub::write(repo / "program/llm.loom", "l");
 
     std::mutex mu;
+    std::condition_variable response_finished;
     std::map<std::string, std::vector<RecordedRequest>> requests;
+    std::map<const httplib::Request*, std::size_t> request_indices;
     std::atomic<bool> drip_w2{true};
 
     httplib::Server server;
@@ -1573,21 +1577,39 @@ void check_bundle_http_resume() {
         const bool second = rel == "fixture-org/Fixture-GGUF/w2.gguf";
         const auto& body = second ? w2_body : w1_body;
         const bool slow = second && drip_w2;
+        std::size_t index;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto& records = requests[rel];
+            index = records.size();
+            records.push_back({req.get_header_value("Range")});
+            request_indices.emplace(&req, index);
+        }
         res.set_content_provider(body.size(), "application/octet-stream",
-            [&, body, rel, slow](size_t offset, size_t length, httplib::DataSink& sink) {
+            [&, body, rel, slow, index](size_t offset, size_t length, httplib::DataSink& sink) {
                 const auto n = slow ? (std::min)(length, size_t{4096}) : length;
                 if (!sink.write(body.data() + offset, n)) return false;
                 {
                     std::lock_guard<std::mutex> lock(mu);
-                    requests[rel].back().bytes_sent += n;
+                    requests.at(rel)[index].bytes_sent += n;
                 }
                 if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 return true;
+            },
+            [&, rel, index](bool) {
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    requests.at(rel)[index].complete = true;
+                }
+                response_finished.notify_all();
             });
     });
     server.set_post_routing_handler([&](const auto& req, auto& res) {
         std::lock_guard<std::mutex> lock(mu);
-        requests[req.path.substr(1)].push_back({req.get_header_value("Range"), res.status, 0});
+        const auto index = request_indices.find(&req);
+        if (index == request_indices.end()) return;
+        requests.at(req.path.substr(1))[index->second].status = res.status;
+        request_indices.erase(index);
     });
 
     const int port = server.bind_to_any_port("127.0.0.1");
@@ -1654,15 +1676,19 @@ void check_bundle_http_resume() {
 
     std::size_t w1_hits = 0;
     std::vector<RecordedRequest> w2_reqs;
+    bool resumed_response_finished;
     {
-        std::lock_guard<std::mutex> lock(mu);
+        std::unique_lock<std::mutex> lock(mu);
+        const auto& w2 = requests["fixture-org/Fixture-GGUF/w2.gguf"];
+        resumed_response_finished = response_finished.wait_for(
+            lock, std::chrono::seconds(5), [&] { return w2.size() >= 2 && w2[1].complete; });
         w1_hits = requests["fixture-org/Fixture-GGUF/w1.gguf"].size();
-        w2_reqs = requests["fixture-org/Fixture-GGUF/w2.gguf"];
+        w2_reqs = w2;
     }
     check("Resumed HTTP pull reuses verified completed W1 without downloading it again",
           w1_hits == 1);
     check("Resumed HTTP pull sends Range at saved offset and receives only remaining W2 bytes",
-          w2_reqs.size() == 2 &&
+          resumed_response_finished && w2_reqs.size() == 2 &&
               w2_reqs[1].range == "bytes=" + std::to_string(saved_n) + "-" &&
               w2_reqs[1].status == 206 &&
               w2_reqs[1].bytes_sent == w2_body.size() - saved_n);

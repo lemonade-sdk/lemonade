@@ -588,15 +588,18 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         throw TransferError("Could not close staged file: " + partial_path, false, true);
     }
 
-    if (!file.expected_hash.empty()) {
+    try {
         std::string hash_error;
-        if (!HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
+        if (!file.expected_hash.empty() &&
+            !HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
                                             file.expected_hash, hash_error, cancel)) {
             std::error_code remove_ec;
             fs::remove(partial_fs, remove_ec);
             throw TransferError("Content verification failed for " + file.name + ": " +
                                 hash_error);
         }
+    } catch (const HttpClientCancellationException& error) {
+        throw TransferError(error.what(), true);
     }
 
     fs::rename(partial_fs, path_from_utf8(output_path), ec);

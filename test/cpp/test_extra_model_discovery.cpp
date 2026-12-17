@@ -462,9 +462,17 @@ static void test_loom_bundle_payload_is_not_a_model() {
     const fs::path bundle = dir / "models--loom-fun--acme-Loom" / "snapshots" /
                             "1111111111111111111111111111111111111111";
     const auto cache = bundle.parent_path().parent_path();
-    touch(cache / ".lemonade-loom-update/work/next/staged.gguf");
+    const auto work = cache / ".lemonade-loom-update/work/next";
+    touch(work / "staged.gguf");
+    check("The first Loom pull stays hidden before a snapshot exists",
+          ScanCatalog::for_dir(dir.string()).enumerate({}).empty());
+    check("Scanning from inside a Loom stage hides its files",
+          ScanCatalog::for_dir(work.string()).enumerate({}).empty());
     touch(cache / ".lemonade-loom-update/pending/next");
-    touch(cache / "snapshots/next/pending.gguf");
+    const auto pending = cache / "snapshots/next";
+    touch(pending / "pending.gguf");
+    check("Scanning from a pending snapshot hides its files",
+          ScanCatalog::for_dir(pending.string()).enumerate({}).empty());
     touch(bundle / "model.json");
     touch(bundle / "model.json.lock");
     touch(bundle / "parameter" / "weights-Q4_K_M.gguf");
@@ -490,6 +498,9 @@ static void test_loom_bundle_payload_is_not_a_model() {
     check_type(models, "a GGUF outside the bundle is still discovered",
                "extra.plain", ModelType::LLM, "chat");
     check("only the two plain GGUFs are discovered", models.size() == 2);
+    touch(dir / ".lemonade-loom-update/work/next/ordinary.gguf");
+    check("The same folder name outside a repository cache stays visible",
+          manager.enumerate({}).size() == 3);
 
     fs::remove_all(dir);
 }
