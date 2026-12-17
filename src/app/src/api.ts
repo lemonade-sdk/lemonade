@@ -1768,18 +1768,22 @@ class LemonadeAPI {
     try {
       assertCurrent();
       if (restart) {
+        const { baseUrl, apiKey } = this;
         if (Object.keys(body).some(key => key.endsWith('_args'))) {
           // Use the load credential to check admin access before stopping the
           // model. HEAD checks the route without transferring the configuration.
-          const credential = this.apiKey;
           await this._fetch('/internal/config', { method: 'HEAD', cache: 'no-store' });
           assertCurrent();
-          if (this.apiKey !== credential) {
+          if (this.apiKey !== apiKey) {
             throw new Error('Connection changed while authorizing the model reload');
           }
         }
         await this.unloadModel(modelName);
-        assertCurrent();
+        // Once the model has stopped, finish the reload if the user has
+        // returned to the same server with the same credential.
+        if (this.baseUrl !== baseUrl || this.apiKey !== apiKey) {
+          throw new Error('Connection changed during model reload');
+        }
       }
       // The awaits above can span a connection change, so the server is checked
       // again right before the load is sent.

@@ -537,6 +537,19 @@ async function waitFor(predicate, timeoutMs = 1500) {
       await assert.rejects(delayed, /Connection changed/);
       assert.deepEqual(posts, [], 'an old load must stop even after returning to the same URL');
     }
+    const originalKey = api.apiKey;
+    api.unloadModel = async () => {
+      api.baseUrl = other;
+      api.baseUrl = beforeSwitch;
+    };
+    await api.reloadModel('X');
+    assert.deepEqual(posts.splice(0), ['/api/v1/load'],
+      'finish an accepted reload when the original connection is active again');
+
+    api.unloadModel = async () => { api.apiKey = 'different-key'; };
+    await assert.rejects(api.reloadModel('X'), /Connection changed/);
+    assert.deepEqual(posts, [], 'never finish a reload under a different credential');
+    api.apiKey = originalKey;
     api.unloadModel = async () => { api.baseUrl = other; };
     await assert.rejects(api.reloadModel('X'), /Connection changed/);
     assert.deepEqual(posts, [], 'reload must stop if the server changes during unload');
