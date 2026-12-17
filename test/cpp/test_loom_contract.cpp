@@ -1363,9 +1363,68 @@ void check_bundle_update() {
     FixtureHub::write(pending, revision);
     fs::copy(old, incoming, fs::copy_options::recursive);
     fs::last_write_time(incoming, fs::last_write_time(old) + std::chrono::seconds(5));
+    const auto legacy = cache / "snapshots/.lemonade-loom-copy";
+    const auto nested_copy = incoming / "parameter/.lemonade-loom-copy";
+    const auto unowned = incoming / "program/.lemonade-loom-copy";
+    const auto unrelated = unowned / "payload/file.partial";
+    for (const auto& dir : {legacy, nested_copy}) {
+        FixtureHub::write(dir / ".lemonade-scratch-v1", "");
+        FixtureHub::write(dir / "payload/file.partial", "interrupted");
+    }
+    FixtureHub::write(unrelated, "operator");
     check("Fallback ignores a complete snapshot until its ref commits", FixtureHub::resolved() == old);
     pull();
     check("Retry commits a complete pending revision", !fs::exists(pending) && ref() == revision);
+    check("A retry with nothing to install reclaims only owned payloads",
+          !fs::exists(legacy / "payload") && !fs::exists(nested_copy / "payload") &&
+              fs::exists(unrelated));
+
+    const auto late_conflict = [&](const fs::path& input, const std::string& previous) {
+        fs::remove(main);
+        if (!previous.empty()) FixtureHub::write(main, previous);
+        const auto target = incoming / input;
+        const auto copy = target.parent_path() / ".lemonade-loom-copy/payload/file";
+        fs::remove(target);
+        bool inserted = false;
+        context.cancel.should_cancel = [&] {
+            if (!inserted && fs::exists(copy)) {
+                FixtureHub::write(target, "operator");
+                inserted = true;
+            }
+            return false;
+        };
+        const bool failed = rejected();
+        context.cancel = {};
+        check("Late conflict preserves the competing " + input.string(),
+              inserted && failed && fs::file_size(target) == 8 && !fs::exists(copy));
+        check("Failed activation restores the prior ref for " + input.string(),
+              ref() == previous && fs::exists(main) == !previous.empty() &&
+                  fs::exists(pending) && FixtureHub::resolved() == old);
+        fs::remove(target);
+        pull();
+        check("Retry completes after removing the conflicting " + input.string(),
+              !fs::exists(pending) && ref() == revision && FixtureHub::resolved() == incoming);
+    };
+    fs::remove_all(unowned);
+    late_conflict(weight, "preview");
+    late_conflict("program/llm.loom", "");
+    late_conflict("model.json", FixtureHub::kSnapshot);
+
+    const auto journal = main.parent_path() / ".lemonade-loom-ref";
+    FixtureHub::write(journal / "previous", "preview");
+    FixtureHub::write(journal / "undo", revision);
+    FixtureHub::write(pending, revision);
+    FixtureHub::write(incoming / "tokenizer.json", "!!");
+    check("After a crash the old ref returns even if another error stops the retry",
+          rejected() && ref() == "preview" && fs::exists(pending) &&
+              !fs::exists(journal / "undo") && FixtureHub::resolved() == old);
+    FixtureHub::write(journal / "previous", "preview");
+    FixtureHub::write(journal / "undo", revision);
+    FixtureHub::write(main, FixtureHub::kSnapshot);
+    check("Recovery respects a ref changed by another writer",
+          rejected() && ref() == FixtureHub::kSnapshot && !fs::exists(journal / "undo"));
+    fs::remove(pending);
+
     FixtureHub::write(main, "preview");
     fs::remove_all(incoming);
     size_t previous_bytes = 0;
@@ -1397,10 +1456,6 @@ void check_bundle_update() {
               FixtureHub::resolved() == old);
     check("Readers without pending support still see an incomplete snapshot",
           !fs::exists(incoming / "model.json") && fs::exists(incoming / weight));
-    const auto abandoned = cache / "snapshots/.lemonade-loom-copy/payload/file.partial";
-    const auto unrelated = incoming / ".lemonade-loom-123-0/file.partial";
-    FixtureHub::write(abandoned, "interrupted");
-    FixtureHub::write(unrelated, "operator");
     fs::remove(main);
     const auto outside = remote / "outside";
     FixtureHub::write(outside, "preview");
@@ -1417,8 +1472,6 @@ void check_bundle_update() {
     check("Retrying after ref replacement failure commits without transferring weights again",
           !transferred_on_pending_commit && !fs::exists(pending) && ref() == revision &&
               FixtureHub::resolved() == incoming);
-    check("Retry reclaims only the updater's interrupted copy",
-          !fs::exists(abandoned) && fs::exists(unrelated));
     check("Activation replaces the ref without writing through it",
           !fs::equivalent(main, outside) && fs::file_size(outside) == 7);
 
@@ -1426,11 +1479,15 @@ void check_bundle_update() {
     fs::remove_all(incoming);
     const auto partial = stage / "obsolete" / "old.partial";
     FixtureHub::write(partial, "interrupted");
+    const auto obsolete = cache / "snapshots/obsolete/parameter/.lemonade-loom-copy";
+    FixtureHub::write(obsolete / ".lemonade-scratch-v1", "");
+    FixtureHub::write(obsolete / "payload/file.partial", "interrupted");
     bool checked_owner = false;
     loom::ops()->download_model(FixtureHub::model(), false, [&](const auto&) {
         if (!checked_owner) {
             checked_owner = true;
-            check("A retry reclaims abandoned bytes before transfer", !fs::exists(partial));
+            check("A retry reclaims abandoned bytes before transfer",
+                  !fs::exists(partial) && !fs::exists(obsolete / "payload"));
             check("Another pull cannot reclaim a live stage",
                   fs::exists(stage / revision / "model.json") && rejected());
         }
@@ -2192,8 +2249,22 @@ void check_cache_layout() {
               FixtureHub::downloaded());
         check("A bundle moved to extra_models_dir resolves there",
               same_path(FixtureHub::resolved(), moved_snapshot));
-        check("Deleting a bundle stored in extra_models_dir is refused",
-              throws_exception([&] { loom::ops()->remove_self_managed_model(FixtureHub::model()); }));
+        const auto managed_root = hub.bundle_cache().parent_path();
+        const auto owner = managed_root / (".lemonade-loom-" + hub.bundle_cache().filename().string());
+#ifndef _WIN32
+        fs::permissions(managed_root, fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+        std::string reason;
+        try {
+            loom::ops()->remove_self_managed_model(FixtureHub::model());
+        } catch (const std::exception& error) {
+            reason = error.what();
+        }
+#ifndef _WIN32
+        fs::permissions(managed_root, fs::perms::owner_all);
+#endif
+        check("Refusing an external delete needs no managed lock and names the bundle",
+              !fs::exists(owner) && reason.find(lemon::utils::path_to_utf8(moved)) != std::string::npos);
         check("A refused delete keeps the extra-directory bundle", fs::exists(moved_snapshot));
         hub.write_bundle();
         check("A fetched bundle wins over the copy in extra_models_dir",
