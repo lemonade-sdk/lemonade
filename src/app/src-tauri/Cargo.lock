@@ -2311,7 +2311,6 @@ dependencies = [
  "url",
  "webkit2gtk",
  "webview2-com",
- "winapi",
  "windows",
 ]
 

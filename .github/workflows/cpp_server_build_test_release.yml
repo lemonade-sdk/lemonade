@@ -139,8 +139,17 @@ jobs:
           restore-keys: |
             fetchcontent-windows-vs2026-
 
+      - name: Cache prebuilt Nexus SDK
+        uses: actions/cache@v5
+        with:
+          path: .cache/nexus-sdk
+          # Exact key only: any change to the vendored SDK or its build rules forces a clean rebuild.
+          key: nexus-sdk-windows-vs2026-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Run setup.ps1 to configure environment
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ github.workspace }}\.cache\nexus-sdk
         run: |
           $ErrorActionPreference = "Stop"
           .\setup.ps1
@@ -196,6 +205,11 @@ jobs:
           }
 
           if ($failures.Count -gt 0) { exit 1 }
+          if (-not (Test-Path ".cache\nexus-sdk\lemonade_nexus_sdk.dll") -and (Test-Path "build\nexus-sdk\Release\lemonade_nexus_sdk.dll")) {
+              New-Item -ItemType Directory -Path ".cache\nexus-sdk" -Force | Out-Null
+              Copy-Item "build\nexus-sdk\Release\lemonade_nexus_sdk.dll" ".cache\nexus-sdk\" -Force
+              Copy-Item "build\nexus-sdk\Release\lemonade_nexus_sdk.lib" ".cache\nexus-sdk\" -Force
+          }
           Write-Host "Build and packaging successful!" -ForegroundColor Green
 
       - name: Upload Lemonade Server Installers
@@ -255,8 +269,16 @@ jobs:
           restore-keys: |
             fetchcontent-windows-vs2026-
 
+      - name: Restore prebuilt Nexus SDK
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/nexus-sdk
+          key: nexus-sdk-windows-vs2026-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Run setup.ps1 to configure environment
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ github.workspace }}\.cache\nexus-sdk
         run: |
           $ErrorActionPreference = "Stop"
           .\setup.ps1
@@ -1119,6 +1141,12 @@ jobs:
           key: fetchcontent-windows-embeddable-vs2026-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: fetchcontent-windows-embeddable-vs2026-
 
+      - name: Restore prebuilt Nexus SDK
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/nexus-sdk
+          key: nexus-sdk-windows-vs2026-${{ hashFiles('src/LemonadeNexusSDK/**', 'cmake/nexus/**', 'cmake/NexusSDK.cmake') }}
+
       - name: Install OpenSSL 3 (static MSVC libraries)
         shell: PowerShell
         run: |
@@ -1144,6 +1172,8 @@ jobs:
 
       - name: Build embeddable archive
         shell: PowerShell
+        env:
+          LEMONADE_NEXUS_PREBUILT_DIR: ${{ github.workspace }}\.cache\nexus-sdk
         run: |
           $ErrorActionPreference = "Stop"
 

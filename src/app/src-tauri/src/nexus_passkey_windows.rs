@@ -1,13 +1,11 @@
 use super::{
-    assertion_reply, check_options, client_data_json, emit_prompt, error, is_p256_point, lock_slot, registration_reply,
-    PasskeyOptions, PasskeyPrompt, PasskeyState, PASSKEY_TIMEOUT_MS, RP_NAME, USER_PRESENT_AND_VERIFIED,
-};
-use authenticator::{
-    crypto::{COSEAlgorithm, COSEKeyType, Curve},
-    ctap2::attestation::AuthenticatorData,
+    assertion_reply,
+    attested_p256::{parse_attested_p256, DecodeError},
+    check_options, client_data_json, emit_prompt, error, is_p256_point, lock_slot,
+    registration_reply, PasskeyOptions, PasskeyPrompt, PasskeyState, PASSKEY_TIMEOUT_MS, RP_NAME,
+    USER_PRESENT_AND_VERIFIED,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
@@ -57,24 +55,15 @@ fn verified_data<'a>(bytes: &'a [u8], rp_id: &str) -> Result<&'a [u8], String> {
 
 fn registration_result(bytes: &[u8], rp_id: &str) -> Result<Value, String> {
     let bytes = verified_data(bytes, rp_id)?;
-    let data = AuthenticatorData::deserialize(serde::de::value::BorrowedBytesDeserializer::<
-        serde::de::value::Error,
-    >::new(bytes))
-    .map_err(|_| windows_error::INVALID_CREDENTIAL_DATA)?;
-    let credential = data
-        .credential_data
-        .ok_or(windows_error::NO_CREDENTIAL)?;
-    if credential.credential_id.is_empty()
-        || credential.credential_public_key.alg != COSEAlgorithm::ES256
-    {
+    let parsed = parse_attested_p256(bytes).map_err(|err| match err {
+        DecodeError::InvalidData => windows_error::INVALID_CREDENTIAL_DATA,
+        DecodeError::NoCredential => windows_error::NO_CREDENTIAL,
+        DecodeError::NotP256 => windows_error::NOT_P256,
+    })?;
+    if !is_p256_point(parsed.x, parsed.y) {
         return Err(windows_error::NOT_P256.into());
     }
-    match credential.credential_public_key.key {
-        COSEKeyType::EC2(key) if key.curve == Curve::SECP256R1 && is_p256_point(&key.x, &key.y) => {
-            Ok(registration_reply(&credential.credential_id, &key.x, &key.y))
-        }
-        _ => Err(windows_error::NOT_P256.into()),
-    }
+    Ok(registration_reply(parsed.credential_id, parsed.x, parsed.y))
 }
 
 pub(super) fn cancel(state: &PasskeyState) -> Result<(), String> {

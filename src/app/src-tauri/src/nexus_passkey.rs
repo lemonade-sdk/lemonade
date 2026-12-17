@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "windows"))]
 use authenticator::Pin;
 #[cfg(not(target_os = "windows"))]
 use authenticator::{
@@ -16,9 +17,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(not(target_os = "windows"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "windows"))]
+use std::sync::mpsc::Sender;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc::Sender,
     Mutex, MutexGuard,
 };
 #[cfg(not(target_os = "windows"))]
@@ -159,6 +161,7 @@ pub(crate) fn lock_slot<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct PasskeyState {
     running: AtomicBool,
     cancelled: AtomicBool,
+    #[cfg(not(target_os = "windows"))]
     pin: Mutex<Option<Sender<Pin>>>,
     #[cfg(target_os = "windows")]
     cancellation: Mutex<Option<windows::core::GUID>>,
@@ -388,14 +391,22 @@ pub fn nexus_passkey_pin(
     if pin.len() < PIN_MIN_BYTES || pin.len() > PIN_MAX_BYTES {
         return Err(pin_length_error());
     }
-    app.state::<PasskeyState>()
-        .pin
-        .lock()
-        .map_err(|_| error::PIN_SERVICE_UNAVAILABLE)?
-        .take()
-        .ok_or(error::NO_PIN_REQUESTED)?
-        .send(Pin::new(&pin))
-        .map_err(|_| error::PIN_REQUEST_EXPIRED.into())
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        Err(error::NO_PIN_REQUESTED.into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        app.state::<PasskeyState>()
+            .pin
+            .lock()
+            .map_err(|_| error::PIN_SERVICE_UNAVAILABLE)?
+            .take()
+            .ok_or(error::NO_PIN_REQUESTED)?
+            .send(Pin::new(&pin))
+            .map_err(|_| error::PIN_REQUEST_EXPIRED.into())
+    }
 }
 
 #[tauri::command]
@@ -409,4 +420,298 @@ pub fn nexus_passkey_cancel(
     #[cfg(target_os = "windows")]
     windows_passkey::cancel(&state)?;
     Ok(())
+}
+
+/// Pure-Rust WebAuthn attested credential data and COSE ES256/P-256 key decoder.
+/// Windows uses native webauthn.dll and calls this directly so Windows builds do
+/// not pull in the `authenticator` crate or build vendored OpenSSL from source.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod attested_p256 {
+    use super::P256_COORDINATE_LEN;
+
+    const FLAGS_OFFSET: usize = 32;
+    const ATTESTED_CREDENTIAL_DATA_FLAG: u8 = 0x40;
+    const EXTENSIONS_FLAG: u8 = 0x80;
+    const AAGUID_OFFSET: usize = 37;
+    const CRED_ID_LEN_OFFSET: usize = AAGUID_OFFSET + 16;
+    const CRED_ID_OFFSET: usize = CRED_ID_LEN_OFFSET + 2;
+    const MAX_CBOR_DEPTH: usize = 8;
+
+    const COSE_KEY_KTY: i64 = 1;
+    const COSE_KEY_ALG: i64 = 3;
+    const COSE_KEY_CRV: i64 = -1;
+    const COSE_KEY_X: i64 = -2;
+    const COSE_KEY_Y: i64 = -3;
+    const COSE_KTY_EC2: i64 = 2;
+    const COSE_ALG_ES256: i64 = -7;
+    const COSE_CRV_P256: i64 = 1;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum DecodeError {
+        InvalidData,
+        NoCredential,
+        NotP256,
+    }
+
+    pub(crate) struct AttestedP256<'a> {
+        pub credential_id: &'a [u8],
+        pub x: &'a [u8],
+        pub y: &'a [u8],
+    }
+
+    struct CborReader<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+
+    impl<'a> CborReader<'a> {
+        fn new(bytes: &'a [u8]) -> Self {
+            Self { bytes, pos: 0 }
+        }
+
+        fn take_u8(&mut self) -> Result<u8, DecodeError> {
+            let b = *self.bytes.get(self.pos).ok_or(DecodeError::InvalidData)?;
+            self.pos += 1;
+            Ok(b)
+        }
+
+        fn take_slice(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+            let end = self.pos.checked_add(len).ok_or(DecodeError::InvalidData)?;
+            let slice = self.bytes.get(self.pos..end).ok_or(DecodeError::InvalidData)?;
+            self.pos = end;
+            Ok(slice)
+        }
+
+        fn read_head(&mut self) -> Result<(u8, u64), DecodeError> {
+            let initial = self.take_u8()?;
+            let major = initial >> 5;
+            let info = initial & 0x1f;
+            let val = match info {
+                0..=23 => info as u64,
+                24 => self.take_u8()? as u64,
+                25 => u16::from_be_bytes(self.take_slice(2)?.try_into().unwrap()) as u64,
+                26 => u32::from_be_bytes(self.take_slice(4)?.try_into().unwrap()) as u64,
+                27 => u64::from_be_bytes(self.take_slice(8)?.try_into().unwrap()),
+                _ => return Err(DecodeError::InvalidData),
+            };
+            Ok((major, val))
+        }
+
+        fn read_int_from_head(&self, major: u8, val: u64) -> Result<i64, DecodeError> {
+            match major {
+                0 => i64::try_from(val).map_err(|_| DecodeError::InvalidData),
+                1 => {
+                    let v = i64::try_from(val).map_err(|_| DecodeError::InvalidData)?;
+                    (-1i64).checked_sub(v).ok_or(DecodeError::InvalidData)
+                }
+                _ => Err(DecodeError::InvalidData),
+            }
+        }
+
+        fn skip_item(&mut self, depth: usize) -> Result<(), DecodeError> {
+            if depth >= MAX_CBOR_DEPTH {
+                return Err(DecodeError::InvalidData);
+            }
+            let (major, val) = self.read_head()?;
+            match major {
+                0 | 1 | 7 => Ok(()),
+                2 | 3 => {
+                    let len = usize::try_from(val).map_err(|_| DecodeError::InvalidData)?;
+                    self.take_slice(len)?;
+                    Ok(())
+                }
+                4 => {
+                    let count = usize::try_from(val).map_err(|_| DecodeError::InvalidData)?;
+                    for _ in 0..count {
+                        self.skip_item(depth + 1)?;
+                    }
+                    Ok(())
+                }
+                5 => {
+                    let count = usize::try_from(val).map_err(|_| DecodeError::InvalidData)?;
+                    for _ in 0..count {
+                        self.skip_item(depth + 1)?;
+                        self.skip_item(depth + 1)?;
+                    }
+                    Ok(())
+                }
+                6 => self.skip_item(depth + 1),
+                _ => Err(DecodeError::InvalidData),
+            }
+        }
+    }
+
+    pub(crate) fn parse_attested_p256(auth_data: &[u8]) -> Result<AttestedP256<'_>, DecodeError> {
+        if auth_data.len() <= FLAGS_OFFSET {
+            return Err(DecodeError::InvalidData);
+        }
+        let flags = auth_data[FLAGS_OFFSET];
+        if flags & ATTESTED_CREDENTIAL_DATA_FLAG == 0 {
+            return Err(DecodeError::NoCredential);
+        }
+        if auth_data.len() < CRED_ID_OFFSET {
+            return Err(DecodeError::InvalidData);
+        }
+        let cred_len = u16::from_be_bytes([
+            auth_data[CRED_ID_LEN_OFFSET],
+            auth_data[CRED_ID_LEN_OFFSET + 1],
+        ]) as usize;
+        if cred_len == 0 {
+            return Err(DecodeError::NotP256);
+        }
+        let cose_offset = CRED_ID_OFFSET
+            .checked_add(cred_len)
+            .ok_or(DecodeError::InvalidData)?;
+        if auth_data.len() <= cose_offset {
+            return Err(DecodeError::InvalidData);
+        }
+        let credential_id = &auth_data[CRED_ID_OFFSET..cose_offset];
+        let mut reader = CborReader::new(&auth_data[cose_offset..]);
+        let (major, map_len) = reader.read_head()?;
+        if major != 5 {
+            return Err(DecodeError::InvalidData);
+        }
+        let count = usize::try_from(map_len).map_err(|_| DecodeError::InvalidData)?;
+        let mut kty: Option<i64> = None;
+        let mut alg: Option<i64> = None;
+        let mut crv: Option<i64> = None;
+        let mut x: Option<&[u8]> = None;
+        let mut y: Option<&[u8]> = None;
+
+        for _ in 0..count {
+            let (km, kv) = reader.read_head()?;
+            if km != 0 && km != 1 {
+                // Skip non-integer key payload if any, then its value.
+                match km {
+                    2 | 3 => {
+                        let len = usize::try_from(kv).map_err(|_| DecodeError::InvalidData)?;
+                        reader.take_slice(len)?;
+                    }
+                    _ => return Err(DecodeError::InvalidData),
+                }
+                reader.skip_item(0)?;
+                continue;
+            }
+            let key = reader.read_int_from_head(km, kv)?;
+            match key {
+                COSE_KEY_KTY => {
+                    if kty.is_some() {
+                        return Err(DecodeError::InvalidData);
+                    }
+                    let (vm, vv) = reader.read_head()?;
+                    kty = Some(reader.read_int_from_head(vm, vv)?);
+                }
+                COSE_KEY_ALG => {
+                    if alg.is_some() {
+                        return Err(DecodeError::InvalidData);
+                    }
+                    let (vm, vv) = reader.read_head()?;
+                    alg = Some(reader.read_int_from_head(vm, vv)?);
+                }
+                COSE_KEY_CRV => {
+                    if crv.is_some() {
+                        return Err(DecodeError::InvalidData);
+                    }
+                    let (vm, vv) = reader.read_head()?;
+                    crv = Some(reader.read_int_from_head(vm, vv)?);
+                }
+                COSE_KEY_X => {
+                    if x.is_some() {
+                        return Err(DecodeError::InvalidData);
+                    }
+                    let (vm, vv) = reader.read_head()?;
+                    if vm != 2 {
+                        return Err(DecodeError::NotP256);
+                    }
+                    let len = usize::try_from(vv).map_err(|_| DecodeError::InvalidData)?;
+                    x = Some(reader.take_slice(len)?);
+                }
+                COSE_KEY_Y => {
+                    if y.is_some() {
+                        return Err(DecodeError::InvalidData);
+                    }
+                    let (vm, vv) = reader.read_head()?;
+                    if vm != 2 {
+                        return Err(DecodeError::NotP256);
+                    }
+                    let len = usize::try_from(vv).map_err(|_| DecodeError::InvalidData)?;
+                    y = Some(reader.take_slice(len)?);
+                }
+                _ => reader.skip_item(0)?,
+            }
+        }
+        if flags & EXTENSIONS_FLAG == 0 && reader.pos != reader.bytes.len() {
+            return Err(DecodeError::InvalidData);
+        }
+        if kty != Some(COSE_KTY_EC2) || alg != Some(COSE_ALG_ES256) || crv != Some(COSE_CRV_P256) {
+            return Err(DecodeError::NotP256);
+        }
+        let (x, y) = match (x, y) {
+            (Some(x), Some(y)) if x.len() == P256_COORDINATE_LEN && y.len() == P256_COORDINATE_LEN => (x, y),
+            _ => return Err(DecodeError::NotP256),
+        };
+        Ok(AttestedP256 { credential_id, x, y })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn sample_auth_data() -> Vec<u8> {
+            let mut data = vec![0xaa; 32];
+            data.extend_from_slice(&[0x45, 0, 0, 0, 0]);
+            data.extend_from_slice(&[0; 16]);
+            data.extend_from_slice(&[0, 3, 1, 2, 3]);
+            data.extend_from_slice(&[0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32]);
+            data.extend_from_slice(&[1; 32]);
+            data.extend_from_slice(&[0x22, 0x58, 32]);
+            data.extend_from_slice(&[2; 32]);
+            data
+        }
+
+        #[test]
+        fn decodes_valid_es256_p256_cose_key() {
+            let data = sample_auth_data();
+            let parsed = parse_attested_p256(&data).unwrap();
+            assert_eq!(parsed.credential_id, &[1, 2, 3]);
+            assert_eq!(parsed.x, &[1; 32]);
+            assert_eq!(parsed.y, &[2; 32]);
+        }
+
+        #[test]
+        fn rejects_truncation_missing_at_flag_and_wrong_alg() {
+            let data = sample_auth_data();
+            assert_eq!(parse_attested_p256(&data[..data.len() - 1]).err(), Some(DecodeError::InvalidData));
+            let mut no_at = data.clone();
+            no_at[FLAGS_OFFSET] = 0x05;
+            assert_eq!(parse_attested_p256(&no_at).err(), Some(DecodeError::NoCredential));
+            let mut wrong_alg = data.clone();
+            // Change alg from -7 (0x26) to -8 / EdDSA (0x27).
+            let alg_idx = CRED_ID_OFFSET + 3 + 4;
+            assert_eq!(wrong_alg[alg_idx], 0x26);
+            wrong_alg[alg_idx] = 0x27;
+            assert_eq!(parse_attested_p256(&wrong_alg).err(), Some(DecodeError::NotP256));
+        }
+
+        #[test]
+        fn skips_unknown_cose_fields_and_allows_extensions_when_flagged() {
+            let mut data = vec![0xaa; 32];
+            data.extend_from_slice(&[0xc5, 0, 0, 0, 0]); // UP|UV|AT|ED
+            data.extend_from_slice(&[0; 16]);
+            data.extend_from_slice(&[0, 2, 9, 8]);
+            // Map of 6 entries: extra key 2 (kid: b"hi") + standard 5 fields
+            data.extend_from_slice(&[0xa6, 2, 0x42, b'h', b'i', 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32]);
+            data.extend_from_slice(&[3; 32]);
+            data.extend_from_slice(&[0x22, 0x58, 32]);
+            data.extend_from_slice(&[4; 32]);
+            data.extend_from_slice(&[0xa0]); // empty extensions CBOR map
+            let parsed = parse_attested_p256(&data).unwrap();
+            assert_eq!(parsed.credential_id, &[9, 8]);
+            assert_eq!(parsed.x, &[3; 32]);
+            assert_eq!(parsed.y, &[4; 32]);
+            // Without ED flag, trailing bytes are rejected.
+            data[FLAGS_OFFSET] = 0x45;
+            assert_eq!(parse_attested_p256(&data).err(), Some(DecodeError::InvalidData));
+        }
+    }
 }
