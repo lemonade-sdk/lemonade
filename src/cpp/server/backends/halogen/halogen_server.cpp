@@ -57,9 +57,8 @@ bool complete_file(const fs::path& path) {
 }
 
 // Folders under extra_models_dir that a pull verified, per model:
-// {"models": {name: {"dir": ..., "files": {variant: {size, mtime}}}}}. It lives in
-// the cache directory, not in a repository cache that deleting another model of
-// the same repository removes.
+// {"models": {name: {"dir": ..., "files": {variant: {size, mtime}}}}}. It is kept
+// in the cache directory, which no model's delete removes.
 constexpr const char* kLocalDirRecord = "halogen_local_dirs.json";
 std::mutex g_local_dir_record_mutex;
 

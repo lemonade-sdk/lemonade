@@ -55,8 +55,7 @@ struct LocalCopyPlan {
 // extra_root (or extra_root itself) whose main file matches the listing or,
 // when none does, recorded_dir, the folder the last pull read. A tokenizer/
 // set moves as one: from models_dir when all of it is in managed_complete,
-// else from the folder when all of it matches there, else from a download. A
-// folder that is a repository cache in models_dir is never read.
+// else from the folder when all of it matches there, else from a download.
 // Throws TransferError when cancel fires.
 LocalCopyPlan plan_local_copy(const ModelInfo& info, const models::RepoListing& listing,
                               const std::filesystem::path& extra_root,
