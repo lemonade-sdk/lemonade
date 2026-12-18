@@ -146,10 +146,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Other runs build the committed pins, which check_backend_pins.yml
-          # checked when a PR changed them.
+          # Other runs build the committed pins: check each against its own
+          # release, since this job gates the merge queue.
           if [ "$UPDATE_RUN" = "true" ]; then
             python3 .github/scripts/update_sdcpp_versions.py --verify --release "$BASE_RELEASE" --backends "$SDCPP_BASE_UPDATE_BACKENDS"
+          else
+            for backend in ${SDCPP_BASE_UPDATE_BACKENDS//,/ }; do
+              pin=$(python3 -c 'import json, sys; print(json.load(open("src/cpp/resources/backend_versions.json", encoding="utf-8"))["sd-cpp"][sys.argv[1]])' "$backend")
+              python3 .github/scripts/update_sdcpp_versions.py --verify --release "$pin" --backends "$backend"
+            done
           fi
 
           echo "base_update_backends=${SDCPP_BASE_UPDATE_BACKENDS}" >> "$GITHUB_OUTPUT"

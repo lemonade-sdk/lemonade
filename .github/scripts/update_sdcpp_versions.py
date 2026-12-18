@@ -83,7 +83,7 @@ def validate_backends(
 
 def main() -> int:
     args = parse_args()
-    release = args.release.strip()
+    release = args.release
     if not SDCPP_RELEASE_RE.match(release):
         raise SystemExit(
             f"Invalid stable-diffusion.cpp release tag '{release}'. "
@@ -99,8 +99,11 @@ def main() -> int:
     backends = validate_backends(args.backends, section)
 
     if args.verify:
-        checker = backend_pins.Checker(data)
-        results = [checker.check("sd-cpp", key, release) for key in backends]
+        try:
+            checker = backend_pins.Checker(data)
+            results = [checker.check("sd-cpp", key, release) for key in backends]
+        except backend_pins.PinCheckError as error:
+            raise SystemExit(backend_pins.annotate("error", str(error)))
         for result in results:
             result.print()
         return 0 if all(result.ok for result in results) else 1

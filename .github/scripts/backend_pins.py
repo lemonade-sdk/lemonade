@@ -9,12 +9,18 @@ A pin passes when its release, on that backend's own repo, holds in state
     get_install_params();
   - for rocm-stable, those archives for the pinned therock.version as each
     server names it (major.minor for llamacpp, full for sd-cpp);
-  - for every ROCm backend, each archive's qualification-<archive>.json
-    record;
-  - when the release has a checksums.txt, a line for each of those archives
-    with the SHA-256 GitHub publishes for it.
+  - for every ROCm backend, the qualification-<archive>.json record of each
+    <archive>.zip or <archive>.tar.gz archive;
+  - when the release has a checksums.txt that lists one of those archives,
+    the SHA-256 GitHub publishes for it. An archive it does not list is only
+    a warning: the producers never replace a checksums.txt, so one written
+    before a later archive was added stays behind. A checksums.txt that
+    cannot be read in full is an error.
 Container pins (<tag>@sha256:<digest>) are not release downloads and are
 skipped.
+The TheRock runtime tarball that rocm-stable also installs is not a release
+file either: it is named from therock.url_mapping and therock.version as
+written, and this script does not check it.
 
 Usage:
     python .github/scripts/backend_pins.py                       # every pin
@@ -24,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -89,12 +96,15 @@ class SupportRow:
     os: frozenset
     devices: dict
     gates: dict
+    excluded: dict = field(default_factory=dict)
 
 
 @dataclass
 class Release:
     assets: dict
     checksums: dict | None = None
+    # Why an uploaded checksums.txt could not be read.
+    checksums_problem: str | None = None
 
 
 @dataclass
@@ -102,10 +112,16 @@ class PinResult:
     label: str
     problems: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    # Whether a problem is the release lacking a file, or not existing at all.
+    incomplete: bool = False
 
     @property
     def ok(self) -> bool:
         return not self.problems
+
+    def lacks(self, message: str) -> None:
+        self.problems.append(message)
+        self.incomplete = True
 
     def print(self) -> None:
         for message in self.warnings:
@@ -122,16 +138,76 @@ def annotate(level: str, message: str) -> str:
     return f"{level}: {message}"
 
 
+def _literal_end(text: str, start: int) -> int | None:
+    """The index after the string or character literal starting at `start`, or
+    None when no literal starts there."""
+    quote = text[start]
+    if quote not in "\"'":
+        return None
+    # A quote after a digit or name is a digit separator (1'000), not a literal.
+    if quote == "'" and start and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        return None
+    index = start + 1
+    while index < len(text) and text[index] != quote:
+        index += 2 if text[index] == "\\" else 1
+    return index + 1
+
+
+def _without_comments(text: str) -> str:
+    """C++ source with its comments blanked and its literals left as written."""
+    out = []
+    index = 0
+    while index < len(text):
+        end = _literal_end(text, index)
+        if end is not None:
+            out.append(text[index:end])
+            index = end
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = len(text) if end == -1 else end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            out.append(" ")
+            index = len(text) if end == -1 else end + 2
+        else:
+            out.append(text[index])
+            index += 1
+    return "".join(out)
+
+
 def _braced(text: str, start: int) -> str:
+    """The brace group starting at `start` in comment-free C++ source."""
     depth = 0
-    for index in range(start, len(text)):
+    index = start
+    while index < len(text):
+        end = _literal_end(text, index)
+        if end is not None:
+            index = end
+            continue
         if text[index] == "{":
             depth += 1
         elif text[index] == "}":
             depth -= 1
             if depth == 0:
                 return text[start : index + 1]
-    raise PinCheckError("unbalanced braces in a backend descriptor")
+        index += 1
+    raise PinCheckError("unbalanced braces in C++ source")
+
+
+def _groups(braced: str) -> list:
+    """The brace groups directly inside a brace group."""
+    groups = []
+    index = 1
+    while index < len(braced) - 1:
+        end = _literal_end(braced, index)
+        if end is not None:
+            index = end
+        elif braced[index] == "{":
+            groups.append(_braced(braced, index))
+            index += len(groups[-1])
+        else:
+            index += 1
+    return groups
 
 
 def _names(text: str) -> frozenset:
@@ -141,28 +217,35 @@ def _names(text: str) -> frozenset:
 def read_support(path: str, text: str | None = None) -> dict:
     if text is None:
         text = Path(path).read_text(encoding="utf-8")
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    text = _without_comments(text)
     rows = {}
     for match in ROW_RE.finditer(text):
         if match.group(1) in rows:
             continue
-        row = _braced(text, match.start())
-        os_set = re.match(r"\s*(\{[^{}]*\})", row[match.end() - match.start() :])
-        if not os_set:
+        # A row's brace groups, in BackendSupport's field order: supported_os,
+        # devices, then arch_gates and excluded_families when it has them.
+        groups = _groups(_braced(text, match.start()))
+        if len(groups) < 2:
             raise PinCheckError(
-                f"{path}: cannot read the OS list of '{match.group(1)}'"
+                f"{path}: cannot read the OS and device lists of '{match.group(1)}'"
             )
         rows[match.group(1)] = SupportRow(
-            os=_names(os_set.group(1)),
+            os=_names(groups[0]),
             devices={
                 device: _names(families)
-                for device, families in DEVICE_RE.findall(row)
-                if not device.startswith("gfx")
+                for device, families in DEVICE_RE.findall(groups[1])
             },
             gates={
                 arch: (_names(os_names), _names(channels))
-                for arch, os_names, channels in GATE_RE.findall(row)
+                for arch, os_names, channels in GATE_RE.findall(
+                    groups[2] if len(groups) > 2 else ""
+                )
+            },
+            excluded={
+                device: _names(families)
+                for device, families in DEVICE_RE.findall(
+                    groups[3] if len(groups) > 3 else ""
+                )
             },
         )
     if not rows:
@@ -176,12 +259,23 @@ def _matches_family(arch: str, token: str) -> bool:
     )
 
 
+def _is_excluded(row: SupportRow, device: str, family: str) -> bool:
+    """As device_matches_constraint() reads a row's excluded_families: an entry
+    with an empty family set excludes every family of that device."""
+    tokens = row.excluded.get(device)
+    return tokens is not None and (
+        not tokens or any(_matches_family(family, token) for token in tokens)
+    )
+
+
 def rocm_targets(
     row: SupportRow, families: dict, os_name: str, channel: str, isas=()
 ) -> list:
     """Asset targets Lemonade can download, as SystemInfo::backend_supports_arch
     and rocm_asset_family() resolve them. `isas` are the concrete GPU ISAs
-    Lemonade knows besides the ones the families list."""
+    Lemonade knows besides the ones the families list. The descriptor's family
+    tokens match by prefix, so these catalogs are the only list of concrete ISAs
+    there is; see known_isas() for how a removed entry stays tracked."""
     archs = row.devices.get("amd_gpu")
     if not archs:
         raise PinCheckError("the ROCm descriptor row lists no AMD GPU targets")
@@ -195,6 +289,8 @@ def rocm_targets(
         if any(_matches_family(isa, t) for t in archs)
     }
     for arch in set(archs) | concrete:
+        if _is_excluded(row, "amd_gpu", arch):
+            continue
         gate = row.gates.get(arch)
         if gate is None:
             gate = next(
@@ -210,8 +306,27 @@ def rocm_targets(
     return sorted(targets)
 
 
+def _section(versions: dict, name: str) -> dict:
+    section = versions.get(name)
+    return section if isinstance(section, dict) else {}
+
+
+def known_isas(versions: dict) -> frozenset:
+    """The rocm_asset_families keys and therock.architectures strings. With
+    --base-ref the base's are kept as well, so an ISA deleted from both catalogs
+    while a descriptor family token still matches it keeps needing an archive."""
+    architectures = _section(versions, "therock").get("architectures")
+    return frozenset(_section(versions, "rocm_asset_families")) | frozenset(
+        isa for isa in architectures or () if isinstance(isa, str)
+    )
+
+
 def cuda_targets(row: SupportRow) -> list:
-    sms = row.devices.get("nvidia_gpu")
+    sms = [
+        sm
+        for sm in row.devices.get("nvidia_gpu", ())
+        if not _is_excluded(row, "nvidia_gpu", sm)
+    ]
     if not sms:
         raise PinCheckError("the CUDA descriptor row lists no NVIDIA GPU targets")
     return sorted(sms, key=lambda sm: (len(sm), sm))
@@ -220,25 +335,33 @@ def cuda_targets(row: SupportRow) -> list:
 def llamacpp_has_sm_all(tag: str) -> bool:
     """As llamacpp_cuda_has_sm_all(): sm_all is an asset target, not a GPU
     architecture, so it is not in the descriptor."""
-    return bool(re.fullmatch(r"b\d{1,9}", tag)) and int(tag[1:]) >= 12644
+    return bool(re.fullmatch(r"b[0-9]{1,9}", tag)) and int(tag[1:]) >= 12644
 
 
 def therock_version(versions: dict, major_minor: bool) -> str:
-    version = versions.get("therock", {}).get("version")
-    if not isinstance(version, str) or not version.strip():
+    """therock.version as each server's get_therock_version() puts it in an
+    archive name: without one leading "v", and cut to major.minor for llamacpp.
+    The servers use the value as written, so padding is an error here."""
+    version = _section(versions, "therock").get("version")
+    if not isinstance(version, str) or not version:
         raise PinCheckError("backend_versions.json has no therock.version")
-    version = version.strip().removeprefix("v")
+    if version != version.strip():
+        raise PinCheckError(
+            f"therock.version {version!r} has surrounding whitespace, which "
+            "Lemonade keeps in the names of the files it downloads"
+        )
+    version = version.removeprefix("v")
     return ".".join(version.split(".")[:2]) if major_minor else version
 
 
 def sd_short_version(tag: str) -> str:
     parts = tag.split("-", 2)
-    if len(parts) == 3 and parts[1].isdigit():
+    if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit():
         return f"{parts[0]}-{parts[2]}"
     return tag
 
 
-def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
+def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict, isas=()):
     row = "rocm" if backend.startswith("rocm-") else backend
     if backend == "rocm-stable":
         rocm = therock_version(versions, major_minor=True)
@@ -252,8 +375,8 @@ def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
             },
         )
     if backend == "rocm-nightly":
-        families = versions.get("rocm_asset_families", {})
-        isas = versions.get("therock", {}).get("architectures", [])
+        families = _section(versions, "rocm_asset_families")
+        isas = known_isas(versions) | frozenset(isas)
         return (
             row,
             "lemonade-sdk/llamacpp-rocm",
@@ -327,7 +450,7 @@ def _llamacpp_files(backend: str, tag: str, versions: dict, support: dict):
     raise PinCheckError(f"no download rule for llamacpp.{backend}")
 
 
-def _sdcpp_files(backend: str, tag: str, versions: dict, support: dict):
+def _sdcpp_files(backend: str, tag: str, versions: dict, support: dict, isas=()):
     sd = f"sd-{sd_short_version(tag)}"
     row = "rocm" if backend.startswith("rocm-") else backend
     repo = "lemonade-sdk/stable-diffusion.cpp"
@@ -392,12 +515,15 @@ def _row(support: dict, recipe: str, name: str) -> SupportRow:
     return row
 
 
-def downloads(recipe: str, backend: str, tag: str, versions: dict, support: dict):
-    """(repo, [Download]) for every OS the backend's descriptor row offers."""
+def downloads(
+    recipe: str, backend: str, tag: str, versions: dict, support: dict, isas=()
+):
+    """(repo, [Download]) for every OS the backend's descriptor row offers.
+    `isas` are concrete GPU ISAs to cover besides the ones `versions` names."""
     rules = {"llamacpp": _llamacpp_files, "sd-cpp": _sdcpp_files}
     if recipe not in rules:
         raise PinCheckError(f"no download rules for recipe {recipe}")
-    row, repo, record, files = rules[recipe](backend, tag, versions, support)
+    row, repo, record, files = rules[recipe](backend, tag, versions, support, isas)
     offered = _row(support, recipe, row).os
     items = []
     for os_name, names in files.items():
@@ -428,12 +554,27 @@ def find_asset(assets: dict, pattern: str) -> str | None:
     return next((name for name in assets if regex.match(name)), None)
 
 
-def parse_checksums(text: str) -> dict:
+def parse_checksums(body: bytes | None) -> dict:
+    """The digests a downloaded checksums.txt lists, in sha256sum's format. One
+    that cannot be read in full raises: its archives would pass for unlisted."""
+    if body is None:
+        raise PinCheckError("checksums.txt could not be downloaded")
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise PinCheckError("checksums.txt is not UTF-8 text") from None
     sums = {}
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         parts = line.split()
-        if len(parts) == 2 and SHA256_RE.fullmatch(parts[0]):
-            sums[parts[1].lstrip("*")] = parts[0].lower()
+        if not parts:
+            continue
+        if len(parts) != 2 or not SHA256_RE.fullmatch(parts[0]):
+            raise PinCheckError(
+                f"checksums.txt line {number} is not a '<sha256>  <file>' line"
+            )
+        sums[parts[1].lstrip("*").removeprefix("./")] = parts[0].lower()
+    if not sums:
+        raise PinCheckError("checksums.txt lists no file")
     return sums
 
 
@@ -454,10 +595,10 @@ def _get(url: str, auth: bool = True) -> bytes | None:
             if error.code == 404:
                 return None
             if error.code < 500 or attempt == 3:
-                raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+                raise PinCheckError(f"cannot fetch {url}: {error}") from error
+        except (OSError, http.client.HTTPException) as error:
             if attempt == 3:
-                raise
+                raise PinCheckError(f"cannot fetch {url}: {error!r}") from error
         time.sleep(5 * attempt)
     return None
 
@@ -483,16 +624,18 @@ def fetch_release(repo: str, tag: str) -> Release | None:
     checksums = assets.get("checksums.txt")
     if checksums and checksums.get("state") == "uploaded":
         # urllib forwards headers across redirects; keep the token off the storage host.
-        text = _get(checksums["browser_download_url"], auth=False)
-        release.checksums = (
-            parse_checksums(text.decode("utf-8")) if text is not None else {}
-        )
+        body = _get(checksums["browser_download_url"], auth=False)
+        try:
+            release.checksums = parse_checksums(body)
+        except PinCheckError as error:
+            release.checksums_problem = str(error)
     return release
 
 
 class Checker:
-    def __init__(self, versions: dict, fetch=fetch_release):
+    def __init__(self, versions: dict, fetch=fetch_release, isas=()):
         self.versions = versions
+        self.isas = isas
         self.support = {
             recipe: read_support(path) for recipe, path in DESCRIPTORS.items()
         }
@@ -505,47 +648,61 @@ class Checker:
         return self._releases[(repo, tag)]
 
     def check(self, recipe: str, backend: str, tag: str) -> PinResult:
+        if any(character.isspace() for character in tag):
+            return PinResult(
+                f"{recipe}.{backend} = {tag!r}",
+                ["the pin contains whitespace, so it names no release"],
+            )
         try:
-            repo, wanted = downloads(recipe, backend, tag, self.versions, self.support)
+            repo, wanted = downloads(
+                recipe, backend, tag, self.versions, self.support, self.isas
+            )
         except PinCheckError as error:
             return PinResult(f"{recipe}.{backend} = {tag}", [str(error)])
         result = PinResult(f"{recipe}.{backend} = {tag} ({repo})")
         release = self.release(repo, tag)
         if release is None:
-            result.problems.append("no such release")
+            result.lacks("no such release")
             return result
         listed = release.checksums
-        if "checksums.txt" in release.assets and listed is None:
+        if release.checksums_problem:
+            result.problems.append(release.checksums_problem)
+        elif listed is None and "checksums.txt" in release.assets:
             state = release.assets["checksums.txt"].get("state")
-            result.problems.append(
-                f"checksums.txt is not fully uploaded (state {state})"
-            )
+            result.lacks(f"checksums.txt is not fully uploaded (state {state})")
+        unlisted = []
         for item in wanted:
             name = find_asset(release.assets, item.name)
             if name is None:
-                (result.warnings if item.optional else result.problems).append(
-                    f"missing {item.name}"
-                )
+                if item.optional:
+                    result.warnings.append(f"missing {item.name}")
+                else:
+                    result.lacks(f"missing {item.name}")
                 continue
             for needed in [name] + ([record_name(name)] if item.record else []):
                 asset = release.assets.get(needed)
                 if asset is None:
-                    result.problems.append(f"missing {needed}")
+                    result.lacks(f"missing {needed}")
                 elif asset.get("state") != "uploaded":
-                    result.problems.append(
+                    result.lacks(
                         f"{needed} is not fully uploaded (state {asset.get('state')})"
                     )
             if listed is None:
                 continue
             digest = release.assets[name].get("digest") or ""
             if name not in listed:
-                result.problems.append(f"checksums.txt does not list {name}")
+                unlisted.append(name)
             elif not digest.startswith("sha256:"):
                 result.problems.append(f"GitHub publishes no SHA-256 for {name}")
             elif listed[name] != digest.removeprefix("sha256:"):
                 result.problems.append(
                     f"checksums.txt lists {listed[name]} for {name}, but GitHub publishes {digest}"
                 )
+        if unlisted:
+            result.warnings.append(
+                f"checksums.txt does not list {len(unlisted)} archive(s) the "
+                f"release holds: {', '.join(unlisted)}"
+            )
         return result
 
 
@@ -565,6 +722,7 @@ def function_bodies(path: str, names, text: str | None = None) -> list:
     """The bodies of the named C++ functions defined in a source file."""
     if text is None:
         text = Path(path).read_text(encoding="utf-8")
+    text = _without_comments(text)
     bodies = []
     for name in names:
         body = None
@@ -605,14 +763,17 @@ def changed_pins(
     head: dict, base: dict, head_support: dict, base_support: dict, rules=()
 ) -> list:
     """The head pins whose tag or downloaded files differ from base's, and every
-    pin of a recipe in `rules`, whose download rules themselves changed."""
+    pin of a recipe in `rules`, whose download rules themselves changed. Head's
+    files cover the ISAs base names too, as Checker(head, isas=known_isas(base))
+    checks them."""
 
-    def plan(versions, support, recipe, backend, tag):
+    def plan(versions, support, recipe, backend, tag, isas=()):
         try:
-            return downloads(recipe, backend, tag, versions, support)
+            return downloads(recipe, backend, tag, versions, support, isas)
         except PinCheckError:
             return None
 
+    base_isas = known_isas(base)
     changed = []
     for recipe, backend, tag in pins(head):
         section = base.get(recipe)
@@ -621,7 +782,7 @@ def changed_pins(
             recipe in rules
             or base_tag != tag
             or plan(base, base_support, recipe, backend, tag)
-            != plan(head, head_support, recipe, backend, tag)
+            != plan(head, head_support, recipe, backend, tag, base_isas)
         ):
             changed.append((recipe, backend, tag))
     return changed
@@ -654,6 +815,7 @@ def main(argv=None) -> int:
                 ).stdout
 
             base = json.loads(show(VERSIONS_PATH))
+            checker.isas = known_isas(base)
             base_support = {
                 recipe: read_support(path, show(path))
                 for recipe, path in DESCRIPTORS.items()
@@ -665,23 +827,28 @@ def main(argv=None) -> int:
                 print(f"No llamacpp or sd-cpp pin differs from {args.base_ref}.")
                 return 0
         results = [checker.check(*pin) for pin in selected]
-    except (
-        PinCheckError,
-        urllib.error.URLError,
-        subprocess.CalledProcessError,
-    ) as error:
+    except subprocess.CalledProcessError as error:
+        reason = (error.stderr or "").strip() or error
+        print(annotate("error", f"git show failed: {reason}"), file=sys.stderr)
+        return 1
+    except (PinCheckError, json.JSONDecodeError) as error:
         print(annotate("error", str(error)), file=sys.stderr)
         return 1
 
     for result in results:
         result.print()
-    failed = [result.label for result in results if not result.ok]
+    failed = [result for result in results if not result.ok]
     if failed:
         print(
-            "\nThese pins name releases that lack files Lemonade downloads: "
-            + "; ".join(failed)
-            + ". Pin a release that holds them, or wait until the producer finishes it."
+            "\nThese pins failed the check: "
+            + "; ".join(result.label for result in failed)
+            + "."
         )
+        if any(result.incomplete for result in failed):
+            print(
+                "Where a release lacks a file Lemonade downloads, pin a release "
+                "that holds it, or wait until the producer finishes it."
+            )
         return 1
     return 0
 

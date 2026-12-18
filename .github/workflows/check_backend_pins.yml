@@ -4,22 +4,12 @@ name: Check Backend Pins
 # files a backend descriptor makes Lemonade download for one, or the code that
 # names those files, must pin a release holding every file Lemonade downloads
 # for that backend. See .github/scripts/backend_pins.py for the rules.
+#
+# Not path-filtered, so its check can be required: a required check that never
+# starts blocks the merge. Other changes pass without looking up a release.
 
 on:
   pull_request:
-    paths:
-      - "src/cpp/resources/backend_versions.json"
-      - "src/cpp/include/lemon/backends/llamacpp/llamacpp.h"
-      - "src/cpp/include/lemon/backends/sdcpp/sdcpp.h"
-      - "src/cpp/server/backends/llamacpp/llamacpp_server.cpp"
-      - "src/cpp/server/backends/sdcpp/sdcpp_server.cpp"
-      - "src/cpp/server/system_info.cpp"
-      - "src/cpp/server/system_info_utils.h"
-      - ".github/scripts/backend_pins.py"
-      - ".github/scripts/test_backend_pins.py"
-      - ".github/scripts/update_backend_versions.py"
-      - ".github/scripts/update_sdcpp_versions.py"
-      - ".github/workflows/check_backend_pins.yml"
   merge_group:
 
 permissions:
@@ -27,7 +17,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check-pins:
@@ -36,7 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The merge commit and its first parent, the branch it merges into.
+          # For a pull request: the merge commit and its first parent, the
+          # branch it merges into. A merge group's base is fetched below.
           fetch-depth: 2
 
       - name: Setup Python
@@ -50,4 +41,14 @@ jobs:
       - name: Check the pins this PR changes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python .github/scripts/backend_pins.py --base-ref HEAD^1
+          # The commit the merge group is built on: the target branch plus the
+          # groups ahead of this one, each of which gets its own run. It is
+          # HEAD^1 only while the queue squashes each PR into one commit.
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base='HEAD^1'
+          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
+            base="${MERGE_GROUP_BASE:?the merge_group event has no base_sha}"
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          python .github/scripts/backend_pins.py --base-ref "$base"

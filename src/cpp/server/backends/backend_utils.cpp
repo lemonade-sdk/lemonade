@@ -2921,9 +2921,8 @@ namespace lemon::backends {
 
 #ifdef _WIN32
     // GetFileVersionInfoW can return stale cached data for system32 paths (it
-    // reported 6.2 for a file that actually contains 10.0). Callers read
-    // versions from plain paths (TheRock dir, staged copies) where it is
-    // reliable.
+    // reported 6.2 for a file that actually contains 10.0). Read versions from
+    // plain paths, where it is reliable.
     uint64_t BackendUtils::read_dll_version(const fs::path& dll) {
         const std::wstring wpath = dll.wstring();
         DWORD handle = 0;

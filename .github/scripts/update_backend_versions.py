@@ -100,7 +100,10 @@ def main():
         raise SystemExit("backend_versions.json is missing a llamacpp object")
 
     if args.verify:
-        verify(data)
+        try:
+            verify(data)
+        except backend_pins.PinCheckError as error:
+            raise SystemExit(backend_pins.annotate("error", str(error)))
         return
 
     changes = []
