@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <optional>
@@ -746,6 +747,88 @@ static void test_registered_collection_pull_does_not_repeat_registration(bool bu
           *registries.pin().user == before);
 }
 
+static void test_router_repull_writes_only_a_changed_policy() {
+    using namespace lemon::models;
+    const auto root = lemon::test::make_scratch_dir("router-repull");
+    const auto file = root / "user_models.json";
+    AliasManager aliases;
+    ModelStore store(aliases);
+    RegistryDocuments registries(json::object(), file.string());
+    ModelChangeNotifier notifier;
+    int notifications = 0;
+    notifier.on_models_changed([&](std::uint64_t) { ++notifications; });
+    ModelIngest ingest({nullptr, {}, {}, &registries, &store, &notifier, {}});
+
+    auto candidate = [](const std::string& name) {
+        ModelInfo info;
+        info.model_name = name;
+        info.recipe = "llamacpp";
+        info.downloaded = true;
+        return info;
+    };
+    {
+        ModelStore::Build build(store);
+        build.commit({{"local", candidate("local")}, {"remote", candidate("remote")}}, nullptr, {});
+    }
+    const json doc = {
+        {"model_name", "user.SameRouter"},
+        {"version", "1"},
+        {"recipe", "collection.router"},
+        {"components", {"local", "remote"}},
+        {"routing", {
+            {"candidates", {"local", "remote"}},
+            {"default_model", "local"},
+            {"rules", {{
+                {"id", "code-remote"},
+                {"match", {{"keywords_any", {"def "}}}},
+                {"route_to", "remote"},
+            }}},
+        }},
+    };
+    ingest.register_model("user.SameRouter", doc, false, false, true);
+    check("a new router policy is written and announced", notifications == 1 &&
+          registries.pin().user->contains("SameRouter"));
+    check("a new router policy records the source a re-pull would record",
+          registries.pin().user->at("SameRouter").value("source", "") ==
+              registry_source_of(ModelInfo{}));
+    {
+        ModelInfo parent;
+        parent.model_name = "user.SameRouter";
+        parent.recipe = "collection.router";
+        parent.components = {"local", "remote"};
+        ModelStore::Build build(store);
+        build.commit({{"local", candidate("local")}, {"remote", candidate("remote")},
+                      {parent.model_name, parent}}, nullptr, {});
+    }
+
+    const json before = *registries.pin().user;
+    const auto written_at = std::filesystem::last_write_time(file);
+    for (int repull = 0; repull < 2; ++repull) {
+        ingest.register_model("user.SameRouter", doc, false, false, true);
+    }
+    check("an identical router re-pull is not announced", notifications == 1);
+    check("an identical router re-pull leaves the user file untouched",
+          *registries.pin().user == before &&
+          std::filesystem::last_write_time(file) == written_at);
+
+    json changed = doc;
+    changed["routing"]["default_model"] = "remote";
+    ingest.register_model("user.SameRouter", changed, false, false, true);
+    check("a changed router re-pull is written and announced", notifications == 2 &&
+          registries.pin().user->at("SameRouter").at("routing").at("default_model") == "remote");
+
+    bool refused = false;
+    json invalid = doc;
+    invalid["routing"]["default_model"] = "not-a-candidate";
+    try {
+        ingest.register_model("user.SameRouter", invalid, false, false, true);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check("an invalid router re-pull is still refused", refused && notifications == 2);
+    std::filesystem::remove_all(root);
+}
+
 static void test_registration_preserves_saved_options_across_recipes(ModelManager& manager) {
     const std::string name = "user.SavedRecipeSettings";
     const json args = {{"llamacpp_args", "--threads 2"}};
@@ -772,6 +855,7 @@ int main() {
     test_regular_inline_registration_preserves_local_components();
     test_registered_collection_pull_does_not_repeat_registration(false);
     test_registered_collection_pull_does_not_repeat_registration(true);
+    test_router_repull_writes_only_a_changed_policy();
     for (bool existing : {false, true}) {
         for (bool register_only : {false, true}) {
             test_collection_parent_rejection_is_atomic(existing, register_only);

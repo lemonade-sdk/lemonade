@@ -751,9 +751,10 @@ void ModelManager::download_registered_model(const ModelInfo& info, bool do_not_
 void ModelManager::register_model(const std::string& model_name,
                                  const json& model_data,
                                  bool allow_missing_checkpoint,
-                                 bool replace_existing, bool allow_backend_args) {
+                                 bool replace_existing, bool allow_backend_args,
+                                 bool collection_checked) {
     ingest_->register_model(model_name, model_data, allow_missing_checkpoint,
-                            replace_existing, allow_backend_args);
+                            replace_existing, allow_backend_args, collection_checked);
 }
 
 void ModelManager::download_model(const std::string& model_name,

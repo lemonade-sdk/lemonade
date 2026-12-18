@@ -7,6 +7,7 @@
 #include "lemon/models/registry_types.h"
 #include "lemon/router.h"
 #include "lemon/routing_classifier_services.h"
+#include "lemon/routing_policy_parser.h"
 
 namespace lemon {
 
@@ -138,14 +139,11 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
     if (is_router_collection_recipe(info.recipe)) {
         // The parser requires a root "version"; surface it alongside "routing"
         // so an exported router collection can be re-imported through /pull.
-        auto version_it = info.extras.find("version");
-        if (version_it != info.extras.end()) {
-            model_json["version"] = version_it->second;
+        json policy_fields = route_policy_fields_from_extras(info.extras);
+        if (policy_fields.contains("routing") && !policy_fields["routing"].is_object()) {
+            policy_fields.erase("routing");
         }
-        auto routing_it = info.extras.find("routing");
-        if (routing_it != info.extras.end() && routing_it->second.is_object()) {
-            model_json["routing"] = routing_it->second;
-        }
+        model_json.update(policy_fields);
     }
 
     // Collections embed each component's full model object, in component order, so an

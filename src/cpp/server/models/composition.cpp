@@ -182,21 +182,10 @@ CompositionResult ModelComposition::run() {
         if (!is_router_collection_recipe(info.recipe)) {
             continue;
         }
-        json doc;
-        doc["recipe"] = info.recipe;
-        doc["components"] = info.components;
-        auto version_it = info.extras.find("version");
-        if (version_it != info.extras.end()) {
-            doc["version"] = version_it->second;
-        }
-        auto routing_it = info.extras.find("routing");
-        if (routing_it != info.extras.end()) {
-            doc["routing"] = routing_it->second;
-        }
         unavailable_components.clear();
         try {
-            info.route_policy = std::make_shared<const RoutePolicy>(
-                parse_route_policy_collection(doc, policy_options));
+            info.route_policy = std::make_shared<const RoutePolicy>(load_route_policy(
+                route_policy_document_from_row(info), policy_options, PolicyCheck::StoreBuild));
         } catch (const std::exception& e) {
             LOG(WARNING, "ModelComposition") << "Failed to parse routing policy for '"
                                          << name << "': " << e.what() << std::endl;

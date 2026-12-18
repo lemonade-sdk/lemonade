@@ -1,8 +1,11 @@
 #include <lemon/models/routing_parse_options.h>
 
 #include <lemon/backends/backend_descriptor_registry.h>
+#include <lemon/models/model_info.h>
+#include <lemon/routing_policy.h>
 
 #include <optional>
+#include <utility>
 
 namespace lemon {
 namespace models {
@@ -57,6 +60,31 @@ RoutingPolicyParseOptions make_routing_parse_options(RoutingResolutionTiers tier
         return facts ? facts->load_refusal : "";
     };
     return options;
+}
+
+nlohmann::json route_policy_document_from_request(const nlohmann::json& model_data) {
+    nlohmann::json document = nlohmann::json::object();
+    for (const auto& key : routing_policy_root_keys()) {
+        if (model_data.contains(key)) document[key] = model_data.at(key);
+    }
+    return document;
+}
+
+nlohmann::json route_policy_document_from_row(const ModelInfo& info) {
+    nlohmann::json document = route_policy_fields_from_extras(info.extras);
+    document["recipe"] = info.recipe;
+    document["components"] = info.components;
+    return document;
+}
+
+RoutePolicy load_route_policy(const nlohmann::json& document,
+                              const RoutingPolicyParseOptions& options, PolicyCheck check) {
+    RoutePolicy policy = parse_route_policy_collection(document, options);
+    if (check == PolicyCheck::Registration) {
+        RoutingPolicyEngine compiled(policy, ClassifierServices{});
+        (void)compiled;
+    }
+    return policy;
 }
 
 }  // namespace models

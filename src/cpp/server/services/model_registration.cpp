@@ -262,11 +262,14 @@ std::string register_model_definition(ServerContext& ctx, const std::string& mod
         resolve_and_register_local_model(model_manager, dest_path, model_name, request_json,
                                          hf_cache, allow_backend_args);
     } else {
+        // validate_and_canonicalize_collection() above already checked a collection,
+        // and reported a failure as HTTP 400.
         model_manager.register_model(
             model_name,
             request_json,
             /*allow_missing_checkpoint=*/require_definition,
-            /*replace_existing=*/require_definition, allow_backend_args);
+            /*replace_existing=*/require_definition, allow_backend_args,
+            /*collection_checked=*/is_model_collection_recipe(recipe));
     }
 
     return model_manager.get_public_model_name(model_name);

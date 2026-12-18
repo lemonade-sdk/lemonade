@@ -414,16 +414,8 @@ std::optional<std::string> IngestCollections::validate(
             },
         });
         try {
-            // Strip pull-protocol keys (stream, subscribe, do_not_upgrade, …)
-            // that the client merges into the body but the policy parser does
-            // not know about. Passing the raw request body would trigger the
-            // reject_unknown_keys check inside parse_route_policy_collection.
-            json policy_json = json::object();
-            for (const auto& key : routing_policy_root_keys()) {
-                if (model_data.contains(key)) policy_json[key] = model_data.at(key);
-            }
-            RoutePolicy policy = parse_route_policy_collection(policy_json, options);
-            RoutingPolicyEngine(std::move(policy), ClassifierServices{});
+            load_route_policy(route_policy_document_from_request(model_data), options,
+                              PolicyCheck::Registration);
         } catch (const std::exception& e) {
             return std::string("Invalid collection.router routing policy: ") + e.what();
         }

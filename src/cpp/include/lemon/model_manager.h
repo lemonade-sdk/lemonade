@@ -181,11 +181,14 @@ public:
                             const std::string& source, bool allow_backend_args);
 
     // Register or validate a model definition without downloading its files.
-    // Uses the same registration path as download_model.
+    // Uses the same registration path as download_model. `collection_checked` says
+    // the caller already ran validate_collection_request() on this same definition,
+    // so registration does not check the collection a second time.
     void register_model(const std::string& model_name,
                        const json& model_data,
                        bool allow_missing_checkpoint,
-                       bool replace_existing, bool allow_backend_args);
+                       bool replace_existing, bool allow_backend_args,
+                       bool collection_checked = false);
 
     // Register (if needed) and download a model
     void download_model(const std::string& model_name,

@@ -46,6 +46,27 @@ using namespace lemon::utils;
 namespace lemon {
 namespace models {
 
+static std::pair<std::string, json> user_model_entry(const std::string& model_name,
+                                                    const json& model_data,
+                                                    const std::string& source,
+                                                    bool warn_unusable_cost = true);
+
+// True when registering `model_data` would write exactly the row the user file
+// already holds, so the write, the store rebuild and its notification can be skipped.
+static bool user_entry_unchanged(const RegistryDocuments& registries,
+                                 const std::string& model_name, const json& model_data) {
+    std::pair<std::string, json> entry;
+    try {
+        entry = user_model_entry(model_name, model_data, "", /*warn_unusable_cost=*/false);
+    } catch (const std::exception&) {
+        // Registration reports the same error, so let it.
+        return false;
+    }
+    const RegistryDocuments::Pin pin = registries.pin();
+    const json* stored = pin.row(RegistryDocument::User, entry.first);
+    return stored != nullptr && *stored == entry.second;
+}
+
 ModelIngest::ModelIngest(Deps deps) : deps_(std::move(deps)) {
     collections_ = std::make_unique<IngestCollections>(deps_, *this);
 }
@@ -577,11 +598,12 @@ void ModelIngest::download_from_manifest(const json& manifest,
 void ModelIngest::register_model(const std::string& model_name,
                                  const json& model_data,
                                  bool allow_missing_checkpoint,
-                                 bool replace_existing, bool allow_backend_args) {
+                                 bool replace_existing, bool allow_backend_args,
+                                 bool collection_checked) {
     std::set<std::string> visited;
     pull(model_name, model_data, true, nullptr, visited,
          true, allow_missing_checkpoint, replace_existing, utils::CancelToken(),
-         allow_backend_args);
+         allow_backend_args, collection_checked);
 }
 
 void ModelIngest::pull(const std::string& model_name,
@@ -602,7 +624,8 @@ void ModelIngest::pull(const std::string& model_name,
                                  bool register_only,
                                  bool allow_missing_checkpoint,
                                  bool replace_existing,
-                                 const utils::CancelToken& cancel, bool allow_backend_args) {
+                                 const utils::CancelToken& cancel, bool allow_backend_args,
+                                 bool collection_checked) {
     // Keep a mutable registration payload so legacy re-pulls that omit the
     // registry retain the source recorded on the existing model. The original
     // request remains untouched for validation and download semantics.
@@ -647,6 +670,7 @@ void ModelIngest::pull(const std::string& model_name,
 
     // Check if model exists in registry
     bool model_registered = deps_.store->exists(model_name);
+    bool collection_unchanged = false;
 
     if (!model_registered) {
         // First, check if the model exists but was filtered out (unsupported recipe)
@@ -671,8 +695,17 @@ void ModelIngest::pull(const std::string& model_name,
         }
 
         if (is_model_collection_recipe(actual_recipe)) {
-            if (auto err = collections_->validate(model_name, model_data)) {
-                throw std::runtime_error(*err);
+            if (!collection_checked) {
+                if (auto err = collections_->validate(model_name, model_data)) {
+                    throw std::runtime_error(*err);
+                }
+            }
+            // A re-pull records the stored source on the row (the branch below). Writing
+            // it now too keeps a re-pull of an unchanged policy from rewriting the row.
+            if (is_router_collection_recipe(actual_recipe) &&
+                !registration_data.contains("source") &&
+                !registration_data.contains("registry_source")) {
+                registration_data["source"] = registry_source_of(ModelInfo{});
             }
             LOG(INFO, "ModelManager") << "Registering new collection: " << model_name << std::endl;
         } else {
@@ -716,7 +749,7 @@ void ModelIngest::pull(const std::string& model_name,
             model_data.contains("checkpoints") || model_data.contains("components");
         if (register_only && replace_existing &&
             is_user_model_name(model_name) && explicit_definition) {
-            if (is_model_collection_recipe(actual_recipe)) {
+            if (is_model_collection_recipe(actual_recipe) && !collection_checked) {
                 if (auto err = collections_->validate(model_name, model_data)) {
                     throw std::runtime_error(*err);
                 }
@@ -731,12 +764,20 @@ void ModelIngest::pull(const std::string& model_name,
                 // Validate the original user-authored request, not registration_data:
                 // the latter is enriched with the persisted registry source, which is
                 // not part of the public routing-policy document the parser accepts.
-                if (auto err = collections_->validate(model_name, model_data)) {
-                    throw std::runtime_error(*err);
+                if (!collection_checked) {
+                    if (auto err = collections_->validate(model_name, model_data)) {
+                        throw std::runtime_error(*err);
+                    }
                 }
-                model_registered = false;
-                LOG(INFO, "ModelManager") << "Overwriting collection: "
-                                          << model_name << std::endl;
+                if (user_entry_unchanged(*deps_.registries, model_name, registration_data)) {
+                    collection_unchanged = true;
+                    LOG(INFO, "ModelManager") << "Collection unchanged: "
+                                              << model_name << std::endl;
+                } else {
+                    model_registered = false;
+                    LOG(INFO, "ModelManager") << "Overwriting collection: "
+                                              << model_name << std::endl;
+                }
             } else if (actual_checkpoint.empty()) {
                 actual_checkpoint = info.checkpoint();
                 actual_recipe = info.recipe;
@@ -782,6 +823,10 @@ void ModelIngest::pull(const std::string& model_name,
                is_user_model_name(model_name) && !model_registered) {
         register_user_model(model_name, registration_data, "", allow_backend_args);
         model_registered = true;
+        collection_registered_this_call = true;
+    } else if (collection_unchanged) {
+        // The rewrite this skips used to mark the collection as registered by this
+        // call, and a failed component resolution below rolls such a collection back.
         collection_registered_this_call = true;
     }
 
@@ -1173,7 +1218,8 @@ void ModelIngest::register_user_model(const std::string& model_name,
 
 static std::pair<std::string, json> user_model_entry(const std::string& model_name,
                                                     const json& model_data,
-                                                    const std::string& source) {
+                                                    const std::string& source,
+                                                    bool warn_unusable_cost) {
     const std::string recipe = model_data.value("recipe", std::string());
 
     // Remove "user." prefix if present
@@ -1210,7 +1256,9 @@ static std::pair<std::string, json> user_model_entry(const std::string& model_na
 
     // Unusable values are saved as given and only dropped when read, which
     // would otherwise go unnoticed.
-    for (const std::string& key : unusable_cost_metadata(model_entry)) {
+    const std::vector<std::string> unusable =
+        warn_unusable_cost ? unusable_cost_metadata(model_entry) : std::vector<std::string>{};
+    for (const std::string& key : unusable) {
         LOG(WARNING, "ModelManager") << "Model '" << model_name << "': " << key << " = "
                                      << model_entry[key].dump()
                                      << " is ignored by routing (expected "

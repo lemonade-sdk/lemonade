@@ -686,6 +686,15 @@ const std::set<std::string>& routing_metadata_match_keys() {
     return keys;
 }
 
+json route_policy_fields_from_extras(const std::map<std::string, json>& extras) {
+    json fields = json::object();
+    for (const char* key : {"version", "routing"}) {
+        auto it = extras.find(key);
+        if (it != extras.end()) fields[key] = it->second;
+    }
+    return fields;
+}
+
 // Desugar the `routing.router` sugar into the explicit core form: one
 // classifier whose labels are the candidates, plus one identity rule per
 // candidate (label X -> route_to X), evaluated first-match-wins. The engine

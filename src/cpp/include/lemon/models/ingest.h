@@ -85,8 +85,10 @@ class ModelIngest : public ArtifactFetchService {
     void unregister_user_model(const std::string& model_name);
     void forget_registered_model(const std::string& canonical_model_name);
 
+    // `collection_checked`: the caller already validated this collection definition.
     void register_model(const std::string& model_name, const nlohmann::json& model_data,
-                        bool allow_missing_checkpoint, bool replace_existing, bool allow_backend_args);
+                        bool allow_missing_checkpoint, bool replace_existing, bool allow_backend_args,
+                        bool collection_checked = false);
 
     // Register if needed, then fetch. A `collection.omni` entry resolves its
     // components and fetches each one.
@@ -115,7 +117,8 @@ class ModelIngest : public ArtifactFetchService {
               bool do_not_upgrade, DownloadProgressCallback progress,
               std::set<std::string>& visited, bool register_only,
               bool allow_missing_checkpoint, bool replace_existing,
-              const utils::CancelToken& cancel, bool allow_backend_args);
+              const utils::CancelToken& cancel, bool allow_backend_args,
+              bool collection_checked = false);
 
     void download_from_registry(const ModelInfo& info, DownloadProgressCallback progress_callback,
                                 const utils::CancelToken& cancel) const;

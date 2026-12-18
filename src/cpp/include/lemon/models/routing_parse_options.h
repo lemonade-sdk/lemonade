@@ -3,12 +3,17 @@
 #include <lemon/model_types.h>
 #include <lemon/routing_policy_parser.h>
 
+#include <nlohmann/json.hpp>
+
 #include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace lemon {
+
+struct ModelInfo;
+
 namespace models {
 
 // What routing-policy registration needs to know about one component.
@@ -36,6 +41,26 @@ struct RoutingResolutionTiers {
 };
 
 RoutingPolicyParseOptions make_routing_parse_options(RoutingResolutionTiers tiers);
+
+// The policy document of a /pull body: only the root keys the parser accepts. The
+// client merges pull-protocol keys (stream, do_not_upgrade, ...) into the same body,
+// and the parser rejects every key it does not know.
+nlohmann::json route_policy_document_from_request(const nlohmann::json& model_data);
+
+// The policy document of a registered router collection, rebuilt from its row.
+nlohmann::json route_policy_document_from_row(const ModelInfo& info);
+
+enum class PolicyCheck {
+    // Also compiles every rule, so a pattern that cannot compile refuses the
+    // registration instead of failing on the first request.
+    Registration,
+    StoreBuild,
+};
+
+// Registration and the store build both load a policy here, so they cannot accept
+// different documents. Throws std::invalid_argument with the parser's message.
+RoutePolicy load_route_policy(const nlohmann::json& document,
+                              const RoutingPolicyParseOptions& options, PolicyCheck check);
 
 }  // namespace models
 }  // namespace lemon
