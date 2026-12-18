@@ -554,9 +554,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          # A pull request's merge commit plus its first parent, the base.
+          fetch-depth: 2
 
       - name: Test vLLM bundle selection and pinning
         run: python3 .github/scripts/test_update_vllm_pin.py -v
+
+      - name: Check changed vLLM pins against AMD's hosts
+        # Only a pull request or a merge group has a base to compare the pins with.
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          base="HEAD^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE"
+            base="$MERGE_GROUP_BASE"
+          fi
+          python3 .github/scripts/update_vllm_pin.py check --base-ref "$base"
 
       - name: Check gated jobs
         env:
