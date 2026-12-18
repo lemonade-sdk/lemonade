@@ -1756,15 +1756,13 @@ class LemonadeAPI {
       ...recipeOptions,
       save_options: false,
     };
-    let stopDownloadWatch: (() => void) | undefined;
-    try {
-      const { downloadStore } = await import(
-        /* webpackChunkName: "download-store" */ './features/downloadManager/downloadStore'
-      );
-      stopDownloadWatch = downloadStore.watchForModelLoad();
-    } catch (error) {
+    const downloads = await import(
+      /* webpackChunkName: "download-store" */ './features/downloadManager/downloadStore'
+    ).catch(error => {
       console.warn('Could not watch model load progress:', error);
-    }
+      return undefined;
+    });
+    let stopDownloadWatch: (() => void) | undefined;
     try {
       assertCurrent();
       if (restart) {
@@ -1785,6 +1783,8 @@ class LemonadeAPI {
           throw new Error('Connection changed during model reload');
         }
       }
+      // A server switch during unload invalidates any earlier watch.
+      stopDownloadWatch = downloads?.downloadStore.watchForModelLoad();
       // The awaits above can span a connection change, so the server is checked
       // again right before the load is sent.
       if (expectedBaseUrl !== undefined && this.baseUrl !== expectedBaseUrl) {

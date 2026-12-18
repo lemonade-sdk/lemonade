@@ -528,6 +528,14 @@ async function waitFor(predicate, timeoutMs = 1500) {
     const posts = [];
     api._json = async (endpoint, opts) => {
       if (opts?.method === 'POST') posts.push(endpoint);
+      if (endpoint === '/api/v1/load') {
+        api.downloads = async () => active;
+        try {
+          await waitFor(() => downloadStore.snapshot().some(item => item.percent === 41), 2500);
+        } finally {
+          api.downloads = async () => [];
+        }
+      }
       return originalJson(endpoint, opts);
     };
     for (const action of ['loadModel', 'reloadModel']) {
@@ -541,8 +549,10 @@ async function waitFor(predicate, timeoutMs = 1500) {
     api.unloadModel = async () => {
       api.baseUrl = other;
       api.baseUrl = beforeSwitch;
+      await downloadStore.refresh();
     };
     await api.reloadModel('X');
+    assert.equal(downloadStore.modelLoadsInFlight, 0, 'release the resumed load watch');
     assert.deepEqual(posts.splice(0), ['/api/v1/load'],
       'finish an accepted reload when the original connection is active again');
 

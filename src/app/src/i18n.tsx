@@ -1343,7 +1343,7 @@ const ZH_CN: Record<string, string> = {
   'Direct configuration': '直接配置',
   'Saved for future loads': '已保存，供今后加载使用。',
   'Reverted to your saved load settings.': '已恢复为保存的加载设置。',
-  'Reload failed. Check the server logs.': '重新加载失败。请查看服务器日志。',
+  'Reload failed. If the model stopped, load it again on the original server.': '重新加载失败。如果模型已停止，请在原服务器上重新加载。',
   'Recipe default': '配方默认值',
   'Copy failed': '复制失败',
   'Vision projector (MMProj)': '视觉投影器（MMProj）',

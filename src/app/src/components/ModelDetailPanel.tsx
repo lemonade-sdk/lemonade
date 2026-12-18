@@ -1961,7 +1961,7 @@ const ModelConfigurationTab: React.FC<{
       await onReloadModel(loadedModel, buildLoadOptions());
       if (currentNameRef.current === reloadName) setNotice(successNotice);
     } catch {
-      if (currentNameRef.current === reloadName) setNotice(t('Reload failed. Check the server logs.'));
+      if (currentNameRef.current === reloadName) setNotice(t('Reload failed. If the model stopped, load it again on the original server.'));
     } finally {
       setReloadingNames(prev => {
         const next = new Set(prev);
