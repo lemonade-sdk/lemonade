@@ -81,6 +81,7 @@ const RECIPE_LABELS: Record<string, string> = {
   flm:            'FastFlowLM',
   'ryzenai-llm':  'RyzenAI',
   vllm:           'vLLM',
+  sglang:         'SGLang',
   acestep:         'ACE-Step',
   thinksound:      'ThinkSound',
   openmoss:        'OpenMOSS TTS',
