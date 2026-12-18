@@ -17,6 +17,7 @@ namespace lemon {
 // forward-declared here so this widely-included header stays light; ModelInfo
 // holds it behind a shared_ptr, which supports incomplete types.
 struct RoutePolicy;
+class RoutingPolicyEngine;
 
 /// Metadata extracted from a GGUF file's KV header.
 ///
@@ -137,6 +138,10 @@ struct ModelInfo {
     // extras) so request-time dispatch reads it directly instead of re-parsing.
     // Null for every other recipe. shared_ptr keeps ModelInfo copies cheap.
     std::shared_ptr<const RoutePolicy> route_policy;
+
+    // route_policy with every rule compiled, built with route_policy. Null when the
+    // policy did not compile; dispatch then compiles it per request and reports why.
+    std::shared_ptr<const RoutingPolicyEngine> route_engine;
 
     // Registration identity survives projection to a public (possibly bare) name.
     bool user_registered = false;

@@ -190,6 +190,15 @@ CompositionResult ModelComposition::run() {
             LOG(WARNING, "ModelComposition") << "Failed to parse routing policy for '"
                                          << name << "': " << e.what() << std::endl;
         }
+        if (info.route_policy) {
+            try {
+                info.route_engine = std::make_shared<const RoutingPolicyEngine>(
+                    *info.route_policy, ClassifierServices{});
+            } catch (const std::exception&) {
+                // Left null on purpose: dispatch compiles it again and logs the reason
+                // on each request, as it did before policies were compiled here.
+            }
+        }
         if (!unavailable_components.empty()) {
             std::ostringstream joined;
             bool first = true;

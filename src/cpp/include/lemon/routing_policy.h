@@ -556,6 +556,13 @@ public:
     // logged and ignored rather than propagated.
     Decision route(const RouteContext& ctx, bool want_trace) const;
 
+    // The same, with the services passed per call instead of the ones given to the
+    // constructor. One engine, compiled when the model store is built, then serves
+    // every request while each request binds the services to the live Router.
+    Decision route(const RouteContext& ctx, bool want_trace,
+                   const ClassifierServices& services,
+                   const CostServices& cost_services) const;
+
     const RoutePolicy& policy() const { return policy_; }
 
 private:

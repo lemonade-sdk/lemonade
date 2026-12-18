@@ -5,6 +5,7 @@
 #include "lemon/error_types.h"
 #include "lemon/model_manager.h"
 #include "lemon/router.h"
+#include "lemon/route_context.h"
 #include "lemon/routing_classifier_services.h"
 #include "lemon/server/model_loader.h"
 #include "lemon/server/server_context.h"
@@ -70,20 +71,22 @@ std::optional<RouterDispatchResult> router_dispatch(ServerContext& ctx, std::str
             return std::nullopt;
         }
 
-        // The engine owns its policy and is rebuilt per request, because its
-        // classifier services are bound to the live Router.
-        RoutePolicy policy = *info.route_policy;
+        std::shared_ptr<const RoutingPolicyEngine> engine = info.route_engine;
+        if (!engine) {
+            // The store build could not compile this policy; compiling it here throws
+            // the reason, which the catch below logs.
+            engine = std::make_shared<const RoutingPolicyEngine>(*info.route_policy,
+                                                                 ClassifierServices{});
+        }
         ModelLoader* loader = ctx.model_loader;
         ClassifierServices services = make_router_classifier_services(
             *ctx.router, [loader](const std::string& m) {
                 loader->ensure_loaded(m, json::object(), LoadPurpose::RoutingDependency);
             });
         CostServices cost_services = make_router_cost_services(*ctx.router);
-        RoutingPolicyEngine engine(std::move(policy), std::move(services),
-                                   std::move(cost_services));
 
         RouteContext route_context = build_route_context(body, info.model_name);
-        Decision decision = engine.route(route_context, want_trace);
+        Decision decision = engine->route(route_context, want_trace, services, cost_services);
 
         RouterDispatchResult result;
         result.requested_model = requested_model;
@@ -122,20 +125,6 @@ std::optional<RouterDispatchResult> router_dispatch(ServerContext& ctx, std::str
         return std::nullopt;
     }
     return router_dispatch(ctx, model, want_trace, body, collection);
-}
-
-std::set<std::string> active_policy_helper_models(ModelManager& model_manager) {
-    std::set<std::string> needed;
-    for (const auto& [name, info] : model_manager.get_supported_models()) {
-        (void)name;
-        if (!info.route_policy) {
-            continue;
-        }
-        for (const auto& helper : info.route_policy->helper_models) {
-            needed.insert(helper);
-        }
-    }
-    return needed;
 }
 
 } // namespace lemon

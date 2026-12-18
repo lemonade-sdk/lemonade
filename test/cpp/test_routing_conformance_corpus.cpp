@@ -13,6 +13,7 @@
 #include "conformance_row_checks.h"
 #include "fake_classifier_services.h"
 #include "lemon/route_decision_response.h"
+#include "lemon/route_context.h"
 #include "lemon/routing_classifier_services.h"
 #include "lemon/routing_policy.h"
 #include "lemon/routing_policy_parser.h"

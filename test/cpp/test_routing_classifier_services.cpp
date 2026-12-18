@@ -2,6 +2,7 @@
 
 #include "lemon/backends/onnxruntime/ort_server_health.h"
 #include "lemon/error_types.h"
+#include "lemon/route_context.h"
 #include "lemon/routing_classifier_services.h"
 
 #include <cmath>
@@ -1347,7 +1348,42 @@ static void test_cost_info_to_json() {
           !out.contains("cost_output_per_million") && !out.contains("latency_ms_hint"));
 }
 
+// POST /v1/routing/validate routes route_context_for_prompt() instead of a real body.
+// A request with one user message must give the same context either way, or a
+// condition that passes in /v1/routing/validate can fail on a real request.
+static void test_route_context_for_prompt_matches_a_one_message_request() {
+    for (bool with_image : {false, true}) {
+        json content = "Explain this stack trace";
+        if (with_image) {
+            content = json::array({
+                {{"type", "text"}, {"text", "Explain this stack trace"}},
+                {{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64,AAAA"}}}},
+            });
+        }
+        const json request = {
+            {"model", "router"},
+            {"messages", json::array({{{"role", "user"}, {"content", content}}})},
+            {"tools", json::array({{{"type", "function"}, {"function", {{"name", "f"}}}}})},
+            {"metadata", {{"consent", "denied"}}},
+        };
+        const RouteContext from_body = lemon::build_route_context(request, "");
+        const RouteContext from_prompt = lemon::route_context_for_prompt(
+            "Explain this stack trace", /*has_tools=*/true, with_image, /*turns=*/1,
+            {{"consent", "denied"}});
+        check(with_image ? "validate context equals a one-message request with an image"
+                         : "validate context equals a one-message request",
+              from_body.input == from_prompt.input &&
+              from_body.params.chars == from_prompt.params.chars &&
+              from_body.params.total_chars == from_prompt.params.total_chars &&
+              from_body.params.has_tools == from_prompt.params.has_tools &&
+              from_body.params.has_images == from_prompt.params.has_images &&
+              from_body.params.turn_count == from_prompt.params.turn_count &&
+              from_body.metadata == from_prompt.metadata);
+    }
+}
+
 int main() {
+    test_route_context_for_prompt_matches_a_one_message_request();
     test_embed_uses_router_embeddings_shape();
     test_semantic_similarity_loops_through_router_embeddings();
     test_run_classifier_uses_router_chat_completion();

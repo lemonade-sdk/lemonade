@@ -611,7 +611,27 @@ static void test_e2e_no_data_falls_open_to_default_model() {
           d.route_to == "Mid-GGUF" && d.default_used);
 }
 
+// The store build compiles a policy with no services; dispatch passes the live cost
+// services on each request. cost_select must rank with those, not the empty ones.
+static void test_compiled_engine_ranks_with_per_call_cost_services() {
+    const RoutingPolicyEngine compiled(parse_l0b(l0b_collection()), lemon::ClassifierServices{});
+    const CostServices services = fake_cost_services({
+        {"Cheap-GGUF", {0.1, 0.2}},
+        {"Mid-GGUF", {1.0, 2.0}},
+        {"cloud.expensive", {10.0, 20.0}},
+    });
+    const Decision with_costs =
+        compiled.route(make_route("hello"), false, lemon::ClassifierServices{}, services);
+    const Decision without_costs =
+        compiled.route(make_route("hello"), false, lemon::ClassifierServices{}, CostServices{});
+    check("a compiled cost_select engine ranks with the per-call cost services",
+          with_costs.route_to == "Cheap-GGUF" && !with_costs.default_used);
+    check("a compiled cost_select engine without cost services falls open to default",
+          without_costs.route_to == "Mid-GGUF" && without_costs.default_used);
+}
+
 int main() {
+    test_compiled_engine_ranks_with_per_call_cost_services();
     test_cheapest_wins_all_priced();
     test_tie_break_first_in_order();
     test_fallback_no_data_anywhere_yields_no_label();

@@ -2173,6 +2173,12 @@ RoutingPolicyEngine::RoutingPolicyEngine(RoutePolicy policy, ClassifierServices 
 }
 
 Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) const {
+    return route(ctx, want_trace, services_, cost_services_);
+}
+
+Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace,
+                                    const ClassifierServices& services,
+                                    const CostServices& cost_services) const {
     // Any request reaching the engine is at least one turn. build_route_context
     // floors that, but route() is also callable with a context built by hand,
     // and a zero left there would make min_turns: 1 fail and max_turns: 1 match.
@@ -2187,7 +2193,7 @@ Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) co
         request = &floored;
     }
 
-    EvalContext eval{*request, services_, want_trace, {}, {}, {}, cost_services_};
+    EvalContext eval{*request, services, want_trace, {}, {}, {}, cost_services};
 
     // First-match-wins over the compiled rules. A classifier-level quality
     // failure is already absorbed upstream by ClassifierBandCondition
@@ -2198,7 +2204,7 @@ Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) co
         for (std::size_t i = 0; i < compiled_rules_.size(); ++i) {
             if (compiled_rules_[i]->evaluate(eval)) {
                 Decision decision(policy_.rules[i], want_trace, std::move(eval.trace));
-                attach_estimated_cost(decision, cost_services_);
+                attach_estimated_cost(decision, cost_services);
                 return decision;
             }
         }
@@ -2214,7 +2220,7 @@ Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) co
     }
 
     Decision decision(policy_.default_model, want_trace, std::move(eval.trace));
-    attach_estimated_cost(decision, cost_services_);
+    attach_estimated_cost(decision, cost_services);
     return decision;
 }
 

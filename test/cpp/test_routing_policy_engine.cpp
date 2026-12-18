@@ -20,6 +20,7 @@
 #include "lemon/routing_policy.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <stdexcept>
@@ -27,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+using lemon::ClassifierServices;
+using lemon::CostServices;
 using lemon::Decision;
 using lemon::MatchExpr;
 using lemon::RouteContext;
@@ -488,7 +491,102 @@ static void test_hand_built_context_counts_as_one_turn() {
           d.route_to == "deep-llm" && d.matched_rule == "at-least-one-turn" && !d.default_used);
 }
 
+// The store build compiles a policy once with no services; each request then passes
+// the services bound to the live Router.
+static void test_compiled_engine_takes_services_per_call() {
+    lemon::testing::FakeClassifierServices pii;
+    lemon::testing::FakeClassifierServices clean;
+    pii.set_classifier_scores("pii-model", {{"PII", 0.9}, {"NO_PII", 0.1}});
+    clean.set_classifier_scores("pii-model", {{"PII", 0.1}, {"NO_PII", 0.9}});
+    const ClassifierServices pii_services = pii.make();
+    const ClassifierServices clean_services = clean.make();
+    const RoutingPolicyEngine compiled(make_pii_policy(), ClassifierServices{});
+    const RoutingPolicyEngine bound(make_pii_policy(), pii.make());
+
+    RouteContext ctx;
+    ctx.input = "my ssn is 123-45-6789";
+    const Decision flagged = compiled.route(ctx, true, pii_services, CostServices{});
+    const Decision clear = compiled.route(ctx, true, clean_services, CostServices{});
+    const Decision reference = bound.route(ctx, true);
+
+    check("per-call services drive the decision of a compiled engine",
+          flagged.route_to == "local-llm" && clear.route_to == "cloud-llm" && clear.default_used);
+    check("per-call services decide as services given at construction do",
+          flagged.route_to == reference.route_to &&
+          flagged.matched_rule == reference.matched_rule &&
+          flagged.trace.size() == reference.trace.size() &&
+          flagged.trace[0].score == reference.trace[0].score);
+}
+
+static void test_compiled_engine_is_shared_across_threads() {
+    lemon::testing::FakeClassifierServices pii;
+    lemon::testing::FakeClassifierServices clean;
+    pii.set_classifier_scores("pii-model", {{"PII", 0.9}, {"NO_PII", 0.1}});
+    clean.set_classifier_scores("pii-model", {{"PII", 0.1}, {"NO_PII", 0.9}});
+    const ClassifierServices pii_services = pii.make();
+    const ClassifierServices clean_services = clean.make();
+    const RoutingPolicyEngine compiled(make_pii_policy(), ClassifierServices{});
+
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&, t] {
+            const bool flagged = t % 2 == 0;
+            const ClassifierServices& services = flagged ? pii_services : clean_services;
+            const std::string expected = flagged ? "local-llm" : "cloud-llm";
+            for (int i = 0; i < 500; ++i) {
+                RouteContext ctx;
+                ctx.input = "request " + std::to_string(i);
+                if (compiled.route(ctx, true, services, CostServices{}).route_to != expected) {
+                    ++wrong;
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    check("one compiled engine routes concurrent requests, each with its own services",
+          wrong.load() == 0);
+}
+
+// Prints what compiling a policy per request cost. Reports only; it never fails.
+static void report_compile_cost() {
+    RoutePolicy policy;
+    policy.candidates = {"small", "big"};
+    policy.default_model = "small";
+    for (int i = 0; i < 20; ++i) {
+        policy.rules.push_back(make_rule(
+            "rule-" + std::to_string(i),
+            any_of({deterministic_leaf(json{{"regex", "\\b(err|fail)" + std::to_string(i) + "\\w*\\b"}}),
+                    deterministic_leaf(json{{"keywords_any", {"stack trace", "def "}}})}),
+            "big"));
+    }
+    RouteContext ctx;
+    ctx.input = "nothing here matches any rule";
+    constexpr int kRounds = 2000;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kRounds; ++i) {
+        RoutingPolicyEngine per_request(policy, ClassifierServices{});
+        (void)per_request.route(ctx, false);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const RoutingPolicyEngine once(policy, ClassifierServices{});
+    for (int i = 0; i < kRounds; ++i) {
+        (void)once.route(ctx, false, ClassifierServices{}, CostServices{});
+    }
+    const auto t2 = std::chrono::steady_clock::now();
+
+    auto us = [rounds = kRounds](std::chrono::steady_clock::duration d) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(d).count() / 1000.0 / rounds;
+    };
+    std::printf("[INFO] 20 regex rules: compile + route per request %.1f us, "
+                "route on a compiled engine %.1f us\n", us(t1 - t0), us(t2 - t1));
+}
+
 int main() {
+    test_compiled_engine_takes_services_per_call();
+    test_compiled_engine_is_shared_across_threads();
+    report_compile_cost();
     test_hand_built_context_counts_as_one_turn();
     test_rule_match_path();
     test_classifier_truncation_scores_by_default();

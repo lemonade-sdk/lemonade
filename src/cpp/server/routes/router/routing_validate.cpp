@@ -7,6 +7,7 @@
 
 #include "lemon/error_types.h"
 #include "lemon/model_residency.h"
+#include "lemon/route_context.h"
 #include "lemon/route_decision_response.h"
 #include "lemon/routing_classifier_services.h"
 #include "lemon/routing_policy.h"
@@ -225,17 +226,8 @@ public:
             RoutingPolicyEngine engine(std::move(policy), std::move(services),
                                        std::move(cost_services));
 
-            RouteContext route_context;
-            route_context.input = prompt;
-            route_context.params.chars = prompt.size();
-            // A test prompt is a single turn with no history, so its whole-request
-            // total is the prompt itself. Leaving this at 0 would make every
-            // min_total_chars rule untestable here.
-            route_context.params.total_chars = prompt.size();
-            route_context.params.has_images = has_images;
-            route_context.params.has_tools = has_tools;
-            route_context.params.turn_count = turns;
-            route_context.metadata = std::move(metadata);
+            RouteContext route_context = route_context_for_prompt(
+                prompt, has_tools, has_images, turns, std::move(metadata));
 
             Decision decision = engine.route(route_context, /*want_trace=*/true);
 

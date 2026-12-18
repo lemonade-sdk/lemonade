@@ -1105,6 +1105,7 @@ set(SOURCES_CORE
     src/cpp/server/parallel_requests.cpp
     src/cpp/server/system_info.cpp
     src/cpp/server/recipe_options.cpp
+    src/cpp/server/route_context.cpp
     src/cpp/server/routing_classifier_services.cpp
     src/cpp/server/routing_classifier_services_router.cpp
     src/cpp/server/thinking_controls.cpp
@@ -3296,6 +3297,7 @@ set(_ROUTING_CONFORMANCE_CORPUS_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_CONFORMANCE_CORPUS_TEST_SRC}")
     add_executable(test_routing_conformance_corpus
         test/cpp/test_routing_conformance_corpus.cpp
+        src/cpp/server/route_context.cpp
         src/cpp/server/route_decision_response.cpp
         src/cpp/server/routing_classifier_services.cpp
         src/cpp/server/thinking_controls.cpp
@@ -3875,6 +3877,7 @@ set(_ROUTING_CLASSIFIER_SERVICES_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_CLASSIFIER_SERVICES_TEST_SRC}")
     add_executable(test_routing_classifier_services
         test/cpp/test_routing_classifier_services.cpp
+        src/cpp/server/route_context.cpp
         src/cpp/server/routing_classifier_services.cpp
         src/cpp/server/thinking_controls.cpp
         src/cpp/server/routing_policy.cpp
