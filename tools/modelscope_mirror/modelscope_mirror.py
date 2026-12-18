@@ -95,6 +95,7 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
     "kokoro": {"*": ("lemonade-sdk/Kokoros", "small")},
     "vllm": {"rocm": ("lemonade-sdk/vllm-rocm", "vllm")},
     "thenoise": {"*": ("lemonade-sdk/thenoise", "thenoise")},
+    "strata": {"*": ("Niko1221/Strata", "strata")},
     "moonshine": {"*": ("lemonade-sdk/moonshine-server-rocm", "small")},
     "onnxruntime": {"*": ("lemonade-sdk/ort-server", "small")},
     "loom": {"*": ("ROCm/hrx-system", "small")},

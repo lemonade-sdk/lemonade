@@ -1,5 +1,7 @@
 #include <lemon/wrapped_server.h>
+#include <lemon/runtime_config.h>
 #include <lemon/backends/backend_utils.h>
+#include <lemon/utils/container_manager.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
@@ -50,6 +52,9 @@ utils::RequestCancelToken WrappedServer::current_request_cancel_context() {
 }
 
 namespace {
+
+// Each diagnostic container lookup delays the next readiness probe.
+constexpr int kContainerDiagnosticTimeoutSeconds = 5;
 
 std::string lower_copy(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
@@ -214,7 +219,7 @@ WrappedServer::ProcessInfo WrappedServer::get_process_info() const {
     if (!process_) {
         return {};
     }
-    return {process_->handle().pid, process_->command_line()};
+    return {process_->handle().pid, process_->command_line(), process_->in_container()};
 }
 
 int WrappedServer::get_backend_port() const {
@@ -603,17 +608,41 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
     const std::string normalized_endpoint = normalize_endpoint(endpoint);
     std::string health_url = get_base_url() + normalized_endpoint;
 
-    // Use global default if not specified
-    if (timeout_seconds == 0) {
-        timeout_seconds = utils::HttpClient::get_default_timeout();
+    // Startup has a separate deadline, not an inference deadline.
+    if (timeout_seconds <= 0) {
+        timeout_seconds = kDefaultStartupTimeoutSeconds;
+    }
+    // The automatic policy preserves larger legacy values; an explicit
+    // backend_startup_timeout_seconds takes precedence.
+    if (auto* config = RuntimeConfig::global()) {
+        timeout_seconds = config->backend_startup_timeout_seconds(timeout_seconds);
     }
 
-    std::cout << "Waiting for " + server_name_ + " to be ready (timeout: " << timeout_seconds << "s)..." << std::endl;
-    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready..." << std::endl;
+    std::cout << "Waiting for " + server_name_ + " to be ready at " << health_url
+              << " (timeout: " << timeout_seconds << "s)..." << std::endl;
+    LOG(DEBUG, "WrappedServer") << "Waiting for " + server_name_ + " to be ready at " << health_url
+                                << "..." << std::endl;
 
-    const long max_attempts = (timeout_seconds * 1000) / poll_interval_ms;
+    std::string container_name;
+    bool track_address = false;
+    {
+        std::lock_guard<std::mutex> lock(process_mutex_);
+        if (const auto* container = dynamic_cast<const ContainerProcess*>(process_.get())) {
+            container_name = container->name();
+            // Rootless Podman is probed through a port published on 127.0.0.1,
+            // where the container's own address says nothing about the probe.
+            track_address = is_debug() && host_ != "127.0.0.1";
+        }
+    }
+    std::string last_probe;
 
-    for (long i = 0; i < max_attempts; i++) {
+    // Compare elapsed seconds rather than adding a potentially large legacy
+    // timeout to a steady_clock time point (which can overflow).
+    const auto started = std::chrono::steady_clock::now();
+    auto last_log = started;
+
+    while (std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now() - started).count() < timeout_seconds) {
         if (load_cancel_ && load_cancel_->load()) {
             LOG(WARNING, "WrappedServer") << server_name_ << " load cancelled" << std::endl;
             return false;
@@ -630,20 +659,44 @@ bool WrappedServer::wait_for_ready(const std::string& endpoint, long timeout_sec
 
         // Try health endpoint
         if (utils::HttpClient::is_reachable(
-                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback)) {
+                health_url, 1, utils::HttpSecurityPolicy::TrustedLoopback, false, last_probe)) {
             LOG(INFO, "WrappedServer") << server_name_ << " is ready at " << get_base_url() << std::endl;
             return true;
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
 
-        // Print progress every 10 seconds
-        if (i % 100 == 0 && i > 0) {
-            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "..." << std::endl;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_log >= std::chrono::seconds(10)) {
+            std::string container_note;
+            if (track_address) {
+                try {
+                    container_note = "; " + container_name + " network address now: " +
+                                     utils::ContainerManager::global().describe_address(
+                                         container_name, kContainerDiagnosticTimeoutSeconds);
+                } catch (const std::exception& e) {
+                    container_note = "; " + container_name + " address lookup failed: " + e.what();
+                }
+            }
+            LOG(DEBUG, "WrappedServer") << "Still waiting for " + server_name_ + "... last probe of "
+                                        << health_url << ": " << last_probe << container_note
+                                        << std::endl;
+            last_log = now;
         }
     }
 
     LOG(ERROR, "WrappedServer") << server_name_ + " failed to start within timeout" << std::endl;
+    // start_server() stops the container next, which removes it.
+    if (!container_name.empty()) {
+        std::string state;
+        try {
+            state = utils::ContainerManager::global().describe(container_name,
+                                                               kContainerDiagnosticTimeoutSeconds);
+        } catch (const std::exception& e) {
+            state = std::string("lookup failed: ") + e.what();
+        }
+        LOG(ERROR, "WrappedServer") << container_name << " at timeout: " << state << std::endl;
+    }
     return false;
 }
 
@@ -894,7 +947,7 @@ void WrappedServer::forward_streaming_request(const std::string& endpoint,
     try {
         if (sse) {
             // Use StreamingProxy to forward the SSE stream with telemetry callback
-            // Use INFERENCE_TIMEOUT_SECONDS (0 = infinite) as chat completions can take a long time
+            // Inference has no fixed total deadline; cancellation remains active.
             StreamingProxy::forward_sse_stream(url, request_body, sink,
                 [telemetry_callback](const StreamingProxy::TelemetryData& telemetry) {
                     if (telemetry_callback) {

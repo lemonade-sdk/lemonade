@@ -238,18 +238,27 @@ jobs:
         run: |
           set -e
           bash .github/scripts/retry.sh timeout 300 add-apt-repository -y ppa:lemonade-team/stable
-          # apt-get update exits 0 when an index fails to download, and Ubuntu
-          # ships its own lemonade-server, so without the candidate check apt
-          # would install that one whenever the PPA index is missing.
-          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-cache madison lemonade-server | grep -q "lemonade-team/stable" && apt-get install -y lemonade-server'
-          installed="$(dpkg-query -W -f='${Version}' lemonade-server)"
-          echo "Installed stable version: ${installed}"
-          candidates="$(apt-cache madison lemonade-server)"
-          if ! awk -F' *[|] *' '$3 ~ /lemonade-team\/stable/ { print $2 }' <<<"$candidates" | grep -Fx -- "$installed" >/dev/null; then
-            echo "::error title=Stable baseline is not from the PPA::lemonade-server ${installed} is not a version offered by ppa:lemonade-team/stable, so this would not test an upgrade from the last stable release."
-            echo "$candidates"
-            exit 1
-          fi
+          # Ubuntu ships its own lemonade-server and apt-get update exits 0 when
+          # an index fails to download, so the version is pinned to the newest
+          # one the PPA offers instead of taking apt's candidate. No PPA version
+          # listed means its index is missing, which the retry covers.
+          latest_stable() {
+            apt-cache madison lemonade-server \
+              | awk -F' *[|] *' '$3 ~ /lemonade-team\/stable/ { print $2 }' \
+              | {
+                  best=""
+                  while read -r v; do
+                    if [ -z "$best" ] || dpkg --compare-versions "$v" gt "$best"; then best="$v"; fi
+                  done
+                  [ -n "$best" ] && echo "$best"
+                }
+          }
+          install_stable() {
+            apt-get update && stable="$(latest_stable)" && apt-get install -y "lemonade-server=${stable}"
+          }
+          export -f latest_stable install_stable
+          bash .github/scripts/retry.sh bash -c install_stable
+          echo "Installed stable version: $(dpkg-query -W -f='${Version}' lemonade-server)"
 
       - name: Start stable lemond
         uses: ./.github/actions/start-lemond-service

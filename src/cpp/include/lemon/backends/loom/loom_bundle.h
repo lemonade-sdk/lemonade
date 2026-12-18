@@ -120,8 +120,8 @@ bool records_quick_start(const json& info, const std::string& target);
 // 8 MiB RLIMIT_MEMLOCK on Linux).
 inline constexpr const char* kPreloadFlag = "--parameter_mode=preload";
 
-// loom-serve rejects a memory limit on a fixed pool, so a custom --memory_bytes
-// drops the recorded backing and size before custom arguments are appended.
+// Fixed pools reject a memory limit and prewarm. A custom limit may be smaller
+// than the recorded prewarm, so either override replaces all three pool settings.
 std::vector<std::string> serve_args(const QuickStart& quick_start,
                                     bool preload, const std::string& custom_args);
 

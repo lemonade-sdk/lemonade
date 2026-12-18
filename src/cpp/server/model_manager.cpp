@@ -821,7 +821,25 @@ RegistrySearchResponse ModelManager::search_registry(const std::string& source_n
 }
 
 void ModelManager::delete_model(const std::string& model_name) {
-    auto info = get_model_info(model_name);
+    const auto published = store_.current();
+    auto known_models = published->models;
+    if (published->reasons) {
+        const auto& hidden = published->reasons->hidden;
+        known_models.insert(hidden.begin(), hidden.end());
+    }
+    // Prefer the existing visible name mapping. Hidden rows are only
+    // addressable here for cleanup, not for loading or listing.
+    std::string key = published->canonical_for(model_name);
+    if (key.empty()) {
+        const auto aliases = models::compute_model_alias_maps(known_models);
+        const auto alias = aliases.public_model_aliases.find(model_name);
+        key = alias == aliases.public_model_aliases.end() ? model_name : alias->second;
+    }
+    const auto found = known_models.find(key);
+    if (found == known_models.end()) {
+        throw std::runtime_error("Model not found: " + model_name);
+    }
+    auto info = found->second;
     std::string canonical_model_name = info.model_name;
 
     LOG(INFO, "ModelManager") << "Deleting model: " << canonical_model_name << std::endl;
@@ -854,8 +872,7 @@ void ModelManager::delete_model(const std::string& model_name) {
     // caller hears and what the registry loses.
     // Who else claims these bytes is a question about the published set, and that
     // set stays valid for the whole disk walk because this holds it.
-    const auto published = store_.read();
-    const models::DeleteReport report = artifacts_->delete_artifacts(info, published->models);
+    const models::DeleteReport report = artifacts_->delete_artifacts(info, known_models);
 
     // Bytes outside the models directory belong to whoever placed them. A user
     // registration is the only record of such a model, so forgetting it is the
@@ -871,6 +888,9 @@ void ModelManager::delete_model(const std::string& model_name) {
 
     forget_registered_model(canonical_model_name);
     store_.patch_removed(canonical_model_name);
+    if (published->find(key) == nullptr) {
+        store_.invalidate();
+    }
 }
 
 void ModelManager::register_user_model(const std::string& model_name,
