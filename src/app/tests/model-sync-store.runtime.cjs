@@ -176,6 +176,31 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
     polls[1].resolve(healthSync);
     await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 3, 'new server finishes');
 
+    for (const acknowledgeOnReturn of [true, false]) {
+      modelSyncStore.dismissResult();
+      const before = polls.length;
+      const submission = modelSyncStore.startSync();
+      const ack = starts.at(-1);
+      const id = healthSync.completed_sync_id + 1;
+      const acknowledge = async () => {
+        ack.resolve({ status: 'in_progress', sync_id: id });
+        await submission;
+      };
+      await switchServer(55443);
+      if (!acknowledgeOnReturn) await acknowledge();
+      assert.equal(polls.length, before, 'a late acknowledgment must not poll another server');
+      healthSync = { status: 'failed', sync_id: id, completed_sync_id: id };
+      await switchServer(55442);
+      if (acknowledgeOnReturn) await acknowledge();
+      assert.equal(polls.length, before + 1, 'reconcile a sync completed while away');
+      polls.at(-1).resolve({ ...healthSync, terminal_error: 'interrupted update' });
+      await waitFor(() => modelSyncStore.snapshot().result?.sync_id === id, 'recover the missed result');
+      modelSyncStore.dismissResult();
+      await switchServer(55443);
+      await switchServer(55442);
+      assert.equal(polls.length, before + 1, 'a dismissed completion must not return');
+    }
+
     unsubscribe();
     console.log('Model sync store checks passed.');
   } finally {

@@ -43,6 +43,9 @@ class ModelSyncStore {
   // completed_sync_id already accounted for on this connection. Results at or
   // below it finished before this client looked, so they are not news.
   private baseline: number | null = null;
+  // A sync may finish while its POST is still in flight and the client is away.
+  // Remember only where to resume. Results always come from a fresh status read.
+  private pending = new Map<string, { baseline: number }>();
   private lastHealthSync: HealthModelSync | undefined;
 
   snapshot(): ModelSyncSnapshot {
@@ -71,7 +74,14 @@ class ModelSyncStore {
   async startSync(models?: string[]): Promise<void> {
     if (isModelSyncRunning(this.state)) return;
     this.set({ submitting: true, error: null, result: null });
-    await this.observe(api.startModelSync(models), outcome => {
+    const server = api.baseUrl;
+    const submission = { baseline: this.baseline ?? 0 };
+    this.pending.set(server, submission);
+    const request = api.startModelSync(models).catch(error => {
+      if (this.pending.get(server) === submission) this.pending.delete(server);
+      throw error;
+    });
+    await this.observe(request, outcome => {
       if ('error' in outcome) {
         this.set({ submitting: false, error: outcome.error });
         return;
@@ -102,11 +112,13 @@ class ModelSyncStore {
     const sync = snapshot.health?.model_sync;
     if (!sync || sync === this.lastHealthSync) return;
     this.lastHealthSync = sync;
-    if (this.baseline === null || sync.completed_sync_id < this.baseline) {
-      // First look on this connection, or the server restarted and its ids began again.
+    this.baseline ??= this.pending.get(api.baseUrl)?.baseline ?? sync.completed_sync_id;
+    if (sync.completed_sync_id < this.baseline) {
+      // The server restarted and its ids began again.
+      this.pending.delete(api.baseUrl);
       this.baseline = sync.completed_sync_id;
     }
-    if (sync.status === 'in_progress' || sync.completed_sync_id > (this.baseline ?? sync.completed_sync_id)) this.poll();
+    if (sync.status === 'in_progress' || sync.completed_sync_id > this.baseline) this.poll();
   }
 
   private poll(): void {
@@ -128,6 +140,8 @@ class ModelSyncStore {
       }
       const completed = status.completed_sync_id ?? status.sync_id;
       const isNews = this.baseline === null || completed > this.baseline || this.state.active !== null;
+      const submission = this.pending.get(api.baseUrl);
+      if (submission && completed > submission.baseline) this.pending.delete(api.baseUrl);
       this.baseline = completed;
       this.set({
         active: null,
