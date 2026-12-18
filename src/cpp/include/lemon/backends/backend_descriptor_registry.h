@@ -43,6 +43,12 @@ const std::string& default_mode_for(const std::string& recipe);
 // `label`, as llamacpp serves `classification` only with `systemone`.
 bool recipe_gates_mode_on(const std::string& recipe, const std::string& label);
 
+// A model answers /v1/systemone when it is a classification model with the
+// `systemone` label on a recipe that serves that mode. The label alone is not
+// enough: an ONNX classifier can carry it too.
+bool is_decision_model(ModelType type, const std::vector<std::string>& labels,
+                       const std::string& recipe);
+
 // True if the recipe's backend can serve `mode`. Recipes with no registered
 // descriptor accept any mode: their routing is decided by the collection, not
 // by a backend that could reject the request.

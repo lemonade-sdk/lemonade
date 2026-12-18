@@ -148,7 +148,24 @@ void check_server_model_registry() {
 
 } // namespace
 
+// One rule decides whether a model answers /v1/systemone; each case breaks one part.
+void check_is_decision_model() {
+    using lemon::backends::is_decision_model;
+    const std::vector<std::string> decision = {"classification", "systemone"};
+    check("a llamacpp classifier with systemone is a decision model",
+          is_decision_model(ModelType::CLASSIFICATION, decision, "llamacpp"));
+    check("an flm classifier with systemone is a decision model",
+          is_decision_model(ModelType::CLASSIFICATION, decision, "flm"));
+    check("an onnxruntime classifier with systemone is not a decision model",
+          !is_decision_model(ModelType::CLASSIFICATION, decision, "onnxruntime"));
+    check("a classifier without systemone is not a decision model",
+          !is_decision_model(ModelType::CLASSIFICATION, {"classification"}, "llamacpp"));
+    check("a chat model with systemone is not a decision model",
+          !is_decision_model(ModelType::LLM, {"systemone"}, "llamacpp"));
+}
+
 int main() {
+    check_is_decision_model();
     const auto entries = lemon::backends::all_backend_capabilities();
     check("registry exposes at least one backend", !entries.empty());
 

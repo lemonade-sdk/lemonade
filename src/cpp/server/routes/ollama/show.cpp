@@ -17,10 +17,9 @@ json build_ollama_capabilities(const ModelInfo& info) {
     json capabilities = json::array();
     ModelType model_type = get_model_type_from_labels(info.labels);
 
-    // The same check /v1/systemone makes. Like Ollama, a decision model reports only
-    // `decision` and the inputs it takes, which sends the Ollama CLI to /v1/systemone.
-    if (model_type == ModelType::CLASSIFICATION && has_label(info.labels, "systemone") &&
-        backends::recipe_gates_mode_on(info.recipe, "systemone")) {
+    // Like Ollama, a decision model reports only `decision` and the inputs it
+    // takes, which sends the Ollama CLI to /v1/systemone.
+    if (backends::is_decision_model(model_type, info.labels, info.recipe)) {
         capabilities.push_back("decision");
         if (has_label(info.labels, "vision")) {
             capabilities.push_back("vision");

@@ -187,8 +187,7 @@ protected:
         // Refused before the load: a chat model would take an LLM slot, and evict
         // the user's chat model, only to fail.
         if (const auto info = ctx_.router->try_get_model_info(req.model)) {
-            if (!has_label(info->labels, "systemone") || info->type != ModelType::CLASSIFICATION ||
-                !backends::recipe_gates_mode_on(info->recipe, "systemone")) {
+            if (!backends::is_decision_model(info->type, info->labels, info->recipe)) {
                 write_openai_error(res, kNotDecisionModel,
                     "model '" + req.model + "' is not a SystemOne decision model (it needs "
                     "the 'classification' and 'systemone' labels on a backend that answers "

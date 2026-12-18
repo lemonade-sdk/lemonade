@@ -54,6 +54,12 @@ bool recipe_gates_mode_on(const std::string& recipe, const std::string& label) {
     return false;
 }
 
+bool is_decision_model(ModelType type, const std::vector<std::string>& labels,
+                       const std::string& recipe) {
+    return type == ModelType::CLASSIFICATION && has_label(labels, "systemone") &&
+           recipe_gates_mode_on(recipe, "systemone");
+}
+
 const std::string& default_mode_for(const std::string& recipe) {
     static const std::string kChat = "chat";
     const std::vector<std::string>& modes = supported_modes_for(recipe);
