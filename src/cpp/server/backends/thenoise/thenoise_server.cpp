@@ -801,10 +801,9 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
     body.erase("out");
     json status;
     HttpResponse content;
-    // Preserve the synchronous image request's configurable HTTP deadline.
-    const auto timeout = HttpClient::get_default_timeout();
-    auto result = run_job(kind, body, current_request_cancel_context(), status, content,
-                          120, std::chrono::seconds(timeout > 0 ? timeout : 300));
+    // Like video jobs, image jobs have no total render deadline. The bounded
+    // control/content requests and explicit cancellation still apply.
+    auto result = run_job(kind, body, current_request_cancel_context(), status, content);
     if (!result.is_null()) return result;
     const auto type = content.headers.find("content-type");
     if (type == content.headers.end() ||
@@ -838,6 +837,13 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
         return request.contains(key) && !request[key].is_null();
     };
     if (supplied("image")) body["image"] = request["image"];
+    if (supplied("end_image")) body["end_image"] = request["end_image"];
+    json references = json::array();
+    if (supplied("control_video")) references.push_back({{"media", request["control_video"]}});
+    if (supplied("reference_media")) {
+        for (const auto& item : request["reference_media"]) references.push_back(item);
+    }
+    if (!references.empty()) body["references"] = std::move(references);
     const auto option = [&](const char* key, const char* target, bool zero_is_unset = false) {
         if (supplied(key)) {
             body[target] = request[key];

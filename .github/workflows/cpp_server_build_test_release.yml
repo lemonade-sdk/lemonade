@@ -1743,9 +1743,63 @@ jobs:
           lemonade backends install ${{ matrix.install }}
 
       - name: Run tests
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
           set -e
+          if [ "${{ matrix.name }}" = "halogen" ]; then
+            lemonade config set backend_startup_timeout_seconds=180
+          fi
           .venv/bin/python test/${{ matrix.script }} ${{ matrix.extra_args }} --cli-binary lemonade
+
+      # lemond's log alone cannot tell a wrong container address from a network
+      # or /health fault, and Cleanup removes the containers, so record what
+      # Docker and the host see now. Written to server-logs/ for the artifact.
+      - name: Capture container diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set +e
+          mkdir -p server-logs
+          DOCKER=docker
+          if ! timeout 20 docker info > /dev/null 2>&1; then
+            DOCKER="sudo -n docker"
+          fi
+          d() { timeout 30 $DOCKER "$@"; }
+          # lemond names its containers and networks lemonade-<its port>-..., and
+          # other jobs on this runner host can share the container daemon, so
+          # print nothing about theirs.
+          mine() { grep "^lemonade-${LEMONADE_PORT}-"; }
+          {
+            echo "=== docker ps -a (this lemond's containers) ==="
+            d ps -a --filter label=ai.lemonade --format '{{.Names}}  {{.Image}}  {{.Status}}' | mine
+            echo "=== docker network ls (this lemond's networks) ==="
+            d network ls --filter label=ai.lemonade --format '{{.Name}}  {{.ID}}' | mine
+            names=$(d ps -a --filter label=ai.lemonade --format '{{.Names}}' | mine)
+            if [ -z "$names" ]; then
+              echo "No containers of the lemond on port ${LEMONADE_PORT:-<unset: lemond never answered /live>}"
+            fi
+            for name in $names; do
+              echo "=== $name: State (includes Health) ==="
+              d inspect --type container --format '{{json .State}}' "$name"
+              echo "=== $name: NetworkSettings ==="
+              d inspect --type container --format '{{json .NetworkSettings}}' "$name"
+              echo "=== $name: network $name ==="
+              d network inspect "$name"
+              echo "=== $name: logs (last 200 lines) ==="
+              d logs --tail 200 "$name"
+              port=$(d inspect --type container --format '{{index .Config.Labels "ai.lemonade.port"}}' "$name")
+              for addr in $(d inspect --type container --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$name"); do
+                echo "=== $name: host -> http://$addr:$port/health ==="
+                timeout 10 ip route get "$addr"
+                timeout 10 curl -sS -m 5 -o /dev/null -w '%{http_code}\n' "http://$addr:$port/health"
+              done
+              echo "=== $name: inside -> http://127.0.0.1:$port/health ==="
+              d exec "$name" sh -c "curl -sS -m 5 -w '\n%{http_code}\n' http://127.0.0.1:$port/health || wget -qO- -T 5 http://127.0.0.1:$port/health || python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:$port/health', timeout=5).status)\""
+            done
+          } 2>&1 | tee server-logs/container-diagnostics.txt
+          exit 0
 
       - name: Capture and upload server logs
         if: always()

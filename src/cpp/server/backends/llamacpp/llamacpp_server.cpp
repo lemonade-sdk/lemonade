@@ -1171,11 +1171,11 @@ json LlamaCppServer::get_slots() {
 }
 
 json LlamaCppServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
-    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body);
+    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body, 0);
 }
 
 json LlamaCppServer::tokenize(const json& request_body) {
-    return forward_request("/tokenize", request_body);
+    return forward_request("/tokenize", request_body, 0);
 }
 
 json LlamaCppServer::responses(const json& request) {

@@ -1728,6 +1728,8 @@ json Router::get_all_loaded_models() const {
         model_info["backend_url"] = server->get_address();  // For debugging port issues
         const WrappedServer::ProcessInfo process_info = server->get_process_info();
         model_info["pid"] = process_info.pid;
+        // pid is the podman/docker client, not the server inside the container.
+        if (process_info.in_container) model_info["memory_used_bytes"] = nullptr;
         if (!process_info.launch_command.empty()) {
             model_info["launch_command"] = process_info.launch_command;
         }
@@ -3170,7 +3172,7 @@ void Router::chat_completion_stream(const std::string& request_body, httplib::Da
             const std::string forwarded = context.hides_usage() || context.hides_verbose()
                 ? body.dump() : request_body;
             server->forward_streaming_request("/v1/chat/completions", forwarded,
-                context.enabled() ? context_sink : telemetry_sink, true, 0,
+                context.enabled() ? context_sink : telemetry_sink, true, utils::HttpClient::kNoTimeout,
                 [this, identity, span, accumulated_text, accumulated_reasoning, accumulated_tool_calls, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
@@ -3296,7 +3298,7 @@ void Router::completion_stream(const std::string& request_body, httplib::DataSin
                 if (request_json.contains("max_tokens")) span->set_attribute("llm.config.max_tokens", request_json["max_tokens"]);
             }
 
-            server->forward_streaming_request("/v1/completions", request_body, telemetry_sink, true, 0,
+            server->forward_streaming_request("/v1/completions", request_body, telemetry_sink, true, utils::HttpClient::kNoTimeout,
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
@@ -3408,7 +3410,7 @@ void Router::responses_stream(const std::string& request_body, httplib::DataSink
                 if (request_json.contains("max_tokens")) span->set_attribute("llm.config.max_tokens", request_json["max_tokens"]);
             }
 
-            server->forward_streaming_request("/v1/responses", request_body, telemetry_sink, true, 0,
+            server->forward_streaming_request("/v1/responses", request_body, telemetry_sink, true, utils::HttpClient::kNoTimeout,
                 [this, identity, span, accumulated_text, server](
                     const StreamingProxy::TelemetryData& telemetry) {
                     if (!telemetry.error_message.empty()) {
