@@ -1,0 +1,193 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1497.068961,
+                "mean": 1492.7134606666666,
+                "min": 1484.464435,
+                "p50": 1496.606986,
+                "p95": 1497.0227634999999
+              },
+              "failed_runs": 0,
+              "input_tokens": 3214,
+              "memory_peak_gb": 22.1,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 2609.346559218527,
+                "mean": 2600.7012823799355,
+                "method": "backend",
+                "min": 2596.2989411236304,
+                "p50": 2596.4583467976477,
+                "p95": 2608.057737976439,
+                "samples": 3
+              },
+              "tps": {
+                "max": 77.88672810153152,
+                "mean": 76.66028202911696,
+                "method": "backend",
+                "min": 75.97842212811562,
+                "p50": 76.11569585770371,
+                "p95": 77.70962487714874,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1237.916,
+                "mean": 1235.8273333333334,
+                "method": "backend_prefill",
+                "min": 1231.726,
+                "p50": 1237.84,
+                "p95": 1237.9084,
+                "samples": 3
+              },
+              "vram_peak_gb": 18.063282012939453
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 17007.283843,
+                "mean": 16994.17858133333,
+                "min": 16972.770426,
+                "p50": 17002.481475,
+                "p95": 17006.8036062
+              },
+              "failed_runs": 0,
+              "input_tokens": 24794,
+              "memory_peak_gb": 24.6,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 1502.2571422650965,
+                "mean": 1500.7178970519215,
+                "method": "backend",
+                "min": 1499.8033148956044,
+                "p50": 1500.0932339950627,
+                "p95": 1502.0407514380931,
+                "samples": 3
+              },
+              "tps": {
+                "max": 44.50211502157181,
+                "mean": 43.99988841338001,
+                "method": "backend",
+                "min": 43.651969737697605,
+                "p50": 43.84558048087063,
+                "p95": 44.43646156750169,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 16531.501,
+                "mean": 16521.435,
+                "method": "backend_prefill",
+                "min": 16504.498,
+                "p50": 16528.306,
+                "p95": 16531.181500000002,
+                "samples": 3
+              },
+              "vram_peak_gb": 20.78215789794922
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-18T05:00:31Z",
+      "accuracy": {
+        "passed": 40,
+        "total": 45,
+        "score": 0.8889,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-day-fwd",
+            "response": " from Monday, I need to count 10 days forward through the week.\n\nMonday (day 1) \u2192 Tuesday (day 2) \u2192 Wednesday (day 3) \u2192 Thursday (day 4) \u2192 Friday (day 5) \u2192 Saturday (day 6) \u2192 Sunday (day 7) \u2192 Monday (day 8) \u2192 Tuesday (day 9) \u2192 Wednesday (day 10)\n\n10 days after Monday is Wednesday.\n\nAnswer: Wednesday",
+            "cut_off": false
+          },
+          {
+            "id": "reason-day-back",
+            "response": "If today is Wednesday, then 3 days ago would be Monday.\n\nAnswer: Monday",
+            "cut_off": false
+          },
+          {
+            "id": "tool-weather",
+            "response": "[{\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}, {\"arguments\": \"{\\\"amount\\\":100,\\\"from_currency\\\":\\\"EUR\\\",\\\"to_currency\\\":\\\"USD\\\"}\", \"name\": \"convert_currency\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-currency",
+            "response": "[{\"arguments\": \"{\\\"amount\\\":50,\\\"from_currency\\\":\\\"USD\\\",\\\"to_currency\\\":\\\"EUR\\\"}\", \"name\": \"convert_currency\"}, {\"arguments\": \"{\\\"city\\\":\\\"Paris\\\",\\\"unit\\\":\\\"celsius\\\"}\", \"name\": \"get_weather\"}]",
+            "cut_off": false
+          },
+          {
+            "id": "tool-event",
+            "response": "[{\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}, {\"arguments\": \"{\\\"attendees\\\":[\\\"alice\\\", \\\"bob\\\"],\\\"date\\\":\\\"2026-11-05\\\",\\\"title\\\":\\\"Design review\\\"}\", \"name\": \"create_event\"}]",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-18T05:00:31Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1094",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "50206837172",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/50206837172",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s03-d01-154841358903"
+}
