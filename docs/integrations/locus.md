@@ -72,6 +72,8 @@ print(agent.run_sync("What is the weather in Paris?").text)
 Models that Lemonade routes to a cloud provider (see [Cloud Offload](../guide/configuration/cloud.md)) appear in the same catalog as local ones, so switching an agent between them is a change of model name:
 
 ```python
+from locus.agent import Agent
+
 LEMONADE = {"base_url": "http://localhost:13305/api/v1", "api_key": "lemonade"}
 
 local = Agent(model="openai-compatible:Qwen3.5-2B-GGUF", model_kwargs=LEMONADE)
@@ -85,5 +87,5 @@ cloud = Agent(model="openai-compatible:fireworks.kimi-k2p5", model_kwargs=LEMONA
 | Symptom | Check |
 |---|---|
 | `ModuleNotFoundError: No module named 'openai'` | Install the extra: `pip install "locus-sdk[openai]"`. |
-| The agent answers without calling the tool | The model lacks tool calling. Pick one with the `tool-calling` label in `lemonade list`. |
+| The agent answers without calling the tool | The model lacks tool calling. Pick one with the `tool-calling` [label](../api/openai.md#model-labels); `GET /v1/models` lists each model's labels. |
 | A warning that no context window is known | Pass `context_window=` to `Agent` with the model's context size. |
