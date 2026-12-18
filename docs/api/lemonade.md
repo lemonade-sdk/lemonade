@@ -2513,7 +2513,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `models` | No | Cloud providers: upstream model ids to register in addition to the ones the provider lists, for a provider with no `/models` endpoint or one that omits a model. Replaces the declared list; pass `[]` to clear it. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `subscribe` | No | Only applies when `stream` is `true`. If `false`, the server owns the download and answers at once with a snapshot of its job, which [`GET /v1/downloads`](#get-v1downloads) and [`POST /v1/downloads/control`](#post-v1downloadscontrol) then report and control. With `true`, closing the stream cancels the download. Defaults to `true`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
-Errors carry an `error` string, except a cloud provider's field that has the right type but fails the provider checks, which carries an `error` object: a missing or empty `provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name` or `auth_header_prefix`, or an `http://` base URL without `allow_insecure_http`.
+Errors carry an `error` string, except a cloud provider's field that has the right type but fails the provider checks, which carries an `error` object: a missing or empty `provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name`, `auth_header_prefix` or `models`, or an `http://` base URL without `allow_insecure_http`.
 
 ### Install a Cloud Provider
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
@@ -2759,7 +2759,7 @@ A `progress` event reports one file; a `complete` event follows the last one, an
 | `400` |  | A cloud install is missing `provider` or `base_url`, or one is empty |
 | `400` |  | `provider` is longer than 64 characters or not lowercase `[a-z0-9_-]` |
 | `400` |  | `base_url` does not start with `https://` or `http://`, has no host, or contains whitespace |
-| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character, or `models` has more than 256 entries, a repeated id, or an id that is empty, over 256 characters or contains whitespace or a control character |
+| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character, or `models` has more than 256 entries, a repeated id, two ids that register under one model name, or an id that is empty, over 256 characters, contains whitespace or a control character, or names a model that is not a chat model |
 | `400` | `insecure_http_requires_opt_in` | The provider's base URL is `http://`, an API key would be sent to it, and neither this request nor an earlier install sets `allow_insecure_http` |
 | `500` |  | The request fails unexpectedly |
 <!-- END GENERATED: lemonade.install -->

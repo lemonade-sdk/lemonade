@@ -3136,6 +3136,12 @@ class EndpointTests(ServerTestBase):
         listing_url, stop_listing = self._start_mock_cloud_provider(
             ["vendor.model-a"], chat_handler=chat_response
         )
+        # A run that was killed part-way leaves its declared list in config.json.
+        requests.post(
+            f"{self.base_url}/uninstall",
+            json={"backend": "cloud", "provider": provider},
+            timeout=TIMEOUT_DEFAULT,
+        )
         try:
             resp = install(base_url)
             self.assertEqual(resp.status_code, 200, resp.text)
@@ -3178,8 +3184,18 @@ class EndpointTests(ServerTestBase):
             ids = listed_ids()
             self.assertEqual(ids.count(f"{provider}.vendor.model-a"), 1, ids)
 
-            resp = install(base_url, models=["has space"])
-            self.assertEqual(resp.status_code, 400, resp.text)
+            # Every refused list leaves the declared one as it was.
+            for refused in (
+                ["has space"],
+                ["foo", f"{provider}/foo"],
+                ["text-embedding-3-small"],
+                [7],
+                "vendor.model-a",
+            ):
+                resp = install(base_url, models=refused)
+                self.assertEqual(resp.status_code, 400, f"{refused}: {resp.text}")
+            resp = install(base_url)
+            self.assertEqual(resp.json()["models"], declared)
 
             resp = install(base_url, models=[])
             self.assertEqual(resp.status_code, 200, resp.text)

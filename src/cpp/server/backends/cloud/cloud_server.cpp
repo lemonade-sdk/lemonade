@@ -1536,17 +1536,19 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
         return {};
     }
 
+    const std::vector<std::string> declared = registry.models_for(provider);
     std::vector<ModelInfo> models;
     try {
         models = discover_models(provider, api_key, base_url, insecure_allowed,
                                  registry.auth_header_for(provider),
-                                 registry.wire_format_for(provider));
+                                 registry.wire_format_for(provider),
+                                 /*listing_optional=*/!declared.empty());
     } catch (const std::exception& e) {
         LOG(WARNING, "CloudServer") << "Cloud listing threw for '" << provider << "': "
                                     << e.what() << std::endl;
         models.clear();
     }
-    append_declared_models(provider, registry.models_for(provider), models);
+    append_declared_models(provider, declared, models);
     return models;
 }
 
@@ -1555,11 +1557,25 @@ void CloudServer::append_declared_models(const std::string& provider,
                                          std::vector<ModelInfo>& models) {
     size_t added = 0;
     for (const auto& upstream_id : declared) {
+        if (!is_chat_model(json{{"id", upstream_id}})) {
+            LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
+                                  << provider << "' is not registered: it does not look like "
+                                  << "a chat model" << std::endl;
+            continue;
+        }
         ModelInfo info = build_discovered_model(provider, json{{"id", upstream_id}}, nullptr);
-        const bool listed = std::any_of(models.begin(), models.end(), [&](const ModelInfo& m) {
+        const auto taken = std::find_if(models.begin(), models.end(), [&](const ModelInfo& m) {
             return m.checkpoint() == upstream_id || m.model_name == info.model_name;
         });
-        if (listed) continue;
+        if (taken != models.end()) {
+            if (taken->checkpoint() != upstream_id) {
+                LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
+                                      << provider << "' is not registered: '" << taken->model_name
+                                      << "' already stands for '" << taken->checkpoint() << "'"
+                                      << std::endl;
+            }
+            continue;
+        }
         models.push_back(std::move(info));
         ++added;
     }
@@ -1569,12 +1585,30 @@ void CloudServer::append_declared_models(const std::string& provider,
     }
 }
 
+std::string CloudServer::validate_declared_models(const std::string& provider,
+                                                  const std::vector<std::string>& declared) {
+    for (size_t i = 0; i < declared.size(); ++i) {
+        if (!is_chat_model(json{{"id", declared[i]}})) {
+            return "Model id '" + declared[i] + "' does not look like a chat model";
+        }
+        const std::string name = build_public_name(provider, declared[i]);
+        for (size_t j = 0; j < i; ++j) {
+            if (declared[j] != declared[i] && build_public_name(provider, declared[j]) == name) {
+                return "Model ids '" + declared[j] + "' and '" + declared[i] +
+                       "' would both register as '" + name + "'";
+            }
+        }
+    }
+    return "";
+}
+
 std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
                                                      const std::string& api_key,
                                                      const std::string& base_url,
                                                      bool allow_insecure_http,
                                                      const CloudProviderRegistry::AuthHeader& auth_header,
-                                                     const std::string& wire_format) {
+                                                     const std::string& wire_format,
+                                                     bool listing_optional) {
     std::vector<ModelInfo> models;
     if (api_key.empty()) {
         return models;
@@ -1603,6 +1637,14 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         return models;
     }
 
+    const bool no_such_endpoint = response.status_code == 404 || response.status_code == 405 ||
+                                  response.status_code == 501;
+    if (listing_optional && no_such_endpoint) {
+        LOG(DEBUG, "Cloud") << "GET " << url << " returned HTTP " << response.status_code
+                            << " — provider '" << provider << "' has no /models endpoint"
+                            << std::endl;
+        return models;
+    }
     if (response.status_code != 200) {
         LOG(WARNING, "Cloud") << "GET " << url << " returned HTTP "
                               << response.status_code

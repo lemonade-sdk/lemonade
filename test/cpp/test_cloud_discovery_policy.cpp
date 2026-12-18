@@ -1369,6 +1369,31 @@ int main() {
         std::vector<lemon::ModelInfo> none;
         CloudServer::append_declared_models("acme", {}, none);
         r.check(none.empty(), "declared: an empty declared list adds nothing");
+
+        // "accounts/acme/models/foo" and "foo" both become "acme.foo".
+        std::vector<lemon::ModelInfo> wrapped;
+        wrapped.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "accounts/acme/models/foo"}}, nullptr));
+        CloudServer::append_declared_models("acme", {"foo"}, wrapped);
+        r.check(wrapped.size() == 1 && wrapped[0].checkpoint() == "accounts/acme/models/foo",
+                "declared: an id whose public name a listed model holds is skipped");
+
+        // The same chat-only rule a listing goes through.
+        std::vector<lemon::ModelInfo> not_chat;
+        CloudServer::append_declared_models("acme", {"text-embedding-3-small"}, not_chat);
+        r.check(not_chat.empty(), "declared: an id that is not a chat model's is skipped");
+        r.check(!CloudServer::validate_declared_models("acme", {"gpt-5", "whisper-1"}).empty(),
+                "declared: an id that is not a chat model's is refused");
+
+        r.check(CloudServer::validate_declared_models("acme", {"foo", "bar"}).empty(),
+                "declared: distinct public names are no conflict");
+        r.check(CloudServer::validate_declared_models("acme", {}).empty(),
+                "declared: an empty list is no conflict");
+        r.check(!CloudServer::validate_declared_models("acme", {"foo", "acme/foo"}).empty(),
+                "declared: an id and its provider-prefixed form conflict");
+        r.check(!CloudServer::validate_declared_models(
+                     "acme", {"bar", "foo", "accounts/acme/models/foo"}).empty(),
+                "declared: an id and its accounts/.../models/ form conflict");
     }
 
     {

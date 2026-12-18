@@ -7,6 +7,7 @@
 #include "local_backend.h"
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_source.h"
+#include "lemon/backends/cloud/cloud_server.h"
 #include "lemon/cloud_provider_registry.h"
 #include "lemon/model_manager.h"
 #include "lemon/server/api_route.h"
@@ -35,8 +36,9 @@ const RouteError kInvalidCloudOption{
     400, "",
     "`auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or "
     "`auth_header_prefix` is over 128 characters or contains a control character, or "
-    "`models` has more than 256 entries, a repeated id, or an id that is empty, over 256 "
-    "characters or contains whitespace or a control character"};
+    "`models` has more than 256 entries, a repeated id, two ids that register under one model "
+    "name, or an id that is empty, over 256 characters, contains whitespace or a control "
+    "character, or names a model that is not a chat model"};
 
 ordered_json install_schema() {
     auto local = ordered_json::parse(R"({
@@ -143,8 +145,9 @@ public:
         s.notes = {
             "Errors carry an `error` string, except a cloud provider's field that has the right type "
             "but fails the provider checks, which carries an `error` object: a missing or empty "
-            "`provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name` or "
-            "`auth_header_prefix`, or an `http://` base URL without `allow_insecure_http`.",
+            "`provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name`, "
+            "`auth_header_prefix` or `models`, or an `http://` base URL without "
+            "`allow_insecure_http`.",
             "### Install a Cloud Provider\n"
             "<sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>\n"
             "\n"
@@ -368,7 +371,11 @@ private:
         }
         if (req.has(kDeclaredModels)) {
             auto models = req.arg(kDeclaredModels).get<std::vector<std::string>>();
-            if (auto err = CloudProviderRegistry::validate_models(models); !err.empty()) {
+            auto err = CloudProviderRegistry::validate_models(models);
+            if (err.empty()) {
+                err = backends::CloudServer::validate_declared_models(provider, models);
+            }
+            if (!err.empty()) {
                 reject(kInvalidCloudOption, err);
                 return;
             }
