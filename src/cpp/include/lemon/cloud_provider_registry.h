@@ -43,9 +43,7 @@ public:
         // is what CloudServer implements; "anthropic" providers are relayed
         // from lemond's /v1/messages instead.
         std::string wire_format = "openai";
-        // Upstream model ids the operator declared by hand. They are registered
-        // in addition to whatever GET <base_url>/models returns, which is what
-        // makes a provider with no listing endpoint, or a partial one, usable.
+        // Set at install; CloudServer::append_declared_models() consumes it.
         std::vector<std::string> models;
 
         bool operator==(const Record& other) const {
