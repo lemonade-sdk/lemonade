@@ -8,13 +8,14 @@
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_ref.h"
 #include "lemon/models/artifact_store.h"
+#include "lemon/models/artifact_transfer.h"
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/container_manager.h"
 #include "lemon/utils/http_client.h"
-#include "lemon/utils/json_utils.h"
+#include "lemon/utils/json_file.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/safe_fs.h"
 
@@ -22,9 +23,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -51,9 +54,12 @@ bool complete_file(const fs::path& path) {
            models::ModelArtifactStore::path_complete(utils::path_to_utf8(path));
 }
 
-// Verified local-dir copies, per model, beside the model's repository cache in
-// models_dir: {"models": {name: {"dir": ..., "files": {variant: {size, mtime}}}}}.
-constexpr const char* kLocalDirRecord = ".lemonade_local_dir.json";
+// Folders under extra_models_dir that a pull verified, per model:
+// {"models": {name: {"dir": ..., "files": {variant: {size, mtime}}}}}. It lives in
+// the cache directory, not in a repository cache that deleting another model of
+// the same repository removes.
+constexpr const char* kLocalDirRecord = "halogen_local_dirs.json";
+std::mutex g_local_dir_record_mutex;
 
 std::string extra_models_root() {
     try {
@@ -108,65 +114,151 @@ long long mtime_of(const fs::path& path) {
     return ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
 }
 
-// Line two of the .metadata `hf download --local-dir` writes: the file's LFS
-// sha256, or its git blob id, as the Hub lists it.
+std::string lowercase(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+fs::path normalized_dir(const fs::path& dir) {
+    fs::path path = dir.lexically_normal();
+    if (!path.has_filename() && path.has_parent_path()) path = path.parent_path();
+    return path;
+}
+
+// extra_models_dir itself or a folder directly under it: where a pull looks.
+bool local_dir_allowed(const fs::path& dir, const fs::path& extra_root) {
+    if (dir.empty() || extra_root.empty()) return false;
+    const fs::path candidate = normalized_dir(dir);
+    const fs::path root = normalized_dir(extra_root);
+    return candidate == root || candidate.parent_path() == root;
+}
+
+void throw_if_cancelled(const utils::CancelToken& cancel) {
+    if (cancel.cancelled()) throw models::TransferError("Download cancelled", true);
+}
+
+double unix_seconds(fs::file_time_type time) {
+    const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        time - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+    return std::chrono::duration<double>(system.time_since_epoch()).count();
+}
+
+// The hash `hf download --local-dir` recorded for the file: line two of its
+// .metadata, the LFS sha256 or git blob id the Hub lists. Empty when there is
+// none, or when the file is newer than the record (line three), which is how hf
+// itself tells a file edited after the download.
 std::string hf_local_dir_etag(const fs::path& dir, const fs::path& variant) {
     std::ifstream in(dir / ".cache" / "huggingface" / "download" /
                      utils::path_from_utf8(utils::path_to_utf8(variant) + ".metadata"));
-    std::string commit, etag;
-    if (!std::getline(in, commit) || !std::getline(in, etag)) return "";
+    std::string commit, etag, timestamp;
+    if (!std::getline(in, commit) || !std::getline(in, etag) || !std::getline(in, timestamp)) {
+        return "";
+    }
+    double written = 0;
+    try {
+        written = std::stod(timestamp);
+    } catch (const std::exception&) {
+        return "";
+    }
+    std::error_code ec;
+    const auto modified = fs::last_write_time(dir / variant, ec);
+    if (ec || unix_seconds(modified) - 1 > written) return "";
     etag.erase(etag.find_last_not_of(" \t\r\n") + 1);
-    std::transform(etag.begin(), etag.end(), etag.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return etag;
+    return lowercase(etag);
 }
 
-json read_local_dir_record(const fs::path& repo_cache) {
-    const fs::path path = repo_cache / kLocalDirRecord;
-    if (repo_cache.empty() || !utils::safe_exists(path)) return json::object();
-    try {
-        json record = utils::JsonUtils::load_from_file(utils::path_to_utf8(path));
-        if (record.is_object() && record.contains("models") && record["models"].is_object()) {
-            return record;
-        }
-    } catch (const std::exception&) {
-        // An unreadable record verifies nothing; the next pull rewrites it.
+// Whether the folder holds the file the listing names: by the hash hf recorded
+// while that record is current, else by hashing the file, else, when the
+// registry lists no hash, by size.
+bool matches_listing(const fs::path& dir, const fs::path& variant,
+                     const models::RegistryFile& listed, const utils::CancelToken& cancel) {
+    const fs::path path = dir / variant;
+    if (!complete_file(path)) return false;
+    std::error_code ec;
+    const std::uint64_t size = fs::file_size(path, ec);
+    if (ec || (listed.size > 0 && size != listed.size)) return false;
+    if (listed.hash.empty()) return true;
+    const std::string hash = lowercase(listed.hash);
+    const std::string etag = hf_local_dir_etag(dir, variant);
+    if (!etag.empty()) return etag == hash;
+
+    throw_if_cancelled(cancel);
+    std::string algorithm = listed.hash_algorithm;
+    if (algorithm.empty()) algorithm = hash.size() == 40 ? "git-sha1" : "sha256";
+    LOG(INFO, "Halogen") << "Hashing " << utils::path_to_utf8(path)
+                         << ", which has no current hf download record" << std::endl;
+    std::string error;
+    const bool ok =
+        utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error);
+    if (!ok) {
+        LOG(INFO, "Halogen") << utils::path_to_utf8(path) << " does not match the repository: "
+                             << error << std::endl;
+    }
+    return ok;
+}
+
+fs::path local_dir_record_path() {
+    return utils::path_from_utf8(utils::get_cache_dir()) / kLocalDirRecord;
+}
+
+// The caller holds g_local_dir_record_mutex. Every resolve reads it, so it is
+// read without the loader's log line.
+json read_local_dir_records() {
+    std::ifstream in(local_dir_record_path());
+    if (!in) return json::object();
+    const json record = json::parse(in, nullptr, /*allow_exceptions=*/false);
+    if (record.is_object() && record.contains("models") && record["models"].is_object()) {
+        return record;
     }
     return json::object();
 }
 
-void write_local_dir_entry(const fs::path& repo_cache, const std::string& model_name,
-                           const json& entry) {
-    json record = read_local_dir_record(repo_cache);
+json local_dir_entry(const std::string& model_name) {
+    std::lock_guard<std::mutex> lock(g_local_dir_record_mutex);
+    const json record = read_local_dir_records();
+    const auto models = record.find("models");
+    if (models == record.end()) return nullptr;
+    const auto entry = models->find(model_name);
+    if (entry == models->end() || !entry->is_object() || !entry->contains("dir") ||
+        !(*entry)["dir"].is_string() || !entry->contains("files") ||
+        !(*entry)["files"].is_object()) {
+        return nullptr;
+    }
+    return *entry;
+}
+
+fs::path dir_of(const json& entry) {
+    return entry.is_null() ? fs::path{} : utils::path_from_utf8(entry["dir"].get<std::string>());
+}
+
+void write_local_dir_entry(const std::string& model_name, const json& entry) {
+    std::lock_guard<std::mutex> lock(g_local_dir_record_mutex);
+    json record = read_local_dir_records();
     if (!record.contains("models")) record["models"] = json::object();
     if (entry.is_null()) {
         record["models"].erase(model_name);
     } else {
         record["models"][model_name] = entry;
     }
-    const fs::path path = repo_cache / kLocalDirRecord;
+    const fs::path path = local_dir_record_path();
     std::error_code ec;
     if (record["models"].empty()) {
         fs::remove(path, ec);
         return;
     }
-    fs::create_directories(repo_cache, ec);
-    utils::JsonUtils::save_to_file(record, utils::path_to_utf8(path));
+    fs::create_directories(path.parent_path(), ec);
+    utils::save_json_atomic(utils::path_to_utf8(path), record);
 }
 
-// The copy a pull verified, as long as each file of the set is still the one
-// verified: same size and modification time.
-fs::path recorded_copy(const ModelInfo& info, const fs::path& repo_cache, const std::string& type) {
-    const json record = read_local_dir_record(repo_cache);
-    const auto model = record.find("models");
-    if (model == record.end()) return {};
-    const auto entry = model->find(info.model_name);
-    if (entry == model->end() || !entry->is_object() || !entry->contains("dir") ||
-        !(*entry)["dir"].is_string() || !entry->contains("files")) {
-        return {};
-    }
-    const fs::path dir = utils::path_from_utf8((*entry)["dir"].get<std::string>());
-    const json& files = (*entry)["files"];
+// The copy a pull verified, while its folder is still one a pull would look in
+// and each file of the set is still the one verified: same size and
+// modification time.
+fs::path recorded_copy(const ModelInfo& info, const std::string& type) {
+    const json entry = local_dir_entry(info.model_name);
+    const fs::path dir = dir_of(entry);
+    if (!local_dir_allowed(dir, utils::path_from_utf8(extra_models_root()))) return {};
+    const json& files = entry["files"];
     for (const std::string& sibling : sibling_types(info, type)) {
         const fs::path variant = main_repo_variant(info, info.checkpoint(sibling));
         if (variant.empty()) return {};
@@ -184,66 +276,6 @@ fs::path recorded_copy(const ModelInfo& info, const fs::path& repo_cache, const 
     return variant.empty() ? fs::path{} : (dir / variant).lexically_normal();
 }
 
-struct VerifiedCopy {
-    fs::path dir;
-    std::vector<std::string> types;
-};
-
-// The folder under extra_models_dir (or extra_models_dir itself) whose files
-// match the repository as the registry lists it now. A file proves itself by
-// the hash `hf` recorded for it or, without one, by its size; a file of the same
-// name from another repository or release does not match.
-VerifiedCopy verify_local_copy(const ModelInfo& info, const models::RepoListing& listing) {
-    VerifiedCopy best;
-    const std::string extra = extra_models_root();
-    if (extra.empty()) return best;
-
-    std::map<std::string, const models::RegistryFile*> upstream;
-    for (const auto& file : listing.files) {
-        if (!file.directory) upstream[file.path] = &file;
-    }
-
-    const fs::path root = utils::path_from_utf8(extra);
-    std::vector<fs::path> dirs{root};
-    std::error_code ec;
-    for (fs::directory_iterator it(root, utils::safe_dir_options, ec), end; !ec && it != end;
-         it.increment(ec)) {
-        std::error_code type_ec;
-        if (it->is_directory(type_ec)) dirs.push_back(it->path());
-    }
-    std::sort(dirs.begin() + 1, dirs.end());
-
-    for (const auto& dir : dirs) {
-        std::set<std::string> matched;
-        for (const auto& [type, checkpoint] : info.checkpoints) {
-            const fs::path variant = main_repo_variant(info, checkpoint);
-            if (variant.empty()) continue;
-            const fs::path path = dir / variant;
-            const auto listed = upstream.find(variant.generic_string());
-            if (listed == upstream.end() || !complete_file(path)) continue;
-            std::error_code size_ec;
-            const std::uint64_t size = fs::file_size(path, size_ec);
-            if (size_ec || (listed->second->size > 0 && size != listed->second->size)) continue;
-            const std::string etag = hf_local_dir_etag(dir, variant);
-            std::string hash = listed->second->hash;
-            std::transform(hash.begin(), hash.end(), hash.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (!etag.empty() && !hash.empty() && etag != hash) continue;
-            matched.insert(type);
-        }
-        std::vector<std::string> types;
-        for (const std::string& type : matched) {
-            const auto siblings = sibling_types(info, type);
-            if (std::all_of(siblings.begin(), siblings.end(),
-                            [&](const std::string& s) { return matched.count(s) != 0; })) {
-                types.push_back(type);
-            }
-        }
-        if (types.size() > best.types.size()) best = {dir, std::move(types)};
-    }
-    return best;
-}
-
 bool path_inside(const fs::path& path, const fs::path& root) {
     const fs::path relative = path.lexically_normal().lexically_relative(root.lexically_normal());
     return !relative.empty() && *relative.begin() != "..";
@@ -254,24 +286,47 @@ public:
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
         const std::string cached = BackendOps::resolve_checkpoint_path(info, ctx);
-        if (!cached.empty() && models::ModelArtifactStore::path_complete(cached)) return cached;
         if (!info.source.empty()) return cached;
-        const fs::path copy =
-            recorded_copy(info, utils::path_from_utf8(ctx.model_cache_path), ctx.type);
+        bool managed = true;
+        for (const std::string& sibling : sibling_types(info, ctx.type)) {
+            std::string path = cached;
+            if (sibling != ctx.type) {
+                CheckpointResolveContext other = ctx;
+                other.type = sibling;
+                other.checkpoint = info.checkpoint(sibling);
+                other.variant = models::variant_from_checkpoint(other.checkpoint);
+                path = BackendOps::resolve_checkpoint_path(info, other);
+            }
+            if (path.empty() || !models::ModelArtifactStore::path_complete(path)) {
+                managed = false;
+                break;
+            }
+        }
+        if (managed) return cached;
+        const fs::path copy = recorded_copy(info, ctx.type);
         return copy.empty() ? cached : utils::path_to_utf8(copy);
     }
 
     // A pull reads what an `hf download --local-dir` copy holds where it is,
     // once the copy matches the repository, and fetches only the rest; a file
-    // already complete in models_dir is updated there as usual.
+    // already complete in models_dir is updated there as usual. The record of
+    // the copy changes only once the fetch succeeds, so a failed or cancelled
+    // update leaves the model reading what it read before.
     void download_model(const ModelInfo& info, bool do_not_upgrade,
                         DownloadProgressCallback progress,
                         const BackendOpsContext& ctx) const override {
-        if (!info.source.empty() || ctx.fetch == nullptr || ctx.artifacts == nullptr ||
-            extra_models_root().empty()) {
+        if (!info.source.empty() || ctx.fetch == nullptr || ctx.artifacts == nullptr) {
             BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
             return;
         }
+        const json previous = local_dir_entry(info.model_name);
+        const fs::path extra = utils::path_from_utf8(extra_models_root());
+        if (extra.empty()) {
+            BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
+            if (!previous.is_null()) write_local_dir_entry(info.model_name, nullptr);
+            return;
+        }
+
         const std::string repo = models::repo_id_from_checkpoint(info.checkpoint("main"));
         models::ArtifactRef ref;
         ref.registry = ctx.fetch->download_source_for(info);
@@ -279,45 +334,49 @@ public:
         ref.checkpoint_type = "main";
         const auto repository = ctx.fetch->repository_for(ref);
         const models::RepoListing listing = repository->list(repo);
+        throw_if_cancelled(ctx.cancel);
 
-        const VerifiedCopy copy = verify_local_copy(info, listing);
         const std::string models_root = ctx.artifacts->root();
-        const fs::path repo_cache = repo_cache_in(info, models_root);
+        std::set<std::string> managed_complete;
+        for (const auto& [type, checkpoint] : info.checkpoints) {
+            (void)checkpoint;
+            const std::string resolved = info.resolved_path(type);
+            if (!resolved.empty() &&
+                path_inside(utils::path_from_utf8(resolved), utils::path_from_utf8(models_root)) &&
+                models::ModelArtifactStore::path_complete(resolved)) {
+                managed_complete.insert(type);
+            }
+        }
+        const halogen::LocalCopyPlan plan = halogen::plan_local_copy(
+            info, listing, extra, dir_of(previous), managed_complete, ctx.cancel);
 
+        if (plan.reused.empty()) {
+            BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
+            if (!previous.is_null()) write_local_dir_entry(info.model_name, nullptr);
+            return;
+        }
+
+        json files = json::object();
+        for (const std::string& type : plan.reused) {
+            const fs::path variant = main_repo_variant(info, info.checkpoint(type));
+            const fs::path path = plan.dir / variant;
+            std::error_code ec;
+            files[variant.generic_string()] = {
+                {"size", static_cast<std::uint64_t>(fs::file_size(path, ec))},
+                {"mtime", mtime_of(path)}};
+        }
         ModelInfo missing = info;
         missing.checkpoints.clear();
         missing.resolved_paths.clear();
-        json files = json::object();
-        for (const auto& [type, checkpoint] : info.checkpoints) {
-            const std::string resolved = info.resolved_path(type);
-            const bool managed = !resolved.empty() &&
-                                 path_inside(utils::path_from_utf8(resolved),
-                                             utils::path_from_utf8(models_root)) &&
-                                 models::ModelArtifactStore::path_complete(resolved);
-            const bool in_copy =
-                std::find(copy.types.begin(), copy.types.end(), type) != copy.types.end();
-            if (in_copy && !managed) {
-                const fs::path path = copy.dir / main_repo_variant(info, checkpoint);
-                std::error_code ec;
-                files[main_repo_variant(info, checkpoint).generic_string()] = {
-                    {"size", static_cast<std::uint64_t>(fs::file_size(path, ec))},
-                    {"mtime", mtime_of(path)}};
-                continue;
+        for (const std::string& type : plan.download) {
+            missing.checkpoints[type] = info.checkpoint(type);
+            if (managed_complete.count(type) != 0) {
+                missing.resolved_paths[type] = info.resolved_path(type);
             }
-            missing.checkpoints[type] = checkpoint;
-            if (managed) missing.resolved_paths[type] = resolved;
         }
-
-        if (files.empty()) {
-            write_local_dir_entry(repo_cache, info.model_name, nullptr);
-            BackendOps::download_model(info, do_not_upgrade, std::move(progress), ctx);
-            return;
-        }
-        write_local_dir_entry(repo_cache, info.model_name,
-                              {{"dir", utils::path_to_utf8(copy.dir)}, {"files", files}});
-        LOG(INFO, "Halogen") << "Reusing " << files.size() << " of " << info.checkpoints.size()
-                             << " files of " << info.model_name << " from "
-                             << utils::path_to_utf8(copy.dir) << std::endl;
+        LOG(INFO, "Halogen") << "Reusing " << plan.reused.size() << " of "
+                             << info.checkpoints.size() << " files of " << info.model_name
+                             << " from " << utils::path_to_utf8(plan.dir) << std::endl;
 
         if (!missing.checkpoints.empty()) {
             // The fetch plans the repository from its main checkpoint, and the copy
@@ -336,13 +395,27 @@ public:
             }
             BackendOps::download_model(missing, do_not_upgrade, std::move(progress), ctx);
         }
+        throw_if_cancelled(ctx.cancel);
+
+        // The fetch lists the repository again; a release published in between
+        // would leave the copy checked against one revision and the rest fetched
+        // from another.
+        const fs::path repo_cache = repo_cache_in(info, models_root);
+        const std::string revision =
+            listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
+        if (!missing.checkpoints.empty() &&
+            ctx.artifacts->processed_snapshot_id(repo_cache, missing) != revision) {
+            throw std::runtime_error("The repository " + repo + " changed while " +
+                                     info.model_name + " was pulled. Pull it again.");
+        }
+
+        write_local_dir_entry(info.model_name,
+                              {{"dir", utils::path_to_utf8(plan.dir)}, {"files", files}});
 
         // What this model processed is the whole selection at this revision, not
         // the stand-in the fetch planned with, so the update check settles.
         std::error_code ec;
         fs::create_directories(repo_cache, ec);
-        const std::string revision =
-            listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
         ctx.artifacts->record_processed_model(
             repo_cache, info,
             models::Provenance{registry_source_of(info), repo, listing.download_revision,
@@ -352,11 +425,11 @@ public:
 
     std::vector<std::string> external_copies(const ModelInfo& info,
                                              const std::string& models_root) const override {
+        (void)models_root;
         std::vector<std::string> paths;
-        const fs::path repo_cache = repo_cache_in(info, models_root);
         for (const auto& [type, checkpoint] : info.checkpoints) {
             (void)checkpoint;
-            const fs::path copy = recorded_copy(info, repo_cache, type);
+            const fs::path copy = recorded_copy(info, type);
             if (!copy.empty()) paths.push_back(utils::path_to_utf8(copy));
         }
         return paths;
@@ -364,12 +437,14 @@ public:
 
     void forget_external_copies(const ModelInfo& info,
                                 const std::string& models_root) const override {
+        if (local_dir_entry(info.model_name).is_null()) return;
+        write_local_dir_entry(info.model_name, nullptr);
+        // A repository cache that only ever recorded what the copy processed
+        // holds no bytes.
         const fs::path repo_cache = repo_cache_in(info, models_root);
-        if (repo_cache.empty()) return;
-        write_local_dir_entry(repo_cache, info.model_name, nullptr);
-        // A repository cache that only ever recorded the copy holds no bytes.
         std::error_code ec;
-        if (!fs::exists(repo_cache / "snapshots", ec) && !fs::exists(repo_cache / kLocalDirRecord, ec)) {
+        if (!repo_cache.empty() && fs::exists(repo_cache, ec) &&
+            !fs::exists(repo_cache / "snapshots", ec)) {
             fs::remove_all(repo_cache, ec);
         }
     }
@@ -422,6 +497,79 @@ std::map<std::string, unsigned long long> parse_kfd_properties(const std::string
 }  // namespace
 
 namespace halogen {
+
+LocalCopyPlan plan_local_copy(const ModelInfo& info, const models::RepoListing& listing,
+                              const fs::path& extra_root, const fs::path& recorded_dir,
+                              const std::set<std::string>& managed_complete,
+                              const utils::CancelToken& cancel) {
+    std::map<std::string, const models::RegistryFile*> upstream;
+    for (const auto& file : listing.files) {
+        if (!file.directory) upstream[file.path] = &file;
+    }
+    // Hashing a file can take minutes, so each answer is kept.
+    std::map<std::pair<std::string, std::string>, bool> verified;
+    const auto matches = [&](const fs::path& dir, const std::string& type) {
+        const auto key = std::make_pair(utils::path_to_utf8(dir), type);
+        const auto known = verified.find(key);
+        if (known != verified.end()) return known->second;
+        const fs::path variant = main_repo_variant(info, info.checkpoint(type));
+        const auto listed = variant.empty() ? upstream.end() : upstream.find(variant.generic_string());
+        const bool ok = listed != upstream.end() &&
+                        matches_listing(dir, variant, *listed->second, cancel);
+        verified[key] = ok;
+        return ok;
+    };
+
+    LocalCopyPlan plan;
+    if (!extra_root.empty()) {
+        const bool recorded = local_dir_allowed(recorded_dir, extra_root);
+        std::vector<fs::path> dirs;
+        if (recorded) dirs.push_back(normalized_dir(recorded_dir));
+        dirs.push_back(normalized_dir(extra_root));
+        std::vector<fs::path> children;
+        std::error_code ec;
+        for (fs::directory_iterator it(extra_root, utils::safe_dir_options, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            std::error_code type_ec;
+            if (it->is_directory(type_ec)) children.push_back(normalized_dir(it->path()));
+        }
+        std::sort(children.begin(), children.end());
+        dirs.insert(dirs.end(), children.begin(), children.end());
+
+        // The main file names the model, and only a copy of this model has its
+        // hash, so it picks the folder. When none matches, as after a release
+        // that replaced it, the folder the last pull read still holds the rest.
+        std::set<fs::path> seen;
+        for (const auto& dir : dirs) {
+            if (!seen.insert(dir).second) continue;
+            if (matches(dir, "main")) {
+                plan.dir = dir;
+                break;
+            }
+        }
+        if (plan.dir.empty() && recorded) plan.dir = normalized_dir(recorded_dir);
+    }
+
+    std::set<std::string> placed;
+    for (const auto& [type, checkpoint] : info.checkpoints) {
+        (void)checkpoint;
+        if (placed.count(type) != 0) continue;
+        const std::vector<std::string> group = sibling_types(info, type);
+        placed.insert(group.begin(), group.end());
+        const bool managed = std::all_of(group.begin(), group.end(), [&](const std::string& s) {
+            return managed_complete.count(s) != 0;
+        });
+        const bool from_copy =
+            !managed && !plan.dir.empty() &&
+            std::all_of(group.begin(), group.end(),
+                        [&](const std::string& s) { return matches(plan.dir, s); });
+        auto& target = from_copy ? plan.reused : plan.download;
+        target.insert(target.end(), group.begin(), group.end());
+    }
+    throw_if_cancelled(cancel);
+    if (plan.reused.empty()) plan.dir.clear();
+    return plan;
+}
 
 std::optional<utils::SetupFailure> check_kfd_node(const std::string& properties) {
     auto values = parse_kfd_properties(properties);

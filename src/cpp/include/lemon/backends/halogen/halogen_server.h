@@ -1,11 +1,19 @@
 #pragma once
 
 #include "lemon/backends/backend_registry.h"
+#include "lemon/utils/cancel_token.h"
 #include "lemon/wrapped_server.h"
 
+#include <filesystem>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace lemon {
+namespace models {
+struct RepoListing;
+}
+
 namespace backends {
 
 class HalogenServer : public WrappedServer {
@@ -27,6 +35,24 @@ namespace halogen {
 // The first kernel check that fails for the gfx1151 KFD node whose
 // `properties` file reads as given, or nullopt when both pass.
 std::optional<utils::SetupFailure> check_kfd_node(const std::string& properties);
+
+struct LocalCopyPlan {
+    std::filesystem::path dir;          // empty when no folder is read
+    std::vector<std::string> reused;    // checkpoint types read from dir
+    std::vector<std::string> download;  // checkpoint types fetched into models_dir
+};
+
+// Where a pull takes each checkpoint from. The folder is the one under
+// extra_root (or extra_root itself) whose main file matches the listing or,
+// when none does, recorded_dir, the folder the last pull read. A tokenizer/
+// set moves as one: from models_dir when all of it is in managed_complete,
+// else from the folder when all of it matches there, else from a download.
+// Throws TransferError when cancel fires.
+LocalCopyPlan plan_local_copy(const ModelInfo& info, const models::RepoListing& listing,
+                              const std::filesystem::path& extra_root,
+                              const std::filesystem::path& recorded_dir,
+                              const std::set<std::string>& managed_complete,
+                              const utils::CancelToken& cancel = {});
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx);
 const BackendSpec* spec();

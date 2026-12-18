@@ -377,7 +377,21 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     // Unchanged artifacts keep refs/main on the previous snapshot; ModelScope has no
     // commit pin, so its snapshots advance with the tree.
     std::set<std::string> repos_reusing_previous_snapshot;
+    // refs/main still names the previous snapshot, so nothing reads these links
+    // yet; left behind by a failed pull they would outlive a delete of the
+    // model. The next pull links them again.
     std::vector<fs::path> linked_this_run;
+    struct RemoveLinksUnlessFetched {
+        std::vector<fs::path>& links;
+        bool fetched = false;
+        ~RemoveLinksUnlessFetched() {
+            if (fetched) return;
+            for (const auto& link : links) {
+                std::error_code ec;
+                fs::remove(link, ec);
+            }
+        }
+    } link_cleanup{linked_this_run};
     if (source == models::huggingface_descriptor().id) {
         for (const auto& repo_id : repo_ids) {
             const std::string current_ref = repo_snapshot_ids.at(repo_id);
@@ -496,18 +510,8 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     const fs::path manifest_path =
         path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
     JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
-    try {
-        download_from_manifest(manifest, headers, progress_callback, cancel);
-    } catch (...) {
-        // refs/main still names the previous snapshot, so nothing reads these
-        // links yet; left behind they would outlive a delete of the model. The
-        // next pull links them again.
-        for (const auto& link : linked_this_run) {
-            std::error_code ec;
-            fs::remove(link, ec);
-        }
-        throw;
-    }
+    download_from_manifest(manifest, headers, progress_callback, cancel);
+    link_cleanup.fetched = true;
     std::error_code manifest_ec;
     fs::remove(manifest_path, manifest_ec);
 

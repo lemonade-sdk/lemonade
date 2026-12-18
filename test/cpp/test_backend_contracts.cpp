@@ -8,13 +8,18 @@
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
+#include "lemon/backends/halogen/halogen_server.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/model_manager.h"
 #include "lemon/models/artifact_ref.h"
+#include "lemon/models/artifact_transfer.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/runtime_config.h"
 #include "lemon/recipe_options.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/path_utils.h"
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -594,9 +599,35 @@ namespace fs = std::filesystem;
 using lemon::ModelInfo;
 using lemon::utils::path_to_utf8;
 
+constexpr const char* kSha256OfX =
+    "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+
 long long mtime(const fs::path& path) {
     return static_cast<long long>(fs::last_write_time(path).time_since_epoch().count());
 }
+
+void write_file(const fs::path& path, const std::string& content) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << content;
+}
+
+void write_copy(const fs::path& dir, const std::vector<std::string>& files,
+                const std::string& content = "x") {
+    for (const auto& file : files) write_file(dir / file, content);
+}
+
+void write_hf_metadata(const fs::path& dir, const std::string& file, const std::string& etag,
+                       const std::string& timestamp) {
+    write_file(dir / ".cache" / "huggingface" / "download" / (file + ".metadata"),
+               "0123456789abcdef\n" + etag + "\n" + timestamp + "\n");
+}
+
+bool has(const std::vector<std::string>& types, const std::string& type) {
+    return std::find(types.begin(), types.end(), type) != types.end();
+}
+
+const std::vector<std::string> kTokenizer = {"tokenizer/tokenizer.json", "tokenizer/vocab.json",
+                                             "tokenizer/merges.txt"};
 
 int run() {
     int failures = 0;
@@ -610,17 +641,19 @@ int run() {
     const fs::path extra = root / "extra";
     const fs::path copy = extra / "halogen-model";
     const fs::path hf = root / "hf";
+    const fs::path cache = root / "cache";
     const fs::path repo_cache = hf / "models--org--m";
-    fs::create_directories(copy / "tokenizer");
+    const fs::path record_file = cache / "halogen_local_dirs.json";
+    fs::create_directories(copy);
     fs::create_directories(repo_cache);
-    for (const char* file : {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json",
-                             "tokenizer/merges.txt"}) {
-        std::ofstream(copy / file).put('x');
-    }
+    write_copy(copy, {"model.hgn"});
+    write_copy(copy, kTokenizer);
 
     lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
     lemon::RuntimeConfig config(lemon::json{{"extra_models_dir", path_to_utf8(extra)}});
     lemon::RuntimeConfig::set_global(&config);
+    const std::string previous_cache = lemon::utils::get_cache_dir();
+    lemon::utils::set_cache_dir(path_to_utf8(cache));
 
     ModelInfo info;
     info.recipe = "halogen";
@@ -645,26 +678,29 @@ int run() {
         ctx.type = type;
         return ops->resolve_checkpoint_path(model, ctx);
     };
-    auto write_record = [&](const std::string& model, const std::vector<std::string>& files) {
-        lemon::json entry{{"dir", path_to_utf8(copy)}, {"files", lemon::json::object()}};
+    auto write_record = [&](const std::string& model, const std::vector<std::string>& files,
+                            const fs::path& dir) {
+        lemon::json entry{{"dir", path_to_utf8(dir)}, {"files", lemon::json::object()}};
         for (const auto& file : files) {
-            entry["files"][file] = {{"size", fs::file_size(copy / file)},
-                                    {"mtime", mtime(copy / file)}};
+            entry["files"][file] = {{"size", fs::file_size(dir / file)},
+                                    {"mtime", mtime(dir / file)}};
         }
-        std::ofstream(repo_cache / ".lemonade_local_dir.json")
-            << lemon::json{{"models", {{model, entry}}}}.dump();
+        write_file(record_file, lemon::json{{"models", {{model, entry}}}}.dump());
     };
+    const std::vector<std::string> all = {"model.hgn", "tokenizer/tokenizer.json",
+                                          "tokenizer/vocab.json", "tokenizer/merges.txt"};
 
+    std::printf("-- resolving a verified copy --\n");
     check("a copy no pull verified is not read",
           resolve(info, "main").empty() && resolve(info, "tokenizer").empty());
 
-    write_record("user.halogen", {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json"});
+    write_record("user.halogen", {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json"},
+                 copy);
     check("a verified file resolves from the copy",
           resolve(info, "main") == path_to_utf8(copy / "model.hgn"));
     check("a file the copy lacks stays unresolved", resolve(info, "draft").empty());
     check("tokenizer files wait for the whole verified set", resolve(info, "tokenizer").empty());
-    write_record("user.halogen", {"model.hgn", "tokenizer/tokenizer.json", "tokenizer/vocab.json",
-                                  "tokenizer/merges.txt"});
+    write_record("user.halogen", all, copy);
     check("a verified tokenizer set resolves from the copy",
           resolve(info, "tokenizer") == path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
     check("a path out of the copy is refused", resolve(info, "lookup_table").empty());
@@ -676,23 +712,153 @@ int run() {
     check("another model with the same file names is not read from the copy",
           resolve(other, "main").empty());
 
+    const fs::path snapshot = repo_cache / "snapshots" / "abc";
+    write_file(repo_cache / "refs" / "main", "abc");
+    write_copy(snapshot, {"tokenizer/vocab.json"});
+    check("one tokenizer file in models_dir does not split the set from the copy",
+          resolve(info, "vocab") == path_to_utf8(copy / "tokenizer" / "vocab.json") &&
+              resolve(info, "tokenizer") ==
+                  path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
+    write_copy(snapshot, kTokenizer);
+    check("a whole tokenizer set in models_dir is read from there",
+          resolve(info, "vocab") == path_to_utf8(snapshot / "tokenizer" / "vocab.json") &&
+              resolve(info, "merges") == path_to_utf8(snapshot / "tokenizer" / "merges.txt"));
+    fs::remove_all(repo_cache);
+    fs::create_directories(repo_cache);
+
+    const fs::path elsewhere = root / "elsewhere" / "halogen-model";
+    write_copy(elsewhere, all);
+    write_record("user.halogen", all, elsewhere);
+    check("a recorded folder outside extra_models_dir is not read",
+          resolve(info, "main").empty());
+    write_record("user.halogen", all, copy);
+    {
+        lemon::RuntimeConfig cleared(lemon::json{{"extra_models_dir", ""}});
+        lemon::RuntimeConfig::set_global(&cleared);
+        check("clearing extra_models_dir stops reading the recorded folder",
+              resolve(info, "main").empty());
+        lemon::RuntimeConfig::set_global(&config);
+    }
+
     std::ofstream(copy / "model.hgn", std::ios::app).put('y');
     check("a file changed since the pull verified it is not read",
           resolve(info, "main").empty());
+    write_copy(copy, {"model.hgn"});
 
-    write_record("user.halogen", {"model.hgn"});
+    write_record("user.halogen", {"model.hgn"}, copy);
     const auto external = ops->external_copies(info, path_to_utf8(hf));
     check("the verified copy is reported as external",
           external == std::vector<std::string>{path_to_utf8(copy / "model.hgn")});
     ops->forget_external_copies(info, path_to_utf8(hf));
     check("a forgotten copy is no longer read and its record is gone",
-          resolve(info, "main").empty() && !fs::exists(repo_cache));
+          resolve(info, "main").empty() && !fs::exists(record_file) && !fs::exists(repo_cache));
     check("forgetting leaves the copy in place", fs::exists(copy / "model.hgn"));
 
-    info.source = "local_path";
-    write_record("user.halogen", {"model.hgn"});
-    check("a model with a local origin is not looked up", resolve(info, "main").empty());
+    ModelInfo local = info;
+    local.source = "local_path";
+    write_record("user.halogen", {"model.hgn"}, copy);
+    check("a model with a local origin is not looked up", resolve(local, "main").empty());
+    fs::remove(record_file);
 
+    std::printf("-- planning a pull --\n");
+    lemon::models::RepoListing listing;
+    listing.repo_id = "org/m";
+    for (const std::string file : {"model.hgn", "draft.hgn", "tokenizer/tokenizer.json",
+                                   "tokenizer/vocab.json", "tokenizer/merges.txt"}) {
+        listing.files.push_back({file, 1, "sha256", kSha256OfX, false});
+    }
+    namespace halogen = lemon::backends::halogen;
+    const fs::path plan_root = root / "plan";
+    auto plan = [&](const fs::path& recorded, const std::set<std::string>& managed) {
+        return halogen::plan_local_copy(info, listing, plan_root, recorded, managed);
+    };
+
+    const fs::path weights = plan_root / "halogen-models";
+    const fs::path tokenizer_only = plan_root / "tok";
+    write_copy(weights, {"model.hgn", "draft.hgn"});
+    write_copy(weights, kTokenizer, "y");
+    write_copy(tokenizer_only, {"draft.hgn"});
+    write_copy(tokenizer_only, kTokenizer);
+    auto result = plan({}, {});
+    check("the folder with the main file wins over one with more matching files",
+          result.dir == weights && has(result.reused, "main") && has(result.reused, "draft") &&
+              has(result.download, "tokenizer") && has(result.download, "vocab"));
+    check("files of another repository or out of the folder are downloaded",
+          has(result.download, "vision_tower") && has(result.download, "lookup_table") &&
+              result.reused.size() == 2);
+    fs::remove_all(plan_root);
+
+    const fs::path full = plan_root / "full";
+    write_copy(full, {"model.hgn", "draft.hgn"});
+    write_copy(full, kTokenizer);
+    result = plan({}, {"vocab"});
+    check("one tokenizer file in models_dir does not split the set: all of it comes from the folder",
+          has(result.reused, "vocab") && has(result.reused, "tokenizer") &&
+              has(result.reused, "merges"));
+    result = plan({}, {"vocab", "tokenizer", "merges"});
+    check("a whole tokenizer set in models_dir stays there",
+          has(result.download, "vocab") && has(result.download, "tokenizer") &&
+              has(result.download, "merges") && has(result.reused, "main"));
+
+    write_copy(full, {"model.hgn"}, "y");
+    result = plan({}, {});
+    check("without a recorded folder a stale main file finds no folder",
+          result.dir.empty() && result.reused.empty());
+    result = plan(full, {});
+    check("after a release replaced the main file the recorded folder still gives the rest",
+          result.dir == full && has(result.download, "main") && has(result.reused, "draft") &&
+              has(result.reused, "vocab"));
+    result = plan(root / "elsewhere" / "halogen-model", {});
+    check("a recorded folder outside extra_models_dir is not planned from",
+          result.dir.empty() && result.reused.empty());
+    write_copy(full, {"model.hgn"});
+
+    write_copy(plan_root, {"model.hgn"});
+    result = plan({}, {});
+    check("extra_models_dir itself is a candidate folder, before the folders under it",
+          result.dir == plan_root && has(result.reused, "main"));
+    result = plan(full, {});
+    check("the recorded folder is preferred when it also has the main file",
+          result.dir == full && result.reused.size() == 5);
+    fs::remove(plan_root / "model.hgn");
+
+    std::printf("-- verifying a folder's file --\n");
+    write_hf_metadata(full, "model.hgn", std::string(64, '0'), "9999999999");
+    result = plan({}, {});
+    check("a current hf record with another hash rejects the file",
+          !has(result.reused, "main") && result.dir.empty());
+    write_hf_metadata(full, "model.hgn", kSha256OfX, "9999999999");
+    write_copy(full, {"model.hgn"}, "y");
+    result = plan({}, {});
+    check("a current hf record with the listed hash is trusted without hashing",
+          has(result.reused, "main"));
+    write_hf_metadata(full, "model.hgn", kSha256OfX, "1000");
+    result = plan({}, {});
+    check("a file edited after hf recorded it is hashed and rejected",
+          !has(result.reused, "main") && result.dir.empty());
+    write_copy(full, {"model.hgn"});
+    result = plan({}, {});
+    check("a file newer than its hf record that still hashes right is reused",
+          has(result.reused, "main"));
+    fs::remove_all(full / ".cache");
+    write_copy(full, {"draft.hgn"}, "y");
+    result = plan({}, {});
+    check("without an hf record a file of the listed size but other bytes is rejected",
+          has(result.reused, "main") && has(result.download, "draft"));
+    write_copy(full, {"draft.hgn"});
+
+    std::atomic<bool> cancelled{true};
+    lemon::utils::CancelToken cancel;
+    cancel.flag = &cancelled;
+    bool threw = false;
+    try {
+        halogen::plan_local_copy(info, listing, plan_root, {}, {}, cancel);
+    } catch (const lemon::models::TransferError& e) {
+        threw = e.cancelled;
+    }
+    check("a cancelled pull stops while it checks the folder", threw);
+
+    lemon::utils::set_cache_dir(previous_cache);
     lemon::RuntimeConfig::set_global(previous);
     std::error_code ec;
     fs::remove_all(root, ec);

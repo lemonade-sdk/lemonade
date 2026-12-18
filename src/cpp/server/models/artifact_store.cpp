@@ -842,8 +842,10 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     // A download that never resolved can still leave resumable .partial files and
     // a manifest behind.
+    const backends::BackendOps* ops = backends::ops_for(info.recipe);
     if (current.resolved_path().empty()) {
         report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+        ops->forget_external_copies(info, root());
         return report;
     }
 
@@ -857,7 +859,6 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     // A copy the backend reads in place is its owner's to keep; the delete only
     // stops reading it.
-    const backends::BackendOps* ops = backends::ops_for(info.recipe);
     const std::vector<std::string> external = ops->external_copies(current, root());
     const auto is_external = [&external](const std::string& path) {
         return std::find(external.begin(), external.end(), path) != external.end();
@@ -980,7 +981,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     if (outside) {
         report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
     }
-    if (!external.empty()) ops->forget_external_copies(info, root());
+    ops->forget_external_copies(info, root());
 
     return report;
 }
