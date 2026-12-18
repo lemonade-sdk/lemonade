@@ -1,46 +1,46 @@
-# Locus Integration Guide
+# Locus
 
-[Locus](https://github.com/oracle/locus) is an open-source Python SDK for building agents: tools, multi-agent pipelines, and durable runs. This guide shows how to run a Locus agent on a model served by Lemonade Server.
-
----
+Connect Lemonade to [Locus](https://github.com/oracle/locus), an open-source Python SDK for building agents, to run agents and their tool calls on models that Lemonade Server serves.
 
 ## Prerequisites
 
-- [Lemonade Server installed and running](../guide/install/README.md)
+- Lemonade Server running on `localhost:13305` ([install guide](../guide/install/README.md))
 - Python 3.11+
-- A model pulled via Lemonade (e.g. `lemonade pull Qwen3.5-2B-GGUF`). Agents that call tools need a model with the `tool-calling` label.
-
----
+- A model with the `tool-calling` [label](../api/openai.md#model-labels), for example `lemonade pull Qwen3.5-2B-GGUF`
 
 ## Setup
 
-### Step 1: Install Locus
+1. Install Locus with its OpenAI client:
+
+    ```bash
+    pip install "locus-sdk[openai]"
+    ```
+
+2. Save this as `agent.py`. The `openai-compatible:` prefix selects any OpenAI-compatible server, and the base URL goes in `model_kwargs`:
+
+    ```python
+    from locus.agent import Agent
+
+    agent = Agent(
+        model="openai-compatible:Qwen3.5-2B-GGUF",  # any model you have pulled
+        model_kwargs={
+            "base_url": "http://localhost:13305/api/v1",
+            "api_key": "lemonade",  # required by the client but unused by Lemonade
+        },
+    )
+
+    print(agent.run_sync("What is the capital of France?").text)
+    ```
+
+## Verify
 
 ```bash
-pip install "locus-sdk[openai]"
+python agent.py
 ```
 
-### Step 2: Point an agent at Lemonade Server
+The script prints the model's answer, and `lemonade status` lists `Qwen3.5-2B-GGUF` as `ready`.
 
-Locus reaches any OpenAI-compatible server through the `openai-compatible:` model prefix. The base URL goes in `model_kwargs`:
-
-```python
-from locus.agent import Agent
-
-agent = Agent(
-    model="openai-compatible:Qwen3.5-2B-GGUF",  # any model you have pulled
-    model_kwargs={
-        "base_url": "http://localhost:13305/api/v1",
-        "api_key": "lemonade",  # required by the client but unused by Lemonade
-    },
-)
-
-print(agent.run_sync("What is the capital of France?").text)
-```
-
----
-
-## Example: An Agent with a Tool
+## Give the Agent a Tool
 
 ```python
 from locus.agent import Agent
@@ -65,11 +65,9 @@ agent = Agent(
 print(agent.run_sync("What is the weather in Paris?").text)
 ```
 
----
+## Use Cloud Models and Router Collections
 
-## Local and Cloud Models from One Agent
-
-Models that Lemonade routes to a cloud provider (see [Cloud Offload](../guide/configuration/cloud.md)) appear in the same catalog as local ones, so switching an agent between them is a change of model name:
+[Cloud-routed models](../guide/configuration/cloud.md) and [router collections](../dev/router-policy.md) are in the same catalog as local models, so an agent moves between them by changing the model name:
 
 ```python
 from locus.agent import Agent
@@ -78,9 +76,17 @@ LEMONADE = {"base_url": "http://localhost:13305/api/v1", "api_key": "lemonade"}
 
 local = Agent(model="openai-compatible:Qwen3.5-2B-GGUF", model_kwargs=LEMONADE)
 cloud = Agent(model="openai-compatible:fireworks.kimi-k2p5", model_kwargs=LEMONADE)
+routed = Agent(model="openai-compatible:user.My-Router", model_kwargs=LEMONADE)
 ```
 
----
+A router rule can match on request `metadata`. Locus sends it through `extra_body`:
+
+```python
+private = Agent(
+    model="openai-compatible:user.My-Router",
+    model_kwargs={**LEMONADE, "extra_body": {"metadata": {"consent": "denied"}}},
+)
+```
 
 ## Troubleshooting
 
@@ -89,3 +95,10 @@ cloud = Agent(model="openai-compatible:fireworks.kimi-k2p5", model_kwargs=LEMONA
 | `ModuleNotFoundError: No module named 'openai'` | Install the extra: `pip install "locus-sdk[openai]"`. |
 | The agent answers without calling the tool | The model lacks tool calling. Pick one with the `tool-calling` [label](../api/openai.md#model-labels); `GET /v1/models` lists each model's labels. |
 | A warning that no context window is known | Pass `context_window=` to `Agent` with the model's context size. |
+
+## See Also
+
+- [Locus documentation](https://github.com/oracle/locus)
+- [OpenAI-compatible API](../api/openai.md)
+- [Cloud Offload](../guide/configuration/cloud.md)
+- [Router Policies](../dev/router-policy.md)
