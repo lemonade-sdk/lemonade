@@ -1511,16 +1511,18 @@ void check_bundle_update() {
     FixtureHub::write(main, revision);
     const auto stamp = fs::last_write_time(main);
 #ifndef _WIN32
-    FixtureHub::write(journal / "undo", revision);
-    FixtureHub::write(journal / "previous", "preview");
-    fs::permissions(journal, fs::perms::owner_read | fs::perms::owner_exec);
-    const bool committed = !throws_exception(pull);
-    fs::permissions(journal, fs::perms::owner_all);
-    check("A cleanup error after commit leaves the revision active",
-          committed && ref() == revision && fs::exists(journal / "undo"));
-    pull();
-    check("A later pull retries cleanup without rolling back a committed ref",
-          ref() == revision && !fs::exists(journal / "undo") && !fs::exists(journal / "previous"));
+    if (::geteuid() != 0) {
+        FixtureHub::write(journal / "undo", revision);
+        FixtureHub::write(journal / "previous", "preview");
+        fs::permissions(journal, fs::perms::owner_read | fs::perms::owner_exec);
+        const bool committed = !throws_exception(pull);
+        fs::permissions(journal, fs::perms::owner_all);
+        check("A cleanup error after commit leaves the revision active",
+              committed && ref() == revision && fs::exists(journal / "undo"));
+        pull();
+        check("A later pull retries cleanup without rolling back a committed ref",
+              ref() == revision && !fs::exists(journal / "undo") && !fs::exists(journal / "previous"));
+    }
 #endif
     FixtureHub::write(partial, "interrupted");
     pull();
