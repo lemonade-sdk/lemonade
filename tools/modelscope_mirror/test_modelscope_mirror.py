@@ -64,6 +64,12 @@ class PinsTest(unittest.TestCase):
             self.assertEqual(m.pinned_releases(versions, None, True), {})
         warn.assert_not_called()
 
+    def test_sglang_installs_from_its_profile_urls(self):
+        versions = {"sglang": {"comment": "c", "rocm": "sglang-1.0.0"}}
+        with mock.patch.object(m, "warn_once") as warn:
+            self.assertEqual(m.pinned_releases(versions, None, True), {})
+        warn.assert_not_called()
+
     def test_unknown_backend_is_skipped_not_fatal(self):
         versions = {"newbackend": {"cpu": "v1"}, "onnxruntime": {"cpu": "0.4.0"}}
         self.assertEqual(

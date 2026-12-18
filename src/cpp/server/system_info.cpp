@@ -1753,6 +1753,12 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     && (!version_known || !versions_match(installed_version, expected_version));
             }
 
+            // A locked environment is named by its pin and a digest of its profile,
+            // so a new profile makes the install stale while the pin stays the same.
+            if (const auto exact = backends::ops_for(def.recipe)->expected_install_version(def.backend)) {
+                needs_update = !version_known || installed_version != *exact;
+            }
+
             // A release tag alone does not identify a CUDA archive. A GPU change
             // can require sm_all (or another SM) even at the same installed tag.
             if (!needs_update && def.recipe == "llamacpp" && def.backend == "cuda" &&
