@@ -1091,6 +1091,21 @@ void check_system_backend() {
         lemon::LoomRouterTestHook::add_server(router, std::move(explicit_hrx));
         lemon::LoomRouterTestHook::add_server(router, std::move(other_recipe));
 
+        const auto absent = router.prepare_unload_for_delete("New-Loom");
+        lemon::LoomRouterTestHook::add_server(router, std::make_unique<StubLoomServer>(
+            "New-Loom", lemon::RecipeOptions("loom", json::object()), "system"));
+        check("A delete started without a runtime cannot unload a later one",
+              throws_exception(absent) && lemon::LoomRouterTestHook::is_loaded(router, "New-Loom"));
+        const auto unload = router.prepare_unload_for_delete("Other-Llama");
+        unload();
+        check("Deletion releases the original runtime",
+              !lemon::LoomRouterTestHook::is_loaded(router, "Other-Llama"));
+        unload();
+        lemon::LoomRouterTestHook::add_server(router, std::make_unique<StubLoomServer>(
+            "Other-Llama", lemon::RecipeOptions("llamacpp", json::object()), ""));
+        check("A delete retry refuses to evict a replacement runtime",
+              throws_exception(unload) && lemon::LoomRouterTestHook::is_loaded(router, "Other-Llama"));
+
         router.unload_models_for_backend("loom", "hrx");
 
         check("Uninstalling loom:hrx keeps auto-loaded loom:system models running",
@@ -1905,6 +1920,43 @@ void check_card_only_and_recovery() {
         const std::string rev_b = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
         const fs::path snap_b = cache / "snapshots" / rev_b;
         const fs::path pending_b = cache / ".lemonade-loom-update" / "pending" / rev_b;
+
+        const auto managed = hub.bundle_cache();
+        const auto refresh = [&] {
+            loom::fetch_for_load(fetch.repository_for(ref_req), loom::kStrixHaloTarget, {},
+                                 {managed.parent_path(), extra});
+        };
+        check("A missing Quick Start cannot displace the installed bundle",
+              throws_exception(refresh) && FixtureHub::resolved() == snap_a);
+        FixtureHub::write(repo / "info.json", R"({
+          "devices":{"strix-halo":{"quick_start":{"preset":"chat","device":"amdgpu://","args":[]}}}
+        })");
+        const auto refreshed = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+        const auto stage = cache / loom::kUpdateDir;
+#ifndef _WIN32
+        const auto permissions = fs::status(cache).permissions();
+        fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+        const bool refreshed_card = !throws_exception(refresh);
+#ifndef _WIN32
+        fs::permissions(cache, permissions);
+#endif
+        check("An implicit Quick Start refresh works without a writable extra cache",
+              refreshed_card && FixtureHub::resolved() == managed / "snapshots" / refreshed &&
+                  !fs::exists(stage) && fs::exists(snap_a / weight));
+        fs::remove_all(managed);
+        FixtureHub::write(repo / "info.json", "{}");
+
+        lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_TOKEN", "test-token");
+        const bool authenticated = !throws_exception([&] {
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+        });
+        lemon::utils::unset_environment_variable_utf8("LEMONADE_FIXTURE_HUB_TOKEN");
+        check("Credentialed transfers stay out of the extra cache, including staging",
+              authenticated && FixtureHub::resolved() == managed / "snapshots" / rev_b &&
+                  !fs::exists(snap_b) && !fs::exists(cache / loom::kUpdateDir) &&
+                  lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot);
+        fs::remove_all(managed);
 
         for (const std::string& initial_ref : {rev_b, std::string(""), std::string(FixtureHub::kSnapshot)}) {
             fs::remove_all(snap_b);

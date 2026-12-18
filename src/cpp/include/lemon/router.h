@@ -220,6 +220,7 @@ public:
                                                 json requested_opts,
                                                 const std::string& recipe);
 
+    std::function<void()> prepare_unload_for_delete(const std::string& canonical_name);
     void unload_model(const std::string& model_name = "");  // Empty = unload all
     void unload_models_for_backend(const std::string& recipe, const std::string& backend);
 

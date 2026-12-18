@@ -807,10 +807,10 @@ public:
                   utils::HttpSecurityPolicy policy = utils::HttpSecurityPolicy::ExternalHttpsOnly)
         : repository_(std::move(repository)), repo_id_(repository_->ref().repo_id),
           progress_(std::move(progress)), cancel_(std::move(cancel)),
-          target_(std::move(target)), policy_(policy) {}
+          target_(std::move(target)), policy_(policy), headers_(repository_->auth_headers()) {}
 
     void run(const std::vector<fs::path>& roots = cache_roots()) try {
-        const auto served = locate_bundle_in(roots, repo_id_);
+        const auto served = update_location(roots, {});
         const auto blocker = served.managed ? std::string() : existing_write_blocker(served.cache);
 
         models::RepoListing listing;
@@ -828,7 +828,7 @@ public:
             throw std::runtime_error("Invalid Loom revision: " + revision);
         }
 
-        const auto location = locate_bundle_in(roots, repo_id_, revision);
+        const auto location = update_location(roots, revision);
         update_cache(roots, location, listing, revision);
 
         if (progress_) {
@@ -849,13 +849,26 @@ private:
         if (cancel_.cancelled()) throw std::runtime_error("Download cancelled");
     }
 
+    BundleLocation update_location(const std::vector<fs::path>& roots,
+                                   const std::string& revision) const {
+        const auto source = locate_bundle_in(roots, repo_id_, revision);
+        // Only an anonymous pull may write to an operator's possibly shared mount.
+        // The old snapshot remains a source of verified weights in either case.
+        if (!source.managed && (!target_.empty() || !headers_.empty())) {
+            return {repo_cache_in(roots.front(), repo_id_), source.snapshot, true};
+        }
+        return source;
+    }
+
     void check_target(const fs::path& dir, const models::RepoListing& listing) const {
         if (target_.empty()) return;
         const bool listed = std::any_of(listing.files.begin(), listing.files.end(),
             [](const RegistryFile& file) { return !file.directory && file.path == loom::kInfoFile; });
-        if (listed && !loom::bundle_supports_target(read_json_file(dir / loom::kInfoFile), target_)) {
+        const auto info = listed ? read_json_file(dir / loom::kInfoFile) : json();
+        if (!loom::bundle_supports_target(info, target_)) {
             throw std::runtime_error(repo_id_ + " is not supported on this GPU (" + target_ + ")");
         }
+        (void)loom::quick_start(info, target_);
     }
 
     bool matches(const fs::path& path, const PlannedEntry& entry) const {
@@ -906,7 +919,7 @@ private:
                 require_directory(dir);
             }
             if (!location.managed) LockedWorkspace::reclaim(owner);
-            const auto selected = [&] { return locate_bundle_in(roots, repo_id_, revision); };
+            const auto selected = [&] { return update_location(roots, revision); };
             if (!location.managed && paths.clean_current() &&
                 snapshot_ready(paths.destination, false, roots)) {
                 paths.reclaim_copies();
@@ -1141,7 +1154,7 @@ private:
     void execute(const models::DownloadPlan& plan, DownloadProgressCallback progress) {
         if (plan.files.empty()) return;
         models::ArtifactTransfer::with_default_transfers(policy_).execute(
-            plan, repository_->auth_headers(), std::move(progress), cancel_);
+            plan, headers_, std::move(progress), cancel_);
     }
 
     std::unique_ptr<models::FetchableRepository> repository_;
@@ -1150,6 +1163,7 @@ private:
     utils::CancelToken cancel_;
     std::string target_;
     utils::HttpSecurityPolicy policy_;
+    const std::map<std::string, std::string> headers_;
 };
 
 // The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
@@ -1249,6 +1263,12 @@ std::string system_loom_version(const std::string& program = loom::spec()->binar
 
 }  // namespace
 
+void loom::fetch_for_load(std::unique_ptr<models::FetchableRepository> repository,
+                          const std::string& target, const utils::CancelToken& cancel,
+                          const std::vector<fs::path>& roots) {
+    BundleFetcher(std::move(repository), nullptr, cancel, target).run(roots);
+}
+
 LoomServer::LoomServer(const std::string& log_level, ModelManager* model_manager,
                        BackendManager* backend_manager)
     : WrappedServer("loom-serve", log_level, model_manager, backend_manager) {}
@@ -1321,8 +1341,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const auto fetch = [&] {
         const models::ArtifactRef ref =
             bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, load_cancel, target)
-            .run(roots);
+        loom::fetch_for_load(model_manager_->resolver().repository_for(ref, {}), target, load_cancel, roots);
         return locate();
     };
     fs::path dir = locate();

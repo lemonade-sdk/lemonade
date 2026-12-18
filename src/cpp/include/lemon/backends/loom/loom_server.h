@@ -2,12 +2,20 @@
 
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/utils/cancel_token.h"
 #include "lemon/wrapped_server.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace lemon {
+namespace models {
+class FetchableRepository;
+}  // namespace models
+
 namespace backends {
 
 // Serves a Loom bundle (a model card with its compiled programs and the GGUFs it
@@ -35,6 +43,9 @@ private:
 };
 
 namespace loom {
+void fetch_for_load(std::unique_ptr<models::FetchableRepository> repository,
+                    const std::string& target, const utils::CancelToken& cancel,
+                    const std::vector<std::filesystem::path>& roots);
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx);
 const BackendSpec* spec();
 const BackendOps* ops();

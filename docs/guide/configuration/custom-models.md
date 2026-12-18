@@ -383,9 +383,11 @@ New downloads go to `models_dir`. Point `extra_models_dir` at files you already 
 
 To move a Loom bundle, put its entire cache folder (for example `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`. Keep the weights beside `model.json` and `model.json.lock`. Loom skips nested and incomplete bundles. The GGUF scanner skips weights under any folder containing both files, even in a nested bundle. Without the lock, weights can appear as separate imports.
 
-Lemonade checks `models_dir` first, then `extra_models_dir`, and updates the first complete copy it finds. If neither copy is complete, `pull` uses `models_dir` unless it can finish a pending installation of that revision in `extra_models_dir`.
+Lemonade loads the first complete copy it finds, checking `models_dir` before `extra_models_dir`. An anonymous `pull` updates that copy in place. If neither copy is complete, it uses `models_dir` unless it can finish a pending installation of that revision in `extra_models_dir`.
 
-You can load a complete bundle from a read-only mount. If an update needs to write there, `pull` fails and leaves the existing copy in place. To install a separate copy in `models_dir`, temporarily clear `extra_models_dir`, pull the bundle, then restore the setting. This temporarily hides all extra models from every client of that server. The managed copy takes precedence afterward.
+Two kinds of downloads always use `models_dir`. A pull with registry credentials keeps the downloaded files off a potentially shared mount, even for public models. A load that needs a newer Quick Start record for your GPU can fetch it without writing to a read-only mount. Both can reuse verified weights from the existing bundle. The managed copy takes precedence afterward.
+
+If an anonymous pull needs to write to a read-only mount, it fails and leaves the existing copy in place. To install a separate copy in `models_dir`, temporarily clear `extra_models_dir`, pull the bundle, then restore the setting. This temporarily hides all extra models from every client of that server.
 
 Lemonade downloads files into `.lemonade-loom-update` and keeps the previous revision available until the new one passes verification. Both scanners skip private downloads and pending installations. Retrying the same revision reuses verified files and resumes HTTP downloads from private, single-link partial files. A different revision discards obsolete downloads but can still reuse matching installed weights. To remove a moved bundle, delete its entire cache folder manually.
 
