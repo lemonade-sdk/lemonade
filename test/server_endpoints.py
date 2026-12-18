@@ -3217,6 +3217,51 @@ class EndpointTests(ServerTestBase):
             )
         print("[OK] Declared cloud models are registered without a listing")
 
+    def test_012y_cloud_startup_registers_declared_models(self):
+        """Declared models are read back from config.json on startup, so a
+        provider with no /models endpoint still has its models after a restart."""
+        provider = "startupdeclared"
+        declared = ["vendor.model-a", "vendor.model-b"]
+
+        base_url, stop_provider = self._start_mock_cloud_provider(
+            [], serve_models=False
+        )
+        self.addCleanup(stop_provider)
+
+        cfg = {
+            "cloud_providers": [
+                {
+                    "name": provider,
+                    "base_url": base_url,
+                    "allow_insecure_http": True,
+                    "models": declared,
+                }
+            ]
+        }
+        extra_env = {f"LEMONADE_{provider.upper()}_API_KEY": "dummy-key"}
+
+        with _running_lemond(
+            config=cfg,
+            cache_prefix="lemond_cloud_declared_",
+            extra_env=extra_env,
+        ) as (proc, port, headers, log_path):
+            self.assertTrue(
+                _wait_until_healthy(proc, port, headers),
+                f"lemond never became healthy on port {port} (see {log_path})",
+            )
+            models = requests.get(
+                f"http://localhost:{port}/api/v1/models",
+                headers=headers,
+                timeout=TIMEOUT_DEFAULT,
+            ).json()
+            ids = sorted(
+                m["id"]
+                for m in models.get("data", [])
+                if m["id"].startswith(f"{provider}.")
+            )
+            self.assertEqual(ids, sorted(f"{provider}.{m}" for m in declared))
+        print("[OK] Declared cloud models are registered on startup")
+
     def test_012w_cloud_startup_preserves_discovered_limits(self):
         """A cloud provider configured in config.json with an API key in env
         is discovered on startup during build_cache(), and its context and token
