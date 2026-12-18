@@ -1111,7 +1111,6 @@ set(SOURCES_CORE
     src/cpp/server/thinking_controls.cpp
     src/cpp/server/routing_policy.cpp
     src/cpp/server/routing_policy_parser.cpp
-    src/cpp/server/routing_policy_store.cpp
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
     src/cpp/server/telemetry.cpp
@@ -3232,38 +3231,6 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_PARSER_TEST_SRC}")
     add_cpp_ci_test(RoutingPolicyParserTest CI ON COMMAND test_routing_policy_parser)
 endif()
 
-
-# Routing policy store (issue #2383): directory-backed policy loading and
-# DirectoryWatcher-triggered shared_ptr snapshot swaps.
-set(_ROUTING_STORE_TEST_SRC
-    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_routing_policy_store.cpp"
-)
-if(BUILD_TESTING AND EXISTS "${_ROUTING_STORE_TEST_SRC}")
-    add_executable(test_routing_policy_store
-        test/cpp/test_routing_policy_store.cpp
-        src/cpp/server/routing_policy.cpp
-        src/cpp/server/routing_policy_parser.cpp
-        src/cpp/server/routing_policy_store.cpp
-        src/cpp/server/directory_watcher.cpp
-    )
-    target_include_directories(test_routing_policy_store PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/test/cpp
-        ${CMAKE_CURRENT_BINARY_DIR}/include
-    )
-    target_link_libraries(test_routing_policy_store PRIVATE nlohmann_json::nlohmann_json)
-    find_package(Threads REQUIRED)
-    target_link_libraries(test_routing_policy_store PRIVATE Threads::Threads)
-    if(APPLE)
-        target_link_libraries(test_routing_policy_store PRIVATE "-framework CoreServices")
-    endif()
-    target_compile_definitions(test_routing_policy_store PRIVATE
-        ROUTING_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/fixtures/routing"
-    )
-
-    include(CTest)
-    add_cpp_ci_test(RoutingPolicyStoreTest CI ON COMMAND test_routing_policy_store)
-endif()
 
 set(_ROUTE_DECISION_RESPONSE_TEST_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_route_decision_response.cpp"
