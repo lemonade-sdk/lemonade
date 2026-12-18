@@ -45,7 +45,7 @@ class ModelSyncStore {
   private baseline: number | null = null;
   // A sync may finish while its POST is still in flight and the client is away.
   // Remember only where to resume. Results always come from a fresh status read.
-  private pending = new Map<string, { baseline: number }>();
+  private pending = new Map<string, { baseline: number | null }>();
   private lastHealthSync: HealthModelSync | undefined;
 
   snapshot(): ModelSyncSnapshot {
@@ -75,7 +75,7 @@ class ModelSyncStore {
     if (isModelSyncRunning(this.state)) return;
     this.set({ submitting: true, error: null, result: null });
     const server = api.baseUrl;
-    const submission = { baseline: this.baseline ?? 0 };
+    const submission = { baseline: this.baseline ?? this.pending.get(server)?.baseline ?? null };
     this.pending.set(server, submission);
     const request = api.startModelSync(models).catch(error => {
       if (this.pending.get(server) === submission) this.pending.delete(server);
@@ -112,7 +112,9 @@ class ModelSyncStore {
     const sync = snapshot.health?.model_sync;
     if (!sync || sync === this.lastHealthSync) return;
     this.lastHealthSync = sync;
-    this.baseline ??= this.pending.get(api.baseUrl)?.baseline ?? sync.completed_sync_id;
+    const submission = this.pending.get(api.baseUrl);
+    this.baseline ??= submission?.baseline ?? sync.completed_sync_id;
+    if (submission) submission.baseline ??= this.baseline;
     if (sync.completed_sync_id < this.baseline) {
       // The server restarted and its ids began again.
       this.pending.delete(api.baseUrl);
@@ -141,7 +143,9 @@ class ModelSyncStore {
       const completed = status.completed_sync_id ?? status.sync_id;
       const isNews = this.baseline === null || completed > this.baseline || this.state.active !== null;
       const submission = this.pending.get(api.baseUrl);
-      if (submission && completed > submission.baseline) this.pending.delete(api.baseUrl);
+      if (submission && (submission.baseline === null || completed > submission.baseline)) {
+        this.pending.delete(api.baseUrl);
+      }
       this.baseline = completed;
       this.set({
         active: null,

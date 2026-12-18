@@ -176,6 +176,9 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
     polls[1].resolve(healthSync);
     await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 3, 'new server finishes');
 
+    // Zero is a known baseline when the server has never completed a sync.
+    healthSync = { status: 'idle', sync_id: 0, completed_sync_id: 0 };
+    await api.health();
     for (const acknowledgeOnReturn of [true, false]) {
       modelSyncStore.dismissResult();
       const before = polls.length;
@@ -200,6 +203,26 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
       await switchServer(55442);
       assert.equal(polls.length, before + 1, 'a dismissed completion must not return');
     }
+
+    failHealth = true;
+    await api.refresh();
+    assert.equal(api.status, 'disconnected');
+    const beforeReconnect = polls.length;
+    const delayed = modelSyncStore.startSync();
+    failHealth = false;
+    healthSync = { status: 'failed', sync_id: 3, completed_sync_id: 3 };
+    await api.connect();
+    assert.equal(polls.length, beforeReconnect, 'first health must not replay a historical failure');
+    assert.equal(modelSyncStore.snapshot().result, null);
+
+    await switchServer(55443);
+    starts.at(-1).resolve({ status: 'in_progress', sync_id: 4, completed_sync_id: 3 });
+    await delayed;
+    healthSync = { status: 'success', sync_id: 4, completed_sync_id: 4 };
+    await switchServer(55442);
+    assert.equal(polls.length, beforeReconnect + 1, 'keep the observed baseline across a second reset');
+    polls.at(-1).resolve(healthSync);
+    await waitFor(() => modelSyncStore.snapshot().result?.sync_id === 4, 'recover the delayed update');
 
     unsubscribe();
     console.log('Model sync store checks passed.');
