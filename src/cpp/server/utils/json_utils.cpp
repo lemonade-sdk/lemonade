@@ -34,6 +34,10 @@ void JsonUtils::save_to_file(const json& j, const std::string& file_path) {
     } catch (const json::exception& e) {
         throw std::runtime_error("Failed to write JSON to file " + file_path + ": " + e.what());
     }
+    file.close();
+    if (file.fail()) {
+        throw std::runtime_error("Failed to write JSON to file " + file_path);
+    }
 }
 
 json JsonUtils::parse(const std::string& json_str) {

@@ -844,7 +844,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     // a manifest behind.
     const backends::BackendOps* ops = backends::ops_for(info.recipe);
     if (current.resolved_path().empty()) {
-        report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+        report.cleaned_partial_download = cleanup_incomplete_download(
+            current, all_models, ops->external_copies(current, root()));
         ops->forget_external_copies(info, root());
         return report;
     }
@@ -986,18 +987,11 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
     // A model served from elsewhere can still have left its own bytes here; refusing
     // to follow it out of the managed cache is not a refusal to clean the cache.
-    if (outside) {
-        report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
-    } else if (!external.empty()) {
-        // A copy read in place leaves nothing resolved here to remove, but a
-        // cancelled update of the rest can have left its partial files.
-        const fs::path main_repo_dir =
-            managed_root / backends::hf_cache::repo_id_to_cache_dir_name(
-                               repo_id_from_checkpoint(info.checkpoint("main")),
-                               registry_source_of(info));
-        if (!holds_external(main_repo_dir)) {
-            report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
-        }
+    // A copy read in place leaves nothing resolved here to remove, but a cancelled
+    // update of the rest can have left its partial files.
+    if (outside || !external.empty()) {
+        report.cleaned_partial_download =
+            cleanup_incomplete_download(current, all_models, external);
     }
     ops->forget_external_copies(info, root());
 
@@ -1006,7 +1000,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
 
 // Whatever a cancelled download left behind.
 bool ModelArtifactStore::cleanup_incomplete_download(const ModelInfo& info,
-                                                     const KnownModels& all_models) const {
+                                                     const KnownModels& all_models,
+                                                     const std::vector<std::string>& keep) const {
     const std::string main_checkpoint = info.checkpoint("main");
     const std::string main_repo = repo_id_from_checkpoint(main_checkpoint);
     if (main_repo.empty()) {
@@ -1036,6 +1031,11 @@ bool ModelArtifactStore::cleanup_incomplete_download(const ModelInfo& info,
 
     if (snapshot_holds_unclaimed_file(repo_dir, variant,
                                       own_download_files(repo_dir, info.model_name))) {
+        pending.foreign = true;
+    }
+    if (std::any_of(keep.begin(), keep.end(), [&repo_dir](const std::string& path) {
+            return path_inside(utils::path_from_utf8(path), repo_dir);
+        })) {
         pending.foreign = true;
     }
 

@@ -52,13 +52,16 @@ struct LocalCopyPlan {
 };
 
 // Where a pull takes each checkpoint from. The folder is the one under
-// extra_root (or extra_root itself) whose main file matches the listing or,
-// when none does, recorded_dir, the folder the last pull read. A tokenizer/
-// set moves as one: from models_dir when all of it is in managed_complete,
-// else from the folder when all of it matches there, else from a download.
-// Throws TransferError when cancel fires.
+// extra_root (or extra_root itself), outside the repository caches of
+// models_root, whose main file matches the listing or, when none does,
+// recorded_dir, the folder the last pull read. A tokenizer/ set moves as one:
+// from models_dir when all of it is in managed_complete, else from the folder
+// when all of it matches there, else from a download. A file the listing gives
+// neither a hash nor a size for is downloaded. Throws TransferError when cancel
+// fires.
 LocalCopyPlan plan_local_copy(const ModelInfo& info, const models::RepoListing& listing,
                               const std::filesystem::path& extra_root,
+                              const std::filesystem::path& models_root,
                               const std::filesystem::path& recorded_dir,
                               const std::set<std::string>& managed_complete,
                               const utils::CancelToken& cancel = {});

@@ -17,6 +17,8 @@
 #include "lemon/runtime_config.h"
 #include "lemon/recipe_options.h"
 #include "lemon/utils/custom_args.h"
+#include "lemon/utils/http_client.h"
+#include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include <algorithm>
 #include <atomic>
@@ -756,6 +758,24 @@ int run() {
     write_record("user.halogen", all, elsewhere);
     check("a recorded folder outside extra_models_dir is not read",
           resolve(info, "main").empty());
+    {
+        const fs::path inside = repo_cache / "halogen-b";
+        write_copy(inside, all);
+        write_record("user.halogen", all, inside);
+        lemon::RuntimeConfig in_cache(lemon::json{{"extra_models_dir", path_to_utf8(repo_cache)}});
+        lemon::RuntimeConfig::set_global(&in_cache);
+        check("a recorded folder inside a repository cache of models_dir is not an external copy",
+              ops->external_copies(info, path_to_utf8(hf)).empty());
+        lemon::RuntimeConfig::set_global(&config);
+        fs::remove_all(repo_cache);
+        fs::create_directories(repo_cache);
+        const fs::path named = extra / "models--org--m";
+        write_copy(named, all);
+        write_record("user.halogen", all, named);
+        check("a recorded folder named like a repository cache outside models_dir is read",
+              resolve(info, "main") == path_to_utf8(named / "model.hgn"));
+        fs::remove_all(named);
+    }
     write_record("user.halogen", all, copy);
     {
         lemon::RuntimeConfig cleared(lemon::json{{"extra_models_dir", ""}});
@@ -819,7 +839,7 @@ int run() {
     namespace halogen = lemon::backends::halogen;
     const fs::path plan_root = root / "plan";
     auto plan = [&](const fs::path& recorded, const std::set<std::string>& managed) {
-        return halogen::plan_local_copy(info, listing, plan_root, recorded, managed);
+        return halogen::plan_local_copy(info, listing, plan_root, hf, recorded, managed);
     };
 
     const fs::path weights = plan_root / "halogen-models";
@@ -864,12 +884,24 @@ int run() {
 
     write_copy(plan_root / "models--org--m", {"model.hgn", "draft.hgn"});
     write_copy(plan_root / "models--org--m", kTokenizer);
+    write_copy(plan_root / "modelscope--models--org--m", {"model.hgn"});
     write_copy(full, {"model.hgn"}, "y");
-    result = plan({}, {});
-    check("a repository cache in models_dir is never read as a copy",
+    result = halogen::plan_local_copy(info, listing, plan_root, plan_root, {}, {});
+    check("with extra_models_dir as models_dir, no repository cache there is read as a copy",
           result.dir.empty() && result.reused.empty());
-    write_copy(full, {"model.hgn"});
+    result = plan({}, {});
+    check("a folder named like a repository cache outside models_dir is read",
+          result.dir == plan_root / "models--org--m" && has(result.reused, "main"));
     fs::remove_all(plan_root / "models--org--m");
+    fs::remove_all(plan_root / "modelscope--models--org--m");
+    write_copy(repo_cache, {"model.hgn"});
+    write_copy(repo_cache / "halogen-b", {"model.hgn"});
+    result = halogen::plan_local_copy(info, listing, repo_cache, hf, {}, {});
+    check("with extra_models_dir inside a repository cache, nothing in it is read",
+          result.dir.empty() && result.reused.empty());
+    fs::remove_all(repo_cache);
+    fs::create_directories(repo_cache);
+    write_copy(full, {"model.hgn"});
 
     write_copy(plan_root, {"model.hgn"});
     result = plan({}, {});
@@ -912,17 +944,43 @@ int run() {
     check("without an hf record a file of the listed size but other bytes is rejected",
           has(result.reused, "main") && has(result.download, "draft"));
     write_copy(full, {"draft.hgn"});
+    {
+        lemon::models::RepoListing bare = listing;
+        for (auto& file : bare.files) {
+            if (file.path == "draft.hgn") {
+                file.hash.clear();
+                file.size = 0;
+            }
+        }
+        result = halogen::plan_local_copy(info, bare, plan_root, hf, {}, {});
+        check("a file listed with neither a hash nor a size is downloaded",
+              has(result.reused, "main") && has(result.download, "draft"));
+    }
 
     std::atomic<bool> cancelled{true};
     lemon::utils::CancelToken cancel;
     cancel.flag = &cancelled;
     bool threw = false;
     try {
-        halogen::plan_local_copy(info, listing, plan_root, {}, {}, cancel);
+        halogen::plan_local_copy(info, listing, plan_root, hf, {}, {}, cancel);
     } catch (const lemon::models::TransferError& e) {
         threw = e.cancelled;
     }
     check("a cancelled pull stops while it checks the folder", threw);
+    std::string digest_error;
+    check("a cancel stops hashing a file",
+          !lemon::utils::HttpClient::verify_file_digest(path_to_utf8(full / "model.hgn"), "sha256",
+                                                        kSha256OfX, digest_error, cancel) &&
+              digest_error == "cancelled");
+#ifdef __linux__
+    bool write_failed = false;
+    try {
+        lemon::utils::JsonUtils::save_to_file(lemon::json{{"a", 1}}, "/dev/full");
+    } catch (const std::exception&) {
+        write_failed = true;
+    }
+    check("a provenance write that does not reach the disk is reported", write_failed);
+#endif
 
     std::printf("-- fetching the rest --\n");
     ModelInfo subset = info;

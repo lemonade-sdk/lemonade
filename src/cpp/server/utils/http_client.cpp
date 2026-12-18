@@ -89,6 +89,7 @@ struct ExpectedHash {
 
 struct HashCheckResult {
     bool ok = false;
+    bool cancelled = false;
     std::string actual;
     std::string error;
 };
@@ -145,7 +146,8 @@ static std::string bytes_to_hex(const unsigned char* bytes, size_t len) {
 
 static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const ExpectedHash& expected,
-                                                const std::string& git_blob_prefix) {
+                                                const std::string& git_blob_prefix,
+                                                const CancelToken& cancel) {
     HashCheckResult result;
 
     const EVP_MD* md =
@@ -180,6 +182,11 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
     while (file.good()) {
+        if (cancel.cancelled()) {
+            result.cancelled = true;
+            result.error = "cancelled";
+            return result;
+        }
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
@@ -205,7 +212,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     return result;
 }
 
-static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected) {
+static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                           const CancelToken& cancel = {}) {
     HashCheckResult result;
     if (!expected.present()) {
         result.ok = true;
@@ -223,7 +231,7 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
         git_blob_prefix = "blob " + std::to_string(size) + std::string(1, '\0');
     }
 
-    result = digest_file_with_library(path, expected, git_blob_prefix);
+    result = digest_file_with_library(path, expected, git_blob_prefix, cancel);
     if (!result.ok && result.error.empty()) {
         result.error = "hash mismatch: expected " + expected.algorithm + ":" + expected.value +
                        ", got " + expected.algorithm + ":" + result.actual;
@@ -231,9 +239,10 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
     return result;
 }
 
-static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected) {
-    auto result = calculate_file_hash(path, expected);
-    if (!expected.present() || result.ok) {
+static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                        const CancelToken& cancel = {}) {
+    auto result = calculate_file_hash(path, expected, cancel);
+    if (!expected.present() || result.ok || result.cancelled) {
         return result;
     }
     LOG(ERROR, "Download") << "Content verification failed for " << path.string()
@@ -1496,7 +1505,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 bool HttpClient::verify_file_digest(const std::string& path,
                                     const std::string& algorithm,
                                     const std::string& value,
-                                    std::string& error) {
+                                    std::string& error,
+                                    const CancelToken& cancel) {
     DownloadOptions options;
     options.expected_hash_algorithm = algorithm;
     options.expected_hash = value;
@@ -1510,7 +1520,7 @@ bool HttpClient::verify_file_digest(const std::string& path,
         return false;
     }
 
-    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected);
+    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected, cancel);
     if (!result.ok) {
         error = result.error.empty() ? "content does not match the expected hash" : result.error;
         return false;

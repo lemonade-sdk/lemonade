@@ -179,7 +179,10 @@ class ModelArtifactStore {
         std::string delegated_recipe;
     };
     Ownership ownership_of(const ModelInfo& info) const;
-    bool cleanup_incomplete_download(const ModelInfo& info, const KnownModels& all_models) const;
+    // keep: paths read in place that a repository directory may hold, so that
+    // directory loses only the download's own files.
+    bool cleanup_incomplete_download(const ModelInfo& info, const KnownModels& all_models,
+                                     const std::vector<std::string>& keep = {}) const;
 
     Hooks hooks_;
 };
