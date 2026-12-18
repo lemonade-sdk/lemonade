@@ -160,12 +160,24 @@ bool verified_file(const fs::path& path, std::optional<std::uint64_t> size,
     return file_matches(path, size, algorithm, hash, cancel);
 }
 
-fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
-                            const std::vector<fs::path>& roots,
-                            const utils::CancelToken& cancel = {}) {
+enum class OriginUse { Probe, Managed, Extra };
+enum class Reuse { LinkOrCopy, Copy };
+
+struct CachedOrigin {
+    fs::path path;
+    Reuse reuse = Reuse::Copy;
+};
+
+CachedOrigin find_origin(const loom::OriginFile& file, OriginUse use,
+                         const std::vector<fs::path>& roots,
+                         const utils::CancelToken& cancel = {},
+                         const fs::path& previous = {}) {
     std::vector<fs::path> candidates;
+    if (!previous.empty()) candidates.push_back(previous / utils::path_from_utf8(file.path));
     for (std::size_t index = 0; index < roots.size(); ++index) {
         const bool managed = index == 0;
+        // A digest does not establish that an anonymous registry client can read the file.
+        if (managed && use == OriginUse::Extra) continue;
         const fs::path cache = repo_cache_in(roots[index], file.repository);
         if (utils::is_safe_path_component(file.revision)) {
             candidates.push_back(cache / "snapshots" / file.revision / utils::path_from_utf8(file.file));
@@ -173,7 +185,7 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
         candidates.push_back(cache / "blobs" / file.sha256);
         const fs::path active = hf_cache::active_snapshot_path(cache);
         if (active.empty()) continue;
-        if (!managed && !verify) continue;
+        if (!managed && use == OriginUse::Probe) continue;
         candidates.push_back(active / utils::path_from_utf8(file.file));
     }
 
@@ -182,10 +194,18 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
         std::error_code ec;
         const fs::path resolved = fs::canonical(candidate, ec);
         if (ec) continue;
-        if (verify) {
-            if (verified_file(resolved, file.size, "sha256", file.sha256, cancel)) return resolved;
-        } else {
-            if (file_matches(resolved, file.size, "sha256", "")) return resolved;
+        if (use == OriginUse::Probe) {
+            if (file_matches(resolved, file.size, "sha256", "")) return {resolved};
+            continue;
+        }
+
+        const bool in_managed = utils::path_inside(resolved, roots.front());
+        const bool in_extra = roots.size() > 1 && utils::path_inside(resolved, roots.back());
+        const bool same_cache = use == OriginUse::Extra ? in_extra && !in_managed
+                                                       : in_managed && !in_extra;
+        if (use == OriginUse::Extra && !same_cache) continue;
+        if (verified_file(resolved, file.size, "sha256", file.sha256, cancel)) {
+            return {resolved, same_cache ? Reuse::LinkOrCopy : Reuse::Copy};
         }
     }
     return {};
@@ -298,12 +318,15 @@ void install_file(const fs::path& source, const fs::path& target, bool replace);
 class PreparedFile {
 public:
     PreparedFile(const fs::path& source, const fs::path& target, bool replace,
-                 const utils::CancelToken& cancel, const std::string& sha256 = "")
+                 const utils::CancelToken& cancel, Reuse reuse = Reuse::LinkOrCopy,
+                 const std::string& sha256 = "")
         : target_(target), replace_(replace), scratch_(target.parent_path() / kCopyDir) {
         fs::create_directory(scratch_.path());
-        std::error_code ec;
-        fs::create_hard_link(source, path(), ec);
-        if (!ec) return;
+        if (reuse == Reuse::LinkOrCopy) {
+            std::error_code ec;
+            fs::create_hard_link(source, path(), ec);
+            if (!ec) return;
+        }
         const models::DownloadFile file{"file", {}, 0, "sha256", sha256, "", true};
         models::LocalCopyFileTransfer::copy_from(
             source, file, utils::path_to_utf8(scratch_.path()), {}, cancel);
@@ -321,34 +344,24 @@ private:
     LockedWorkspace scratch_;
 };
 
-bool link_or_copy(const fs::path& source, const fs::path& target,
-                  const std::string& sha256, const utils::CancelToken& cancel) {
+bool place_origin_file(const loom::OriginFile& file, const fs::path& target, OriginUse use,
+                       const std::vector<fs::path>& roots, const utils::CancelToken& cancel,
+                       const fs::path& previous = {}) {
+    const auto source = find_origin(file, use, roots, cancel, previous);
+    if (cancel.cancelled()) throw models::TransferError("Download cancelled", true);
+    if (source.path.empty()) return false;
     fs::remove(target);
     fs::create_directories(target.parent_path());
-    std::error_code ec;
-    fs::create_hard_link(source, target, ec);
-    if (ec) {
-        try {
-            PreparedFile(source, target, false, cancel, sha256).install();
-        } catch (const models::TransferError& error) {
-            if (error.cancelled) throw;
-            return false;
-        } catch (const fs::filesystem_error&) {
-            return false;
-        }
+    try {
+        PreparedFile(source.path, target, false, cancel, source.reuse, file.sha256).install();
+    } catch (const models::TransferError& error) {
+        if (error.cancelled) throw;
+        return false;
+    } catch (const fs::filesystem_error&) {
+        return false;
     }
-    LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source) << std::endl;
+    LOG(INFO, "Loom") << "Reusing " << utils::path_to_utf8(source.path) << std::endl;
     return true;
-}
-
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
-                       const std::vector<fs::path>& roots,
-                       const utils::CancelToken& cancel = {}) {
-    const auto target = dir / utils::path_from_utf8(file.path);
-    if (file_matches(target, file.size, "sha256", "", cancel)) return true;
-    const auto source = cached_origin_copy(file, true, roots, cancel);
-    if (source.empty()) return false;
-    return link_or_copy(source, target, file.sha256, cancel);
 }
 
 // A missing input also tells the installer which file to publish last.
@@ -376,7 +389,7 @@ fs::path missing_input(const fs::path& dir, bool may_materialize,
         for (const auto& file : plan.origin_files) {
             input = utils::path_from_utf8(file.path);
             if (file_matches(path(), file.size, "sha256", "")) continue;
-            if (!may_materialize || cached_origin_copy(file, false, roots).empty()) return input;
+            if (!may_materialize || find_origin(file, OriginUse::Probe, roots).path.empty()) return input;
         }
         return {};
     } catch (const std::exception&) {
@@ -998,20 +1011,6 @@ private:
         RefUpdate(paths).publish(prepared);
     }
 
-    bool reuse_origin(const loom::OriginFile& origin, const fs::path& previous,
-                      const fs::path& target, const std::vector<fs::path>& roots) const {
-        const auto candidate = previous / utils::path_from_utf8(origin.path);
-        const auto valid = [&](const fs::path& path) {
-            return verified_file(path, origin.size, "sha256", origin.sha256, cancel_);
-        };
-        const auto source = !previous.empty() && valid(candidate)
-            ? fs::canonical(candidate)
-            : cached_origin_copy(origin, true, roots, cancel_);
-        check_cancelled();
-        if (source.empty()) return false;
-        return link_or_copy(source, target, origin.sha256, cancel_);
-    }
-
     models::DownloadFile download(const std::string& name, const PlannedEntry& entry,
                                   const models::Revision& revision) const {
         if (!entry.listed && !entry.origin) throw std::runtime_error(repo_id_ + " is missing " + name);
@@ -1110,10 +1109,13 @@ private:
             }
 
             changes.emplace(rel, action);
-            if (fs::is_regular_file(fs::symlink_status(staged)) &&
+            // Older staging directories can contain hard links across cache roots.
+            if (fs::is_regular_file(fs::symlink_status(staged)) && fs::hard_link_count(staged) == 1 &&
                 (control(name) || !entry.digest().empty()) && matches(staged, entry)) continue;
             fs::remove(staged);
-            if (entry.origin && reuse_origin(*entry.origin, location.snapshot, staged, roots)) continue;
+            const auto use = location.managed ? OriginUse::Managed : OriginUse::Extra;
+            if (entry.origin && place_origin_file(*entry.origin, staged, use, roots, cancel_,
+                                                 location.snapshot)) continue;
 
             const auto partial = models::ArtifactTransfer::partial_path(staged);
             if (fs::exists(fs::symlink_status(partial)) &&
@@ -1337,26 +1339,26 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const auto roots = cache_roots();
     utils::CancelToken load_cancel;
     load_cancel.flag = load_cancel_flag();
-    const auto locate = [&] { return locate_bundle_in(roots, bundle_repo_id(checkpoint)).snapshot; };
+    const auto locate = [&] { return locate_bundle_in(roots, bundle_repo_id(checkpoint)); };
     const auto fetch = [&] {
         const models::ArtifactRef ref =
             bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
         loom::fetch_for_load(model_manager_->resolver().repository_for(ref, {}), target, load_cancel, roots);
         return locate();
     };
-    fs::path dir = locate();
-    if (dir.empty()) dir = fetch();
+    auto location = locate();
+    if (location.snapshot.empty()) location = fetch();
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
-    if (!dir.empty()) {
-        const json cached = read_info_file(dir);
+    if (!location.snapshot.empty()) {
+        const json cached = read_info_file(location.snapshot);
         if (loom::bundle_supports_target(cached, target) &&
             !loom::records_quick_start(cached, target)) {
             LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
                               << "; fetching its current card" << std::endl;
             try {
-                dir = fetch();
+                location = fetch();
             } catch (const ConfigurationException&) {
                 throw;
             } catch (const std::exception& error) {
@@ -1366,11 +1368,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
             }
         }
     }
+    const auto& dir = location.snapshot;
     if (dir.empty()) throw std::runtime_error("The Loom bundle for " + model_name + " is incomplete");
     const json card = read_json_file(dir / loom::kCardFile);
     const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
     for (const auto& file : plan.origin_files) {
-        if (!place_origin_file(file, dir, roots, load_cancel)) {
+        const auto path = dir / utils::path_from_utf8(file.path);
+        if (file_matches(path, file.size, "sha256", "", load_cancel)) continue;
+        if (!location.managed || !place_origin_file(file, path, OriginUse::Managed, roots, load_cancel)) {
             throw std::runtime_error(file.path + " is missing from the Loom bundle for " + model_name);
         }
     }

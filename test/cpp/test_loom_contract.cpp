@@ -1515,6 +1515,8 @@ void check_bundle_update() {
               !fs::exists(hub.bundle_cache()));
     check("The new snapshot reuses the previous weights without fetching them",
           fs::exists(old / weight) && fs::file_size(incoming / weight) == 5);
+    check("Snapshots in the same extra cache share unchanged weights",
+          fs::equivalent(old / weight, incoming / weight));
     for (const auto& active : {revision, std::string(FixtureHub::kSnapshot)}) {
         FixtureHub::write(main, active);
         int polls = 0;
@@ -1609,6 +1611,8 @@ void check_bundle_update() {
     check("A nested managed cache takes precedence and gains its missing weight",
           FixtureHub::resolved() == managed / "snapshots" / ref() &&
               fs::exists(FixtureHub::resolved() / weight));
+    check("A managed bundle copies a missing weight from the extra origin repository",
+          !fs::equivalent(FixtureHub::resolved() / weight, origin));
     remove_managed();
     check("Deleting the managed copy unloads it and preserves the moved bundle",
           unloaded && !fs::exists(managed) && FixtureHub::resolved() == incoming);
@@ -1870,6 +1874,14 @@ void check_bundle_http_resume() {
     lemon::utils::set_models_dir("");
 }
 
+bool independent_weights(const fs::path& managed, const fs::path& extra) {
+    FixtureHub::write(extra, "GGUFx");
+    std::string bytes;
+    std::ifstream(managed, std::ios::binary) >> bytes;
+    FixtureHub::write(extra, "GGUFa");
+    return bytes == "GGUFa" && !fs::equivalent(managed, extra);
+}
+
 void check_card_only_and_recovery() {
     const auto card = FixtureHub::card().dump();
     constexpr const char* kFixedCardSha =
@@ -1910,7 +1922,6 @@ void check_card_only_and_recovery() {
         FixtureHub::write(repo / "weights.loom", "w");
         FixtureHub::write(repo / "program/prepare.loom", "p");
         FixtureHub::write(repo / "program/llm.loom", "l");
-        FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
 
         LocalBundleFetch fetch;
         lemon::backends::BackendOpsContext ctx;
@@ -1944,6 +1955,9 @@ void check_card_only_and_recovery() {
         check("An implicit Quick Start refresh works without a writable extra cache",
               refreshed_card && FixtureHub::resolved() == managed / "snapshots" / refreshed &&
                   !fs::exists(stage) && fs::exists(snap_a / weight));
+        check("Quick Start isolates managed weights from later writes to the extra bundle",
+              refreshed_card && independent_weights(managed / "snapshots" / refreshed / weight,
+                                                    snap_a / weight));
         fs::remove_all(managed);
         FixtureHub::write(repo / "info.json", "{}");
 
@@ -1956,7 +1970,40 @@ void check_card_only_and_recovery() {
               authenticated && FixtureHub::resolved() == managed / "snapshots" / rev_b &&
                   !fs::exists(snap_b) && !fs::exists(cache / loom::kUpdateDir) &&
                   lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot);
+        check("An authenticated pull isolates managed weights from the served extra bundle",
+              authenticated && independent_weights(managed / "snapshots" / rev_b / weight,
+                                                   snap_a / weight));
         fs::remove_all(managed);
+
+        const auto pull = [&] { loom::ops()->download_model(FixtureHub::model(), false, {}, ctx); };
+        const auto private_weight = hub.gguf_cache() / "snapshots" /
+                                    FixtureHub::kGgufRevision / "model.gguf";
+        FixtureHub::write(private_weight, "GGUFa");
+        FixtureHub::write(snap_a / weight, "GGUFb");
+        const auto staged = stage / loom::kWorkDir / rev_b / weight;
+        const auto unpublished = [&] {
+            return throws_exception(pull) && FixtureHub::resolved() == snap_a &&
+                   lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot &&
+                   !fs::exists(snap_b / weight) && !fs::exists(staged);
+        };
+        check("An anonymous pull cannot publish a managed-only origin", unpublished());
+        fs::create_directories(staged.parent_path());
+        fs::create_hard_link(private_weight, staged);
+        check("A retry discards a staged hard link to a managed origin", unpublished());
+#ifndef _WIN32
+        const auto alias = extra / hub.gguf_cache().filename() / "snapshots" /
+                           FixtureHub::kGgufRevision / "model.gguf";
+        fs::create_directories(alias.parent_path());
+        fs::create_symlink(private_weight, alias);
+        check("An extra origin symlink cannot publish a managed-only weight", unpublished());
+        fs::remove(alias);
+#endif
+        FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+        pull();
+        check("An anonymous download leaves the managed origin independent",
+              FixtureHub::resolved() == snap_b && independent_weights(private_weight, snap_b / weight));
+        fs::remove_all(hub.gguf_cache());
+        FixtureHub::write(snap_a / weight, "GGUFa");
 
         for (const std::string& initial_ref : {rev_b, std::string(""), std::string(FixtureHub::kSnapshot)}) {
             fs::remove_all(snap_b);
