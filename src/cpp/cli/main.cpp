@@ -777,6 +777,36 @@ static bool check_pi_version_for_flags(const std::string& pi_binary, const CliCo
     return true;
 }
 
+// OpenCode 2 has no --model flag, and its sessions run on a shared background
+// service that never sees the launch's environment. The model is chosen
+// through inline config instead, which a private (--standalone) server reads.
+static void select_opencode_model(const std::string& opencode_binary,
+                                  lemon_tray::AgentConfig& agent_config) {
+    std::string output;
+    try {
+        lemon::utils::ProcessManager::run_process_with_output(
+            opencode_binary, {"--version"},
+            [&output](const std::string& line) {
+                output += line + "\n";
+                return true;
+            },
+            "", 10, false);
+    } catch (const std::exception&) {
+        return;
+    }
+    int major = 0;
+    int minor = 0;
+    auto& args = agent_config.extra_args;
+    if (!lemon_cli::parse_pi_version(output, major, minor) || major < 2 || args.size() < 2 ||
+        args[0] != "-m") {
+        return;
+    }
+    agent_config.env_vars.emplace_back("OPENCODE_CONFIG_CONTENT",
+                                       nlohmann::json{{"model", args[1]}}.dump());
+    args.erase(args.begin(), args.begin() + 2);
+    args.insert(args.begin(), "--standalone");
+}
+
 // Returns false when launch must not start the agent. model_loaded is set
 // when the sync already loaded the launched model.
 static bool sync_agent_config_for_launch(lemonade::LemonadeClient& client,
@@ -1115,6 +1145,10 @@ static int handle_launch_command(lemonade::LemonadeClient& client, CliConfig& co
     if (config.agent == "pi" &&
         !check_pi_version_for_flags(agent_binary, config, agent_config.install_instructions)) {
         return 1;
+    }
+
+    if (config.agent == "opencode") {
+        select_opencode_model(agent_binary, agent_config);
     }
 
     bool model_loaded = false;

@@ -192,7 +192,7 @@ void configure_opencode_agent(const std::string& model,
 
 #ifdef _WIN32
     config.binary_name = "opencode.cmd";
-    config.binary_alternatives = {"opencode.exe", "opencode"};
+    config.binary_alternatives = {"opencode.exe", "opencode", "opencode-cli.exe"};
 #else
     config.binary_name = "opencode";
     config.binary_alternatives = {};
@@ -203,6 +203,14 @@ void configure_opencode_agent(const std::string& model,
         "~/.local/bin/opencode"
     };
     add_windows_npm_fallbacks(config.fallback_paths, "opencode");
+#ifdef _WIN32
+    // The OpenCode desktop app installs its CLI here without adding it to PATH.
+    const char* local_appdata = std::getenv("LOCALAPPDATA");
+    if (local_appdata) {
+        config.fallback_paths.push_back(std::string(local_appdata) +
+                                        "\\Programs\\ai.opencode.desktop\\opencode-cli.exe");
+    }
+#endif
 
     config.env_vars = {
         {"LEMONADE_API_KEY", resolved_api_key}

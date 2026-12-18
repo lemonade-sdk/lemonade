@@ -9,6 +9,8 @@ namespace fs = std::filesystem;
 namespace lemon_cli {
 namespace {
 
+// OpenCode uses the XDG config directory on every platform, Windows included
+// (%USERPROFILE%\.config), never %APPDATA%.
 std::string resolve_opencode_config_path() {
     const char* xdg = std::getenv("XDG_CONFIG_HOME");
     std::string base;
@@ -16,16 +18,13 @@ std::string resolve_opencode_config_path() {
         base = xdg;
     } else {
 #ifdef _WIN32
-        const char* appdata = std::getenv("APPDATA");
-        if (appdata && appdata[0] != '\0') {
-            base = appdata;
-        }
+        const char* home = std::getenv("USERPROFILE");
 #else
         const char* home = std::getenv("HOME");
+#endif
         if (home && home[0] != '\0') {
             base = (fs::path(home) / ".config").string();
         }
-#endif
     }
 
     if (base.empty()) {
