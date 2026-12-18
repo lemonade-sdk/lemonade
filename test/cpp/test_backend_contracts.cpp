@@ -33,6 +33,9 @@
 #include "lemon/backends/fastflowlm/fastflowlm_models.h"
 #include <stdexcept>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 // What each backend says its models need fetched. The ingest path asks this
 // question instead of naming backends, so the three answers are pinned here.
@@ -679,8 +682,11 @@ int run() {
         return ops->resolve_checkpoint_path(model, ctx);
     };
     auto write_record = [&](const std::string& model, const std::vector<std::string>& files,
-                            const fs::path& dir) {
-        lemon::json entry{{"dir", path_to_utf8(dir)}, {"files", lemon::json::object()}};
+                            const fs::path& dir, const std::string& repo = "org/m") {
+        lemon::json entry{{"dir", path_to_utf8(dir)},
+                          {"repo", repo},
+                          {"source", "huggingface"},
+                          {"files", lemon::json::object()}};
         for (const auto& file : files) {
             entry["files"][file] = {{"size", fs::file_size(dir / file)},
                                     {"mtime", mtime(dir / file)}};
@@ -711,6 +717,18 @@ int run() {
     other.model_name = "user.other";
     check("another model with the same file names is not read from the copy",
           resolve(other, "main").empty());
+    write_record("user.halogen", all, copy, "org/old");
+    check("a record verified against another repository is not read",
+          resolve(info, "main").empty());
+    {
+        lemon::json bare{{"dir", path_to_utf8(copy)}, {"files", lemon::json::object()}};
+        for (const auto& file : all) {
+            bare["files"][file] = {{"size", fs::file_size(copy / file)}, {"mtime", mtime(copy / file)}};
+        }
+        write_file(record_file, lemon::json{{"models", {{"user.halogen", bare}}}}.dump());
+        check("a record that names no repository needs a new pull", resolve(info, "main").empty());
+    }
+    write_record("user.halogen", all, copy);
 
     const fs::path snapshot = repo_cache / "snapshots" / "abc";
     write_file(repo_cache / "refs" / "main", "abc");
@@ -719,6 +737,13 @@ int run() {
           resolve(info, "vocab") == path_to_utf8(copy / "tokenizer" / "vocab.json") &&
               resolve(info, "tokenizer") ==
                   path_to_utf8(copy / "tokenizer" / "tokenizer.json"));
+    write_copy(repo_cache / "snapshots" / "abc", {"tokenizer/tokenizer.json", "tokenizer/merges.txt"});
+    write_copy(repo_cache / "snapshots" / "old", {"tokenizer/vocab.json"});
+    fs::remove(snapshot / "tokenizer" / "vocab.json");
+    check("a tokenizer set in models_dir split across snapshots is read from the copy",
+          resolve(info, "vocab") == path_to_utf8(copy / "tokenizer" / "vocab.json") &&
+              resolve(info, "merges") == path_to_utf8(copy / "tokenizer" / "merges.txt"));
+    fs::remove_all(repo_cache / "snapshots" / "old");
     write_copy(snapshot, kTokenizer);
     check("a whole tokenizer set in models_dir is read from there",
           resolve(info, "vocab") == path_to_utf8(snapshot / "tokenizer" / "vocab.json") &&
@@ -753,6 +778,30 @@ int run() {
     check("a forgotten copy is no longer read and its record is gone",
           resolve(info, "main").empty() && !fs::exists(record_file) && !fs::exists(repo_cache));
     check("forgetting leaves the copy in place", fs::exists(copy / "model.hgn"));
+    write_record("user.halogen", {"model.hgn"}, copy);
+    fs::create_directories(repo_cache);
+    write_file(repo_cache / ".lemonade_registry.json", "{}");
+    write_file(repo_cache / "user-file.bin", "x");
+    ops->forget_external_copies(info, path_to_utf8(hf));
+    check("forgetting keeps a repository directory that holds anything else",
+          fs::exists(repo_cache / "user-file.bin"));
+    fs::remove_all(repo_cache);
+    fs::create_directories(repo_cache);
+#ifndef _WIN32
+    if (geteuid() != 0) {
+        write_record("user.halogen", {"model.hgn"}, copy);
+        fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
+        bool threw = false;
+        try {
+            ops->forget_external_copies(info, path_to_utf8(hf));
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        fs::permissions(cache, fs::perms::owner_all);
+        check("a record that cannot be removed is reported, not ignored", threw);
+        fs::remove(record_file);
+    }
+#endif
 
     ModelInfo local = info;
     local.source = "local_path";
@@ -813,6 +862,15 @@ int run() {
           result.dir.empty() && result.reused.empty());
     write_copy(full, {"model.hgn"});
 
+    write_copy(plan_root / "models--org--m", {"model.hgn", "draft.hgn"});
+    write_copy(plan_root / "models--org--m", kTokenizer);
+    write_copy(full, {"model.hgn"}, "y");
+    result = plan({}, {});
+    check("a repository cache in models_dir is never read as a copy",
+          result.dir.empty() && result.reused.empty());
+    write_copy(full, {"model.hgn"});
+    fs::remove_all(plan_root / "models--org--m");
+
     write_copy(plan_root, {"model.hgn"});
     result = plan({}, {});
     check("extra_models_dir itself is a candidate folder, before the folders under it",
@@ -840,6 +898,14 @@ int run() {
     result = plan({}, {});
     check("a file newer than its hf record that still hashes right is reused",
           has(result.reused, "main"));
+    check("the plan keeps the size and time of the file it verified",
+          result.observed.at("main").size == fs::file_size(full / "model.hgn") &&
+              result.observed.at("main").mtime == mtime(full / "model.hgn"));
+    write_copy(full, {"model.hgn"}, "y");
+    write_hf_metadata(full, "model.hgn", kSha256OfX, "nan");
+    result = plan({}, {});
+    check("an hf record with a nan timestamp is not trusted", !has(result.reused, "main"));
+    write_copy(full, {"model.hgn"});
     fs::remove_all(full / ".cache");
     write_copy(full, {"draft.hgn"}, "y");
     result = plan({}, {});
@@ -857,6 +923,17 @@ int run() {
         threw = e.cancelled;
     }
     check("a cancelled pull stops while it checks the folder", threw);
+
+    std::printf("-- fetching the rest --\n");
+    ModelInfo subset = info;
+    subset.extras["halogen_fetch_revision"] = {{"repo", "org/m"}, {"revision", "abc123"}};
+    check("the rest is fetched at the revision the copy was verified against",
+          ops->checkpoint_revision(subset, "draft") == "abc123" &&
+              ops->checkpoint_revision(subset, "vocab") == "abc123");
+    check("a file of another repository is fetched as it is now",
+          ops->checkpoint_revision(subset, "vision_tower").empty());
+    check("a model pinned to nothing fetches as it is now",
+          ops->checkpoint_revision(info, "draft").empty());
 
     lemon::utils::set_cache_dir(previous_cache);
     lemon::RuntimeConfig::set_global(previous);

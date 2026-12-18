@@ -863,6 +863,13 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     const auto is_external = [&external](const std::string& path) {
         return std::find(external.begin(), external.end(), path) != external.end();
     };
+    // extra_models_dir may overlap models_dir, so a repository directory can hold
+    // such a copy, and removing the directory would take the copy with it.
+    const auto holds_external = [&external](const fs::path& dir) {
+        return std::any_of(external.begin(), external.end(), [&dir](const std::string& path) {
+            return path_inside(utils::path_from_utf8(path), dir);
+        });
+    };
 
     // A registered model is refused here, before anything is removed: the error the
     // caller gets has to mean a server that did nothing.
@@ -926,7 +933,7 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
             classify_pending(repo_dir, variant, info.model_name, claims.variants,
                              /*unattributed_is_mine=*/false);
 
-        if (claims.occupied.empty() && !pending.foreign) {
+        if (claims.occupied.empty() && !pending.foreign && !holds_external(repo_dir)) {
             if (safe_exists(repo_dir)) {
                 LOG(INFO, kLog) << "Removing repository cache: " << utils::path_to_utf8(repo_dir)
                                 << std::endl;
@@ -962,7 +969,8 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
         }
 
         for (const fs::path& path : ours) {
-            if (claims_cover(claims.occupied, path.lexically_normal()) || !safe_exists(path)) {
+            if (claims_cover(claims.occupied, path.lexically_normal()) || !safe_exists(path) ||
+                is_external(utils::path_to_utf8(path))) {
                 continue;
             }
             cleanup_orphaned_blobs_under(path, repo_dir);
@@ -980,6 +988,16 @@ DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
     // to follow it out of the managed cache is not a refusal to clean the cache.
     if (outside) {
         report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+    } else if (!external.empty()) {
+        // A copy read in place leaves nothing resolved here to remove, but a
+        // cancelled update of the rest can have left its partial files.
+        const fs::path main_repo_dir =
+            managed_root / backends::hf_cache::repo_id_to_cache_dir_name(
+                               repo_id_from_checkpoint(info.checkpoint("main")),
+                               registry_source_of(info));
+        if (!holds_external(main_repo_dir)) {
+            report.cleaned_partial_download = cleanup_incomplete_download(current, all_models);
+        }
     }
     ops->forget_external_copies(info, root());
 
@@ -1296,7 +1314,8 @@ SupersededReport ModelArtifactStore::remove_superseded_files(
         std::uint64_t bytes = ec ? 0 : static_cast<std::uint64_t>(size);
         // Another name for the same bytes, such as the next snapshot's link, keeps
         // them on disk.
-        if (blob.empty() && fs::hard_link_count(candidate.file, ec) > 1 && !ec) bytes = 0;
+        const fs::path& bytes_at = blob.empty() ? candidate.file : blob;
+        if (fs::hard_link_count(bytes_at, ec) > 1 && !ec) bytes = 0;
 
         ec.clear();
         fs::remove(candidate.file, ec);

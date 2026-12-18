@@ -4,7 +4,9 @@
 #include "lemon/utils/cancel_token.h"
 #include "lemon/wrapped_server.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -36,17 +38,25 @@ namespace halogen {
 // `properties` file reads as given, or nullopt when both pass.
 std::optional<utils::SetupFailure> check_kfd_node(const std::string& properties);
 
+// A folder file as it was while it was verified.
+struct FileObservation {
+    std::uint64_t size = 0;
+    long long mtime = 0;
+};
+
 struct LocalCopyPlan {
     std::filesystem::path dir;          // empty when no folder is read
     std::vector<std::string> reused;    // checkpoint types read from dir
     std::vector<std::string> download;  // checkpoint types fetched into models_dir
+    std::map<std::string, FileObservation> observed;  // per reused type
 };
 
 // Where a pull takes each checkpoint from. The folder is the one under
 // extra_root (or extra_root itself) whose main file matches the listing or,
 // when none does, recorded_dir, the folder the last pull read. A tokenizer/
 // set moves as one: from models_dir when all of it is in managed_complete,
-// else from the folder when all of it matches there, else from a download.
+// else from the folder when all of it matches there, else from a download. A
+// folder that is a repository cache in models_dir is never read.
 // Throws TransferError when cancel fires.
 LocalCopyPlan plan_local_copy(const ModelInfo& info, const models::RepoListing& listing,
                               const std::filesystem::path& extra_root,
