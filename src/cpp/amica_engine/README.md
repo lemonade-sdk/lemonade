@@ -158,7 +158,7 @@ Loading compiles the graphs and uploads the weights. Expect about 12 s for qwen2
 [amica-engine] listening on http://127.0.0.1:<port>
 ```
 
-Generation is greedy and requests run one at a time. Prompts longer than the bundle's prefill capacity drop their oldest turns, and `max_tokens` is clamped to the remaining context.
+Generation is greedy and requests run one at a time. Prompts longer than the bundle's prefill capacity drop their oldest turns (each from a user message up to the next, so tool calls stay with their results), and `max_tokens` is clamped to the remaining context. Chat requests can pass `tools`; see [the AMICA guide](../../../docs/guide/configuration/amica.md) for the call formats read.
 
 ### MTP speculative decoding
 

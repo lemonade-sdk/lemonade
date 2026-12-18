@@ -17,8 +17,11 @@ class TemplateNode;
 namespace amica_engine {
 
 struct ChatMessage {
-    std::string role;  // system, user or assistant
+    std::string role;  // system, user, assistant or tool
     std::string content;
+    // Passed to the chat template beside role and content: an assistant's
+    // tool_calls and reasoning, a tool result's tool_call_id and name.
+    nlohmann::ordered_json fields = nlohmann::ordered_json::object();
 };
 
 // Prompt formatting for a model's source directory, as the AMICA ChatApp
@@ -32,8 +35,10 @@ public:
 
     const Tokenizer& tokenizer() const { return tokenizer_; }
 
-    std::string render(const std::vector<ChatMessage>& messages) const;
-    std::vector<std::int64_t> encode_messages(const std::vector<ChatMessage>& messages) const;
+    // `tools` is the request's OpenAI tool list, or null.
+    std::string render(const std::vector<ChatMessage>& messages, const nlohmann::ordered_json& tools) const;
+    std::vector<std::int64_t> encode_messages(const std::vector<ChatMessage>& messages,
+                                              const nlohmann::ordered_json& tools) const;
 
     // Tokenizes prompt text, adding BOS when tokenizer_config.json asks for it
     // and the text does not already start with it.

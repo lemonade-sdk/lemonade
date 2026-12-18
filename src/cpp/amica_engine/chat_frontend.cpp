@@ -123,8 +123,9 @@ void ChatFrontend::resolve_stop_ids() {
     std::vector<std::string> terminators;
     if (harmony_) {
         // A Harmony turn can close its analysis message with <|end|> and go on
-        // to the final answer, so only <|return|> ends it.
-        terminators = {"<|return|>"};
+        // to the final answer, so only <|return|> ends it, or <|call|> after a
+        // tool call.
+        terminators = {"<|return|>", "<|call|>"};
     } else if (muse_glimmer_) {
         // <|eom|> closes the reasoning message, but only <|eot|> ends the turn.
         terminators = {"<|eot|>"};
@@ -142,7 +143,8 @@ void ChatFrontend::resolve_stop_ids() {
     }
 }
 
-std::string ChatFrontend::render(const std::vector<ChatMessage>& messages) const {
+std::string ChatFrontend::render(const std::vector<ChatMessage>& messages,
+                                 const nlohmann::ordered_json& tools) const {
     if (!template_) {
         // The AMICA ChatApp's formats for bundles without a template, applied
         // to every turn; a single-turn prompt is exactly ChatApp's.
@@ -158,7 +160,9 @@ std::string ChatFrontend::render(const std::vector<ChatMessage>& messages) const
 
     nlohmann::ordered_json list = nlohmann::ordered_json::array();
     for (const auto& message : messages) {
-        list.push_back({{"role", message.role}, {"content", message.content}});
+        nlohmann::ordered_json item = {{"role", message.role}, {"content", message.content}};
+        item.update(message.fields);
+        list.push_back(std::move(item));
     }
     nlohmann::ordered_json variables = {
         {"messages", list},
@@ -166,6 +170,7 @@ std::string ChatFrontend::render(const std::vector<ChatMessage>& messages) const
         {"bos_token", token_text(tokenizer_config_.value("bos_token", json()))},
         {"eos_token", token_text(tokenizer_config_.value("eos_token", json()))},
     };
+    if (!tools.empty()) variables["tools"] = tools;
     auto context = minja::Context::make(minja::Value(variables));
     // Hugging Face gives templates this helper; gpt-oss puts today's date in
     // its system preamble with it.
@@ -183,8 +188,9 @@ std::string ChatFrontend::render(const std::vector<ChatMessage>& messages) const
     return template_->render(context);
 }
 
-std::vector<std::int64_t> ChatFrontend::encode_messages(const std::vector<ChatMessage>& messages) const {
-    return encode_text(render(messages));
+std::vector<std::int64_t> ChatFrontend::encode_messages(const std::vector<ChatMessage>& messages,
+                                                        const nlohmann::ordered_json& tools) const {
+    return encode_text(render(messages, tools));
 }
 
 std::vector<std::int64_t> ChatFrontend::encode_text(const std::string& text) const {
