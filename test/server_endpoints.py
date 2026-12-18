@@ -21,6 +21,7 @@ Usage:
 """
 
 import contextlib
+import errno
 import json
 import os
 import platform
@@ -9617,6 +9618,26 @@ class EndpointTests(ServerTestBase):
             except Exception:
                 pass
 
+    def _check_updates_for_test_model(self, attempts=3):
+        # The scan queries the registry for every downloaded model, including
+        # ones earlier tests left behind, so only the test model's own result
+        # is asserted; a registry error on it is retried.
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(5)
+            response = requests.post(
+                f"{self.base_url}/models/check-updates",
+                timeout=TIMEOUT_MODEL_OPERATION,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            if ENDPOINT_TEST_MODEL not in result.get("failed_models", {}):
+                return result
+        self.fail(
+            f"/models/check-updates kept failing for {ENDPOINT_TEST_MODEL}: "
+            f"{result['failed_models'][ENDPOINT_TEST_MODEL]}"
+        )
+
     def test_037_model_update_check_lifecycle(self):
         """A staged stale provenance snapshot must not flag a false update.
 
@@ -9627,9 +9648,9 @@ class EndpointTests(ServerTestBase):
         never that recorded sha, so staging only it as stale must not report an
         "Update available". Regression for the false-positive cycle on restart.
         """
-        pull_response = requests.post(
+        pull_response = post_pull_with_registry_retry(
             f"{self.base_url}/pull",
-            json={"model_name": ENDPOINT_TEST_MODEL, "stream": False},
+            {"model_name": ENDPOINT_TEST_MODEL, "stream": False},
             timeout=TIMEOUT_MODEL_OPERATION,
         )
         self.assertEqual(pull_response.status_code, 200, pull_response.text)
@@ -9684,13 +9705,7 @@ class EndpointTests(ServerTestBase):
                 json.dump(staged_provenance, provenance_file, indent=2)
                 provenance_file.write("\n")
 
-            stale_response = requests.post(
-                f"{self.base_url}/models/check-updates",
-                timeout=TIMEOUT_MODEL_OPERATION,
-            )
-            self.assertEqual(stale_response.status_code, 200, stale_response.text)
-            stale_result = stale_response.json()
-            self.assertEqual(stale_result.get("status"), "success")
+            stale_result = self._check_updates_for_test_model()
             self.assertNotIn(
                 ENDPOINT_TEST_MODEL,
                 stale_result.get("models", []),
@@ -9698,20 +9713,14 @@ class EndpointTests(ServerTestBase):
                 "while the on-disk snapshot is unchanged",
             )
 
-            repull_response = requests.post(
+            repull_response = post_pull_with_registry_retry(
                 f"{self.base_url}/pull",
-                json={"model_name": ENDPOINT_TEST_MODEL, "stream": False},
+                {"model_name": ENDPOINT_TEST_MODEL, "stream": False},
                 timeout=TIMEOUT_MODEL_OPERATION,
             )
             self.assertEqual(repull_response.status_code, 200, repull_response.text)
 
-            fresh_response = requests.post(
-                f"{self.base_url}/models/check-updates",
-                timeout=TIMEOUT_MODEL_OPERATION,
-            )
-            self.assertEqual(fresh_response.status_code, 200, fresh_response.text)
-            fresh_result = fresh_response.json()
-            self.assertEqual(fresh_result.get("status"), "success")
+            fresh_result = self._check_updates_for_test_model()
             self.assertNotIn(
                 ENDPOINT_TEST_MODEL,
                 fresh_result.get("models", []),
@@ -10157,6 +10166,99 @@ class EndpointTests(ServerTestBase):
             timeout=TIMEOUT_DEFAULT,
         )
         self.assertEqual(resp.status_code, 200, f"/internal/set failed: {resp.text}")
+
+    def test_067_unknown_route_with_body_returns_404(self):
+        """A request body sent to an unknown route must not reset the connection.
+
+        On Windows a reset can hit about 1% of these, so the POST is repeated to
+        catch it in one run.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for attempt in range(300):
+            resp = requests.post(url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT)
+            self.assertEqual(resp.status_code, 404, f"POST attempt {attempt}")
+        self.assertEqual(resp.json()["error"]["type"], "not_found")
+
+        for method in ("PUT", "PATCH", "DELETE"):
+            resp = requests.request(
+                method, url, json={"dry_run": True}, timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(resp.status_code, 404, method)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", method)
+
+    def test_068_unknown_route_with_content_encoding_returns_404(self):
+        """An unknown route answers 404 to an encoded body without decoding it.
+
+        The body is empty because an unread body can reset the connection on Windows.
+        """
+        url = f"{self.base_url}/route-that-does-not-exist"
+        for encoding in ("gzip", "zstd", "identity"):
+            resp = requests.post(
+                url,
+                data=b"",
+                headers={"Content-Encoding": encoding},
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 404, encoding)
+            self.assertEqual(resp.json()["error"]["type"], "not_found", encoding)
+
+    def test_069_unknown_route_closes_connection_when_body_is_left_unread(self):
+        """An unknown route that leaves the body unread must close the connection.
+
+        The body is sent only after the 404 arrives, and it is a whole request. A
+        server that kept the connection open would answer it as a second request.
+        httplib can apply a Range header to the 404 body, so one case sends one.
+        """
+        smuggled = b"GET /live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        auth = "".join(f"{k}: {v}\r\n" for k, v in _auth_headers().items())
+        for header in (
+            "Content-Encoding: gzip",
+            "Content-Type: multipart/form-data; boundary=x",
+            "Content-Encoding: gzip\r\nRange: bytes=10-",
+        ):
+            with socket.create_connection(
+                ("localhost", PORT), timeout=TIMEOUT_DEFAULT
+            ) as sock:
+                sock.sendall(
+                    (
+                        "POST /route-that-does-not-exist HTTP/1.1\r\n"
+                        f"Host: localhost\r\n{auth}{header}\r\n"
+                        f"Content-Length: {len(smuggled)}\r\n\r\n"
+                    ).encode()
+                )
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed before the 404")
+                    data += chunk
+                head, _, rest = data.partition(b"\r\n\r\n")
+                self.assertTrue(head.startswith(b"HTTP/1.1 404 "), head)
+                self.assertIn(b"\r\nconnection: close", head.lower(), header)
+                length = int(
+                    head.lower().split(b"content-length:")[1].split(b"\r\n")[0]
+                )
+                while len(rest) < length:
+                    chunk = sock.recv(65536)
+                    self.assertTrue(chunk, f"{header}: closed during the 404 body")
+                    rest += chunk
+                self.assertEqual(
+                    json.loads(rest[:length])["error"]["type"], "not_found"
+                )
+                rest = rest[length:]
+
+                # The server has stopped reading, so this can reset the connection.
+                try:
+                    sock.sendall(smuggled)
+                    while chunk := sock.recv(65536):
+                        rest += chunk
+                except OSError as e:
+                    # macOS can fail send() with EPROTOTYPE while the socket closes.
+                    if (
+                        not isinstance(e, ConnectionError)
+                        and e.errno != errno.EPROTOTYPE
+                    ):
+                        raise
+                self.assertEqual(rest, b"", header)
 
 
 if __name__ == "__main__":
