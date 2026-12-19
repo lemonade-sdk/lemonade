@@ -10,7 +10,9 @@ runner = runpy.run_path(
 )
 annotate_pp = runner["annotate_pp"]
 check_regression = runner["check_regression"]
+check_regression_detail = runner["check_regression_detail"]
 prefill_tps_mean = runner["prefill_tps_mean"]
+update_leaderboard = runner["update_leaderboard"]
 
 
 def result(version, tps, ttft, *, context=4096):
@@ -103,6 +105,33 @@ def main():
         result(2, {"method": "mixed", "mean": 100}, ttft),
     ) == {"ttft_ms"}
     assert metrics(current["models"][0], previous["models"][0]) == {"tps", "ttft_ms"}
+
+    ttft_only = result(2, None, ttft)
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), ttft_only, "fork", "model"
+    )
+    assert alerts == [], alerts
+    assert [(u["metric"], u["reason"]) for u in unavailable] == [
+        ("tps", "no comparable baseline measurement")
+    ], unavailable
+    older_ok = result(2, backend, ttft)
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), ttft_only, "fork", "model", [older_ok]
+    )
+    assert {a["metric"] for a in alerts} == {"tps"}, alerts
+    assert unavailable == [], unavailable
+
+    lb = {}
+    fork = {"fork_id": "fork", "label": "F", "repo": "r"}
+    update_leaderboard(lb, fork, "v1", "model", result(2, backend, ttft))
+    update_leaderboard(lb, fork, "v2", "model", result(2, None, slow_ttft))
+    entries = lb["model|chat"]
+    assert len(entries) == 1 and entries[0]["fork_version"] == "v2", entries
+    assert entries[0]["ranked"] is False and entries[0]["tps_mean"] is None, entries
+    assert entries[0]["ttft_ms_mean"] == 200, entries
+    update_leaderboard(lb, fork, "v3", "model", result(2, slow_tps, slow_ttft))
+    entries = lb["model|chat"]
+    assert [(e["fork_version"], e["ranked"]) for e in entries] == [("v3", True)], entries
     print("Benchmark regression comparison checks passed.")
 
 

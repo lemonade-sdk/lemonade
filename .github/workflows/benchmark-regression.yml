@@ -479,11 +479,11 @@ jobs:
 
           # (B) Did at least one model produce a valid result? If EVERY model
           # crashed, there is nothing worth publishing — fail so it's visible.
-          VALID=$(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null | xargs -r grep -l '"ttft_ms"' 2>/dev/null | wc -l || echo 0)
-          # (fallback count: any fresh file containing a ttft_ms block)
+          VALID=$(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null | xargs -r grep -lE '"(ttft_ms|tps)"' 2>/dev/null | wc -l || echo 0)
+          # (fallback count: any fresh file containing a ttft_ms or tps block)
           if [ "${VALID:-0}" = "0" ]; then
             FRESH=$(comm -13 /tmp/pre-bench-files <(find ci/results -name 'run-*.json' 2>/dev/null | sort) 2>/dev/null || true)
-            VALID=$(printf '%s\n' "$FRESH" | xargs -r grep -l '"ttft_ms"' 2>/dev/null | wc -l || echo 0)
+            VALID=$(printf '%s\n' "$FRESH" | xargs -r grep -lE '"(ttft_ms|tps)"' 2>/dev/null | wc -l || echo 0)
           fi
           if [ "${VALID:-0}" = "0" ]; then
             echo "ERROR: no model produced a valid result (all loads failed)."
@@ -689,10 +689,12 @@ jobs:
                   want_ctx = SCENARIO_CTX.get(sc["name"])
                   if want_ctx is None or br.get("ctx_size") not in (None, want_ctx):
                     continue
-                  tps_block = sc.get("tps", {})
-                  if tps_block.get("mean") is None:
+                  tps_block = sc.get("tps") or {}
+                  ttft_block = sc.get("ttft_ms") or {}
+                  tps_mean = tps_block.get("mean")
+                  ttft_mean = ttft_block.get("mean")
+                  if tps_mean is None and ttft_mean is None:
                     continue
-                  ttft_block = sc.get("ttft_ms", {})
                   key = f"{model}|{sc['name']}"
                   entry = {
                     "model": model, "scenario": sc["name"],
@@ -702,11 +704,12 @@ jobs:
                     "backend": br.get("backend"),
                     "ctx_size": br.get("ctx_size"),
                     "quant": quant_from_checkpoint(me, data),
-                    "tps_mean": round(tps_block["mean"], 2),
-                    "tps_p95": round(tps_block.get("p95", 0), 2),
-                    "tg_tps": round(tps_block["mean"], 2),
-                    "ttft_ms_mean": round(ttft_block.get("mean", 0), 2),
+                    "tps_mean": round(tps_mean, 2) if tps_mean is not None else None,
+                    "tps_p95": round(tps_block.get("p95", 0), 2) if tps_mean is not None else None,
+                    "tg_tps": round(tps_mean, 2) if tps_mean is not None else None,
+                    "ttft_ms_mean": round(ttft_mean, 2) if ttft_mean is not None else 0,
                     "ttft_ms_best": round(ttft_block["min"], 2) if ttft_block.get("min") else None,
+                    "ranked": tps_mean is not None,
                     "pp_tps": prefill_tps_mean(sc),
                     "input_tokens": sc.get("input_tokens"),
                     "vram_peak_gb": sc.get("vram_peak_gb"),
@@ -720,7 +723,10 @@ jobs:
                   leaderboard.setdefault(key, [])
                   leaderboard[key] = [e for e in leaderboard[key] if e["fork_id"] != fork_id]
                   leaderboard[key].append(entry)
-                  leaderboard[key].sort(key=lambda e: e["tps_mean"], reverse=True)
+                  leaderboard[key].sort(
+                    key=lambda e: (e["tps_mean"] is not None, e["tps_mean"] or 0.0),
+                    reverse=True,
+                  )
 
           # Per-fork build-history series (for the trend/regression chart):
           # model -> scenario -> fork_id -> [ {version, timestamp, tps, run_url} ]
@@ -748,18 +754,20 @@ jobs:
                   want_ctx = SCENARIO_CTX.get(sc["name"])
                   if want_ctx is None or br.get("ctx_size") not in (None, want_ctx):
                     continue
-                  tps_block = sc.get("tps", {})
-                  if tps_block.get("mean") is None:
+                  tps_block = sc.get("tps") or {}
+                  ttft_block = sc.get("ttft_ms") or {}
+                  tps_mean = tps_block.get("mean")
+                  ttft_mean = ttft_block.get("mean")
+                  if tps_mean is None and ttft_mean is None:
                     continue
-                  ttft_block = sc.get("ttft_ms", {})
                   h = history.setdefault(mdl, {}).setdefault(sc["name"], {}).setdefault(fid, [])
                   h.append({
                     "version": ver, "rocm_version": data.get("rocm_version"),
                     "timestamp": me.get("timestamp", data.get("timestamp")),
-                    "tps_mean": round(tps_block["mean"], 2),
-                    "tps_p95": round(tps_block.get("p95", 0), 2),
-                    "tg_tps": round(tps_block["mean"], 2),
-                    "ttft_ms_mean": round(ttft_block.get("mean", 0), 2),
+                    "tps_mean": round(tps_mean, 2) if tps_mean is not None else None,
+                    "tps_p95": round(tps_block.get("p95", 0), 2) if tps_mean is not None else None,
+                    "tg_tps": round(tps_mean, 2) if tps_mean is not None else None,
+                    "ttft_ms_mean": round(ttft_mean, 2) if ttft_mean is not None else 0,
                     "ttft_ms_best": round(ttft_block["min"], 2) if ttft_block.get("min") else None,
                     "pp_tps": prefill_tps_mean(sc),
                     "vram_peak_gb": sc.get("vram_peak_gb"),
@@ -811,7 +819,8 @@ jobs:
           Path("ci/results").mkdir(parents=True, exist_ok=True)
           Path("ci/results/leaderboard.json").write_text(json.dumps(out, indent=2))
           entries = sum(len(v) for v in leaderboard.values())
-          print(f"Leaderboard: {entries} entries across {len(leaderboard)} model/scenario pairs")
+          unranked = sum(1 for v in leaderboard.values() for e in v if not e.get("ranked", True))
+          print(f"Leaderboard: {entries} entries across {len(leaderboard)} model/scenario pairs ({unranked} unranked, TTFT-only)")
           print(f"History: {sum(len(s) for m in history.values() for s in m.values())} series")
           PY
         env:

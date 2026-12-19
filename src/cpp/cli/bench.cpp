@@ -1070,7 +1070,7 @@ BenchRunResult run_single_bench_textgen(lemonade::LemonadeClient& client,
         if (result.tps > 0) {
             result.tps_method = "backend";
         } else {
-            result.tps = stream_timing.decode_tps(result.output_tokens);
+            result.tps = stream_timing.decode_tps(timed_tokens);
             if (result.tps > 0) result.tps_method = "client_arrival_estimate";
         }
 
