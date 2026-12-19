@@ -536,6 +536,7 @@ int main() {
     }
     const std::vector<std::string> allowed_spawners = {
         "test/cpp/test_process_manager.cpp",  // process management is the subject
+        "test/cpp/test_process_memory_linux.cpp",  // it measures a tree of its own processes
     };
     check("only the named test spawns a process", spawners == allowed_spawners);
     if (spawners != allowed_spawners) report_set_diff(spawners, allowed_spawners);

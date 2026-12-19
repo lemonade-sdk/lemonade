@@ -3928,6 +3928,24 @@ if(BUILD_TESTING AND EXISTS "${_GPU_MEMORY_SELECTION_TEST_SRC}")
     add_cpp_ci_test(GpuMemorySelectionTest CI ON COMMAND test_gpu_memory_selection)
 endif()
 
+# Builds the Linux sampler on its own: the test runs itself as a process tree
+# and needs nothing else from the server.
+set(_PROCESS_MEMORY_LINUX_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_process_memory_linux.cpp"
+)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_PROCESS_MEMORY_LINUX_TEST_SRC}")
+    add_executable(test_process_memory_linux
+        test/cpp/test_process_memory_linux.cpp
+        src/cpp/server/platform/process_memory_linux.cpp
+    )
+    target_include_directories(test_process_memory_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_process_memory_linux PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    include(CTest)
+    add_cpp_ci_test(ProcessMemoryLinuxTest CI ON COMMAND test_process_memory_linux)
+endif()
+
 set(_TELEMETRY_HELPERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_telemetry_helpers.cpp")
 if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_executable(test_telemetry_helpers test/cpp/test_telemetry_helpers.cpp)
