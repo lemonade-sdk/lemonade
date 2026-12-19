@@ -9,6 +9,7 @@
 #include "platform/nvidia_metrics.h"
 #include "system_info_utils.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -242,19 +243,19 @@ static bool test_windows_rocm_runtime_dll_discovery() {
     const auto later_dll = later_path_dir / "amdhip64_7.dll";
 
     bool ok = expect_bool("Windows HIP DLL: missing everywhere",
-                          find_runtime_dll(backend, system, path_env).empty(), true);
+                          find_runtime_dll(backend, system, path_env, "amdhip64_7.dll").empty(), true);
     std::ofstream(later_dll) << "later";
     ok &= expect_bool("Windows HIP DLL: missing first PATH entry advances to next",
-                      find_runtime_dll(backend, system, path_env) == later_dll, true);
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == later_dll, true);
     std::ofstream(path_dll) << "not a DLL";
     ok &= expect_bool("Windows HIP DLL: first present PATH candidate wins even if broken",
-                      find_runtime_dll(backend, system, path_env) == path_dll, true);
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == path_dll, true);
     std::ofstream(system_dll) << "not a DLL";
     ok &= expect_bool("Windows HIP DLL: existing System32 candidate wins over PATH",
-                      find_runtime_dll(backend, system, path_env) == system_dll, true);
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == system_dll, true);
     std::ofstream(backend_dll) << "not a DLL";
     ok &= expect_bool("Windows HIP DLL: broken backend candidate is not skipped",
-                      find_runtime_dll(backend, system, path_env) == backend_dll, true);
+                      find_runtime_dll(backend, system, path_env, "amdhip64_7.dll") == backend_dll, true);
     fs::remove(backend_dll);
     fs::remove(system_dll);
     fs::remove(path_dll);
@@ -262,14 +263,110 @@ static bool test_windows_rocm_runtime_dll_discovery() {
     fs::create_directories(backend / "relative");
     std::ofstream(backend / "relative" / "amdhip64_7.dll") << "not a DLL";
     ok &= expect_bool("Windows HIP DLL: relative PATH entry is not a lookup root",
-                      find_runtime_dll(backend, system, fs::path("relative").native()).empty(), true);
+                      find_runtime_dll(backend, system, fs::path("relative").native(), "amdhip64_7.dll").empty(), true);
+    return ok;
+}
+
+// Minimal PE32+ image whose import (or delay-load) table names one DLL.
+static std::vector<std::uint8_t> fake_pe_importing(const std::string& dll_name, bool delay) {
+    std::vector<std::uint8_t> data(0x400, 0);
+    const auto put16 = [&](std::size_t offset, std::uint16_t value) {
+        data[offset] = static_cast<std::uint8_t>(value);
+        data[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+    };
+    const auto put32 = [&](std::size_t offset, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            data[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+        }
+    };
+    data[0] = 'M';
+    data[1] = 'Z';
+    put32(0x3c, 0x80);  // e_lfanew
+    data[0x80] = 'P';
+    data[0x81] = 'E';
+    put16(0x80 + 6, 1);     // one section
+    put16(0x80 + 20, 240);  // optional header size
+    const std::size_t optional = 0x80 + 24;
+    put16(optional, 0x20b);          // PE32+
+    put32(optional + 108, 16);       // data directories
+    const std::uint32_t section_rva = 0x1000;
+    const std::size_t section = optional + 240;
+    put32(section + 8, 0x200);       // virtual size
+    put32(section + 12, section_rva);
+    put32(section + 16, 0x200);      // raw size
+    put32(section + 20, 0x200);      // raw pointer
+    const std::uint32_t descriptor_rva = section_rva;
+    const std::uint32_t name_rva = section_rva + 0x40;
+    put32(optional + 112 + (delay ? 13 : 1) * 8, descriptor_rva);
+    if (delay) {
+        put32(0x200, 1);             // attributes: name is an RVA
+        put32(0x200 + 4, name_rva);
+    } else {
+        put32(0x200 + 12, name_rva);
+    }
+    std::copy(dll_name.begin(), dll_name.end(), data.begin() + 0x240);
+    return data;
+}
+
+static bool test_windows_rocm_runtime_import_resolution() {
+    using lemon::hip_probe_detail::find_runtime_dll;
+    using lemon::hip_probe_detail::hip_runtime_name_for_backend;
+    const auto root = fs::temp_directory_path() / ("lemonade_hip_import_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto backend = root / "backend";
+    const auto system = root / "System32";
+    fs::create_directories(backend);
+    fs::create_directories(system);
+    const auto write_binary = [&](const char* name, const std::string& imported, bool delay) {
+        const auto bytes = fake_pe_importing(imported, delay);
+        std::ofstream output(backend / name, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto resolve = [&]() -> fs::path {
+        const auto name = hip_runtime_name_for_backend(backend);
+        if (!name) return {};
+        return find_runtime_dll(backend, system, fs::path::string_type{}, *name);
+    };
+
+    // The reviewer's case: older backend runtime beside a newer System32 one.
+    write_binary("ggml-hip.dll", "amdhip64_6.dll", false);
+    std::ofstream(backend / "amdhip64_6.dll") << "backend";
+    std::ofstream(system / "amdhip64_7.dll") << "system";
+    bool ok = expect_bool("Windows HIP import: backend _6 wins over System32 _7",
+                          resolve() == backend / "amdhip64_6.dll", true);
+
+    fs::remove(backend / "amdhip64_6.dll");
+    write_binary("ggml-hip.dll", "amdhip64.dll", true);
+    std::ofstream(backend / "amdhip64.dll") << "backend";
+    ok &= expect_bool("Windows HIP import: unversioned delay-loaded runtime resolves",
+                      resolve() == backend / "amdhip64.dll", true);
+
+    fs::remove(backend / "amdhip64.dll");
+    write_binary("ggml-hip.dll", "amdhip64_6.dll", false);
+    ok &= expect_bool("Windows HIP import: named runtime missing fails despite System32 _7",
+                      resolve().empty(), true);
+
+    fs::remove(backend / "ggml-hip.dll");
+    write_binary("llama-server.exe", "kernel32.dll", false);
+    ok &= expect_bool("Windows HIP import: no HIP import fails explicitly",
+                      resolve().empty(), true);
     return ok;
 }
 
 int main() {
     const bool rocm_pci_binding_ok = test_llamacpp_rocm_pci_binding();
     const bool rocm_runtime_dll_ok = test_windows_rocm_runtime_dll_discovery();
-    int failures = (rocm_pci_binding_ok && rocm_runtime_dll_ok) ? 0 : 1;
+    const bool rocm_runtime_import_ok = test_windows_rocm_runtime_import_resolution();
+    int failures = (rocm_pci_binding_ok && rocm_runtime_dll_ok && rocm_runtime_import_ok) ? 0 : 1;
 
     const std::vector<std::pair<std::string, std::string>> compute_cap_cases = {
         {"7.5", "sm_75"},

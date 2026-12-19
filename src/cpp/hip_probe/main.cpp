@@ -27,7 +27,13 @@ int wmain(int argc, wchar_t** argv) {
             if (length >= path_capacity) return 2;
             path_env.resize(length);
         }
-        const auto dll = lemon::hip_probe_detail::find_runtime_dll(argv[2], system_dir, path_env);
+        // Probe the exact runtime the backend imports; if that cannot be
+        // determined, fail instead of guessing a version.
+        const auto runtime_name =
+            lemon::hip_probe_detail::hip_runtime_name_for_backend(argv[2]);
+        if (!runtime_name) return 2;
+        const auto dll = lemon::hip_probe_detail::find_runtime_dll(argv[2], system_dir, path_env,
+                                                                   *runtime_name);
         if (!dll.empty()) {
             hip = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         }
