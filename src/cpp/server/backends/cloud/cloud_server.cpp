@@ -973,15 +973,18 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // source reported one, so its shape answers this directly.
     info.input_modalities_reported = reports_modality_list(merged, /*input=*/true);
     info.output_modalities_reported = reports_modality_list(merged, /*input=*/false);
-    // nullopt when neither source reports anything usable: "not reported" and
-    // "reported without temperature" stay distinguishable. Within each
-    // source a parameter list decides over the object-form spelling (the
-    // same precedence the single-source reader applies), and across sources
-    // the richer model-info response wins — so a listing parameter can
-    // neither confirm nor refute a model-info capabilities.temperature
-    // decision. A key carrying a non-array (e.g. JSON null) is not a list
-    // and must not produce a reported-negative; an empty array is a real
-    // list and yields false.
+    // Temperature support is tri-state: "not reported" and "reported
+    // without temperature" stay distinguishable. An explicit decision in
+    // the object-form capabilities block (this server's own emission
+    // format) takes precedence — model-info first, then the listing — so
+    // an explicit nested false is never overridden by a parameter list,
+    // and an explicit nested true is never fabricated into a negative.
+    // Without such a decision the legacy parameter lists decide exactly
+    // as before: the merged view keeps both sources' keys, a list
+    // mentioning temperature reads as supported, and a present list
+    // without it reads as a reported negative. A key carrying a non-array
+    // (e.g. JSON null) is not a list and must not produce a
+    // reported-negative; an empty array is a real list and yields false.
     auto has_parameter_list = [](const json& m) {
         for (const char* key : {"supported_parameters", "supported_openai_params"}) {
             auto it = m.find(key);
@@ -998,15 +1001,15 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         if (temp_it == caps_it->end() || !temp_it->is_boolean()) return std::nullopt;
         return temp_it->get<bool>();
     };
-    auto source_temperature = [&](const json& src) -> std::optional<bool> {
-        if (has_parameter_list(src)) return parse_cloud_temperature(src);
-        return nested_temperature(src);
-    };
-    std::optional<bool> temperature = source_temperature(listing);
+    std::optional<bool> temperature;
     if (model_info != nullptr && model_info->is_object()) {
-        if (const auto mi_temperature = source_temperature(*model_info); mi_temperature.has_value()) {
-            temperature = mi_temperature;
-        }
+        temperature = nested_temperature(*model_info);
+    }
+    if (!temperature.has_value()) {
+        temperature = nested_temperature(listing);
+    }
+    if (!temperature.has_value() && has_parameter_list(merged)) {
+        temperature = parse_cloud_temperature(merged);
     }
     info.supports_temperature = temperature;
 

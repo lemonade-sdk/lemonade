@@ -1537,14 +1537,30 @@ int main() {
                     "round-trip: model-info nested temperature:false beats a listing parameter list");
         }
         {
+            // A model-info parameter list that merely does not mention
+            // temperature is not an explicit negative: with no nested
+            // decision in either source, the merged legacy lists decide as
+            // before, so a listing positive survives.
             nlohmann::json listing = {
                 {"id", "temp-precedence-2"}, {"supports_chat", true},
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"max_tokens"})}};
+            const auto info = discover(listing, mi);
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: a model-info list without temperature does not negate a listing positive");
+        }
+        {
+            // An explicit nested decision takes precedence over the other
+            // source's parameter list.
+            nlohmann::json listing = {
+                {"id", "temp-precedence-3"}, {"supports_chat", true},
                 {"capabilities", {{"temperature", false}}}};
             nlohmann::json mi = {
                 {"supported_openai_params", nlohmann::json::array({"temperature"})}};
-            const auto granted = discover(listing, mi);
-            r.check(granted.supports_temperature.has_value() && *granted.supports_temperature,
-                    "round-trip: model-info parameter list beats a listing nested temperature:false");
+            const auto info2 = discover(listing, mi);
+            r.check(info2.supports_temperature.has_value() && !*info2.supports_temperature,
+                    "round-trip: an explicit nested temperature:false stands over a model-info list");
         }
         {
             // Non-boolean model-info enrichment must not stop the listing's
