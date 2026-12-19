@@ -2290,7 +2290,8 @@
         "suggested": true,
         "labels": [
             "video",
-            "image-to-video"
+            "image-to-video",
+            "flf-to-video"
         ],
         "size": 33.59,
         "recipe_options": {
@@ -2317,7 +2318,8 @@
         "suggested": true,
         "labels": [
             "video",
-            "image-to-video"
+            "image-to-video",
+            "flf-to-video"
         ],
         "size": 42.7,
         "recipe_options": {
@@ -2343,7 +2345,8 @@
         "suggested": true,
         "labels": [
             "video",
-            "image-to-video"
+            "image-to-video",
+            "flf-to-video"
         ],
         "size": 39.7,
         "recipe_options": {
@@ -2368,7 +2371,8 @@
         "suggested": true,
         "labels": [
             "video",
-            "image-to-video"
+            "image-to-video",
+            "flf-to-video"
         ],
         "size": 50.22,
         "recipe_options": {
@@ -2394,6 +2398,7 @@
         "labels": [
             "video",
             "image-to-video",
+            "flf-to-video",
             "ref-to-video"
         ],
         "size": 50.23,
