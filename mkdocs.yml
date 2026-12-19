@@ -125,6 +125,7 @@ nav:
     - Open Hands: integrations/open-hands.md
     - Open WebUI: integrations/open-webui.md
     - Pi: integrations/pi.md
+    - Wizionic: integrations/wizionic.md
     - Wut: integrations/wut.md
   - API Spec:
       - Overview: api/README.md
