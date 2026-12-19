@@ -1146,6 +1146,7 @@ set(SOURCES_CORE
 if(WIN32)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_windows.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_stub.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_windows.cpp)
@@ -1154,6 +1155,7 @@ elseif(APPLE)
     list(APPEND SOURCES_CORE src/cpp/server/macos_system_info.mm)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_macos.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_macos.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_macos.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_stub.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_unix.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_macos.cpp)
@@ -1162,6 +1164,7 @@ elseif(APPLE)
 elseif(UNIX)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_linux.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_unix.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_linux.cpp)
@@ -2473,6 +2476,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
     )
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
+endif()
+
+# How a Windows GPU-counter sample maps to npu_percent: idle vs unavailable.
+set(_NPU_UTILIZATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_utilization.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_UTILIZATION_TEST_SRC}")
+    add_executable(test_npu_utilization
+        test/cpp/test_npu_utilization.cpp
+    )
+    target_include_directories(test_npu_utilization PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(NpuUtilizationTest CI ON COMMAND test_npu_utilization)
 endif()
 
 # cmd.exe command-line construction used by the Windows run_command().
@@ -3925,6 +3940,24 @@ if(BUILD_TESTING AND EXISTS "${_GPU_MEMORY_SELECTION_TEST_SRC}")
     add_cpp_ci_test(GpuMemorySelectionTest CI ON COMMAND test_gpu_memory_selection)
 endif()
 
+# Builds the Linux sampler on its own: the test runs itself as a process tree
+# and needs nothing else from the server.
+set(_PROCESS_MEMORY_LINUX_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_process_memory_linux.cpp"
+)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_PROCESS_MEMORY_LINUX_TEST_SRC}")
+    add_executable(test_process_memory_linux
+        test/cpp/test_process_memory_linux.cpp
+        src/cpp/server/platform/process_memory_linux.cpp
+    )
+    target_include_directories(test_process_memory_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_process_memory_linux PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    include(CTest)
+    add_cpp_ci_test(ProcessMemoryLinuxTest CI ON COMMAND test_process_memory_linux)
+endif()
+
 set(_TELEMETRY_HELPERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_telemetry_helpers.cpp")
 if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_executable(test_telemetry_helpers test/cpp/test_telemetry_helpers.cpp)
@@ -4245,6 +4278,13 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC}")
     add_executable(test_http_download_partial_cleanup test/cpp/test_http_download_partial_cleanup.cpp)
     target_link_libraries(test_http_download_partial_cleanup PRIVATE lemonade-server-core)
     add_cpp_ci_test(HttpDownloadPartialCleanupTest CI ON COMMAND test_http_download_partial_cleanup)
+endif()
+
+set(_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_config_global_timeout_removal.cpp")
+if(BUILD_TESTING AND EXISTS "${_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC}")
+    add_executable(test_config_global_timeout_removal test/cpp/test_config_global_timeout_removal.cpp)
+    target_link_libraries(test_config_global_timeout_removal PRIVATE lemonade-server-core)
+    add_cpp_ci_test(ConfigGlobalTimeoutRemovalTest CI ON COMMAND test_config_global_timeout_removal)
 endif()
 
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")

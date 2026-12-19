@@ -33,7 +33,7 @@ struct GPUInfo : DeviceInfo {
     // AMD only: the ordinal HIP gives this GPU, which need not follow the order of
     // devices.amd_gpu (iGPU first). -1 when it could not be determined.
     int hip_index = -1;
-    std::string pci_bus_id;  // AMD only: "0000:c3:00.0", when known
+    std::string pci_bus_id;  // PCI domain:bus:device.function, when known
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
@@ -117,7 +117,7 @@ public:
     static bool refresh_container_setup(nlohmann::json& recipes);
 
     // Why the models of `recipe` stay hidden, or "" when they show. A recipe
-    // whose only backends on this host are guest backends keeps its models hidden
+    // with only experimental or guest backends on this host keeps its models hidden
     // until one of those backends is installed.
     static std::string check_guest_backend_installed(const std::string& recipe,
                                                      const json& system_info);

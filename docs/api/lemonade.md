@@ -23,7 +23,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/unload`](#post-v1unload) | Unload a model |
 | `POST` | [`/v1/audio/generations`](#post-v1audiogenerations) | Generate audio (music or sound effects) from a text prompt |
 | `POST` | [`/v1/3d/generations`](#post-v13dgenerations) | Generate a 3D mesh from an image |
-| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text or an image |
+| `POST` | [`/v1/videos`](#post-v1videos) | Generate a video from text, images or a source video |
 | `GET` | [`/v1/videos/{id}`](#get-v1videosid) | Read a video's status |
 | `GET` | [`/v1/videos/{id}/content`](#get-v1videosidcontent) | Download a generated video |
 | `POST` | [`/v1/videos/{id}/cancel`](#post-v1videosidcancel) | Cancel a video |
@@ -1529,7 +1529,7 @@ Errors carry a JSON `error` object.
 ## `POST /v1/videos`
 <sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
 
-Starts generating a video from a text prompt or optional start image and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
+Starts generating a video from a text prompt, optionally conditioned on images or a source video, and returns a handle at once. Generation runs for minutes, so it is a job rather than a held connection: poll [`GET /v1/videos/{id}`](#get-v1videosid), then fetch the clip from [`GET /v1/videos/{id}/content`](#get-v1videosidcontent). It serves [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [TheNoise](https://github.com/lemonade-sdk/thenoise) video models and is a Lemonade extension.
 
 Requires `LEMONADE_API_KEY` when it is set.
 
@@ -1541,6 +1541,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `model` | Yes | The model to run; loaded on first use. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `negative_prompt` | No | Text describing what to avoid. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `image` | No | Optional start image as raw base64 (no data URL, maximum 8 MiB encoded); requires a video model with the `image-to-video` label. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `references` | No | Media the clip is conditioned on. Each item has `media`, a file as raw base64, and an optional `role`: `first_frame` or `last_frame` (an image the clip starts or ends on; both need the `image-to-video` label, and `last_frame` also needs a first frame), `control` (a source video the clip follows; needs the `video-edit` label, or `ref-to-video` on TheNoise, which takes it as the first reference) or `reference` (the default: what the clip should look like; needs the `ref-to-video` label). On TheNoise, `frame` pins a reference to a frame, negative from the end; stable-diffusion.cpp takes one reference, without a frame. An item is at most 96 MiB encoded (72 MiB decoded), and the whole request at most 100 MiB. A model that cannot take an item answers 400. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `conditioning_strength` | No | How closely the clip follows the control video, on stable-diffusion.cpp only. Defaults to 1. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `duration` | No | Length of the clip in seconds. Approximate: it is converted to frames at `fps` and rounded to the nearest count the model takes, which is 4n+1 for Wan. `video_frames` wins when both are given. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `video_frames` | No | Number of frames to generate. Defaults to the model's `video_frames` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `fps` | No | Frames per second of the returned clip. Defaults to the model's `fps` recipe option, else the backend default. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
@@ -1556,6 +1558,8 @@ Requires `LEMONADE_API_KEY` when it is set.
 The model loads when the job starts, not during this request.
 
 Input images and clips are kept on disk under the cache directory. Generating another video removes files of deleted or evicted jobs.
+
+stable-diffusion.cpp reads a control video in AVI, animated WebP or WebM whose VP8 frames are all keyframes by itself. Other formats, such as a WebM recorded in a browser or an MP4, need FFmpeg on the server's `PATH` or in `SD_FFMPEG_PATH`; without it the video fails.
 
 stable-diffusion.cpp generates a single frame when no frame count is given, and video models need a few dozen frames before they animate rather than drift, so Lemonade sends 33 by default.
 
@@ -1923,51 +1927,45 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.52.0~1949.0c167ad4",
+  "version": "2026.52.0~1941.a65974dd",
   "model_loaded": "Qwen3-0.6B-GGUF",
-  "update_check_done": true,
-  "models_generation": 4,
+  "update_check_done": false,
+  "models_generation": 1,
   "model_sync": {"status": "idle", "sync_id": 0, "completed_sync_id": 0},
   "all_models_loaded": [
     {
-      "model_name": "nomic-embed-text-v1-GGUF",
-      "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 53265925,
-      "type": "embedding",
+      "model_name": "Qwen3-0.6B-GGUF",
+      "checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0",
+      "last_use": 501728587,
+      "type": "llm",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7900,
-      "launch_command": [
-        "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
-        "-m",
-        "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
-        "--ctx-size",
-        "8192",
-        "--parallel",
-        "1",
-        "--port",
-        "8002",
-        "--jinja",
-        "--metrics",
-        "-lv",
-        "4",
-        "--embeddings"
-      ],
+      "pid": 1820628,
+      "memory_used_bytes": 5521346560,
+      "launch_command": ["~/.cache/lemonade/bin/llamacpp/vulkan/llama-server", "-m", "~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf", "--ctx-size", "40960", "--parallel", "1", "--port", ... 13 more],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
+      "recipe_options": {
+        "ctx_size": 40960,
+        "llamacpp_args": "--temp 0.6 --top-p 0.85 --top-k 20 --min-p 0.0 --repeat-penalty 1.0"
+      },
       "residency_class": "standard",
-      "slot_pool": "standard/embedding",
+      "slot_pool": "standard/llm",
       "status": "ready",
       "backend_alive": true,
       "backend_health": "ready",
       "loaded": true,
       "watchdog_reset": false,
-      "max_context_window": 2048
-    },
-    ... 1 more
+      "max_context_window": 40960,
+      "parallel": {
+        "requests": 1,
+        "context_tokens": 40960,
+        "kv": "per_request",
+        "verified": true
+      }
+    }
   ],
   "pinned_models": {"classification": 0, ... 6 more},
   "max_models": {
@@ -1979,7 +1977,7 @@ This endpoint does not take any parameters.
     "tts": 1,
     "classification": 1
   },
-  "websocket_port": 9000,
+  "websocket_port": 9001,
   "telemetry": {"enabled": false, "usage_log": {"enabled": false}},
   "pinned_helper_models": {"classification": 0, ... 6 more}
 }
@@ -2007,6 +2005,7 @@ This endpoint does not take any parameters.
   - `is_streaming` - Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes.
   - `backend_url` - URL of the backend process serving the model.
   - `pid` - Process ID of the backend process serving the model.
+  - `memory_used_bytes` - Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Linux it includes the process's children: their GPU memory and their anonymous RAM, so libraries and shared memory they map beside the backend process count once. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends.
   - `launch_command` - The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
   - `recipe_options` - Options the model was loaded with, such as `ctx_size` or `llamacpp_args`.
@@ -2143,6 +2142,8 @@ This endpoint does not take any parameters.
 `gpus` retains the order in which GPUs are first detected, rather than sorting by memory size. Devices first detected in the same poll follow platform enumeration order. Missing GPUs retain their slots for up to five minutes; after expiry they are removed and appended if rediscovered, so the primary GPU may change. The first listed GPU is primary; `gpu_percent` and `vram_gb` describe it, which need not match an inference backend's device index. `vram_gb` may include shared GPU memory on AMD APUs.
 
 GPU, VRAM and NPU telemetry depends on the operating system and installed drivers. On Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS `gpus` is empty. NVML does not report whether memory is dedicated or shared, so NVIDIA GPUs report `memory_type` as `unknown`.
+
+`npu_percent` comes from the `amdxdna` driver's column utilization sensors on Linux, and on Windows from the PDH `GPU Engine` counters of the NPU adapter (the compute-only adapter DXCore types as an NPU, or on Windows builds without DXCore hardware types, one that runs neither graphics nor compute shaders), the same source as Task Manager's NPU graph. It is `0` while the NPU sleeps or no process has it open, and `null` on macOS, when no NPU is found, or when its counters cannot be read.
 
 ### Example
 
@@ -2296,7 +2297,7 @@ This endpoint does not take any parameters.
 
 ### Backend Tiers and Formats
 
-A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only backends on this system are guest backends stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
+A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only supported backends are experimental or guest stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
 
 | Format | Meaning |
 |--------|---------|

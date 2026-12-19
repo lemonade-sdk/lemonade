@@ -39,9 +39,8 @@ void prune_video_files(ServerContext& ctx) {
                         (*record)["clip_file"].is_string())
                         snapshot.referenced.insert((*record)["clip_file"].get<std::string>());
                 }
-                if (step.op == "generate_video" && step.params.is_object() &&
-                    step.params.contains("image_file") && step.params["image_file"].is_string())
-                    snapshot.referenced.insert(step.params["image_file"].get<std::string>());
+                if (step.op == "generate_video")
+                    video_store::collect_input_files(step.params, snapshot.referenced);
             }
         }
         return snapshot;
