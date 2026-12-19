@@ -60,7 +60,6 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1151) |
 | `loom` | system | experimental | native | linux | amd_gpu (gfx1151, gfx1201) |
 | `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1150, gfx1151, gfx120X) |
->>>>>>> e5797125c (docs: add gfx1150 to loom backend reference)
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
 | `moonshine` | cpu | core | python | macos | cpu (arm64) |

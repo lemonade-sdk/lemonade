@@ -617,8 +617,10 @@ void check_descriptor_contract() {
     for (const auto& row : support) {
         const auto gpus = row.devices.find("amd_gpu");
         const std::string expected_navi4 = row.backend == "system" ? "gfx1201" : "gfx120X";
-        check("Loom " + row.backend + " supports Strix Halo and the R9700's family",
-              gpus != row.devices.end() && gpus->second.size() == 2 &&
+        const size_t expected_count = row.backend == "system" ? 2 : 3;
+        check("Loom " + row.backend + " supports expected AMD GPUs",
+              gpus != row.devices.end() && gpus->second.size() == expected_count &&
+                  (row.backend == "system" || gpus->second.count("gfx1150") == 1) &&
                   gpus->second.count("gfx1151") == 1 && gpus->second.count(expected_navi4) == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
