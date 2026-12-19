@@ -9,6 +9,8 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/config_file.h"
+#include "lemon/models/artifact_source.h"
+#include "lemon/models/artifact_store.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/router.h"
 #include "lemon/runtime_config.h"
@@ -1349,6 +1351,30 @@ void check_cache_layout() {
         loom::ops()->remove_self_managed_model(FixtureHub::model());
         check("Deleting removes the bundle repository's cache", !fs::exists(hub.bundle_cache()));
         check("Deleting keeps the GGUF repository other tools share", fs::exists(hub.gguf_cache()));
+    }
+    {
+        FixtureHub hub("loom_delete_shared");
+        hub.write_bundle();
+        const lemon::models::ModelArtifactStore store{lemon::models::ModelArtifactStore::Hooks{
+            [] { return std::string(); },
+            [](const lemon::ModelInfo&, const std::string&)
+                -> std::unique_ptr<lemon::models::ArtifactSource> {
+                return std::make_unique<lemon::models::SelfManagedArtifactSource>(
+                    lemon::models::ArtifactRef{}, "loom");
+            },
+            [] { return std::string(); },
+        }};
+        lemon::ModelInfo victim = FixtureHub::model();
+        victim.downloaded = true;
+        lemon::ModelInfo twin = victim;
+        twin.model_name = "user.Fixture-Loom-Alias";
+        store.delete_artifacts(victim, {{victim.model_name, victim}, {twin.model_name, twin}});
+        check("Deleting keeps a bundle another downloaded model names",
+              fs::exists(hub.bundle_cache()));
+        victim.downloaded = false;
+        store.delete_artifacts(twin, {{victim.model_name, victim}, {twin.model_name, twin}});
+        check("Deleting the last downloaded model naming a bundle removes it",
+              !fs::exists(hub.bundle_cache()));
     }
     {
         // Moved as fetched: the bundle carries the weights its card places.
