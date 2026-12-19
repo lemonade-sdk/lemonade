@@ -448,8 +448,13 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
     }
 
     if (!wait_for_ready(command.ready_endpoint, timeout_seconds)) {
+        int exit_code = -1;
+        {
+            std::lock_guard<std::mutex> lock(process_mutex_);
+            if (process_) exit_code = process_->exit_code();
+        }
         stop_server();
-        throw std::runtime_error(server_name_ + " failed to start");
+        throw BackendStartException(server_name_, exit_code);
     }
     start_backend_watchdog(command.ready_endpoint);
 }

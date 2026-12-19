@@ -405,6 +405,9 @@ private:
     void evict_all_npu_servers();
     void evict_server(WrappedServer* server, int timeout_seconds = -1);
     void evict_all_servers();
+    // Unloads the idle, unpinned models so that a failed load can be retried.
+    // Returns the names of the models that are gone. Caller holds load_mutex_.
+    std::vector<std::string> evict_for_load_retry();
     // Publish the (already-canonicalized) needed-helper set under load_mutex_,
     // then defer the eviction pass until no load holds the slot. Split out from
     // reconcile_routing_helpers so the set is visible to a mid-load helper's

@@ -36,11 +36,14 @@ Each WrappedServer maintains a timestamp of its most recent access. The followin
 
 ### Error Handling
 
-If a WrappedServer load fails (with exceptions noted below), all WrappedServers of every type are evicted, and the load is re-attempted.
+If a WrappedServer load fails (with exceptions noted below), the WrappedServers of every type that are neither pinned nor answering a request are evicted, and the load is re-attempted once.
 
-This "nuclear" policy simplifies implementation while remaining effective in practice.
+**Exceptions:** Nothing is evicted and the load is not re-attempted when:
+- a file was not found on disk;
+- the configuration is wrong for what was asked;
+- the backend can never run on this machine: it exited with 126, 127 or 132 (cannot be executed, program or shared library not found, illegal instruction), or the Windows equivalents.
 
-**Exception:** Models are not evicted if the load failed because a file was not found on disk.
+When no WrappedServer could be evicted, the load is not re-attempted, because it would have no more memory than before.
 
 ### NPU Exclusivity
 
@@ -50,7 +53,7 @@ Only one model can occupy the NPU at a time. The following recipes use the NPU:
 
 When loading a WrappedServer with an NPU recipe, any existing NPU-using WrappedServer is evicted regardless of type or `--max-loaded-models` settings.
 
-> Note: CPU and GPU have no inherent model limit beyond available RAM. Since RAM usage is not tracked, the error handling policy (evict-all-on-failure) serves as the fallback mechanism.
+> Note: CPU and GPU have no inherent model limit beyond available RAM. Since RAM usage is not tracked, the error handling policy (evict idle, unpinned models and retry) serves as the fallback mechanism.
 
 **Recipe to Device Mapping:**
 | Recipe | Device(s) |

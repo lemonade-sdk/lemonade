@@ -41,6 +41,9 @@ public:
     // already exited. Does nothing when it never started.
     virtual void stop();
     virtual bool running() const;
+    // The exit code of a server that ended by itself, or -1 while it runs, when
+    // it never started and when the code is unknown. Reaps the process once.
+    int exit_code();
     virtual bool in_container() const { return false; }
 
     utils::ProcessHandle handle() const { return handle_; }
@@ -54,6 +57,8 @@ protected:
     std::vector<std::string> command_line_;
 
 private:
+    bool reaped_ = false;
+    int exit_code_ = -1;
     ProcessOutput output_;
 };
 
