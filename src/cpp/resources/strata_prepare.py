@@ -109,18 +109,37 @@ def prepare(setup, control, request):
     if "vision" in paths:
         from strata_control import vision_reader
 
-        reader = vision_reader.choose(
-            Path(request["executable"]).parent,
+        mode = vision_reader.wanted(
             asked,
-            windows=os.name == "nt",
-            mac=backend == "metal",
+            request.get("vram_gb") or None,
+            request.get("gpu_make", ""),
+            unified=backend == "metal",
         )
-        if reader.note:
-            print(f"Strata vision: {reader.note}", flush=True)
-        if reader.mode != "none":
-            vision_cfg = vision_reader.vision_section(
-                reader, {"mmproj": str(paths["vision"]), "model": str(source)}
-            )
+        if mode != "none":
+            folder = Path(request["executable"]).parent
+            if backend == "cuda":
+                reader = vision_reader.Reader(
+                    mode,
+                    folder / ("strata-vision" + (".exe" if os.name == "nt" else "")),
+                )
+            else:
+                reader = vision_reader.choose(
+                    folder,
+                    mode,
+                    windows=os.name == "nt",
+                    mac=backend == "metal",
+                )
+            if reader.note:
+                print(f"Strata vision: {reader.note}", flush=True)
+            if reader.exe is not None and reader.exe.is_file():
+                vision_cfg = vision_reader.vision_section(
+                    reader, {"mmproj": str(paths["vision"]), "model": str(source)}
+                )
+            elif reader.mode != "none":
+                print(
+                    f"Strata vision reader {reader.exe.name} not found in {folder}; images are disabled.",
+                    flush=True,
+                )
     pack = Path(request["cache"])
     pack.mkdir(parents=True, exist_ok=True)
     marker = pack / ".lemonade-ready"

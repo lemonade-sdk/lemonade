@@ -79,37 +79,83 @@ class StrataModelsTest(unittest.TestCase):
             FAMILIES={},
             OWN_PATH_FAMILIES={"qwen36": {"arch": "qwen35moe"}},
         )
-        calls = []
-        modes = {}
+        wanted_calls = []
+        choose_calls = []
+        suffix = ".exe" if os.name == "nt" else ""
+
+        class Reader:
+            def __init__(self, mode, exe=None, cpu_exe=None, note=""):
+                self.mode, self.exe, self.cpu_exe, self.note = mode, exe, cpu_exe, note
+
+        def wanted(asked, vram_gb, make="", *, unified=False):
+            wanted_calls.append((asked, vram_gb, make, unified))
+            if asked in ("no", "none", "off"):
+                return "none"
+            if asked in ("gpu", "cpu"):
+                return asked
+            if unified:
+                return "gpu"
+            if make == "intel":
+                return "cpu"
+            return "cpu" if vram_gb and vram_gb < 23.5 else "gpu"
 
         def choose(folder, asked, *, windows, mac=False):
-            calls.append((Path(folder), asked, windows, mac))
-            mode, note = modes.get(asked, ("gpu", ""))
-            folder = Path(folder)
-            return SimpleNamespace(
-                mode=mode,
-                exe=folder
-                / ("strata-vision-hip" if mode == "gpu" else "strata-vision"),
-                cpu_exe=folder / "strata-vision",
-                note=note,
+            choose_calls.append((Path(folder), asked, windows, mac))
+            sfx = ".exe" if windows else ""
+            have = {
+                name: folder / (name + sfx)
+                for name in ("strata-vision", "strata-vision-hip", "strata-vision-sycl")
+                if (folder / (name + sfx)).is_file()
+            }
+            cpu = have.get("strata-vision")
+            gpu = have.get("strata-vision-hip") or have.get("strata-vision-sycl")
+            if mac:
+                gpu = cpu
+            if asked == "cpu":
+                return (
+                    Reader("cpu", cpu)
+                    if cpu
+                    else Reader(
+                        "none", note="this engine has no picture reader: pictures off"
+                    )
+                )
+            if gpu:
+                return Reader("gpu", gpu, cpu)
+            if cpu:
+                return Reader(
+                    "cpu",
+                    cpu,
+                    note="this engine has no GPU picture reader: pictures are read on the CPU",
+                )
+            return Reader(
+                "none", note="this engine has no picture reader: pictures off"
             )
 
         def vision_section(reader, base):
             out = {**base, "exe": str(reader.exe), "gpu": reader.mode == "gpu"}
-            if reader.mode == "gpu":
+            if reader.mode == "gpu" and reader.cpu_exe:
                 out["cpu_exe"] = str(reader.cpu_exe)
+            else:
+                out.pop("cpu_exe", None)
             return out
 
-        vision_reader = SimpleNamespace(choose=choose, vision_section=vision_section)
+        vision_reader = SimpleNamespace(
+            Reader=Reader, wanted=wanted, choose=choose, vision_section=vision_section
+        )
         modules = {
             "strata_control": SimpleNamespace(vision_reader=vision_reader),
             "strata_control.vision_reader": vision_reader,
         }
 
-        def prepare(backend, args, with_vision=True):
-            calls.clear()
+        def prepare(
+            backend, args, readers=("strata-vision",), vram=32, with_vision=True
+        ):
+            wanted_calls.clear()
+            choose_calls.clear()
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
+                for name in readers:
+                    (root / (name + suffix)).touch()
                 paths = {"main": str(root / "model.gguf")}
                 if with_vision:
                     paths["vision"] = str(root / "mmproj.gguf")
@@ -131,60 +177,97 @@ class StrataModelsTest(unittest.TestCase):
                     "name": "model",
                     "args": args,
                     "config": str(root / "config.json"),
+                    "vram_gb": vram,
+                    "gpu_make": "intel" if backend == "sycl" else "",
                 }
                 with patch.object(bridge, "run_tool"), patch.dict(sys.modules, modules):
                     bridge.prepare(setup, root, request)
-                config = json.loads(Path(request["config"]).read_text())
-                return root, config
+                return root, json.loads(Path(request["config"]).read_text())
 
-        root, config = prepare("rocm", [])
-        self.assertEqual(calls, [(root, "yes", os.name == "nt", False)])
+        both = ("strata-vision", "strata-vision-hip")
+        root, config = prepare("rocm", [], both)
+        self.assertEqual(wanted_calls, [("yes", 32, "", False)])
+        self.assertEqual(choose_calls, [(root, "gpu", os.name == "nt", False)])
         self.assertEqual(
             config["vision"],
             {
                 "mmproj": str(root / "mmproj.gguf"),
                 "model": str(root / "model.gguf"),
-                "exe": str(root / "strata-vision-hip"),
+                "exe": str(root / ("strata-vision-hip" + suffix)),
                 "gpu": True,
-                "cpu_exe": str(root / "strata-vision"),
+                "cpu_exe": str(root / ("strata-vision" + suffix)),
             },
         )
         self.assertEqual(config["args"][-3:], ["--vision", "--vram-reserve-mib", "700"])
 
-        modes["cpu"] = ("cpu", "")
+        root, config = prepare("rocm", [], both, vram=8)
+        self.assertEqual(wanted_calls, [("yes", 8, "", False)])
+        self.assertEqual(choose_calls, [(root, "cpu", os.name == "nt", False)])
+        self.assertFalse(config["vision"]["gpu"])
+        self.assertEqual(config["args"][-1], "--vision")
+        self.assertNotIn("--vram-reserve-mib", config["args"])
+
         for args in (["--vision", "cpu"], ["--vision=cpu"]):
-            root, config = prepare("rocm", args)
-            self.assertEqual(calls[0][1], "cpu")
+            _, config = prepare("rocm", args, both)
+            self.assertEqual(wanted_calls[0][0], "cpu")
             self.assertFalse(config["vision"]["gpu"])
-            self.assertEqual(config["args"][-1], "--vision")
-            self.assertNotIn("--vram-reserve-mib", config["args"])
             self.assertEqual(config["user_args"], [])
 
-        _, config = prepare("rocm", ["--vram-reserve-mib", "1024"])
+        _, config = prepare("rocm", ["--vram-reserve-mib", "1024"], both)
         self.assertEqual(config["args"][-1], "--vision")
         self.assertEqual(config["user_args"], ["--vram-reserve-mib", "1024"])
 
-        prepare("metal", [])
-        self.assertTrue(calls[0][3])
+        root, config = prepare("cuda", [])
+        self.assertEqual(wanted_calls, [("yes", 32, "", False)])
+        self.assertEqual(choose_calls, [])
+        self.assertEqual(
+            config["vision"],
+            {
+                "mmproj": str(root / "mmproj.gguf"),
+                "model": str(root / "model.gguf"),
+                "exe": str(root / ("strata-vision" + suffix)),
+                "gpu": True,
+            },
+        )
+        self.assertEqual(config["args"][-3:], ["--vision", "--vram-reserve-mib", "700"])
 
-        modes["off"] = ("none", "")
-        _, config = prepare("rocm", ["--vision", "off"])
+        _, config = prepare("cuda", [], vram=8)
+        self.assertFalse(config["vision"]["gpu"])
+        self.assertNotIn("--vram-reserve-mib", config["args"])
+
+        with patch("builtins.print") as printed:
+            _, config = prepare("cuda", [], ())
+        self.assertNotIn("vision", config)
+        self.assertNotIn("--vision", config["args"])
+        self.assertIn("not found", printed.call_args.args[0])
+
+        _, config = prepare("cuda", ["--vision", "gpu"], vram=8)
+        self.assertTrue(config["vision"]["gpu"])
+
+        _, config = prepare("sycl", [], ("strata-vision", "strata-vision-sycl"))
+        self.assertEqual(wanted_calls[0][2], "intel")
+        self.assertFalse(config["vision"]["gpu"])
+
+        root, config = prepare("metal", [])
+        self.assertTrue(wanted_calls[0][3])
+        self.assertEqual(choose_calls, [(root, "gpu", os.name == "nt", True)])
+        self.assertTrue(config["vision"]["gpu"])
+
+        _, config = prepare("rocm", ["--vision", "off"], both)
         self.assertNotIn("vision", config)
         self.assertNotIn("--vision", config["args"])
         self.assertEqual(config["user_args"], [])
 
-        modes["yes"] = ("none", "this engine has no picture reader: pictures off")
         with patch("builtins.print") as printed:
-            _, config = prepare("rocm", [])
+            _, config = prepare("rocm", [], ())
         self.assertNotIn("vision", config)
         self.assertIn("pictures off", printed.call_args.args[0])
-        del modes["yes"]
 
         with self.assertRaisesRegex(ValueError, "--vision"):
-            prepare("rocm", ["--vision", "bogus"])
+            prepare("rocm", ["--vision", "bogus"], both)
 
-        _, config = prepare("rocm", ["--vision", "off"], with_vision=False)
-        self.assertEqual(calls, [])
+        _, config = prepare("rocm", [], with_vision=False)
+        self.assertEqual(wanted_calls, [])
         self.assertNotIn("vision", config)
         self.assertNotIn("--vision", config["args"])
         self.assertEqual(config["user_args"], [])
