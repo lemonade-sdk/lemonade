@@ -201,6 +201,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     }
                 )
             if case == "single-token":
+                time.sleep(0.005)
+                event(delta(content=" there"))
                 event(
                     {
                         "timings": {

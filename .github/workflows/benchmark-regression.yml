@@ -477,13 +477,13 @@ jobs:
           fi
           echo "Verified: lemond launched the fork binary at $BENCH_BIN_FILE"
 
-          # (B) Did at least one model produce a valid TPS number? If EVERY model
+          # (B) Did at least one model produce a valid result? If EVERY model
           # crashed, there is nothing worth publishing — fail so it's visible.
-          VALID=$(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null | xargs -r grep -l '"tps"' 2>/dev/null | wc -l || echo 0)
-          # (fallback count: any fresh file containing a tps block)
+          VALID=$(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null | xargs -r grep -l '"ttft_ms"' 2>/dev/null | wc -l || echo 0)
+          # (fallback count: any fresh file containing a ttft_ms block)
           if [ "${VALID:-0}" = "0" ]; then
             FRESH=$(comm -13 /tmp/pre-bench-files <(find ci/results -name 'run-*.json' 2>/dev/null | sort) 2>/dev/null || true)
-            VALID=$(printf '%s\n' "$FRESH" | xargs -r grep -l '"tps"' 2>/dev/null | wc -l || echo 0)
+            VALID=$(printf '%s\n' "$FRESH" | xargs -r grep -l '"ttft_ms"' 2>/dev/null | wc -l || echo 0)
           fi
           if [ "${VALID:-0}" = "0" ]; then
             echo "ERROR: no model produced a valid result (all loads failed)."

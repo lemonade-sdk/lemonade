@@ -30,6 +30,7 @@ int main() {
     timing.record_output(4, first + milliseconds(250));
     timing.record_output(0, first + seconds(1));
     check(timing.decode_tps(20) == 20.0, "Five later tokens over 250 ms must yield 20 tok/s");
+    check(timing.decode_tps(1) == 0.0, "One completion token must not produce decode TPS");
     check(timing.decode_tps(0) == 0.0, "No reported tokens must not produce decode TPS");
 
     BenchStreamTiming fast_timing;
