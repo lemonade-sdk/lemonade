@@ -1615,6 +1615,32 @@ int main() {
             r.check(info.reasoning_effort_levels.empty(),
                     "round-trip: unrecognized tiers parse to none");
         }
+        {
+            // Object-form suppression is capability-specific: a partial
+            // object with no vision/tools decision leaves ID inference
+            // available for those capabilities.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: a partial object leaves vision ID inference available");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: a partial object leaves tools ID inference available");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: gpt-4o has no reasoning signal or ID pattern");
+        }
+        {
+            // An explicit false suppresses only its own capability.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", {{"vision", false}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision"),
+                    "round-trip: explicit vision:false still suppresses vision inference");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: the same object leaves tools ID inference available");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
