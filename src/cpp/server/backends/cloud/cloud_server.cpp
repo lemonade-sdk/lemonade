@@ -766,9 +766,14 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         // A model-info capabilities object replaces a listing capabilities
         // array wholesale below; the array's string evidence must survive
         // the replacement, so it travels under a dedicated key the readers
-        // consult. The model-info object stays in place — the tier parser
-        // and the temperature resolution read its nested values.
-        if (listing.contains("capabilities") && listing["capabilities"].is_array()) {
+        // consult — but only for that object-overlay case: when model-info
+        // supplies an array too, the arrays follow the array-to-array
+        // precedence (model-info wins) and the listing's array must not
+        // leak back in. The model-info object stays in place — the tier
+        // parser and the temperature resolution read its nested values.
+        const auto mi_caps = model_info->find("capabilities");
+        if (listing.contains("capabilities") && listing["capabilities"].is_array() &&
+            mi_caps != model_info->end() && mi_caps->is_object()) {
             merged["capabilities_listed"] = listing["capabilities"];
         }
         for (auto it = model_info->begin(); it != model_info->end(); ++it) {

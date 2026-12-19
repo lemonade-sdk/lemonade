@@ -1593,6 +1593,17 @@ int main() {
                     "round-trip: the model-info tool decision outranks the listing array");
         }
         {
+            // Array-to-array keeps its own precedence: the model-info
+            // array replaces the listing's, and the listing's tools
+            // evidence does not leak back in.
+            nlohmann::json listing = {
+                {"id", "array-vs-array"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat", "tools"})}};
+            nlohmann::json mi = {{"capabilities", nlohmann::json::array({"chat"})}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: a model-info array replaces the listing array without restoring its evidence");
+        }
+        {
             // Tier evidence is the parsed result: a raw list of
             // unrecognized names is not reasoning evidence.
             nlohmann::json listing = {
