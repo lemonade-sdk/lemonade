@@ -1,8 +1,13 @@
 #pragma once
 
-#include <string>
-#include <vector>
+#include <atomic>
+#include <condition_variable>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace lemon {
 namespace utils {
@@ -21,6 +26,22 @@ enum class ProcessLineLevel { Drop, Debug, Info, Warning, Error };
 // stream is read with its own copy, so a classifier may keep per-stream state.
 using ProcessLineClassifier = std::function<ProcessLineLevel(const std::string& line)>;
 
+class StartupStderr {
+public:
+    void inspect_line(std::string_view line);
+    void finish();
+    void discard();
+    bool discarded() const { return discarded_.load(); }
+    std::string_view failure_reason();
+
+private:
+    std::mutex mutex_;
+    std::condition_variable done_;
+    std::string_view reason_;
+    bool finished_ = false;
+    std::atomic<bool> discarded_{false};
+};
+
 class ProcessManager {
 public:
     static ProcessHandle start_process(
@@ -30,7 +51,8 @@ public:
         bool inherit_output = false,
         bool filter_health_logs = false,
         const std::vector<std::pair<std::string, std::string>>& env_vars = {},
-        const ProcessLineClassifier& classify_line = {});
+        const ProcessLineClassifier& classify_line = {},
+        const std::shared_ptr<StartupStderr>& startup_stderr = {});
 
     // Blocks until process exits or callback returns false (which kills the process)
     // Returns exit code, or -1 if killed by callback

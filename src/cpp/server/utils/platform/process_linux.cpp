@@ -140,7 +140,8 @@ public:
         bool inherit_output,
         bool filter_health_logs,
         const std::vector<std::pair<std::string, std::string>>& env_vars,
-        const ProcessLineClassifier& classify_line) override;
+        const ProcessLineClassifier& classify_line,
+        const std::shared_ptr<StartupStderr>& startup_stderr) override;
 
     void terminate(ProcessHandle handle) override;
     bool is_running(ProcessHandle handle) override;
@@ -251,7 +252,8 @@ ProcessHandle LinuxProcessPlatform::spawn(
     bool inherit_output,
     bool filter_health_logs,
     const std::vector<std::pair<std::string, std::string>>& env_vars,
-    const ProcessLineClassifier& classify_line) {
+    const ProcessLineClassifier& classify_line,
+    const std::shared_ptr<StartupStderr>&) {
 
     ProcessHandle handle;
     handle.handle = nullptr;

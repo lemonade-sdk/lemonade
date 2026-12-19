@@ -9,6 +9,7 @@
 #define NOMINMAX
 #include <winsock2.h>
 #include <windows.h>
+#include <objbase.h>
 #include <processenv.h>
 #pragma comment(lib, "ws2_32.lib")
 // Un-define ERROR to avoid conflict with LOG(ERROR, ...) / SEVERITY::ERROR
@@ -23,9 +24,11 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <memory>
-#include <thread>
+#include <new>
 #include <stdexcept>
+#include <thread>
 
 namespace lemon {
 namespace utils {
@@ -101,12 +104,87 @@ static void log_process_line(const std::string& line, const ProcessLineClassifie
 struct OutputFilterArgs {
     HANDLE pipe;
     ProcessLineClassifier classify_line;
+    std::shared_ptr<StartupStderr> startup_stderr;
+    HANDLE process = nullptr;
+    HANDLE event = nullptr;
 };
+
+static bool create_startup_stderr_pipe(HANDLE& reader, HANDLE& writer) {
+    GUID id{};
+    wchar_t suffix[39];
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, 39)) return false;
+    const std::wstring name = std::wstring(LR"(\\.\pipe\Lemonade-stderr-)") + suffix;
+    const HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
+                                         FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                         PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+                                         1, 0, 4096, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    const HANDLE child = CreateFileW(name.c_str(), GENERIC_WRITE, 0, &attributes, OPEN_EXISTING, 0, nullptr);
+    if (child == INVALID_HANDLE_VALUE) {
+        CloseHandle(pipe);
+        return false;
+    }
+    reader = pipe;
+    writer = child;
+    return true;
+}
+
+static void inspect_startup_stderr(HANDLE pipe, HANDLE process, HANDLE event, StartupStderr& diagnostics) {
+    constexpr DWORD chunk_size = 4096;
+    constexpr DWORD overlap = sizeof("failed to bind HTTP server socket") - 2;
+    char buffer[chunk_size + overlap];
+    DWORD carry = 0;
+    const auto inspect = [&](DWORD count) {
+        if (diagnostics.discarded()) return;
+        const DWORD size = count + carry;
+        diagnostics.inspect_line({buffer, size});
+        carry = std::min(size, overlap);
+        std::memmove(buffer, buffer + size - carry, carry);
+    };
+    const auto read = [&](DWORD requested, bool draining) -> DWORD {
+        ResetEvent(event);
+        OVERLAPPED operation{};
+        operation.hEvent = event;
+        DWORD count = 0;
+        if (ReadFile(pipe, buffer + carry, requested, &count, &operation)) return count;
+        if (GetLastError() != ERROR_IO_PENDING) return 0;
+        const HANDLE handles[] = {process, event};
+        if (!draining && WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+            // Descendants may still hold stderr open after the direct child exits.
+            CancelIoEx(pipe, &operation);
+        }
+        return GetOverlappedResult(pipe, &operation, &count, TRUE) ? count : 0;
+    };
+    while (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) {
+        const DWORD count = read(chunk_size, false);
+        if (!count) break;
+        inspect(count);
+    }
+    DWORD available = 0;
+    if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0 &&
+        PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+        while (available) {
+            const DWORD count = read(std::min(available, chunk_size), true);
+            if (!count) break;
+            inspect(count);
+            available -= count;
+        }
+    }
+    diagnostics.finish();
+}
 
 // Thread function to read from pipe and filter output
 static DWORD WINAPI output_filter_thread(LPVOID param) {
     std::unique_ptr<OutputFilterArgs> filter_args(static_cast<OutputFilterArgs*>(param));
     HANDLE pipe = filter_args->pipe;
+    if (filter_args->startup_stderr) {
+        inspect_startup_stderr(pipe, filter_args->process, filter_args->event, *filter_args->startup_stderr);
+        CloseHandle(filter_args->event);
+        CloseHandle(filter_args->process);
+        CloseHandle(pipe);
+        return 0;
+    }
     const ProcessLineClassifier& classify_line = filter_args->classify_line;
     char buffer[4096];
     DWORD bytes_read;
@@ -204,7 +282,8 @@ public:
         bool inherit_output,
         bool filter_health_logs,
         const std::vector<std::pair<std::string, std::string>>& env_vars,
-        const ProcessLineClassifier& classify_line) override {
+        const ProcessLineClassifier& classify_line,
+        const std::shared_ptr<StartupStderr>& startup_stderr) override {
 
         ProcessHandle handle;
         handle.handle = nullptr;
@@ -226,6 +305,17 @@ public:
         HANDLE stderr_read = nullptr;
         HANDLE stderr_write = nullptr;
         HANDLE nul_input = nullptr;
+        HANDLE nul_output = nullptr;
+        HANDLE stderr_event = nullptr;
+        bool inspect_stderr = false;
+        if (!inherit_output && startup_stderr) {
+            stderr_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            inspect_stderr = stderr_event && create_startup_stderr_pipe(stderr_read, stderr_write);
+            if (!inspect_stderr) {
+                if (stderr_event) CloseHandle(stderr_event);
+                startup_stderr->discard();
+            }
+        }
 
         bool use_filtered_output = (inherit_output && filter_health_logs);
 
@@ -248,8 +338,7 @@ public:
         }
 
         // If inherit_output is true, either use pipes with filtering or direct inheritance
-        if (inherit_output && use_filtered_output) {
-            // Create pipes for stdout and stderr to filter output
+        if (use_filtered_output) {
             SECURITY_ATTRIBUTES sa;
             sa.nLength = sizeof(SECURITY_ATTRIBUTES);
             sa.bInheritHandle = TRUE;
@@ -259,8 +348,8 @@ public:
                 throw std::runtime_error("Failed to create stdout pipe");
             }
             if (!CreatePipe(&stderr_read, &stderr_write, &sa, 0)) {
-                CloseHandle(stdout_read);
-                CloseHandle(stdout_write);
+                if (stdout_read) CloseHandle(stdout_read);
+                if (stdout_write) CloseHandle(stdout_write);
                 throw std::runtime_error("Failed to create stderr pipe");
             }
 
@@ -295,12 +384,13 @@ public:
             si.dwFlags |= STARTF_USESTDHANDLES;
             si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
-            HANDLE hNul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (hNul != INVALID_HANDLE_VALUE) {
-                // Ensure the NUL handle is inheritable
-                SetHandleInformation(hNul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-                si.hStdOutput = hNul;
-                si.hStdError = hNul;
+        }
+        if (!inherit_output) {
+            nul_output = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (nul_output != INVALID_HANDLE_VALUE) {
+                SetHandleInformation(nul_output, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+                si.hStdOutput = nul_output;
+                si.hStdError = nul_output;
             }
         }
 
@@ -309,26 +399,57 @@ public:
             environment_block = build_windows_environment_block(env_vars);
         }
 
-        BOOL success = CreateProcessA(
-            nullptr,
-            const_cast<char*>(cmdline.c_str()),
-            nullptr,
-            nullptr,
-            TRUE,  // Inherit handles
-            (inherit_output && !use_filtered_output) ? 0 : CREATE_NO_WINDOW,
-            environment_block.empty() ? nullptr : environment_block.data(),
-            working_dir.empty() ? nullptr : working_dir.c_str(),
-            &si,
-            &pi
-        );
-
-        // If we opened a NUL handle, we can close it now (the child process has its own inherited handle)
-        if (!inherit_output && si.hStdOutput != nullptr && si.hStdOutput != INVALID_HANDLE_VALUE) {
-            CloseHandle(si.hStdOutput);
+        const DWORD flags = (inherit_output && !use_filtered_output) ? 0 : CREATE_NO_WINDOW;
+        auto launch = [&](DWORD extra_flags) {
+            std::string command = cmdline;
+            return CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, flags | extra_flags,
+                                  environment_block.empty() ? nullptr : environment_block.data(),
+                                  working_dir.empty() ? nullptr : working_dir.c_str(), &si, &pi);
+        };
+        BOOL success = FALSE;
+        if (inspect_stderr) {
+            const HANDLE quiet_stderr = si.hStdError;
+            si.hStdError = stderr_write;
+            if (launch(CREATE_SUSPENDED)) {
+                HANDLE process = nullptr;
+                if (DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &process,
+                                    SYNCHRONIZE, FALSE, 0)) {
+                    auto* args = new (std::nothrow) OutputFilterArgs{stderr_read, {}, startup_stderr, process, stderr_event};
+                    const HANDLE thread = args ? CreateThread(nullptr, 0, output_filter_thread, args, 0, nullptr) : nullptr;
+                    if (thread) {
+                        CloseHandle(thread);
+                        stderr_read = nullptr;
+                        stderr_event = nullptr;
+                        success = ResumeThread(pi.hThread) != static_cast<DWORD>(-1);
+                    } else {
+                        delete args;
+                        CloseHandle(process);
+                    }
+                }
+                if (!success) {
+                    // No backend code ran before the capture setup failed.
+                    TerminateProcess(pi.hProcess, 1);
+                    WaitForSingleObject(pi.hProcess, INFINITE);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
+            }
+            CloseHandle(stderr_write);
+            stderr_write = nullptr;
+            if (stderr_read) CloseHandle(stderr_read);
+            if (stderr_event) CloseHandle(stderr_event);
+            stderr_read = nullptr;
+            if (!success) {
+                si.hStdError = quiet_stderr;
+                startup_stderr->discard();
+            }
         }
+        if (!success) success = launch(0);
+
+        const DWORD error = success ? ERROR_SUCCESS : GetLastError();
+        if (nul_output && nul_output != INVALID_HANDLE_VALUE) CloseHandle(nul_output);
 
         if (!success) {
-            DWORD error = GetLastError();
             char error_msg[256];
             FormatMessageA(
                 FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -361,9 +482,8 @@ public:
         if (stderr_write) CloseHandle(stderr_write);
 
         // Start filter threads if needed
-        if (inherit_output && use_filtered_output) {
-            auto fail_spawn = [&](HANDLE unread_pipe_1, HANDLE unread_pipe_2) {
-                const DWORD error = GetLastError();
+        if (use_filtered_output) {
+            auto fail_spawn = [&](DWORD error, HANDLE unread_pipe_1, HANDLE unread_pipe_2) {
                 TerminateProcess(pi.hProcess, 1);
                 WaitForSingleObject(pi.hProcess, 5000);
                 CloseHandle(pi.hThread);
@@ -376,18 +496,21 @@ public:
                 throw std::runtime_error(full_error);
             };
 
-            auto stdout_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stdout_read, classify_line});
-            HANDLE stdout_thread = CreateThread(nullptr, 0, output_filter_thread, stdout_args.get(), 0, nullptr);
-            if (!stdout_thread) {
-                fail_spawn(stdout_read, stderr_read);
+            if (stdout_read) {
+                auto stdout_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stdout_read, classify_line, {}});
+                HANDLE stdout_thread = CreateThread(nullptr, 0, output_filter_thread, stdout_args.get(), 0, nullptr);
+                if (!stdout_thread) {
+                    fail_spawn(GetLastError(), stdout_read, stderr_read);
+                }
+                static_cast<void>(stdout_args.release());
+                CloseHandle(stdout_thread);
             }
-            static_cast<void>(stdout_args.release());
-            CloseHandle(stdout_thread);
 
-            auto stderr_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stderr_read, classify_line});
+            auto stderr_args = std::make_unique<OutputFilterArgs>(OutputFilterArgs{stderr_read, classify_line, {}});
             HANDLE stderr_thread = CreateThread(nullptr, 0, output_filter_thread, stderr_args.get(), 0, nullptr);
             if (!stderr_thread) {
-                fail_spawn(stderr_read, nullptr);
+                const DWORD error = GetLastError();
+                fail_spawn(error, stderr_read, nullptr);
             }
             static_cast<void>(stderr_args.release());
             CloseHandle(stderr_thread);

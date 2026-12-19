@@ -1,8 +1,41 @@
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/process_platform.h>
 
+#include <chrono>
+
 namespace lemon {
 namespace utils {
+
+void StartupStderr::inspect_line(std::string_view line) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (discarded()) return;
+
+    if (line.find("error loading model:") != std::string_view::npos) {
+        reason_ = "error loading model";
+    } else if (reason_.empty() && line.find("failed to bind HTTP server socket") != std::string_view::npos) {
+        reason_ = "failed to bind HTTP server socket";
+    }
+}
+
+void StartupStderr::finish() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    finished_ = true;
+    done_.notify_all();
+}
+
+void StartupStderr::discard() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    discarded_ = true;
+    reason_ = {};
+    done_.notify_all();
+}
+
+std::string_view StartupStderr::failure_reason() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    // The reader may still be draining pending bytes after the backend exits.
+    done_.wait_for(lock, std::chrono::milliseconds(250), [this] { return finished_ || discarded(); });
+    return reason_;
+}
 
 ProcessHandle ProcessManager::start_process(
     const std::string& executable,
@@ -11,11 +44,12 @@ ProcessHandle ProcessManager::start_process(
     bool inherit_output,
     bool filter_health_logs,
     const std::vector<std::pair<std::string, std::string>>& env_vars,
-    const ProcessLineClassifier& classify_line) {
+    const ProcessLineClassifier& classify_line,
+    const std::shared_ptr<StartupStderr>& startup_stderr) {
 
     auto platform = create_process_platform();
     return platform->spawn(executable, args, working_dir, inherit_output, filter_health_logs, env_vars,
-                           classify_line);
+                           classify_line, startup_stderr);
 }
 
 void ProcessManager::stop_process(ProcessHandle handle) {

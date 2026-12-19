@@ -51,9 +51,14 @@ void ServerProcess::spawn(std::vector<std::string> command_line, const std::stri
                           const std::vector<std::pair<std::string, std::string>>& env) {
     command_line_ = std::move(command_line);
     const std::vector<std::string> args(command_line_.begin() + 1, command_line_.end());
+#ifdef _WIN32
+    if (!output_.inherit && output_.inspect_startup_stderr) {
+        startup_stderr_ = std::make_shared<utils::StartupStderr>();
+    }
+#endif
     handle_ = ProcessManager::start_process(command_line_.front(), args, working_dir,
                                             output_.inherit, output_.filter_health_logs, env,
-                                            output_.classify_line);
+                                            output_.classify_line, startup_stderr_);
     if (!has_handle(handle_)) {
         throw std::runtime_error("Failed to start " + command_line_.front());
     }
@@ -65,7 +70,21 @@ ServerProcess::~ServerProcess() {
     ServerProcess::stop();
 }
 
+void ServerProcess::finish_startup(bool exited_early) {
+    if (!startup_stderr_) return;
+    if (exited_early) {
+        const auto reason = startup_stderr_->failure_reason();
+        if (!reason.empty()) {
+            LOG(AixLog::Severity::error, "ServerProcess") << "Backend startup (PID " << handle_.pid << "): "
+                                        << reason << std::endl;
+        }
+    }
+    startup_stderr_->discard();
+    startup_stderr_.reset();
+}
+
 void ServerProcess::stop() {
+    finish_startup(false);
     if (!has_handle(handle_)) {
         return;
     }
@@ -75,7 +94,7 @@ void ServerProcess::stop() {
         ProcessManager::stop_process(handle_);
     } else {
         const int exit_code = ProcessManager::reap_process(handle_);
-        LOG(ERROR, "ServerProcess") << command_line_.front() << " (PID " << handle_.pid
+        LOG(AixLog::Severity::error, "ServerProcess") << command_line_.front() << " (PID " << handle_.pid
                                     << ") had exited with code " << exit_code << std::endl;
     }
     handle_ = {nullptr, 0};
