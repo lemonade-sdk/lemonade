@@ -520,6 +520,25 @@ Without `output_path` or `output_dir`, success returns one native MCP `image` co
 | `size` | no | `{"type":"string"}` | Requested image size as WIDTHxHEIGHT, for example 512x512. |
 | `steps` | no | `{"type":"integer"}` | Number of diffusion sampling steps. |
 
+### `lemonade_generate_3d`
+
+Reconstruct a GLB from exactly one of image (base64 PNG/JPEG/BMP/GIF or data URL) or prompt (generate one 1024x1024 reference image first). The prompt path reuses Lemonade image generation internally, without requiring the MCP client to transfer intermediate image data. Neither model is downloaded implicitly.
+
+**Returns**
+
+Returns a text confirmation and a GLB in structuredContent.data_base64 (mime_type: model/gltf-binary). Prompt mode additionally returns the reference image as an MCP image block and reference_generated, image_model, and model metadata. Errors return isError=true.
+
+| Argument | Required | Schema | Description |
+|---|:---:|---|---|
+| `bg_removal` | no | `{"enum":["threshold","birefnet"],"type":"string"}` | Background removal mode for reconstruction. |
+| `image` | no | `{"type":"string"}` | Base64 image or data URL; use exactly one of image or prompt. |
+| `image_model` | no | `{"type":"string"}` | Optional loaded/downloaded image model for prompt mode. |
+| `model` | no | `{"type":"string"}` | Optional registered 3D model; otherwise reuse a loaded/downloaded mesh model. |
+| `prompt` | no | `{"type":"string"}` | Text for a 1024x1024 reconstruction reference; exclusive with image. |
+| `resolution` | no | `{"enum":[512,1024,1536],"type":"integer"}` | Reconstruction resolution (512, 1024 or 1536). |
+| `seed` | no | `{"type":"integer"}` | Optional reconstruction seed. |
+| `uv` | no | `{"enum":["box","xatlas"],"type":"string"}` | UV atlas method for reconstruction. |
+
 ### `lemonade_generate_video`
 
 Start a video generation job from text, an image, or both. Choose an exact video model from lemonade_list_models; image conditioning requires a video model with the image-to-video label. An explicitly selected model may be downloaded on first use. Returns immediately; poll lemonade_get_video with the returned id instead of resubmitting.
