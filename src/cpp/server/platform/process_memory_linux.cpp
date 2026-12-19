@@ -216,7 +216,8 @@ std::string accel_driver(const std::string& device_path) {
 
 std::optional<uint64_t> read_gpu_bytes(int pid,
                                        const std::string& proc_dir,
-                                       std::set<std::string>& seen) {
+                                       const std::set<std::string>& seen,
+                                       std::set<std::string>& clients) {
     std::error_code ec;
     fs::directory_iterator fds(proc_dir + "/fd", ec);
     if (ec) return std::nullopt;
@@ -261,7 +262,7 @@ std::optional<uint64_t> read_gpu_bytes(int pid,
             return std::nullopt;
         }
         has_amdgpu_client = true;
-        if (seen.insert(client.client).second) {
+        if (!seen.count(client.client) && clients.insert(client.client).second) {
             total += client.gtt.value_or(0) + client.vram.value_or(0);
         }
     }
@@ -289,7 +290,8 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid, const std::string& 
     uint64_t total = 0;
     for (size_t i = 0; i < tree.size(); ++i) {
         const std::string proc_dir = proc_root + "/" + std::to_string(tree[i]);
-        const std::optional<uint64_t> gpu = read_gpu_bytes(tree[i], proc_dir, seen);
+        std::set<std::string> clients;
+        const std::optional<uint64_t> gpu = read_gpu_bytes(tree[i], proc_dir, seen, clients);
         // A child's file-backed and shared pages are mostly the libraries and
         // shared memory it maps beside the root, already in the root's VmRSS, so
         // only its anonymous pages are added. Pages a forked child still shares
@@ -300,6 +302,8 @@ std::optional<uint64_t> sample_process_memory_bytes(int pid, const std::string& 
         // A child that exited or is a zombie has no memory lines and holds nothing.
         if (!ram && i > 0) continue;
         if (!gpu || !ram) return std::nullopt;
+        // Only now, so a client shared with a child that exited is still counted.
+        seen.insert(clients.begin(), clients.end());
         total += *ram + *gpu;
     }
     return total;

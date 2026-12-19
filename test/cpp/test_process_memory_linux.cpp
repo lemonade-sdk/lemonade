@@ -164,6 +164,17 @@ void test_fake_proc() {
     {
         FakeProc proc;
         proc.process(100, 1000, 500);
+        proc.children(100, 100, {200, 300});
+        proc.process(200, std::nullopt, std::nullopt);
+        proc.drm_client(200, 9, 7, 1024 * 1024, 0);
+        proc.process(300, 900, 300);
+        proc.drm_client(300, 11, 7, 1024 * 1024, 0);
+        expect(sample_process_memory_bytes(100, proc.root()) == (1000 + 300) * KiB + GiB,
+               "a GPU handle shared with a child that exited mid-sample still counts once");
+    }
+    {
+        FakeProc proc;
+        proc.process(100, 1000, 500);
         proc.children(100, 100, {200});
         proc.process(200, 900, 300);
         proc.fd(200, 4, "/dev/kfd");
