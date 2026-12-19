@@ -150,7 +150,10 @@ static void test_refresh_discarded_after_a_racing_evict() {
 
     int calls = 0;
     CloudRows rows(store, [&](const std::string&) {
-        if (++calls == 1) {
+        // Captured before the wait: the newer refresh's increment must not
+        // change which listing this callback returns when it resumes.
+        const int call = ++calls;
+        if (call == 1) {
             // Only the raced refresh parks; a newer refresh must be able to
             // publish while it waits.
             std::unique_lock<std::mutex> lock(m);
@@ -162,7 +165,7 @@ static void test_refresh_discarded_after_a_racing_evict() {
         // lists, the fresh one a differently-named model: a stale
         // publication would be visible in the store's contents, not just
         // in the count.
-        return calls == 1
+        return call == 1
                    ? std::vector<ModelInfo>{listed("alpha", "p1"), listed("beta", "p1")}
                    : std::vector<ModelInfo>{listed("gamma", "p1")};
     });
