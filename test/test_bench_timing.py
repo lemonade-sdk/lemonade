@@ -13,6 +13,7 @@ CASES = [
     "usage-only",
     "backend-timings",
     "backend-durations",
+    "single-token",
     "no-counts",
     "incomplete",
     "framing",
@@ -177,7 +178,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 event({"timings": TIMINGS})
             event("[DONE]")
             return
-        if case in {"backend-timings", "backend-durations", "no-counts", "incomplete"}:
+        if case in {
+            "backend-timings",
+            "backend-durations",
+            "single-token",
+            "no-counts",
+            "incomplete",
+        }:
             event(delta(content="Hello there"))
             if case == "backend-timings":
                 event({"timings": TIMINGS, "usage": USAGE})
@@ -191,6 +198,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "predicted_ms": 100,
                         },
                         "usage": USAGE,
+                    }
+                )
+            if case == "single-token":
+                event(
+                    {
+                        "timings": {
+                            "prompt_n": 40,
+                            "prompt_ms": 50,
+                            "predicted_n": 1,
+                            "predicted_per_second": 0,
+                            "predicted_ms": 0.001,
+                        },
+                        "usage": {
+                            "prompt_tokens": 60,
+                            "completion_tokens": 1,
+                            "total_tokens": 61,
+                        },
                     }
                 )
             if case != "incomplete":
@@ -290,6 +314,13 @@ def run(binary):
             ), backend
             durations = logged["backend-durations"]
             assert durations["tps"] == 200 and durations["pp_tps"] == 800, durations
+            single = logged["single-token"]
+            assert (
+                single["tps"] is None
+                and single["output_tokens"] == 1
+                and single["ttft_ms"] == 50
+            ), single
+            assert "tps" not in results["single-token"], results["single-token"]
             assert logged["no-counts"]["tps"] is None, logged
             assert "tps" not in results["no-counts"], results
             assert "pp_tps" not in results["no-counts"], results
