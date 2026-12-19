@@ -40,6 +40,15 @@ bool path_inside(const std::filesystem::path& path, const std::filesystem::path&
 bool path_inside_lexically(const std::filesystem::path& path,
                            const std::filesystem::path& root);
 
+// Reads a whole regular file that lies under `root`. The file is opened once and the
+// opened file's own location is checked, so a symlink swapped into the path after an
+// earlier check cannot redirect the read. A symlink as the last component and a file
+// with more than one hard link are refused. Fails with errc::file_too_large past
+// `max_bytes`, and with another error for every other refusal.
+std::error_code read_file_inside(const std::filesystem::path& path,
+                                 const std::filesystem::path& root, std::size_t max_bytes,
+                                 std::string& contents);
+
 // Whether a string can be exactly one path component: no separator, drive specifier,
 // `.` or `..`, or control character. Snapshot ids, directory names and file names reach
 // a path from a fetched document or a cache written earlier, and a registry may be
