@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -591,7 +592,22 @@ static void test_collect_policy_helper_models() {
     }
 }
 
+static void test_router_only_keys_are_root_keys_and_read_back() {
+    std::map<std::string, json> extras;
+    for (const auto& key : lemon::route_policy_only_keys()) {
+        check(("the parser accepts the router key " + key).c_str(),
+              lemon::routing_policy_root_keys().count(key) == 1);
+        extras[key] = json::object();
+    }
+    const json fields = lemon::route_policy_fields_from_extras(extras);
+    for (const auto& key : lemon::route_policy_only_keys()) {
+        check(("a stored row reads back the router key " + key).c_str(),
+              fields.contains(key));
+    }
+}
+
 int main() {
+    test_router_only_keys_are_root_keys_and_read_back();
     test_parse_keywords_fixture_and_route();
     test_component_resolver_canonicalizes_policy();
     test_validation_errors_are_clear();

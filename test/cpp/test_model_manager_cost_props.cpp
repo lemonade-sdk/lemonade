@@ -215,6 +215,21 @@ static void test_unusable_cost_metadata_names_bad_keys() {
           lemon::unusable_cost_metadata(priced_model("m")).empty());
 }
 
+static void test_import_keeps_router_keys() {
+    json doc = {
+        {"model_name", "ImportedRouter"},
+        {"recipe", "collection.router"},
+        {"components", json::array({"Small"})},
+    };
+    for (const auto& key : lemon::route_policy_only_keys()) {
+        doc[key] = "kept";
+    }
+    lemon_cli::validate_and_transform_model_json(doc);
+    for (const auto& key : lemon::route_policy_only_keys()) {
+        check(("import keeps the router key " + key).c_str(), doc.contains(key));
+    }
+}
+
 static void test_import_keeps_cost_props() {
     json doc = priced_model("ImportedPricedModel");
     doc["not_a_model_key"] = 1;
@@ -261,6 +276,7 @@ int main() {
     test_typed_price_wins_over_extras();
     test_unusable_cost_metadata_names_bad_keys();
     test_import_keeps_cost_props();
+    test_import_keeps_router_keys();
 
     if (g_failures == 0) {
         std::printf("All model manager cost prop tests passed.\n");

@@ -24,6 +24,13 @@ inline bool is_model_collection_recipe(const std::string& recipe) {
     return is_omni_collection_recipe(recipe) || is_router_collection_recipe(recipe);
 }
 
+// The root keys that only a collection.router document has. A model entry, an
+// export and an import must keep each of them, or the policy loses it silently.
+inline const std::vector<std::string>& route_policy_only_keys() {
+    static const std::vector<std::string> keys = {"version", "routing"};
+    return keys;
+}
+
 enum class ModelState {
     LOADING,
     READY,

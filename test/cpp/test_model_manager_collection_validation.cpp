@@ -788,6 +788,10 @@ static void test_router_repull_writes_only_a_changed_policy() {
     ingest.register_model("user.SameRouter", doc, false, false, true);
     check("a new router policy is written and announced", notifications == 1 &&
           registries.pin().user->contains("SameRouter"));
+    for (const auto& key : lemon::route_policy_only_keys()) {
+        check(("a stored router row keeps " + key).c_str(),
+              registries.pin().user->at("SameRouter").contains(key));
+    }
     check("a new router policy records the source a re-pull would record",
           registries.pin().user->at("SameRouter").value("source", "") ==
               registry_source_of(ModelInfo{}));

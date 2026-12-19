@@ -3,6 +3,7 @@
 #include "lemon/canonical_id.h"
 #include "lemon/cost_metadata.h"
 #include "lemon/model_manager.h"
+#include "lemon/model_types.h"
 #include <lemon/models/registry_types.h>
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
@@ -36,15 +37,13 @@ const std::vector<std::string> kKnownKeys = [] {
         "labels",
         "recipe",
         "recipe_options",
-        "routing",
         "source",
         "registry_source",
         "size",
-        "system_prompt",
-        // Router collections carry a root schema version the /pull parser
-        // requires; dropping it would make the exported file un-importable.
-        "version"
+        "system_prompt"
     };
+    keys.insert(keys.end(), lemon::route_policy_only_keys().begin(),
+                lemon::route_policy_only_keys().end());
     keys.insert(keys.end(), lemon::kCostMetadataKeys.begin(), lemon::kCostMetadataKeys.end());
     return keys;
 }();

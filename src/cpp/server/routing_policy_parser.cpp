@@ -644,8 +644,11 @@ std::vector<Rule> parse_rules(const json& routing,
 } // namespace
 
 const std::set<std::string>& routing_policy_root_keys() {
-    static const std::set<std::string> keys = {
-        "version", "model_name", "recipe", "components", "models", "routing"};
+    static const std::set<std::string> keys = [] {
+        std::set<std::string> all = {"model_name", "recipe", "components", "models"};
+        all.insert(route_policy_only_keys().begin(), route_policy_only_keys().end());
+        return all;
+    }();
     return keys;
 }
 
@@ -688,7 +691,7 @@ const std::set<std::string>& routing_metadata_match_keys() {
 
 json route_policy_fields_from_extras(const std::map<std::string, json>& extras) {
     json fields = json::object();
-    for (const char* key : {"version", "routing"}) {
+    for (const auto& key : route_policy_only_keys()) {
         auto it = extras.find(key);
         if (it != extras.end()) fields[key] = it->second;
     }

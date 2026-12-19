@@ -1194,9 +1194,10 @@ static const std::vector<std::string> USER_DEFINED_MODEL_PROPS = [] {
     std::vector<std::string> props{
         "checkpoints", "checkpoint", "recipe", "mmproj", "size",
         "components", "recipe_options",
-        "routing", "system_prompt", "version", "source", "registry_source",
+        "system_prompt", "source", "registry_source",
         "auto_update"
     };
+    props.insert(props.end(), route_policy_only_keys().begin(), route_policy_only_keys().end());
     props.insert(props.end(), kCostMetadataKeys.begin(), kCostMetadataKeys.end());
     return props;
 }();
