@@ -295,15 +295,22 @@ CapabilitySignals capability_labels(const json& m) {
     // from a provider stands. Parameter metadata contributes positive evidence
     // only and its bare presence suppresses the fallback; modality containers
     // count as hints only when they speak about input (see the input decision
-    // above for why an output-only object stays silent).
+    // above for why an output-only object stays silent). A capabilities object
+    // suppresses per capability — only when it decides that capability — while
+    // an array (or any other shape) keeps the legacy presence rule.
+    const bool caps_is_object = caps.is_object();
+    auto caps_decides = [&](const char* key) {
+        return caps_is_object ? caps_boolean(m, key).has_value()
+                              : m.contains("capabilities");
+    };
     const bool has_vision_meta = m.contains("supports_image_input") ||
                                  m.contains("supports_vision") || m.contains("vision") ||
-                                 m.contains("input_modalities") || m.contains("capabilities") ||
+                                 m.contains("input_modalities") || caps_decides("vision") ||
                                  reports_modality_list(m, /*input=*/true);
     const bool has_tools_meta = m.contains("supports_tools") ||
                                 m.contains("function_calling") ||
                                 m.contains("supports_function_calling") ||
-                                m.contains("capabilities") ||
+                                caps_decides("tool_calling") ||
                                 m.contains("supported_parameters") ||
                                 m.contains("supported_openai_params");
     // A nested reasoning boolean is a structured decision: without counting
