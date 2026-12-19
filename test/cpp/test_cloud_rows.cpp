@@ -158,7 +158,13 @@ static void test_refresh_discarded_after_a_racing_evict() {
             cv.notify_all();
             cv.wait(lock, [&] { return release; });
         }
-        return std::vector<ModelInfo>{listed("alpha", "p1")};
+        // The stale listing carries two models the provider no longer
+        // lists, the fresh one a differently-named model: a stale
+        // publication would be visible in the store's contents, not just
+        // in the count.
+        return calls == 1
+                   ? std::vector<ModelInfo>{listed("alpha", "p1"), listed("beta", "p1")}
+                   : std::vector<ModelInfo>{listed("gamma", "p1")};
     });
 
     std::thread in_flight([&] { raced_result = rows.refresh("p1"); });
@@ -178,10 +184,13 @@ static void test_refresh_discarded_after_a_racing_evict() {
     cv.notify_all();
     in_flight.join();
 
-    // The raced refresh discards its stale listing; the row the newer
-    // refresh published stays, and the count reports it.
+    // The raced refresh discards its stale listing: only the fresh model
+    // stays, and the retained count reports it.
     check("the raced refresh leaves the newer refresh's row",
-          store.read()->find("alpha") != nullptr);
+          store.read()->find("gamma") != nullptr);
+    check("the stale listing's models never appear",
+          store.read()->find("alpha") == nullptr &&
+              store.read()->find("beta") == nullptr);
     check("and reports the retained row count", raced_result == 1);
 
     // Without a newer refresh the discard reports zero: the evict left
@@ -200,7 +209,9 @@ static void test_refresh_discarded_after_a_racing_evict() {
             cv2.notify_all();
             cv2.wait(lock, [&] { return release2; });
         }
-        return std::vector<ModelInfo>{listed("alpha", "p1")};
+        // A distinctly-named stale listing: a discarded refresh would have
+        // republished it, so its absence is the assertion.
+        return std::vector<ModelInfo>{listed("stale", "p1")};
     });
 
     std::thread in_flight2([&] { raced2_result = rows2.refresh("p1"); });
@@ -217,7 +228,9 @@ static void test_refresh_discarded_after_a_racing_evict() {
     in_flight2.join();
 
     check("a raced refresh without a newer one reports zero", raced2_result == 0);
-    check("and the store stays empty", store.read()->find("alpha") == nullptr);
+    check("and the store keeps neither the evicted nor the stale rows",
+          store.read()->find("gamma") == nullptr &&
+              store.read()->find("stale") == nullptr);
 }
 
 int main() {
