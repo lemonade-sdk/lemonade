@@ -7,6 +7,7 @@
 #include "local_backend.h"
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_source.h"
+#include "lemon/backends/cloud/cloud_server.h"
 #include "lemon/cloud_provider_registry.h"
 #include "lemon/model_manager.h"
 #include "lemon/server/api_route.h"
@@ -34,7 +35,10 @@ const RouteError kInvalidBaseUrl{
 const RouteError kInvalidCloudOption{
     400, "",
     "`auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or "
-    "`auth_header_prefix` is over 128 characters or contains a control character"};
+    "`auth_header_prefix` is over 128 characters or contains a control character, or "
+    "`models` has more than 256 entries, a repeated id, two ids that register under one model "
+    "name, or an id that is empty, over 256 characters, contains whitespace or a control "
+    "character, or names a model that is not a chat model"};
 
 ordered_json install_schema() {
     auto local = ordered_json::parse(R"({
@@ -65,8 +69,8 @@ ordered_json install_schema() {
         "title": "Cloud provider",
         "description": "A cloud provider registered.",
         "required": ["status", "backend", "provider", "base_url", "allow_insecure_http",
-                     "auth_header_name", "auth_header_prefix", "wire_format", "models_discovered",
-                     "auth_state"],
+                     "auth_header_name", "auth_header_prefix", "wire_format", "models",
+                     "models_discovered", "auth_state"],
         "properties": {
             "status": {"const": "success", "description": "Always `success`."},
             "backend": {"const": "cloud", "description": "Always `cloud`."},
@@ -76,7 +80,8 @@ ordered_json install_schema() {
             "auth_header_name": {"type": "string", "description": "The header that carries the API key."},
             "auth_header_prefix": {"type": "string", "description": "The text before the key in that header."},
             "wire_format": {"enum": ["openai", "anthropic"], "description": "The API the provider speaks: `openai` or `anthropic`."},
-            "models_discovered": {"type": "integer", "description": "Chat models discovered with the resolved API key; `0` when no key resolves."},
+            "models": {"type": "array", "items": {"type": "string"}, "description": "The provider's declared model ids; empty when none are declared."},
+            "models_discovered": {"type": "integer", "description": "Chat models registered with the resolved API key, listed and declared together; `0` when no key resolves."},
             "auth_state": {
                 "type": "object",
                 "description": "Which API keys are set for the provider.",
@@ -118,6 +123,12 @@ const RouteArg kWireFormat{"wire_format", ArgIn::JsonBody, {{"enum", json::array
                            "Cloud providers: `\"openai\"` or `\"anthropic\"`. An `\"anthropic\"` provider is "
                            "served only through [`POST /v1/messages`](./anthropic.md#post-v1messages). Defaults "
                            "to `\"openai\"`."};
+const RouteArg kDeclaredModels{"models", ArgIn::JsonBody,
+                               {{"type", "array"}, {"items", {{"type", "string"}}}, {"maxItems", 256}},
+                               false, Support::Available,
+                               "Cloud providers: upstream model ids to register in addition to the ones "
+                               "the provider lists, for a provider with no `/models` endpoint or one that "
+                               "omits a model. Replaces the declared list; pass `[]` to clear it."};
 
 class InstallRoute : public ApiRoute {
 public:
@@ -134,8 +145,9 @@ public:
         s.notes = {
             "Errors carry an `error` string, except a cloud provider's field that has the right type "
             "but fails the provider checks, which carries an `error` object: a missing or empty "
-            "`provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name` or "
-            "`auth_header_prefix`, or an `http://` base URL without `allow_insecure_http`.",
+            "`provider` or `base_url`, an invalid `provider`, `base_url`, `auth_header_name`, "
+            "`auth_header_prefix` or `models`, or an `http://` base URL without "
+            "`allow_insecure_http`.",
             "### Install a Cloud Provider\n"
             "<sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>\n"
             "\n"
@@ -150,7 +162,7 @@ public:
         s.args = {
             backend_routes::kRecipe, backend_routes::kBackend, common::kStream, kForce, backend_routes::kSource,
             kProvider, kBaseUrl, kApiKey, backend_routes::kAllowInsecureHttp,
-            kAuthHeaderName, kAuthHeaderPrefix, kWireFormat, downloads::kSubscribe
+            kAuthHeaderName, kAuthHeaderPrefix, kWireFormat, kDeclaredModels, downloads::kSubscribe
         };
 
         RouteResponse response;
@@ -357,6 +369,18 @@ private:
         if (req.has(kWireFormat)) {
             install_options.wire_format = req.arg(kWireFormat).get<std::string>();
         }
+        if (req.has(kDeclaredModels)) {
+            auto models = req.arg(kDeclaredModels).get<std::vector<std::string>>();
+            auto err = CloudProviderRegistry::validate_models(models);
+            if (err.empty()) {
+                err = backends::CloudServer::validate_declared_models(provider, models);
+            }
+            if (!err.empty()) {
+                reject(kInvalidCloudOption, err);
+                return;
+            }
+            install_options.models = std::move(models);
+        }
         if (req.has(backend_routes::kAllowInsecureHttp)) {
             install_options.allow_insecure_http =
                 req.arg(backend_routes::kAllowInsecureHttp).get<bool>();
@@ -400,6 +424,7 @@ private:
             {"auth_header_name", auth_header.name},
             {"auth_header_prefix", auth_header.prefix},
             {"wire_format", registry.wire_format_for(provider)},
+            {"models", registry.models_for(provider)},
             {"models_discovered", models_after},
             {"auth_state", {
                 {"env_var_set", state.env_var_set},

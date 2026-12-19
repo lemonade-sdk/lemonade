@@ -361,6 +361,7 @@ Changing `flm.runtime` leaves the installed build untouched. Updating `flm:npu` 
 | `auth_header_name` | Header the API key is sent in. Omitted when it is the default `Authorization`. |
 | `auth_header_prefix` | Value prefix before the key. Omitted when it is the default `"Bearer "`. |
 | `wire_format` | `openai` or `anthropic`. Omitted when it is the default `openai`. |
+| `models` | Upstream model ids declared for the provider, registered in addition to the ones it lists. Omitted when none are declared. |
 
 API keys for these providers are **not** stored in `config.json` — they live in `LEMONADE_<PROVIDER>_API_KEY` env vars (persistent) or `lemond` process memory via `POST /v1/cloud/auth` (ephemeral). Manage providers with `lemonade cloud install/uninstall/auth/list` rather than editing this section by hand.
 

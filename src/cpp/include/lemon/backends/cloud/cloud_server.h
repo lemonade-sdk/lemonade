@@ -87,21 +87,40 @@ public:
     /// `auth_header` is expected to come from CloudProviderRegistry, which
     /// validates both fields on the way in — that is what keeps a configured
     /// value from injecting extra lines into the outgoing request.
+    /// `listing_optional` is for a caller that has other models to offer: a
+    /// missing /models endpoint is then logged quietly instead of warned about.
     static std::vector<ModelInfo> discover_models(
         const std::string& provider,
         const std::string& api_key,
         const std::string& base_url,
         bool allow_insecure_http = false,
         const CloudProviderRegistry::AuthHeader& auth_header = {},
-        const std::string& wire_format = "openai");
+        const std::string& wire_format = "openai",
+        bool listing_optional = false);
 
     /// One installed provider's listing: resolves its key and applies the
     /// credential and plaintext-endpoint policy first, so every caller of a
-    /// listing enforces the same rules. Empty when the provider is ruled out or
-    /// the upstream failed; never throws.
+    /// listing enforces the same rules, then runs append_declared_models().
+    /// Empty when the provider is ruled out; never throws.
     static std::vector<ModelInfo> discover_provider_models(
         const CloudProviderRegistry& registry,
         const std::string& provider);
+
+    /// Registers the ids an operator named by hand, which is all a provider
+    /// without a /models endpoint can offer. A listed model always wins: it
+    /// carries the provider's own metadata, while a declared one has only what
+    /// its id suggests. An id that validate_declared_models() would refuse is
+    /// skipped, as is one whose public name a listed model already holds.
+    static void append_declared_models(const std::string& provider,
+                                       const std::vector<std::string>& declared,
+                                       std::vector<ModelInfo>& models);
+
+    /// The checks that need to know how an id becomes a model: an id the
+    /// chat-only filter would drop from a listing, and two ids that clean up
+    /// to one public name ("foo" and "accounts/acme/models/foo"), of which
+    /// only the first would be reachable. Returns "" when the list is usable.
+    static std::string validate_declared_models(const std::string& provider,
+                                                const std::vector<std::string>& declared);
 
     /// Strict gateways reject any call that omits this, discovery included, so
     /// relay and discovery must send the same value.
