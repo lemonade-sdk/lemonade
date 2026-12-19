@@ -7,11 +7,13 @@
 #include <stdexcept>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <thread>
 #include <chrono>
 #include <filesystem>
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -31,6 +33,8 @@ std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
 std::atomic<long> HttpClient::inference_io_idle_timeout_seconds_{
     HttpClient::kDefaultInferenceInactivityTimeoutSeconds};
 std::atomic<long> HttpClient::legacy_global_timeout_seconds_{0};
+
+std::atomic<int> HttpClient::download_connections_{1};
 
 // Serializes transfers so concurrent downloads cannot exceed the cap in aggregate.
 static std::mutex g_download_gate;
@@ -287,10 +291,28 @@ static size_t response_header_callback(char* buffer, size_t size, size_t nitems,
 
 struct ProgressData;
 
+// Bytes [first, last] fetched into memory instead of the file. download_attempt
+// fills in where they came from after redirects, whether the caller's
+// credentials are still owed there, the file's total size, and whether a
+// failure is worth retrying.
+struct RangeChunk {
+    // Reused across chunks so a worker keeps its connection alive.
+    CURL* curl = nullptr;
+    size_t first = 0;
+    size_t last = 0;
+    std::string buffer;
+    std::atomic<size_t>* received = nullptr;
+    std::string url;
+    bool credentials_live = false;
+    size_t total = 0;
+    bool transient = false;
+};
+
 // Where downloaded bytes land, and whether the current response is a hop
 // whose body must never reach the file.
 struct DownloadSink {
     FILE* file = nullptr;
+    RangeChunk* chunk = nullptr;
     ProgressData* prog = nullptr;
 };
 
@@ -451,6 +473,22 @@ bool content_range_offset(const std::string& value, curl_off_t& offset) {
     return true;
 }
 
+// The total `bytes 400-999/1000` names; `bytes 400-999/*` has none.
+bool content_range_total(const std::string& value, curl_off_t& total) {
+    const size_t slash = value.find('/');
+    if (slash == std::string::npos) return false;
+    curl_off_t parsed = 0;
+    size_t pos = slash + 1;
+    for (; pos < value.size() && std::isdigit(static_cast<unsigned char>(value[pos])); ++pos) {
+        const curl_off_t numeral = value[pos] - '0';
+        if (parsed > (std::numeric_limits<curl_off_t>::max() - numeral) / 10) return false;
+        parsed = parsed * 10 + numeral;
+    }
+    if (pos == slash + 1) return false;
+    total = parsed;
+    return true;
+}
+
 }  // namespace
 
 struct ProgressData {
@@ -466,6 +504,7 @@ struct ProgressData {
     curl_off_t requested_offset = 0;
     bool range_offset_matches = false;
     bool range_mismatch = false;
+    curl_off_t range_total = 0;
     long current_response_code = 0;
     long no_progress_timeout = 0;
     long legacy_first_byte_timeout = 0;
@@ -482,6 +521,18 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
     }
     if (sink->prog != nullptr && sink->prog->redirecting_body) {
         return size * nmemb;
+    }
+    if (sink->chunk != nullptr) {
+        RangeChunk& chunk = *sink->chunk;
+        const size_t bytes = size * nmemb;
+        if (chunk.buffer.size() + bytes > chunk.last - chunk.first + 1) {
+            return 0;
+        }
+        chunk.buffer.append(static_cast<const char*>(ptr), bytes);
+        if (chunk.received != nullptr) {
+            chunk.received->fetch_add(bytes);
+        }
+        return bytes;
     }
     size_t written = fwrite(ptr, size, nmemb, sink->file);
     return written;
@@ -529,6 +580,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
                               status_code < 300 && status_code != 206;
         data->range_offset_matches = false;
         data->range_mismatch = false;
+        data->range_total = 0;
         return total;
     }
 
@@ -539,6 +591,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
             curl_off_t offset = 0;
             data->range_offset_matches = content_range_offset(line.substr(colon + 1), offset) &&
                                          offset == data->requested_offset;
+            content_range_total(line.substr(colon + 1), data->range_total);
         }
     }
 
@@ -1126,34 +1179,43 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                                             const DownloadOptions& options,
                                             bool initial_range_request,
                                             HttpSecurityPolicy policy,
-                                            const CancelToken& cancel) {
+                                            const CancelToken& cancel,
+                                            RangeChunk* chunk) {
     DownloadResult result;
 
-    CURL* curl = curl_easy_init();
+    const bool borrowed_curl = chunk != nullptr && chunk->curl != nullptr;
+    CURL* curl = borrowed_curl ? chunk->curl : curl_easy_init();
     if (!curl) {
         result.error_message = "Failed to initialize CURL";
         return result;
     }
+    if (borrowed_curl) {
+        curl_easy_reset(curl);
+    }
+    const auto release_curl = [&] {
+        if (!borrowed_curl) curl_easy_cleanup(curl);
+    };
 
-    const char* mode = (resume_from > 0) ? "ab" : "wb";
     fs::path output_path_fs = path_from_utf8(output_path);
+    FILE* fp = nullptr;
+    if (chunk == nullptr) {
 #ifdef _WIN32
-    std::wstring wide_mode = (resume_from > 0) ? L"ab" : L"wb";
-    FILE* fp = _wfopen(output_path_fs.c_str(), wide_mode.c_str());
+        fp = _wfopen(output_path_fs.c_str(), (resume_from > 0) ? L"ab" : L"wb");
 #else
-    FILE* fp = fopen(output_path.c_str(), mode);
+        fp = fopen(output_path.c_str(), (resume_from > 0) ? "ab" : "wb");
 #endif
-    if (!fp) {
-        result.error_message = "Failed to open file for writing: " + output_path;
-        curl_easy_cleanup(curl);
-        return result;
+        if (!fp) {
+            result.error_message = "Failed to open file for writing: " + output_path;
+            release_curl();
+            return result;
+        }
     }
 
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_file_callback);
     if (!apply_http_security_policy(curl, policy, true)) {
         result.error_message = "Failed to apply HTTP security policy";
-        fclose(fp);
-        curl_easy_cleanup(curl);
+        if (fp) fclose(fp);
+        release_curl();
         return result;
     }
     // Redirect hops are walked one request at a time. libcurl would re-send the
@@ -1199,6 +1261,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     prog_data->last_progress_time = std::chrono::steady_clock::now();
     DownloadSink sink;
     sink.file = fp;
+    sink.chunk = chunk;
     sink.prog = prog_data.get();
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
@@ -1208,7 +1271,13 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
     struct curl_slist* range_list = nullptr;
-    if (resume_from > 0) {
+    if (chunk != nullptr) {
+        prog_data->expect_partial_response = true;
+        prog_data->requested_offset = static_cast<curl_off_t>(chunk->first);
+        const std::string range = "Range: bytes=" + std::to_string(chunk->first) + "-" +
+                                  std::to_string(chunk->last);
+        range_list = curl_slist_append(range_list, range.c_str());
+    } else if (resume_from > 0) {
         prog_data->expect_partial_response = true;
         prog_data->requested_offset = static_cast<curl_off_t>(resume_from);
         const std::string range = "Range: bytes=" + std::to_string(resume_from) + "-";
@@ -1285,7 +1354,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.bytes_downloaded = static_cast<size_t>(downloaded);
     result.total_bytes = (total > 0) ? static_cast<size_t>(total) : 0;
 
-    fclose(fp);
+    if (fp) fclose(fp);
     curl_slist_free_all(header_list);
     curl_slist_free_all(range_list);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_code);
@@ -1293,7 +1362,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.curl_code = static_cast<int>(res);
     result.curl_error = curl_easy_strerror(res);
 
-    curl_easy_cleanup(curl);
+    release_curl();
 
     if (was_stalled) {
         size_t current_file_size = 0;
@@ -1303,6 +1372,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
         result.cancelled = false;
         result.can_resume = current_file_size > 0;
+        if (chunk) chunk->transient = true;
         std::ostringstream oss;
         oss << "Download stalled: no bytes received for "
             << prog_data->stalled_after << " seconds";
@@ -1389,6 +1459,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         }
         result.can_resume = retryable && (current_file_size > 0);
         result.disk_full = disk_full;
+        if (chunk) chunk->transient = retryable;
 
         std::ostringstream oss;
         if (disk_full) {
@@ -1417,7 +1488,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
     if (result.http_code >= 400) {
         // HTTP 416 (Range Not Satisfiable) when resuming - verify if file is actually complete
-        if (result.http_code == 416 && resume_from > 0) {
+        if (result.http_code == 416 && resume_from > 0 && chunk == nullptr) {
             // Do a HEAD request to get the actual file size
             CURL* head_curl = curl_easy_init();
             if (head_curl) {
@@ -1486,11 +1557,269 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         oss << "HTTP error " << result.http_code << " for URL: " << url;
         result.error_message = oss.str();
         result.can_resume = false;
+        if (chunk) chunk->transient = result.http_code == 408 || result.http_code >= 500;
         return result;
+    }
+
+    if (chunk != nullptr) {
+        chunk->url = current_url;
+        chunk->credentials_live = credentials_live;
+        chunk->total = static_cast<size_t>(prog_data->range_total);
+        if (result.http_code != 206 || chunk->total <= chunk->first ||
+            chunk->buffer.size() != (std::min)(chunk->last, chunk->total - 1) - chunk->first + 1) {
+            result.error_message = "Server answered the range request incompletely";
+            return result;
+        }
     }
 
     result.success = true;
     return result;
+}
+
+namespace {
+
+constexpr size_t kParallelChunkBytes = 16 * 1024 * 1024;
+
+bool disk_is_full(const fs::path& path) {
+    std::error_code ec;
+    const auto si = fs::space(get_disk_space_probe_path(path), ec);
+    return !ec && si.available < 1024 * 1024;
+}
+
+bool promote_partial(const fs::path& partial_path, const fs::path& output_path,
+                     DownloadResult& result) {
+    std::error_code ec;
+    fs::rename(partial_path, output_path, ec);
+    if (ec) {
+        fs::copy_file(partial_path, output_path, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+            fs::remove(partial_path, ec);
+        }
+    }
+    if (ec) {
+        result.success = false;
+        result.error_message = "Download succeeded but failed to rename file: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// Fetches the rest of the file over several connections and appends chunks to
+// the partial file strictly in order, so the partial file is always a prefix
+// of the real one and the single-connection loop can resume from it. Returns
+// false when the caller should carry on with that loop.
+bool HttpClient::download_parallel(const std::string& url,
+                                   const std::string& partial_path,
+                                   size_t prefix,
+                                   const ProgressCallback& callback,
+                                   const std::map<std::string, std::string>& headers,
+                                   const DownloadOptions& options,
+                                   HttpSecurityPolicy policy,
+                                   const CancelToken& cancel,
+                                   DownloadResult& result) {
+    const size_t chunk_bytes = kParallelChunkBytes;
+    RangeChunk probe;
+    probe.first = prefix;
+    probe.last = prefix + chunk_bytes - 1;
+    const DownloadResult probed =
+        download_attempt(url, "", prefix, nullptr, headers, options, false, policy, cancel, &probe);
+    if (probed.cancelled) {
+        result = probed;
+        return true;
+    }
+    if (!probed.success) {
+        LOG(INFO, "Download") << "Parallel download unavailable (" << probed.error_message
+                              << "); using one connection" << std::endl;
+        return false;
+    }
+    const size_t total = probe.total;
+    const fs::path partial_fs = path_from_utf8(partial_path);
+#ifdef _WIN32
+    FILE* fp = _wfopen(partial_fs.c_str(), prefix > 0 ? L"ab" : L"wb");
+#else
+    FILE* fp = fopen(partial_path.c_str(), prefix > 0 ? "ab" : "wb");
+#endif
+    if (!fp) {
+        return false;
+    }
+
+    size_t committed = prefix;
+    bool write_failed = false;
+    const auto commit = [&](const std::string& data) {
+        if (fwrite(data.data(), 1, data.size(), fp) != data.size() || fflush(fp) != 0) {
+            write_failed = true;
+            return false;
+        }
+        committed += data.size();
+        return true;
+    };
+
+    const size_t base = prefix + probe.buffer.size();
+    const size_t chunk_count = (total - base + chunk_bytes - 1) / chunk_bytes;
+    const size_t window = 2 * static_cast<size_t>(options.connections);
+    const size_t worker_count = (std::min)(static_cast<size_t>(options.connections), chunk_count);
+
+    std::atomic<bool> stop{false};
+    const CancelToken worker_cancel{&stop, nullptr};
+    std::mutex mu;
+    std::condition_variable cv;
+    size_t next_chunk = 0;
+    size_t commit_chunk = 0;
+    std::map<size_t, std::string> ready;
+    std::string failure;
+    std::string target = probe.url;
+    bool target_credentials = probe.credentials_live;
+    std::atomic<size_t> buffered{0};
+
+    const auto fail = [&](const std::string& why) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (failure.empty()) failure = why;
+        cv.notify_all();
+    };
+
+    const auto worker = [&]() {
+        const std::map<std::string, std::string> no_headers;
+        std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle(curl_easy_init(),
+                                                                   &curl_easy_cleanup);
+        for (;;) {
+            size_t index = 0;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait(lock, [&] {
+                    return stop.load() || !failure.empty() || next_chunk >= chunk_count ||
+                           next_chunk < commit_chunk + window;
+                });
+                if (stop.load() || !failure.empty() || next_chunk >= chunk_count) return;
+                index = next_chunk++;
+            }
+            RangeChunk piece;
+            piece.first = base + index * chunk_bytes;
+            piece.last = (std::min)(piece.first + chunk_bytes, total) - 1;
+            piece.received = &buffered;
+            piece.curl = handle.get();
+            int delay_ms = options.initial_retry_delay_ms;
+            bool resolved_again = false;
+            for (int attempt = 0;; ++attempt) {
+                std::string from;
+                bool with_credentials = false;
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    from = target;
+                    with_credentials = target_credentials;
+                }
+                buffered.fetch_sub(piece.buffer.size());
+                piece.buffer.clear();
+                piece.transient = false;
+                const DownloadResult got =
+                    download_attempt(from, "", piece.first, nullptr,
+                                     with_credentials ? headers : no_headers, options, false,
+                                     policy, worker_cancel, &piece);
+                if (got.success && piece.total == total) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    target = piece.url;
+                    target_credentials = piece.credentials_live;
+                    ready.emplace(index, std::move(piece.buffer));
+                    cv.notify_all();
+                    break;
+                }
+                if (stop.load()) return;
+                // Signed CDN URLs expire; the origin hands out a fresh one.
+                if (!resolved_again &&
+                    (got.http_code == 401 || got.http_code == 403 || got.http_code == 410)) {
+                    resolved_again = true;
+                    std::lock_guard<std::mutex> lock(mu);
+                    target = url;
+                    target_credentials = true;
+                    continue;
+                }
+                if (!piece.transient || attempt >= options.max_retries) {
+                    fail(got.success ? "file size changed during download" : got.error_message);
+                    return;
+                }
+                std::unique_lock<std::mutex> lock(mu);
+                if (cv.wait_for(lock, std::chrono::milliseconds(delay_ms),
+                                [&] { return stop.load() || !failure.empty(); })) {
+                    return;
+                }
+                delay_ms = (std::min)(delay_ms * 2, options.max_retry_delay_ms);
+            }
+        }
+    };
+
+    std::vector<std::thread> pool;
+    bool user_cancelled = false;
+    if (commit(probe.buffer)) {
+        if (chunk_count > 0) {
+            LOG(INFO, "Download") << "Downloading over " << worker_count << " connections"
+                                  << std::endl;
+        }
+        for (size_t i = 0; i < worker_count; ++i) {
+            pool.emplace_back(worker);
+        }
+    }
+
+    while (!write_failed && commit_chunk < chunk_count) {
+        if (g_download_cancelled.load() || cancel.cancelled() ||
+            (callback && !callback(committed + buffered.load(), total))) {
+            user_cancelled = true;
+            break;
+        }
+        std::string data;
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait_for(lock, std::chrono::milliseconds(200),
+                        [&] { return !failure.empty() || ready.count(commit_chunk) != 0; });
+            auto it = ready.find(commit_chunk);
+            if (it == ready.end()) {
+                if (!failure.empty()) break;
+                continue;
+            }
+            data = std::move(it->second);
+            ready.erase(it);
+        }
+        buffered.fetch_sub(data.size());
+        if (!commit(data)) break;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ++commit_chunk;
+        }
+        cv.notify_all();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        stop = true;
+    }
+    cv.notify_all();
+    for (auto& thread : pool) {
+        thread.join();
+    }
+    fclose(fp);
+
+    result.bytes_downloaded = committed - prefix;
+    result.total_bytes = total;
+    if (user_cancelled) {
+        result.cancelled = true;
+        result.can_resume = true;
+        result.error_message = "Download cancelled by user";
+        return true;
+    }
+    if (write_failed) {
+        if (!disk_is_full(partial_fs)) return false;
+        result.disk_full = true;
+        result.error_message = "Disk full: not enough space to complete download";
+        return true;
+    }
+    if (committed < total) {
+        LOG(WARNING, "Download") << "Parallel download stopped (" << failure
+                                 << "); continuing on one connection" << std::endl;
+        return false;
+    }
+    if (callback) callback(committed, total);
+    result.success = true;
+    return true;
 }
 
 bool HttpClient::verify_file_digest(const std::string& path,
@@ -1623,6 +1952,39 @@ DownloadResult HttpClient::download_file(const std::string& url,
         }
     }
 
+    // A rate cap serializes downloads through one connection; parallel ranges would defeat it.
+    if (options.connections > 1 && download_rate_limit_bytes_per_second_.load() == 0) {
+        DownloadResult parallel;
+        if (download_parallel(url, partial_path, resume_offset, callback, headers, options, policy,
+                              cancel, parallel)) {
+            if (parallel.cancelled) {
+                LOG(INFO, "Download") << " Cancelled by user" << std::endl;
+                return parallel;
+            }
+            if (parallel.disk_full) {
+                LOG(ERROR, "HttpClient") << "[Download] " << parallel.error_message << std::endl;
+                return parallel;
+            }
+            const HashCheckResult hash_result = expected_hash.present()
+                ? verify_file_hash(partial_path_fs, expected_hash)
+                : HashCheckResult{true, "", ""};
+            if (hash_result.ok) {
+                if (expected_hash.present()) {
+                    LOG(INFO, "Download") << "Hash verified for " << output_path << std::endl;
+                }
+                promote_partial(partial_path_fs, output_path_fs, parallel);
+                return parallel;
+            }
+            LOG(ERROR, "HttpClient") << "[Download] Download content verification failed for "
+                                     << output_path << "; retrying from scratch" << std::endl;
+            std::error_code remove_ec;
+            fs::remove(partial_path_fs, remove_ec);
+        }
+        std::error_code size_ec;
+        const auto partial_size = fs::file_size(partial_path_fs, size_ec);
+        resume_offset = size_ec ? 0 : static_cast<size_t>(partial_size);
+    }
+
     for (int attempt = 0; attempt <= options.max_retries; ++attempt) {
         if (cancel.cancelled()) {
             final_result.cancelled = true;
@@ -1712,20 +2074,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                 LOG(INFO, "Download") << "Hash verified for " << output_path << std::endl;
             }
 
-            // Download complete - rename .partial to final path
-            std::error_code ec;
-            fs::rename(partial_path_fs, output_path_fs, ec);
-            if (ec) {
-                // Rename failed - try copy and delete
-                fs::copy_file(partial_path_fs, output_path_fs, fs::copy_options::overwrite_existing, ec);
-                if (!ec) {
-                    fs::remove(partial_path_fs, ec);
-                }
-            }
-            if (ec) {
-                final_result.success = false;
-                final_result.error_message = "Download succeeded but failed to rename file: " + ec.message();
-            }
+            promote_partial(partial_path_fs, output_path_fs, final_result);
             return final_result;
         }
 
