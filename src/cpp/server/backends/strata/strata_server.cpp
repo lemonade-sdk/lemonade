@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -518,7 +519,11 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
     command.args = {"-E", "-s", utils::path_to_utf8(control / "serve" / "server.py"),
                     "--engine", "strata", "--config", utils::path_to_utf8(config_path),
                     "--host", "127.0.0.1", "--port", std::to_string(command.port),
-                    "--no-api-key", "--offline"};
+                    "--api-key", "none", "--offline"};
+    const char* inherited_key = std::getenv("STRATA_API_KEY");
+    if (inherited_key && std::string(inherited_key).find_first_not_of(" \t\r\n\v\f") == std::string::npos) {
+        command.env = {{"STRATA_API_KEY", "none"}};
+    }
     start_server(std::make_unique<NativeProcess>(
         ProcessOutput{log_level_ == "info" || is_debug(), true}, utils::path_to_utf8(control)), command);
 }
@@ -590,7 +595,7 @@ json StrataServer::get_slots() {
 }
 
 json StrataServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
-    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body);
+    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body, 0);
 }
 
 }  // namespace backends

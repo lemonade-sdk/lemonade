@@ -70,6 +70,7 @@ CAPABILITIES = {
                 "slots": True,
                 "tokenize": True,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "LFM2-1.2B-GGUF",
@@ -111,6 +112,7 @@ CAPABILITIES = {
             "supports": {
                 "chat_completions": True,
                 "chat_completions_streaming": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "Qwen3.5-0.8B-Loom",
@@ -162,7 +164,7 @@ CAPABILITIES = {
                 "static_max_context_window": True,
             },
             "test_models": {
-                "llm": "Qwen3.8-Flash-Next-Halogen",
+                "llm": "Qwen4-35B-A3B-Halogen",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},
@@ -267,6 +269,7 @@ CAPABILITIES = {
                 "generation_parameters": False,
                 "slots": False,
                 "static_max_context_window": True,
+                "memory_used_bytes": True,
             },
             "test_models": {
                 "llm": "llama3.2-1b-FLM",

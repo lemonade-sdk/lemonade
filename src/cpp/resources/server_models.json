@@ -2161,6 +2161,30 @@
             "fps": 16
         }
     },
+    "Wan2.2-TI2V-5B-GGUF": {
+        "checkpoints": {
+            "main": "QuantStack/Wan2.2-TI2V-5B-GGUF:Wan2.2-TI2V-5B-Q8_0.gguf",
+            "t5xxl": "city96/umt5-xxl-encoder-gguf:umt5-xxl-encoder-Q8_0.gguf",
+            "vae": "Comfy-Org/Wan-2.2:split_files/vae/wan2.2_vae.safetensors"
+        },
+        "recipe": "sd-cpp",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video"
+        ],
+        "size": 12.9,
+        "recipe_options": {
+            "steps": 20,
+            "cfg_scale": 5.0,
+            "width": 1280,
+            "height": 704,
+            "sampling_method": "euler",
+            "flow_shift": 5.0,
+            "video_frames": 33,
+            "fps": 24
+        }
+    },
     "Wan2.2-TI2V-5B-TheNoise": {
         "checkpoints": {
             "main": "Comfy-Org/Wan-2.2:split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
@@ -2354,6 +2378,31 @@
             "height": 480,
             "sampler": "euler",
             "flow_shift": 12.0,
+            "video_frames": 124,
+            "fps": 24
+        }
+    },
+    "H3-Video-Ref2V-Turbo-INT8": {
+        "checkpoints": {
+            "main": "MATLOWAI/minimax-h3-fused-turbo-int8-convrot:diffusion_models/minimax_h3_fused_refdelta_r1024_turbo8_mystic07_int8_convrot.safetensors",
+            "text_encoder": "Comfy-Org/MiniMax-H3:text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors",
+            "audio_vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_audio_vae_fp32.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "video",
+            "image-to-video",
+            "ref-to-video"
+        ],
+        "size": 50.23,
+        "recipe_options": {
+            "steps": 4,
+            "cfg_scale": 1.0,
+            "width": 832,
+            "height": 480,
+            "sampler": "euler",
             "video_frames": 124,
             "fps": 24
         }
@@ -2757,6 +2806,26 @@
         "size": 12.67,
         "recipe_options": {
             "steps": 4,
+            "cfg_scale": 1,
+            "width": 1024,
+            "height": 1024
+        }
+    },
+    "Ideogram-4.6": {
+        "checkpoints": {
+            "main": "AcademiaSD/Ideogram4.6_weights:Ideogram-4.6-dev_transformer_bf16.safetensors",
+            "text_encoder": "Comfy-Org/Qwen-Image-2.1:text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+            "vae": "Comfy-Org/Fibo-2.0:vae/flux2-vae.safetensors"
+        },
+        "recipe": "thenoise",
+        "suggested": true,
+        "labels": [
+            "image",
+            "edit"
+        ],
+        "size": 26.31,
+        "recipe_options": {
+            "steps": 12,
             "cfg_scale": 1,
             "width": 1024,
             "height": 1024

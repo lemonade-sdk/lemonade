@@ -836,11 +836,15 @@ configure_file(
 
 # Generate manifest files from templates (Windows only)
 if(WIN32)
-    configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
-        ${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest
-        @ONLY
-    )
+    # src/cpp/tray embeds the LemonadeServer copy.
+    foreach(lemonade_manifest_target ${EXECUTABLE_NAME} LemonadeServer)
+        set(LEMONADE_MANIFEST_EXE "${lemonade_manifest_target}.exe")
+        configure_file(
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/lemonade.manifest.in
+            ${CMAKE_CURRENT_BINARY_DIR}/server/${lemonade_manifest_target}.manifest
+            @ONLY
+        )
+    endforeach()
 
     # ============================================================
     # WiX Toolset Configuration (Windows MSI Installer)
@@ -1097,6 +1101,8 @@ set(SOURCES_CORE
     src/cpp/server/wrapped_server.cpp
     src/cpp/server/server_process.cpp
     src/cpp/server/streaming_proxy.cpp
+    src/cpp/server/chat_context.cpp
+    src/cpp/server/parallel_requests.cpp
     src/cpp/server/system_info.cpp
     src/cpp/server/recipe_options.cpp
     src/cpp/server/routing_classifier_services.cpp
@@ -1140,6 +1146,7 @@ set(SOURCES_CORE
 if(WIN32)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_windows.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_stub.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_windows.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_windows.cpp)
@@ -1148,6 +1155,7 @@ elseif(APPLE)
     list(APPEND SOURCES_CORE src/cpp/server/macos_system_info.mm)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_macos.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_macos.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_macos.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_stub.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_unix.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_macos.cpp)
@@ -1156,6 +1164,7 @@ elseif(APPLE)
 elseif(UNIX)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/path_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/metrics_linux.cpp)
+    list(APPEND SOURCES_CORE src/cpp/server/platform/process_memory_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/platform/suspend_linux.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/archive_unix.cpp)
     list(APPEND SOURCES_CORE src/cpp/server/utils/platform/process_linux.cpp)
@@ -1252,7 +1261,7 @@ if(WIN32)
         # Embed manifest file. /MANIFESTINPUT's path must be quoted; unquoted,
         # a path containing a space breaks the linker with LNK1181.
         set_target_properties(${EXECUTABLE_NAME} PROPERTIES
-            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/lemonade.manifest\""
+            LINK_FLAGS "/MANIFEST:EMBED /MANIFESTINPUT:\"${CMAKE_CURRENT_BINARY_DIR}/server/${EXECUTABLE_NAME}.manifest\""
         )
     endif()
 
@@ -1350,6 +1359,33 @@ if(BUILD_TESTING AND EXISTS "${LLAMACPP_REQUEST_TEST_SOURCE}")
     )
     target_link_libraries(test_llamacpp_request PRIVATE nlohmann_json::nlohmann_json)
     add_cpp_ci_test(llamacpp_request CI OFF COMMAND test_llamacpp_request)
+endif()
+
+set(CHAT_CONTEXT_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_chat_context.cpp")
+if(BUILD_TESTING AND EXISTS "${CHAT_CONTEXT_TEST_SOURCE}")
+    add_executable(test_chat_context
+        ${CHAT_CONTEXT_TEST_SOURCE}
+        src/cpp/server/chat_context.cpp
+    )
+    target_link_libraries(test_chat_context PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(chat_context CI ON COMMAND test_chat_context)
+endif()
+
+set(PARALLEL_REQUESTS_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_parallel_requests.cpp")
+if(BUILD_TESTING AND EXISTS "${PARALLEL_REQUESTS_TEST_SOURCE}")
+    add_executable(test_parallel_requests
+        ${PARALLEL_REQUESTS_TEST_SOURCE}
+        src/cpp/server/parallel_requests.cpp
+    )
+    target_link_libraries(test_parallel_requests PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(parallel_requests CI ON COMMAND test_parallel_requests)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_reasoning_efforts.cpp")
+    add_executable(test_reasoning_efforts test/cpp/test_reasoning_efforts.cpp)
+    target_include_directories(test_reasoning_efforts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    target_link_libraries(test_reasoning_efforts PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(reasoning_efforts CI ON COMMAND test_reasoning_efforts)
 endif()
 
 set(LLAMACPP_SYSTEMONE_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_systemone.cpp")
@@ -2442,6 +2478,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
 endif()
 
+# cmd.exe command-line construction used by the Windows run_command().
+set(_CMD_COMMAND_LINE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cmd_command_line.cpp")
+if(BUILD_TESTING AND EXISTS "${_CMD_COMMAND_LINE_TEST_SRC}")
+    add_executable(test_cmd_command_line
+        test/cpp/test_cmd_command_line.cpp
+    )
+    target_include_directories(test_cmd_command_line PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(CmdCommandLineTest CI ON COMMAND test_cmd_command_line)
+endif()
+
 # ProcessManager zombie detection and non-mutating reap contract.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_PROCESS_MANAGER_TEST_SRC
@@ -2481,6 +2529,17 @@ if(BUILD_TESTING AND EXISTS "${_FLM_ARG_RESOLVER_TEST_SRC}" AND EXISTS "${_FLM_A
     )
 
     add_cpp_ci_test(FlmArgResolverTest CI ON COMMAND test_flm_arg_resolver)
+endif()
+
+set(_FLM_OUTPUT_LOG_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_flm_output_log.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_FLM_OUTPUT_LOG_TEST_SRC}")
+    add_executable(test_flm_output_log ${_FLM_OUTPUT_LOG_TEST_SRC})
+    target_include_directories(test_flm_output_log PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(FlmOutputLogTest CI ON COMMAND test_flm_output_log)
 endif()
 
 # Pure SystemInfo mapping/matching helpers. The production server calls the same
@@ -2843,6 +2902,27 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_cont
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
     target_compile_definitions(test_loom_contract PRIVATE
         LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")
+    add_dependencies(test_loom_contract copy_resources)
+    get_property(_loom_test_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(_loom_test_is_multi_config)
+        set(_loom_test_resource_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/resources")
+        set(_loom_test_resource_stamp
+            "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/test_loom_contract_resources.stamp")
+        add_custom_command(
+            OUTPUT "${_loom_test_resource_stamp}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_BINARY_DIR}/resources"
+                "${_loom_test_resource_dir}"
+            COMMAND ${CMAKE_COMMAND} -E touch "${_loom_test_resource_stamp}"
+            DEPENDS copy_resources ${RESOURCE_FILES} ${TOOL_DEFINITIONS_SRC} ${API_DOC_FILES}
+            COMMENT "Copying resources to test_loom_contract output directory"
+        )
+        add_custom_target(test_loom_contract_resources
+            DEPENDS "${_loom_test_resource_stamp}"
+        )
+        add_dependencies(test_loom_contract test_loom_contract_resources)
+    endif()
     add_cpp_ci_test(LoomContractTest CI ON COMMAND test_loom_contract)
 endif()
 
@@ -2930,6 +3010,22 @@ if(BUILD_TESTING AND EXISTS "${_INSTALL_ATOMICITY_TEST_SRC}")
     # Enable testing and register the test with CTest
     include(CTest)
     add_cpp_ci_test(InstallAtomicityTest CI OFF COMMAND test_install_atomicity)
+endif()
+
+set(_LONG_PATH_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_long_path.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_LONG_PATH_TEST_SRC}")
+    add_executable(test_long_path
+        test/cpp/test_long_path.cpp
+    )
+    target_include_directories(test_long_path PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+
+    include(CTest)
+    add_cpp_ci_test(LongPathTest CI ON COMMAND test_long_path)
 endif()
 
 # Routing engine contract surface (issue #2407). Header-only foundation: the
@@ -3832,6 +3928,24 @@ if(BUILD_TESTING AND EXISTS "${_GPU_MEMORY_SELECTION_TEST_SRC}")
     add_cpp_ci_test(GpuMemorySelectionTest CI ON COMMAND test_gpu_memory_selection)
 endif()
 
+# Builds the Linux sampler on its own: the test runs itself as a process tree
+# and needs nothing else from the server.
+set(_PROCESS_MEMORY_LINUX_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_process_memory_linux.cpp"
+)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_PROCESS_MEMORY_LINUX_TEST_SRC}")
+    add_executable(test_process_memory_linux
+        test/cpp/test_process_memory_linux.cpp
+        src/cpp/server/platform/process_memory_linux.cpp
+    )
+    target_include_directories(test_process_memory_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_process_memory_linux PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    include(CTest)
+    add_cpp_ci_test(ProcessMemoryLinuxTest CI ON COMMAND test_process_memory_linux)
+endif()
+
 set(_TELEMETRY_HELPERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_telemetry_helpers.cpp")
 if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_executable(test_telemetry_helpers test/cpp/test_telemetry_helpers.cpp)
@@ -4016,6 +4130,15 @@ if(BUILD_TESTING AND EXISTS "${_NVIDIA_DRIVER_GATING_TEST_SRC}")
     add_cpp_ci_test(NvidiaDriverGatingTest CI ON COMMAND test_nvidia_driver_gating)
 endif()
 
+set(_NPU_ACCESS_DENIED_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_access_denied.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_ACCESS_DENIED_TEST_SRC}")
+    add_executable(test_npu_access_denied test/cpp/test_npu_access_denied.cpp)
+    target_link_libraries(test_npu_access_denied PRIVATE lemonade-server-core)
+    target_include_directories(test_npu_access_denied PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server)
+    add_dependencies(test_npu_access_denied copy_resources)
+    add_cpp_ci_test(NpuAccessDeniedTest CI ON COMMAND test_npu_access_denied)
+endif()
+
 set(_DLL_VERSION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_backend_utils_dll_version.cpp")
 if(BUILD_TESTING AND EXISTS "${_DLL_VERSION_TEST_SRC}")
     add_executable(test_backend_utils_dll_version test/cpp/test_backend_utils_dll_version.cpp)
@@ -4087,6 +4210,7 @@ set(_VLLM_CDNA_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_vllm_cdna_gat
 if(BUILD_TESTING AND EXISTS "${_VLLM_CDNA_TEST_SRC}")
     add_executable(test_vllm_cdna_gating test/cpp/test_vllm_cdna_gating.cpp)
     target_link_libraries(test_vllm_cdna_gating PRIVATE lemonade-server-core)
+    add_dependencies(test_vllm_cdna_gating copy_resources)
     # vLLM is Linux-only, so only Linux CI runs it.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_cpp_ci_test(VllmCdnaGatingTest CI ON COMMAND test_vllm_cdna_gating)
@@ -4142,6 +4266,13 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARTIAL_CLEANUP_TEST_SRC}")
     add_executable(test_http_download_partial_cleanup test/cpp/test_http_download_partial_cleanup.cpp)
     target_link_libraries(test_http_download_partial_cleanup PRIVATE lemonade-server-core)
     add_cpp_ci_test(HttpDownloadPartialCleanupTest CI ON COMMAND test_http_download_partial_cleanup)
+endif()
+
+set(_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_config_global_timeout_removal.cpp")
+if(BUILD_TESTING AND EXISTS "${_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC}")
+    add_executable(test_config_global_timeout_removal test/cpp/test_config_global_timeout_removal.cpp)
+    target_link_libraries(test_config_global_timeout_removal PRIVATE lemonade-server-core)
+    add_cpp_ci_test(ConfigGlobalTimeoutRemovalTest CI ON COMMAND test_config_global_timeout_removal)
 endif()
 
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")
@@ -4226,6 +4357,13 @@ if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_THINKING_TEST_SRC}")
     add_executable(test_anthropic_thinking_stream test/cpp/test_anthropic_thinking_stream.cpp)
     target_link_libraries(test_anthropic_thinking_stream PRIVATE lemonade-server-core)
     add_cpp_ci_test(AnthropicThinkingStreamTest CI ON COMMAND test_anthropic_thinking_stream)
+endif()
+
+set(_ANTHROPIC_STREAM_KEEPALIVE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_anthropic_stream_keepalive.cpp")
+if(BUILD_TESTING AND EXISTS "${_ANTHROPIC_STREAM_KEEPALIVE_TEST_SRC}")
+    add_executable(test_anthropic_stream_keepalive test/cpp/test_anthropic_stream_keepalive.cpp)
+    target_link_libraries(test_anthropic_stream_keepalive PRIVATE lemonade-server-core)
+    add_cpp_ci_test(AnthropicStreamKeepaliveTest CI ON COMMAND test_anthropic_stream_keepalive)
 endif()
 
 set(_OLLAMA_OUTPUT_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_ollama_output.cpp")

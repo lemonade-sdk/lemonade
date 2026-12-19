@@ -98,6 +98,12 @@ public:
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
+            if (!line.empty() && line.front() == ':') {
+                if (!send_event("ping", nlohmann::json{{"type", "ping"}})) {
+                    return false;
+                }
+                continue;
+            }
             if (line.empty() || line.find("data: ") != 0) {
                 continue;
             }

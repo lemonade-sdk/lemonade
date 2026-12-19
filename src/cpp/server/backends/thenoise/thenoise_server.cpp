@@ -167,9 +167,10 @@ std::string resolve_thenoise_backend(const std::string& requested) {
 #ifdef _WIN32
 void launch_bundled_python(std::string& exe_path,
                            std::vector<std::string>& args,
-                           std::vector<std::pair<std::string, std::string>>& env_vars) {
+                           std::vector<std::pair<std::string, std::string>>& env_vars,
+                           const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"));
+        exe_path, get_environment_variable_utf8("PATH"), backend);
     exe_path = launch.executable;
     args.insert(args.begin(), launch.args.begin(), launch.args.end());
     env_vars = launch.env_vars;
@@ -183,13 +184,15 @@ InstallParams TheNoiseServer::get_install_params(const std::string& backend, con
     if (backend == "cuda") {
 #if defined(__linux__) && defined(__x86_64__)
         params.filename = version + "-cuda-x64.tar.gz";
-        return params;
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+        params.filename = version + "-cuda-win-x64.zip";
 #else
-        throw std::runtime_error("TheNoise CUDA is supported on Linux x86_64 only");
+        throw std::runtime_error("TheNoise CUDA is supported on Linux and Windows x86_64 only");
 #endif
+        return params;
     }
     if (backend != "rocm") {
-        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda (Linux)");
+        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
 
     std::string target_arch = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
@@ -313,7 +316,7 @@ void TheNoiseServer::load(const std::string& model_name,
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
     LOG(DEBUG, "TheNoise") << "Launching bundled interpreter: " << exe_path << std::endl;
 #endif
     BackendUtils::apply_accelerator_device_env_vars(env_vars, "TheNoise", backend, selected_device);
@@ -798,10 +801,9 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
     body.erase("out");
     json status;
     HttpResponse content;
-    // Preserve the synchronous image request's configurable HTTP deadline.
-    const auto timeout = HttpClient::get_default_timeout();
-    auto result = run_job(kind, body, current_request_cancel_context(), status, content,
-                          120, std::chrono::seconds(timeout > 0 ? timeout : 300));
+    // Like video jobs, image jobs have no total render deadline. The bounded
+    // control/content requests and explicit cancellation still apply.
+    auto result = run_job(kind, body, current_request_cancel_context(), status, content);
     if (!result.is_null()) return result;
     const auto type = content.headers.find("content-type");
     if (type == content.headers.end() ||
@@ -835,6 +837,13 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
         return request.contains(key) && !request[key].is_null();
     };
     if (supplied("image")) body["image"] = request["image"];
+    if (supplied("end_image")) body["end_image"] = request["end_image"];
+    json references = json::array();
+    if (supplied("control_video")) references.push_back({{"media", request["control_video"]}});
+    if (supplied("reference_media")) {
+        for (const auto& item : request["reference_media"]) references.push_back(item);
+    }
+    if (!references.empty()) body["references"] = std::move(references);
     const auto option = [&](const char* key, const char* target, bool zero_is_unset = false) {
         if (supplied(key)) {
             body[target] = request[key];
@@ -1122,7 +1131,7 @@ std::string TheNoiseServer::upscale_via_cli(
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
 #endif
     const std::string selected_device = recipe_options_.has_option("thenoise_device")
         ? recipe_options_.get_option("thenoise_device").get<std::string>() : "";
