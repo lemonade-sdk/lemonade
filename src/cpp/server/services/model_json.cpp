@@ -151,11 +151,14 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
         model_json["capabilities"] = caps;
     }
 
-    // Modalities, top-level, for the same discovery clients.
-    if (!info.input_modalities.empty()) {
+    // Modalities, top-level, for the same discovery clients. An explicitly
+    // reported empty list is a decision (it stops the second hop's
+    // vision-based derivation) and is emitted as []; an unknown one stays
+    // omitted.
+    if (!info.input_modalities.empty() || info.input_modalities_reported) {
         model_json["input_modalities"] = info.input_modalities;
     }
-    if (!info.output_modalities.empty()) {
+    if (!info.output_modalities.empty() || info.output_modalities_reported) {
         model_json["output_modalities"] = info.output_modalities;
     }
 
@@ -251,7 +254,7 @@ nlohmann::ordered_json ModelJson::schema() {
                     "effort_tiers": {"type": "array", "items": {"type": "string"}}
                 }
             },
-            "input_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: input modalities the provider reports, e.g. [\"text\", \"image\"]."},
+            "input_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: input modalities the provider reports, e.g. [\"text\", \"image\"]; an explicitly reported empty list is preserved as []."},
             "output_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: output modalities the provider reports, e.g. [\"text\"]."},
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},
             "update_available": {"type": "boolean", "description": "Whether the model's registry has a newer commit; `false` except for downloaded registry models."},
