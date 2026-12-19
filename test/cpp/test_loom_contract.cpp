@@ -625,7 +625,7 @@ void check_descriptor_contract() {
 
         check("Loom " + row.backend + " supports Phonenix, Strix Point, Strix Halo, and the R9700's family",
               gpus != row.devices.end()
-              && gpus->second.size == 4
+              && gpus->second.size() == 4
               && gpus->second.count("gfx1103") == 1
               && gpus->second.count("gfx1150") == 1
               && gpus->second.count("gfx1151") == 1
