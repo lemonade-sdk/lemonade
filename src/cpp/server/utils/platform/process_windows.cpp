@@ -18,6 +18,7 @@
 #endif
 
 #include <lemon/utils/process_platform.h>
+#include <lemon/utils/windows_arg_escape.h>
 #include <lemon/utils/aixlog.hpp>
 #include <algorithm>
 #include <cctype>
@@ -27,29 +28,6 @@
 
 namespace lemon {
 namespace utils {
-
-// Helper function: escape Windows command-line arguments
-static std::string escape_windows_arg(const std::string& arg) {
-    std::string result = "\"";
-    for (size_t i = 0; i < arg.size(); ++i) {
-        if (arg[i] == '"') {
-            // Escape the quote with a backslash
-            result += "\\\"";
-        } else if (arg[i] == '\\') {
-            // Check if this backslash is followed by a quote
-            // If so, we need to escape the backslash too
-            if (i + 1 < arg.size() && arg[i + 1] == '"') {
-                result += "\\\\";
-            } else {
-                result += '\\';
-            }
-        } else {
-            result += arg[i];
-        }
-    }
-    result += "\"";
-    return result;
-}
 
 // Helper function to check if a line should be filtered
 static bool should_filter_line(const std::string& line) {

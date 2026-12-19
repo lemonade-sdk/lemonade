@@ -272,7 +272,11 @@ backends. Lemonade resolves it to the selected llama.cpp runtime's HIP index
 when the model loads. Windows discovery does not expose the PCI domain. If the
 physical bus/device/function is not unique or cannot be verified, use a
 runtime device name such as `ROCm0` instead. The selected GPU must still be
-visible to that HIP runtime.
+visible to that HIP runtime. This PCI-ID mapping describes llama.cpp on
+Windows ROCm only; it does not describe how sd-cpp resolves a Windows ROCm
+PCI ID, which goes through the System32 HIP probe while sd-server can use a
+staged TheRock runtime, so the two need not enumerate GPUs in the same
+order. Explicit device names are outside this description.
 
 
 ## Implementation notes

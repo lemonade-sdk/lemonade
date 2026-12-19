@@ -8,6 +8,7 @@
 #include "../../src/cpp/hip_probe/runtime_dll.h"
 #include "platform/nvidia_metrics.h"
 #include "system_info_utils.h"
+#include <lemon/utils/windows_arg_escape.h>
 
 #include <algorithm>
 #include <chrono>
@@ -875,6 +876,20 @@ int main() {
                                cuda_min_driver_version("llamacpp", "vulkan", "windows"), "");
     failures += !expect_string("Other CUDA backends have no minimum yet",
                                cuda_min_driver_version("sd-cpp", "cuda", "windows"), "");
+
+    // Windows command-line quoting (CommandLineToArgvW rules).
+    failures += !expect_string("windows arg: plain path",
+        lemon::utils::escape_windows_arg(R"(D:\backend)"), R"("D:\backend")");
+    failures += !expect_string("windows arg: drive root trailing backslash doubled",
+        lemon::utils::escape_windows_arg(R"(D:\)"), R"("D:\\")");
+    failures += !expect_string("windows arg: trailing backslash run doubled",
+        lemon::utils::escape_windows_arg(R"(D:\backend\\)"), R"("D:\backend\\\\")");
+    failures += !expect_string("windows arg: embedded quote escaped",
+        lemon::utils::escape_windows_arg(R"(a"b)"), R"("a\"b")");
+    failures += !expect_string("windows arg: backslashes before quote doubled",
+        lemon::utils::escape_windows_arg(R"(a\\"b)"), R"("a\\\\\"b")");
+    failures += !expect_string("windows arg: empty",
+        lemon::utils::escape_windows_arg(""), R"("")");
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;
