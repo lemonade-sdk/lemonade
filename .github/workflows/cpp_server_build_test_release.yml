@@ -3386,6 +3386,7 @@ jobs:
     if: >-
       !cancelled() &&
       (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release-v')) &&
+      needs.test-api-contract-linux.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
     env:

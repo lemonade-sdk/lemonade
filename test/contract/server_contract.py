@@ -715,7 +715,13 @@ class HeavyContract(ContractCase):
         response = call(
             "POST",
             "images/generations",
-            json={"model": SD_MODEL, "prompt": "a lemon", "size": "512x512", "n": 1},
+            json={
+                "model": SD_MODEL,
+                "prompt": "a lemon",
+                "size": "256x256",
+                "steps": 2,
+                "n": 1,
+            },
             timeout=TIMEOUT_MODEL_OPERATION,
         )
         self.assertEqual(response.status_code, 200, response.text)
