@@ -232,6 +232,10 @@ void check_launch_contract() {
 }
 
 void check_device_targets() {
+    check("Strix Point reports its native target first with Strix Halo fallback",
+          loom::device_target("gfx1150", "110500") == loom::kStrixPointTarget &&
+              loom::device_targets("gfx1150", "110500") ==
+                  loom::TargetList{loom::kStrixPointTarget, loom::kStrixHaloTarget});
     check("Strix Halo runs the strix-halo build",
           loom::device_target("gfx1151", "110501") == loom::kStrixHaloTarget);
     check("A gfx1201 ISA runs the radeon-r9700 build",
@@ -274,6 +278,45 @@ void check_device_targets() {
     check("A bundle without a devices map is left to loom-serve",
           loom::bundle_supports_target(json::object(), loom::kRadeonR9700Target) &&
               loom::bundle_supports_target(json(), loom::kRadeonR9700Target));
+
+    const loom::CandidateList strix_point_only = {{"gfx1150", "110500", 0.0}};
+    const loom::CandidateList mixed_strix_point_dgpu = {
+        {"gfx1150", "110500", 0.0}, {"gfx1201", "120001", 32.0}};
+    const loom::CandidateList mixed_strix_halo_dgpu = {
+        {"gfx1151", "110501", 0.0}, {"gfx1201", "120001", 32.0}};
+
+    check("gfx1150 prefers native gfx1150 metadata when present",
+          loom::select_bundle_target(
+              strix_point_only,
+              json::parse(R"({"devices":{"gfx1150":{},"strix-halo":{}}})")) ==
+              loom::kStrixPointTarget);
+    check("gfx1150 falls back to strix-halo when native gfx1150 is absent",
+          loom::select_bundle_target(
+              strix_point_only,
+              json::parse(R"({"devices":{"strix-halo":{}}})")) ==
+              loom::kStrixHaloTarget);
+    check("gfx1150 respects explicit unsupported or not_a_target without strix-halo fallback",
+          !loom::bundle_supports_target(
+              json::parse(R"({"devices":{"gfx1150":{"state":"unsupported"},"strix-halo":{}}})"),
+              loom::select_bundle_target(
+                  strix_point_only,
+                  json::parse(R"({"devices":{"gfx1150":{"state":"unsupported"},"strix-halo":{}}})"))) &&
+          !loom::bundle_supports_target(
+              json::parse(R"({"devices":{"gfx1150":{"state":"not_a_target"},"strix-halo":{}}})"),
+              loom::select_bundle_target(
+                  strix_point_only,
+                  json::parse(R"({"devices":{"gfx1150":{"state":"not_a_target"},"strix-halo":{}}})")))
+    );
+    check("Mixed gfx1150 iGPU + dGPU falls back to supported dGPU target",
+          loom::select_bundle_target(
+              mixed_strix_point_dgpu,
+              json::parse(R"({"devices":{"radeon-r9700":{}}})")) ==
+              loom::kRadeonR9700Target);
+    check("Mixed gfx1151 iGPU + dGPU preserves iGPU-first preference",
+          loom::select_bundle_target(
+              mixed_strix_halo_dgpu,
+              json::parse(R"({"devices":{"strix-halo":{},"radeon-r9700":{}}})")) ==
+              loom::kStrixHaloTarget);
 }
 
 void check_request_contract() {
@@ -617,8 +660,10 @@ void check_descriptor_contract() {
     for (const auto& row : support) {
         const auto gpus = row.devices.find("amd_gpu");
         const std::string expected_navi4 = row.backend == "system" ? "gfx1201" : "gfx120X";
-        check("Loom " + row.backend + " supports Strix Halo and the R9700's family",
-              gpus != row.devices.end() && gpus->second.size() == 2 &&
+        const size_t expected_count = row.backend == "system" ? 2 : 3;
+        check("Loom " + row.backend + " supports expected AMD GPUs",
+              gpus != row.devices.end() && gpus->second.size() == expected_count &&
+                  (row.backend == "system" || gpus->second.count("gfx1150") == 1) &&
                   gpus->second.count("gfx1151") == 1 && gpus->second.count(expected_navi4) == 1);
     }
     check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);

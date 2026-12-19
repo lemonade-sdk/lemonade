@@ -314,6 +314,9 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
 
 // Pulls a bundle repository into its Hugging Face snapshot, with the origin
 // files its lock pins beside the card, reusing any copy the cache already holds.
+std::string detect_supported_gpu(const json& info = json(),
+                                 loom::TargetList* found = nullptr);
+
 class BundleFetcher {
 public:
     // A non-empty `target` refuses a bundle that does not support it before its
@@ -360,13 +363,18 @@ public:
         const auto info_file =
             std::find_if(bundle_files.begin(), bundle_files.end(),
                          [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
-        if (!target_.empty() && info_file != bundle_files.end()) {
+        if (info_file != bundle_files.end()) {
             card_plan.files.push_back(bundle_download(*info_file, listing.revision));
         }
         execute(card_plan, nullptr);
-        if (!target_.empty() && info_file != bundle_files.end() &&
-            !loom::bundle_supports_target(read_json_file(dir_ / loom::kInfoFile), target_)) {
-            throw std::runtime_error(repo_id_ + " is not supported on this GPU (" + target_ + ")");
+        if (info_file != bundle_files.end()) {
+            const json info = read_json_file(dir_ / loom::kInfoFile);
+            const std::string resolved_target =
+                target_.empty() ? detect_supported_gpu(info) : target_;
+            if (!resolved_target.empty() && !loom::bundle_supports_target(info, resolved_target)) {
+                throw std::runtime_error(repo_id_ + " is not supported on this GPU (" +
+                                         resolved_target + ")");
+            }
         }
         const loom::BundlePlan bundle =
             loom::plan_bundle(read_json_file(dir_ / loom::kCardFile),
@@ -423,33 +431,35 @@ private:
 };
 
 // The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
-// target it had before the R9700 was supported.
-std::string detect_supported_gpu(std::vector<std::string>* found = nullptr) {
+// target it had before the R9700 was supported, while gfx1150 falls back to a
+// compatible dGPU when the bundle does not support Strix Point or Strix Halo.
+std::string detect_supported_gpu(const json& info,
+                                 loom::TargetList* found) {
     try {
         const auto system_info = create_system_info();
         std::vector<GPUInfo> gpus = {system_info->get_amd_igpu_device()};
         const auto dgpus = system_info->get_amd_dgpu_devices();
         gpus.insert(gpus.end(), dgpus.begin(), dgpus.end());
+        loom::CandidateList candidates;
         for (const auto& gpu : gpus) {
             if (!gpu.available) continue;
-            const std::string arch = identify_rocm_arch_from_name(gpu.name);
-            const std::string target = loom::device_target(arch, gpu.name, gpu.vram_gb);
-            if (!target.empty()) return target;
-            if (found != nullptr && !arch.empty()) found->push_back(arch);
+            candidates.push_back(
+                {identify_rocm_arch_from_name(gpu.name), gpu.name, gpu.vram_gb});
         }
+        return loom::select_bundle_target(candidates, info, found);
     } catch (...) {
     }
     return "";
 }
 
-std::string require_supported_gpu() {
-    std::vector<std::string> found;
-    const std::string target = detect_supported_gpu(&found);
+std::string require_supported_gpu(const json& info = json()) {
+    loom::TargetList found;
+    const std::string target = detect_supported_gpu(info, &found);
     if (!target.empty()) return target;
     std::string detail;
     for (const auto& arch : found) detail += (detail.empty() ? ", found " : ", ") + arch;
     throw std::runtime_error(
-        "Loom requires an AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700) or "
+        "Loom requires an AMD Strix Point (gfx1150), AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700) or "
         "Radeon gfx1201 16 GB (RX 9070 XT, RX 9070) GPU" + detail);
 }
 
@@ -554,7 +564,10 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     RuntimeConfig::validate_backend_choice("loom", loom_backend);
     LOG(INFO, "Loom") << "Using Loom backend: " << loom_backend << std::endl;
 
-    const std::string target = require_supported_gpu();
+    const std::string checkpoint = model_info.checkpoint();
+    const fs::path initial_dir = bundle_dir(checkpoint);
+    std::string target = require_supported_gpu(
+        initial_dir.empty() ? json() : read_info_file(initial_dir));
     device_type_ = DEVICE_GPU;
 
     bool has_external_hrx_override = false;
@@ -583,14 +596,14 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         throw std::runtime_error("Loom has no '" + loom_backend + "' backend");
     }
 
-    const std::string checkpoint = model_info.checkpoint();
     const auto fetch = [&] {
         const models::ArtifactRef ref =
             bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}, target).run();
+        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}).run();
     };
     if (!bundle_complete(checkpoint)) fetch();
     fs::path dir = bundle_dir(checkpoint);
+    if (!dir.empty()) target = require_supported_gpu(read_info_file(dir));
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
@@ -874,7 +887,8 @@ public:
             std::error_code ec;
             if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
             const json card = read_json_file(dir / kCardFile);
-            const QuickStart start = quick_start(read_json_file(dir / kInfoFile), detect_supported_gpu());
+            const json bundle_info = read_json_file(dir / kInfoFile);
+            const QuickStart start = quick_start(bundle_info, detect_supported_gpu(bundle_info));
             const PresetLimits limits = preset_limits(card, start.preset);
             if (limits.context_capacity > 0) {
                 info.max_context_window = limits.context_capacity;
