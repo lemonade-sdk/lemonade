@@ -16,6 +16,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hrx/hrx.h"
 #include "lemon/model_manager.h"
+#include "lemon/system_info.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
 
@@ -77,8 +78,26 @@ std::vector<std::string> build_server_argv(const std::string& gguf_path,
     return argv;
 }
 
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_arch(
+    const std::string& rocm_arch) {
+    std::vector<std::pair<std::string, std::string>> env = {{"GGML_DISABLE_VULKAN", "1"}};
+    if (rocm_arch == "gfx1150") {
+        env.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
+    }
+    return env;
+}
+
 std::vector<std::pair<std::string, std::string>> build_server_environment() {
-    return {{"GGML_DISABLE_VULKAN", "1"}};
+    std::string rocm_arch;
+    try {
+        const auto sys = create_system_info();
+        const auto igpu = sys->get_amd_igpu_device();
+        if (igpu.available) {
+            rocm_arch = identify_rocm_arch_from_name(igpu.name);
+        }
+    } catch (...) {
+    }
+    return build_server_environment_for_arch(rocm_arch);
 }
 
 }  // namespace hrx

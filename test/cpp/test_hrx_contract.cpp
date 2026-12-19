@@ -8,6 +8,7 @@
 #include "lemon/model_manager.h"
 #include "lemon/models/json_catalog.h"
 #include "lemon/recipe_options.h"
+#include "lemon/system_info.h"
 #include "lemon/utils/custom_args.h"
 
 #include <cstdio>
@@ -87,11 +88,33 @@ void check_launch_contract() {
           hrx::build_server_argv("/models/qualified.gguf", 32768, 14123,
                                  "-np 2") == expected_override_argv);
 
-    const std::vector<std::pair<std::string, std::string>> expected_environment = {
+    std::vector<std::pair<std::string, std::string>> expected_environment = {
         {"GGML_DISABLE_VULKAN", "1"},
     };
+    try {
+        const auto sys = lemon::create_system_info();
+        const auto igpu = sys->get_amd_igpu_device();
+        if (igpu.available && lemon::identify_rocm_arch_from_name(igpu.name) == "gfx1150") {
+            expected_environment.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
+        }
+    } catch (...) {
+    }
     check("HRX builds the exact process environment",
           hrx::build_server_environment() == expected_environment);
+
+    const std::vector<std::pair<std::string, std::string>> gfx1150_env = {
+        {"GGML_DISABLE_VULKAN", "1"},
+        {"HSA_OVERRIDE_GFX_VERSION", "11.5.1"},
+    };
+    const std::vector<std::pair<std::string, std::string>> default_env = {
+        {"GGML_DISABLE_VULKAN", "1"},
+    };
+    check("HRX sets HSA_OVERRIDE_GFX_VERSION=11.5.1 for gfx1150",
+          hrx::build_server_environment_for_arch("gfx1150") == gfx1150_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION for other architectures",
+          hrx::build_server_environment_for_arch("gfx1100") == default_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION when architecture is empty",
+          hrx::build_server_environment_for_arch("") == default_env);
 }
 
 void check_admission_contract() {
