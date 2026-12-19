@@ -2,6 +2,7 @@
 
 #include <string>
 #include <exception>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
 
 namespace lemon {
@@ -94,6 +95,21 @@ class ConfigurationException : public LemonException {
 public:
     explicit ConfigurationException(const std::string& message)
         : LemonException(message, ErrorType::CONFIGURATION_ERROR) {}
+};
+
+// The backend process ended, or never became ready, while its model was loading.
+class BackendStartException : public std::runtime_error {
+public:
+    // `exit_code` is -1 when the process did not end by itself.
+    BackendStartException(const std::string& server_name, int exit_code)
+        : std::runtime_error(server_name + " failed to start" +
+                             (exit_code < 0 ? "" : " (exit code " + std::to_string(exit_code) + ")")),
+          exit_code_(exit_code) {}
+
+    int exit_code() const { return exit_code_; }
+
+private:
+    int exit_code_;
 };
 
 class BackendException : public LemonException {

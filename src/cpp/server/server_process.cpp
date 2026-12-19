@@ -74,11 +74,19 @@ void ServerProcess::stop() {
                                    << handle_.pid << ")" << std::endl;
         ProcessManager::stop_process(handle_);
     } else {
-        const int exit_code = ProcessManager::reap_process(handle_);
-        LOG(ERROR, "ServerProcess") << command_line_.front() << " (PID " << handle_.pid
-                                    << ") had exited with code " << exit_code << std::endl;
+        exit_code();
     }
     handle_ = {nullptr, 0};
+}
+
+int ServerProcess::exit_code() {
+    if (!reaped_ && has_handle(handle_) && !ProcessManager::is_running(handle_)) {
+        exit_code_ = ProcessManager::reap_process(handle_);
+        reaped_ = true;
+        LOG(ERROR, "ServerProcess") << command_line_.front() << " (PID " << handle_.pid
+                                    << ") had exited with code " << exit_code_ << std::endl;
+    }
+    return exit_code_;
 }
 
 bool ServerProcess::running() const {
