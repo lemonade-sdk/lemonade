@@ -63,14 +63,31 @@ bool starts_with(const std::string& text, const std::string& prefix) {
     return text.compare(0, prefix.size(), prefix) == 0;
 }
 
-// The value of `flag` in user arguments, as `--flag value` or `--flag=value`.
+// Matches abbreviations as parse_user_args does. SGLang keeps the last value
+// of a repeated flag.
+bool names_flag(const std::string& arg, const std::string& flag) {
+    if (!starts_with(arg, "--") || arg.size() == 2) return false;
+    return starts_with(flag, arg.substr(0, arg.find('=')));
+}
+
 std::optional<std::string> user_value(const std::vector<std::string>& args,
                                       const std::string& flag) {
+    std::optional<std::string> value;
     for (size_t i = 0; i < args.size(); ++i) {
-        if (args[i] == flag) return i + 1 < args.size() ? args[i + 1] : std::string();
-        if (starts_with(args[i], flag + "=")) return args[i].substr(flag.size() + 1);
+        if (!names_flag(args[i], flag)) continue;
+        const size_t equals = args[i].find('=');
+        if (equals != std::string::npos) {
+            value = args[i].substr(equals + 1);
+        } else {
+            value = i + 1 < args.size() ? args[i + 1] : std::string();
+        }
     }
-    return std::nullopt;
+    return value;
+}
+
+bool user_sets(const std::vector<std::string>& args, const std::string& flag) {
+    return std::any_of(args.begin(), args.end(),
+                       [&](const std::string& arg) { return names_flag(arg, flag); });
 }
 
 void add_mtp_defaults(const LaunchInputs& inputs, const std::vector<std::string>& user_args,
@@ -91,9 +108,7 @@ void add_mtp_defaults(const LaunchInputs& inputs, const std::vector<std::string>
     // SGLang sizes ReplaySSM's rings even when speculative decoding is off, so
     // the flag comes only with MTP, and it verifies only a linear draft chain.
     const auto topk = user_value(user_args, "--speculative-eagle-topk");
-    const bool replay_set = std::find(user_args.begin(), user_args.end(),
-                                      "--enable-linear-replayssm-spec") != user_args.end();
-    if (!replay_set && (!topk || *topk == "1") &&
+    if (!user_sets(user_args, "--enable-linear-replayssm-spec") && (!topk || *topk == "1") &&
         has_linear_attention(utils::path_from_utf8(inputs.model_path))) {
         args.push_back("--enable-linear-replayssm-spec");
     }
@@ -332,24 +347,17 @@ LaunchPlan build_launch_plan(const LaunchInputs& inputs, const EnvVars& device_e
         plan.args.push_back("--context-length");
         plan.args.push_back(std::to_string(inputs.ctx_size));
     }
-    const bool user_attention = std::any_of(user_args.begin(), user_args.end(), [](const auto& arg) {
-        return starts_with(arg, "--attention-backend");
-    });
-    if (!user_attention && inputs.target == "gfx1151") {
+    if (!user_sets(user_args, "--attention-backend") && inputs.target == "gfx1151") {
         // SGLang defaults to AITER attention on ROCm, whose kernels are CDNA
         // only; upstream's gfx1151 image passes triton for the same reason.
         plan.args.push_back("--attention-backend");
         plan.args.push_back("triton");
     }
     // This backend serves text. Avoid loading a checkpoint's custom vision processor.
-    const bool user_mm = std::any_of(user_args.begin(), user_args.end(), [](const auto& arg) {
-        return arg == "--enable-multimodal" || arg == "--disable-multimodal";
-    });
-    if (!user_mm) plan.args.push_back("--disable-multimodal");
-    const bool user_fraction = std::any_of(user_args.begin(), user_args.end(), [](const auto& arg) {
-        return arg == "--mem-fraction-static" || starts_with(arg, "--mem-fraction-static=");
-    });
-    if (!user_fraction && inputs.target == "gfx1151") {
+    if (!user_sets(user_args, "--enable-multimodal") && !user_sets(user_args, "--disable-multimodal")) {
+        plan.args.push_back("--disable-multimodal");
+    }
+    if (!user_sets(user_args, "--mem-fraction-static") && inputs.target == "gfx1151") {
         // SGLang's own fraction (0.86 here) leaves too little of the shared memory
         // for activations and graph capture: even a 0.8B model runs out of memory.
         plan.args.push_back("--mem-fraction-static");

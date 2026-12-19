@@ -62,8 +62,7 @@ json load_profiles_resource() {
     return JsonUtils::load_from_file(get_resource_path("resources/sglang_rocm_profiles.json"));
 }
 
-// A local wheel directory outside the backend's install tree, so uninstalling
-// sglang:rocm keeps it. LEMONADE_SGLANG_ROCM_PROFILE takes precedence.
+// Outside the install tree, so uninstalling sglang:rocm keeps it.
 fs::path local_wheel_dir() {
     return path_from_utf8(get_cache_dir()) / "sglang-local";
 }
@@ -225,10 +224,14 @@ public:
     ~SGLangProcess() override { SGLangProcess::stop(); }
 
     std::string start(const ServerCommand& command) override {
-        in_use_ = python_env::FileLock::try_acquire(env_dir_ / python_env::kInUseLock, false);
+        try {
+            in_use_ = python_env::FileLock::try_acquire(env_dir_ / python_env::kInUseLock, false);
+        } catch (const std::runtime_error& e) {
+            throw ConfigurationException(e.what());
+        }
         if (!in_use_) {
-            throw std::runtime_error("The SGLang environment " + path_to_utf8(env_dir_) +
-                                     " is being replaced; load the model again");
+            throw ConfigurationException("The SGLang environment " + path_to_utf8(env_dir_) +
+                                         " is being replaced; load the model again");
         }
         const std::string token = random_token();
         instance_entry_ = std::string(kInstanceVar) + "=" + token;
@@ -380,6 +383,8 @@ void SGLangServer::install(const std::string& backend, bool force,
             throw std::runtime_error("SGLang environment probe wrote no result");
         }
         sglang::check_probe(*probe, profile);
+        // The probe may exit between two heartbeats after a cancel.
+        progress.step(4, file, 99);
         return json{{"profile", profile.label}, {"local", profile.local}, {"probe", *probe}};
     };
 
@@ -605,6 +610,12 @@ public:
         } catch (const std::exception& e) {
             return {false, e.what()};
         }
+    }
+
+    std::string resolve_version(const std::string& backend,
+                                const std::string& file_version) const override {
+        const auto active = read_active_env(layout_for(backend));
+        return active ? active->id : file_version;
     }
 
     // Only asked once the host has passed the gfx1151 support check, so the

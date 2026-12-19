@@ -183,6 +183,55 @@
       }
     },
     {
+      "label": "schema version past 32 bits",
+      "cpp_error": "schema_version",
+      "set": {
+        "/schema_version": 4294967297
+      }
+    },
+    {
+      "label": "Python version with a trailing newline",
+      "cpp_error": "exact CPython",
+      "set": {
+        "/python": "3.12.13\n"
+      }
+    },
+    {
+      "label": "Python version in non-ASCII digits",
+      "cpp_error": "exact CPython",
+      "set": {
+        "/python": "3.\u0661\u0662.3"
+      }
+    },
+    {
+      "label": "glibc floor with a trailing newline",
+      "cpp_error": "min_glibc",
+      "set": {
+        "/min_glibc": "2.39\n"
+      }
+    },
+    {
+      "label": "hash with a trailing newline",
+      "cpp_error": "lowercase hex",
+      "set": {
+        "/packages/1/sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+      }
+    },
+    {
+      "label": "package name with a trailing newline",
+      "cpp_error": "invalid package name",
+      "set": {
+        "/packages/4/name": "numpy\n"
+      }
+    },
+    {
+      "label": "package name ending in a separator",
+      "cpp_error": "invalid package name",
+      "set": {
+        "/packages/4/name": "numpy_"
+      }
+    },
+    {
       "label": "packages not an array",
       "cpp_error": "non-empty array",
       "set": {

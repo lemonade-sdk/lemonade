@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -769,6 +770,22 @@ void test_launch_plan() {
     mtp.user_args = "--enable-linear-replayssm-spec";
     args = build_launch_plan(mtp, {}).args;
     expect(count(args, "--enable-linear-replayssm-spec") == 1, "a user's ReplaySSM flag is passed once");
+
+    mtp.user_args = "--speculative-algo EAGLE3 --speculative-draft-model-path /draft";
+    args = build_launch_plan(mtp, {}).args;
+    expect(count(args, "NEXTN") == 0 && count(args, "--speculative-num-steps") == 0 &&
+               count(args, "--enable-linear-replayssm-spec") == 0,
+           "an abbreviated algorithm flag replaces every MTP default, as SGLang reads it");
+
+    mtp.user_args = "--speculative-eagle-topk 1 --speculative-eagle-topk=4";
+    args = build_launch_plan(mtp, {}).args;
+    expect(count(args, "--enable-linear-replayssm-spec") == 0,
+           "the last of repeated top-k values decides ReplaySSM, as SGLang reads it");
+    mtp.user_args = "--speculative-eagle-topk 4 --speculative-eagle-top 1";
+    args = build_launch_plan(mtp, {}).args;
+    expect(count(args, "--enable-linear-replayssm-spec") == 1 &&
+               count(args, "--speculative-eagle-topk") == 1,
+           "a last top-k of 1, abbreviated, keeps ReplaySSM and replaces the default");
 }
 
 // ---------------------------------------------------------------------------
@@ -833,9 +850,13 @@ void test_registration() {
     const Layout installed{BackendUtils::get_install_directory("sglang", "rocm")};
     expect(!ops_for("sglang")->check_install("rocm", false).installed, "nothing is installed yet");
     FakeInstall fake;
-    install_env(installed, installed_id(pin, parse_profile(dropped, true)), false, fake.steps());
+    const std::string dropped_id = installed_id(pin, parse_profile(dropped, true));
+    install_env(installed, dropped_id, false, fake.steps());
     expect(ops_for("sglang")->check_install("rocm", false).installed,
            "the environment of the configured profile is installed");
+    write_text(installed.version_file(), "stale");
+    expect(ops_for("sglang")->resolve_version("rocm", "stale") == dropped_id,
+           "the active environment, not version.txt, names the installed version");
     setenv("LEMONADE_SGLANG_ROCM_PROFILE", (cache.path / "absent.json").c_str(), 1);
     const auto broken = ops_for("sglang")->check_install("rocm", false);
     expect(!broken.installed && broken.error.find("readable JSON") != std::string::npos,
@@ -1067,11 +1088,17 @@ void test_load_failures() {
     lemon::utils::set_cache_dir(previous_cache);
 }
 
+std::optional<std::string> getenv_value(const char* name) {
+    const char* value = std::getenv(name);
+    return value ? std::optional<std::string>(value) : std::nullopt;
+}
+
 void test_fake_child(const std::string& python) {
     {
         FakeEnv env(python);
         SGLangServer server("error", nullptr, nullptr);
         const int port = free_port();
+        const auto parent_aiter = getenv_value("SGLANG_USE_AITER");
         server.launch(env.plan(port, "ok"), "user.Fake-SGLang", port, 60);
         expect(server.get_backend_port() == port, "the server listens on its chosen port");
         expect(server.chat_context_capacity() == 4096, "the context limit comes from /v1/models");
@@ -1083,7 +1110,7 @@ void test_fake_child(const std::string& python) {
                    record["env"]["SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION"] == "0" &&
                    record["env"]["HIP_VISIBLE_DEVICES"] == "0",
                "the child receives the managed environment");
-        expect(std::getenv("SGLANG_USE_AITER") == nullptr,
+        expect(getenv_value("SGLANG_USE_AITER") == parent_aiter,
                "the managed environment is set for the child only");
 
         const json reply = server.chat_completion(
@@ -1187,8 +1214,19 @@ void test_fake_child(const std::string& python) {
         const int root = env.launch_record()["pid"].get<int>();
         const int grandchild = env.grandchild();
         expect(!process_alive(root), "a readiness timeout stops the server");
-        expect(wait_until([&] { return !process_alive(grandchild); }, std::chrono::seconds(5)),
+        expect(grandchild > 0 &&
+                   wait_until([&] { return !process_alive(grandchild); }, std::chrono::seconds(5)),
                "a readiness timeout leaves no orphaned child");
+    }
+
+    {
+        FakeEnv env(python);
+        SGLangServer server("error", nullptr, nullptr);
+        const int port = free_port();
+        const auto replacing = FileLock::try_acquire(env.env_dir / kInUseLock, true);
+        expect_no_eviction([&] { server.launch(env.plan(port, "ok"), "user.Fake-SGLang", port, 30); },
+                           "an environment being replaced fails the load without unloading other models");
+        expect(!fs::exists(env.state / "launch.json"), "nothing starts from an environment being replaced");
     }
 }
 

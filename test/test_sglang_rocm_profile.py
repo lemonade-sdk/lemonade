@@ -116,8 +116,13 @@ class SGLangProfileTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def make_dist(self, kernel_blob=None, aiter_core=True, sglang_requires=("numpy",)):
-        tag = "cp312-cp312-linux_x86_64"
+    def make_dist(
+        self,
+        kernel_blob=None,
+        aiter_core=True,
+        sglang_requires=("numpy",),
+        tag="cp312-cp312-linux_x86_64",
+    ):
         sglang = write_wheel(
             self.dist,
             "sglang",
@@ -242,6 +247,24 @@ class SGLangProfileTests(unittest.TestCase):
         self.make_dist(kernel_blob=b"\x7fELF amdgcn-amd-amdhsa--gfx942")
         self.assert_rejected(f"no {TARGET} code")
 
+    def test_wheel_for_another_platform_or_abi_is_rejected(self):
+        for tag in ("cp312-cp312-macosx_10_9_x86_64", "cp312-cp311-linux_x86_64"):
+            with self.subTest(tag):
+                for wheel in self.dist.iterdir():
+                    wheel.unlink()
+                self.make_dist(tag=tag)
+                self.assert_rejected("not a CPython 3.12 Linux x86_64 wheel")
+
+    def test_manylinux_and_abi3_wheels_pass(self):
+        self.make_dist(tag="cp312-abi3-manylinux_2_28_x86_64.manylinux2014_x86_64")
+        profile_tool.check_dist(self.dist)
+
+    def test_manifest_that_is_not_an_object_is_rejected(self):
+        self.make_dist()
+        self.manifest = []
+        self.finish()
+        self.assert_rejected("manifest.json")
+
     def test_aiter_without_prebuilt_core_is_rejected(self):
         self.make_dist(aiter_core=False)
         self.assert_rejected("module_aiter_core")
@@ -309,15 +332,14 @@ class SGLangProfileTests(unittest.TestCase):
         published = json.loads(json.dumps(self.profile))
         published["packages"] = [p for p in published["packages"] if "/" in p["url"]]
         published["packages"] += [
-            remote(n, v, f"https://h.invalid/{n}.whl")
-            for n, v in (("sglang", SGLANG), ("sglang-kernel", KERNEL))
+            remote(n, v, f"https://h.invalid/{n.replace('-', '_')}.whl")
+            for n, v in (
+                ("sglang", SGLANG),
+                ("sglang-kernel", KERNEL),
+                ("amd-aiter", "0.1"),
+                ("lemonade-sglang-rocm", "0.1.0"),
+            )
         ]
-        published["packages"].append(
-            remote("amd-aiter", "0.1", "https://h.invalid/a.whl")
-        )
-        published["packages"].append(
-            remote("lemonade-sglang-rocm", "0.1.0", "https://h.invalid/p.whl")
-        )
 
         def mismatch(entry):
             raise profile_tool.ProfileError(f"{entry['url']}: downloaded SHA-256")
@@ -325,6 +347,25 @@ class SGLangProfileTests(unittest.TestCase):
         with self.assertRaises(profile_tool.ProfileError) as caught:
             profile_tool.pin(published, False, fetch=mismatch)
         self.assertIn("downloaded SHA-256", str(caught.exception))
+
+    def test_pin_refuses_an_entry_that_names_another_wheel(self):
+        self.make_dist()
+        published = json.loads(json.dumps(self.profile))
+        for entry in published["packages"]:
+            if "/" not in entry["url"]:
+                entry["url"] = "https://h.invalid/" + entry["url"]
+        published["packages"][-1]["url"] = "https://h.invalid/six-1.0-py3-none-any.whl"
+        with self.assertRaises(profile_tool.ProfileError) as caught:
+            profile_tool.pin(published, False, fetch=lambda entry: None)
+        self.assertIn("points at the wheel six-1.0", str(caught.exception))
+
+    def test_download_stops_past_the_pinned_size(self):
+        oversized = self.root / "big.whl"
+        oversized.write_bytes(b"x" * 64)
+        entry = remote("big", "1.0", oversized.as_uri())
+        with self.assertRaises(profile_tool.ProfileError) as caught:
+            profile_tool.verify_download(entry)
+        self.assertIn("more than the pinned 10 bytes", str(caught.exception))
 
     def test_pin_refuses_a_profile_without_the_plugin(self):
         self.make_dist()

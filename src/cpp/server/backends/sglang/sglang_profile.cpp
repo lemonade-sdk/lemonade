@@ -36,7 +36,7 @@ const std::vector<std::string>& supported_targets() {
 Profile parse_profile(const json& j, bool local) {
     if (!j.is_object()) fail("expected a JSON object");
     if (!j.contains("schema_version") || !j["schema_version"].is_number_integer() ||
-        j["schema_version"].get<int>() != 1) {
+        j["schema_version"] != 1) {
         fail("schema_version must be 1");
     }
 
