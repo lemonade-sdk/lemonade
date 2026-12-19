@@ -223,15 +223,28 @@ std::vector<std::string> capability_labels(const json& m) {
 
     // Vision: an explicit boolean flag decides; the resolved input list is
     // the next evidence — never an override of an explicit false.
-    std::optional<bool> vision_flag =
-        explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
-    bool vision = vision_flag.value_or(input_decision.value_or(false));
-
     const json params = m.value("supported_parameters", json::array());
     const json caps = m.value("capabilities", json::array());
     const json openai_params = m.value("supported_openai_params", json::array());
+    // Some providers report capabilities as a string array; lemonade's own
+    // /v1/models emission as an object of per-capability booleans plus
+    // effort_tiers. Read the object's booleans with the same tri-state rule
+    // as the top-level flags, so an explicit false on a re-served listing
+    // stands instead of degrading to ID-pattern inference.
+    auto caps_flag = [&caps](const char* key) -> std::optional<bool> {
+        if (!caps.is_object()) return std::nullopt;
+        auto it = caps.find(key);
+        if (it == caps.end() || !it->is_boolean()) return std::nullopt;
+        return it->get<bool>();
+    };
+    std::optional<bool> vision_flag =
+        explicit_flag(m, {"supports_image_input", "supports_vision", "vision"});
+    if (!vision_flag.has_value()) vision_flag = caps_flag("vision");
+    bool vision = vision_flag.value_or(input_decision.value_or(false));
+
     std::optional<bool> tools_flag = explicit_flag(
         m, {"supports_tools", "function_calling", "supports_function_calling"});
+    if (!tools_flag.has_value()) tools_flag = caps_flag("tool_calling");
     bool tools = tools_flag.value_or(
         array_has(params, "tools") || array_has(params, "tool_choice") ||
         array_has(caps, "tools") || array_has(caps, "function_calling") ||
@@ -239,16 +252,22 @@ std::vector<std::string> capability_labels(const json& m) {
         array_has(openai_params, "tools") || array_has(openai_params, "tool_choice"));
 
     std::optional<bool> reasoning_flag = explicit_flag(m, {"reasoning", "supports_reasoning"});
+    if (!reasoning_flag.has_value()) reasoning_flag = caps_flag("reasoning");
     bool reasoning = reasoning_flag.value_or(
         array_has(params, "reasoning") || array_has(params, "include_reasoning") ||
         array_has(openai_params, "reasoning") ||
         array_has(openai_params, "include_reasoning"));
-    // LiteLLM-style supports_<tier>_reasoning_effort flags: positive evidence
-    // only, consulted when the explicit flags did not decide.
+    // LiteLLM-style supports_<tier>_reasoning_effort flags and a reported
+    // effort-tier list: positive evidence only, consulted when the explicit
+    // flags did not decide.
     if (!reasoning_flag.has_value()) {
         for (const auto& tier : kEffortTiers) {
             const std::string key = "supports_" + tier + "_reasoning_effort";
             if (explicit_flag(m, {key.c_str()}).value_or(false)) reasoning = true;
+        }
+        auto tiers = caps.find("effort_tiers");
+        if (tiers != caps.end() && tiers->is_array() && !tiers->empty()) {
+            reasoning = true;
         }
     }
 
@@ -531,6 +550,16 @@ std::vector<std::string> CloudServer::parse_cloud_reasoning_efforts(const json& 
         auto it = m.find(key);
         if (it != m.end() && it->is_boolean() && it->get<bool>()) {
             add(tier);
+        }
+    }
+    // Lemonade's own emission nests the tier list in the capabilities object.
+    auto caps_it = m.find("capabilities");
+    if (caps_it != m.end() && caps_it->is_object()) {
+        auto tiers_it = caps_it->find("effort_tiers");
+        if (tiers_it != caps_it->end() && tiers_it->is_array()) {
+            for (const auto& e : *tiers_it) {
+                if (e.is_string()) add(e.get<std::string>());
+            }
         }
     }
     return efforts;
@@ -862,6 +891,16 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     };
     if (has_parameter_list(merged)) {
         info.supports_temperature = parse_cloud_temperature(merged);
+    } else {
+        // Lemonade's own emission carries the tri-state temperature decision
+        // inside the capabilities object; keep it across a re-discovery hop.
+        auto caps_it = merged.find("capabilities");
+        if (caps_it != merged.end() && caps_it->is_object()) {
+            auto temp_it = caps_it->find("temperature");
+            if (temp_it != caps_it->end() && temp_it->is_boolean()) {
+                info.supports_temperature = temp_it->get<bool>();
+            }
+        }
     }
 
     // Effort tiers imply the reasoning label, which the Ollama show route
