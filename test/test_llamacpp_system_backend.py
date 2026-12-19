@@ -57,7 +57,7 @@ def get_arg(flag, default):
 
 # lemond detects the system llama-server version by running
 # `llama-server --version` and reading one line of stdout from the llamacpp
-# backend resolver in src/cpp/server/backends/llamacpp/llamacpp_server.cpp.
+# system probe in src/cpp/server/backends/configured/backend_runtime_services.cpp.
 # The real binary prints a version line and exits immediately. We must mirror
 # that: otherwise the probe blocks forever on our long-lived HTTP server and
 # /internal/set hangs until the client times out.

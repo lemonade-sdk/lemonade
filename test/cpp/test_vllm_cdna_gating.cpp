@@ -11,6 +11,7 @@
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/backends/vllm/vllm_server.h"
 #include "lemon/runtime_config.h"
@@ -36,6 +37,10 @@ void expect(bool condition, const std::string& label) {
         std::cout << "FAIL: " << label << std::endl;
         ++failures;
     }
+}
+
+lemon::backends::InstallParams install_params(const std::string& backend, const std::string& version) {
+    return lemon::backends::configured_install_params_for_version(*lemon::backends::vllm::spec(), backend, version);
 }
 
 }  // namespace
@@ -235,8 +240,8 @@ int main() {
     // alone, and the version recorded is the pin itself.
     for (const char* arch : {"gfx1151", "gfx942"}) {
         SystemInfo::set_rocm_arch_override(arch);
-        const auto stable = lemon::backends::VLLMServer::get_install_params("rocm-stable", stem);
-        const auto nightly = lemon::backends::VLLMServer::get_install_params("rocm-nightly", stem);
+        const auto stable = install_params("rocm-stable", stem);
+        const auto nightly = install_params("rocm-nightly", stem);
         SystemInfo::set_rocm_arch_override("");
         for (const auto* params : {&stable, &nightly}) {
             expect(params->repo.empty() && params->version_override.empty(),
@@ -252,12 +257,12 @@ int main() {
                std::string(arch) + ": rocm-stable never resolves to the nightly host");
     }
     {
-        expect(lemon::backends::VLLMServer::get_install_params("rocm", stem).url ==
+        expect(install_params("rocm", stem).url ==
                    stable_host + stem + ".tar.gz",
                "vllm:rocm uses the stable host when no config is loaded");
         lemon::RuntimeConfig nightly_config(nlohmann::json{{"rocm_channel", "nightly"}});
         lemon::RuntimeConfig::set_global(&nightly_config);
-        expect(lemon::backends::VLLMServer::get_install_params("rocm", stem).url ==
+        expect(install_params("rocm", stem).url ==
                    nightly_host + stem + ".tar.gz",
                "vllm:rocm follows rocm_channel=nightly");
         lemon::RuntimeConfig::set_global(nullptr);
@@ -265,7 +270,7 @@ int main() {
     for (const char* backend : {"rocm", "rocm-stable", "rocm-nightly"}) {
         bool rejected = false;
         try {
-            lemon::backends::VLLMServer::get_install_params(backend, "vllm0.20.1-rocm7.12.0");
+            install_params(backend, "vllm0.20.1-rocm7.12.0");
         } catch (const std::runtime_error& e) {
             rejected = std::string(e.what()).find("rocm_bin to 'builtin'") != std::string::npos;
         }
@@ -275,7 +280,7 @@ int main() {
     for (const char* backend : {"vulkan", "rocm-preview", ""}) {
         bool rejected = false;
         try {
-            lemon::backends::VLLMServer::get_install_params(backend, stem);
+            install_params(backend, stem);
         } catch (const std::runtime_error&) {
             rejected = true;
         }

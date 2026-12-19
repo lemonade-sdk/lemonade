@@ -17,6 +17,9 @@ namespace {
 using json = nlohmann::json;
 using ordered_json = nlohmann::ordered_json;
 
+const RouteArg kBackendExecution{"backend_execution", ArgIn::Query, {{"type", "boolean"}}, false,
+                                 Support::Available, "Include the definition and execution identity of each configured backend."};
+
 ordered_json health_schema() {
     return ordered_json::parse(R"json({
         "type": "object",
@@ -46,6 +49,7 @@ ordered_json health_schema() {
                     "required": ["model_name", "checkpoint", "type", "device", "recipe",
                                  "recipe_options", "pinned", "pid", "backend_url", "last_use"],
                     "properties": {
+                        "backend_execution": {"type": "object", "description": "Effective backend selector, definition and execution identity, plus container identity when applicable. Returned with backend_execution=true."},
                         "model_name": {"type": "string", "description": "Name of the loaded model"},
                         "checkpoint": {"type": "string", "description": "The model's main checkpoint."},
                         "last_use": {"type": "integer", "description": "Monotonic timestamp of last access (load or inference), in milliseconds"},
@@ -139,6 +143,8 @@ public:
             "`HEAD` returns `200 OK` with an empty body.",
         };
 
+        s.args = {kBackendExecution};
+
         RouteResponse response;
         response.format = ResponseFormat::Json;
         response.schema = health_schema();
@@ -182,7 +188,7 @@ public:
 
         std::string loaded_model = ctx_.router->get_loaded_model();
         response["model_loaded"] = loaded_model.empty() ? json(nullptr) : json(loaded_model);
-        json loaded_models = ctx_.router->get_all_loaded_models();
+        json loaded_models = ctx_.router->get_all_loaded_models(req.value(kBackendExecution, false));
         for (auto& model : loaded_models) {
             if (model.contains("memory_used_bytes")) continue;
             const auto bytes = sample_process_memory_bytes(model.value("pid", 0));

@@ -19,7 +19,7 @@
 #include <lemon/system_info.h>
 #include <lemon/utils/path_utils.h>
 
-#include "backends/llamacpp/llamacpp_system_utils.h"
+#include "backends/configured/backend_runtime_services_internal.h"
 
 namespace fs = std::filesystem;
 using lemon::json;
@@ -235,24 +235,28 @@ int main() {
     write_file(valid_hip, "stub");
     write_file(wrong_name, "stub");
 
-    hip_env.set(valid_hip.string());
-    check(lemon::backends::llamacpp::detail::ggml_hip_env_override_available(),
+    const auto hip_plugin = [&](std::optional<std::string> override_path, std::optional<std::string> path) {
+        auto files = lemon::backends::runtime::probe_files();
+        files.environment = [=](const std::string& key) -> std::optional<std::string> {
+            if (key == "LEMONADE_GGML_HIP_PATH") return override_path;
+            if (key == "PATH") return path;
+            return std::nullopt;
+        };
+        const auto exists = files.exists;
+        const auto root = temp.path().string();
+        files.exists = [=](const std::string& candidate) { return candidate.rfind(root, 0) == 0 && exists(candidate); };
+        return lemon::backends::runtime::probe_sources(files).hip_plugin();
+    };
+
+    check(hip_plugin(valid_hip.string(), std::nullopt),
           "accepts a regular libggml-hip.so environment override");
-
-    hip_env.set((temp.path() / "missing" / "libggml-hip.so").string());
-    check(!lemon::backends::llamacpp::detail::ggml_hip_env_override_available(),
+    check(!hip_plugin((temp.path() / "missing" / "libggml-hip.so").string(), std::nullopt),
           "rejects a nonexistent HIP environment override");
-
-    hip_env.set(temp.path().string());
-    check(!lemon::backends::llamacpp::detail::ggml_hip_env_override_available(),
+    check(!hip_plugin(temp.path().string(), std::nullopt),
           "rejects a directory as the HIP environment override");
-
-    hip_env.set(wrong_name.string());
-    check(!lemon::backends::llamacpp::detail::ggml_hip_env_override_available(),
+    check(!hip_plugin(wrong_name.string(), std::nullopt),
           "rejects an unrelated regular file as the HIP environment override");
 
-    // The PATH layout resolver also stays deterministic: test both layouts
-    // supported by production without looking at the host's system libraries.
     const fs::path layout_root = temp.path() / "layout";
     const fs::path layout_bin = layout_root / "bin";
     const fs::path layout_server = layout_bin / "llama-server";
@@ -261,19 +265,16 @@ int main() {
     write_file(layout_server, "#!/bin/sh\nexit 0\n");
     make_executable(layout_server);
     write_file(adjacent_hip, "stub");
-    check(lemon::backends::llamacpp::detail::ggml_hip_plugin_near_llama_server(
-              layout_bin.string()),
+    check(hip_plugin(std::nullopt, layout_bin.string()),
           "finds libggml-hip.so next to PATH llama-server");
 
     fs::remove(adjacent_hip);
     write_file(sibling_hip, "stub");
-    check(lemon::backends::llamacpp::detail::ggml_hip_plugin_near_llama_server(
-              layout_bin.string()),
+    check(hip_plugin(std::nullopt, layout_bin.string()),
           "finds libggml-hip.so in sibling lib directory");
 
     fs::remove(sibling_hip);
-    check(!lemon::backends::llamacpp::detail::ggml_hip_plugin_near_llama_server(
-              layout_bin.string()),
+    check(!hip_plugin(std::nullopt, layout_bin.string()),
           "does not invent a HIP plugin for a PATH llama-server");
 
     // Keep the real SystemInfo resolver independent of the CI machine's AMD

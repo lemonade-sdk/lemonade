@@ -3,9 +3,10 @@
 // running loom-serve.
 
 #include "lemon/backend_manager.h"
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
-#include "lemon/backends/loom/loom.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/config_file.h"
@@ -65,9 +66,12 @@ namespace {
 namespace fs = std::filesystem;
 namespace loom = lemon::backends::loom;
 using json = nlohmann::json;
-using lemon::backends::LoomServer;
 
 int failures = 0;
+
+lemon::backends::InstallParams loom_install_params(const std::string& backend, const std::string& version) {
+    return lemon::backends::configured_install_params_for_version(*loom::spec(), backend, version);
+}
 
 void check(const std::string& what, bool ok) {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -521,11 +525,11 @@ void check_card_format() {
 
 void check_installer_contract() {
 #if defined(_WIN32)
-    const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
+    const auto params = loom_install_params("hrx", "v0.2.0");
     check("Windows installs the win_amd64 wheel",
           params.filename == "hrx_loom-0.2.0-py3-none-win_amd64.whl");
 #elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
-    const auto params = LoomServer::get_install_params("hrx", "v0.2.0");
+    const auto params = loom_install_params("hrx", "v0.2.0");
     check("Linux installs the manylinux wheel",
           params.filename == "hrx_loom-0.2.0-py3-none-manylinux_2_39_x86_64.whl");
 #endif
@@ -534,12 +538,12 @@ void check_installer_contract() {
     check("Only the wheel's scripts directory is installed",
           params.archive_subdir == "hrx_loom-0.2.0.data/scripts");
 #endif
-    const auto system_params = LoomServer::get_install_params("system", "");
+    const auto system_params = loom_install_params("system", "");
     check("System backend returns empty install params",
           system_params.repo.empty() && system_params.filename.empty() &&
               system_params.archive_subdir.empty());
     check("Another backend is rejected",
-          throws_exception([] { (void)LoomServer::get_install_params("vulkan", "v0.2.0"); }));
+          throws_exception([] { (void)loom_install_params("vulkan", "v0.2.0"); }));
 
     const fs::path staging = fs::temp_directory_path() / "lemonade-loom-contract.staging";
     std::error_code ec;
@@ -579,7 +583,7 @@ void check_latest_sdk() {
         }
         for (const auto& tag : {"v0.9.0", "v0.10.0", "v0.11.0", "v1.0.0rc1"}) {
             if (url.find(tag) == std::string::npos) continue;
-            const auto name = spec.install_params_fn("hrx", tag).filename;
+            const auto name = lemon::backends::configured_install_params_for_version(spec, "hrx", tag).filename;
             const json file = {{"name", name}, {"sha256", std::string(tag) == "v0.11.0" ? "" : digest}};
             return {200, json({{"files", json::array({file})}}).dump()};
         }
@@ -589,7 +593,7 @@ void check_latest_sdk() {
           BackendUtils::latest_loom_tag(spec, "modelscope", mirror) == "v0.10.0");
     json releases = json::array();
     for (const std::string tag : {"v1.0.0rc1", "v0.12.0", "v0.11.0", "v0.10.0"}) {
-        const json asset = {{"name", spec.install_params_fn("hrx", tag).filename}, {"digest", "sha256:" + digest}};
+        const json asset = {{"name", lemon::backends::configured_install_params_for_version(spec, "hrx", tag).filename}, {"digest", "sha256:" + digest}};
         releases.push_back({{"tag_name", tag}, {"draft", tag == "v0.12.0"}, {"prerelease", tag == "v0.11.0"},
                             {"assets", json::array({asset})}});
     }
@@ -604,9 +608,13 @@ void check_latest_sdk() {
 }
 
 void check_descriptor_contract() {
-    const auto& support = loom::descriptor.support;
-    check("Loom exposes selectable backends", loom::descriptor.selectable_backend);
-    const json defaults = loom::descriptor.config_defaults();
+    const auto* found = lemon::backends::descriptor_for("loom");
+    check("Loom descriptor is registered", found != nullptr);
+    if (!found) return;
+    const auto& descriptor = *found;
+    const auto& support = descriptor.support;
+    check("Loom exposes selectable backends", descriptor.selectable_backend);
+    const json defaults = descriptor.config_defaults();
     check("Loom config defaults enable backend auto-selection and prefer_system",
           defaults.value("backend", "") == "auto" && defaults.value("prefer_system", false));
     check("Loom has experimental native system and hrx variants",
@@ -621,7 +629,7 @@ void check_descriptor_contract() {
               gpus != row.devices.end() && gpus->second.size() == 2 &&
                   gpus->second.count("gfx1151") == 1 && gpus->second.count(expected_navi4) == 1);
     }
-    check("Loom pulls its own bundles", loom::descriptor.self_manages_downloads);
+    check("Loom pulls its own bundles", descriptor.self_manages_downloads);
 }
 
 void check_system_backend() {

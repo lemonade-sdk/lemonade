@@ -108,7 +108,7 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
             resolved_ctx = auto_ctx != -2 ? auto_ctx
                 : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);
         }
-        // LlamaCppServer::load caps it there; the Router cannot, because the
+        // The llama.cpp load path caps it there; the Router cannot, because the
         // stored options must keep matching later requests or every load reloads.
         if (is_encoder_decision_model(info)) {
             resolved_ctx = backends::llamacpp::encoder_decision_ctx_size(

@@ -55,8 +55,8 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (arm64, x86_64) |
 | `llamacpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X, gfx908, gfx90a, gfx942, gfx950) |
 | `llamacpp` | cpu | core | native | linux, windows | cpu (arm64, x86_64) |
-| `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
+| `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1151) |
 | `loom` | system | experimental | native | linux | amd_gpu (gfx1151, gfx1201) |
 | `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1151, gfx120X) |
@@ -304,7 +304,7 @@ Voice design is opt-in through the `voice_design_description` extension and is n
 
 ### llama.cpp (`llamacpp`)
 
-Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no-kv-unified` and a total `--ctx-size` of N × `ctx_size` when `parallel_requests` is N (see [Parallel Requests](../guide/configuration/multi-model.md#parallel-requests)), and leaves the upstream `--cache-ram` host prompt cache at its default. `LlamaCppServer` does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
+Lemonade launches `llama-server` with `--parallel 1`, or with `--parallel N --no-kv-unified` and a total `--ctx-size` of N × `ctx_size` when `parallel_requests` is N (see [Parallel Requests](../guide/configuration/multi-model.md#parallel-requests)), and leaves the upstream `--cache-ram` host prompt cache at its default. The llama.cpp backend does not override `downsize()`: slot `erase` frees no device memory (the KV buffer is allocated once at model load) and discards the slot's KV state without going through the host-cache save path, so soft idle leaves the slot resident and a resumed conversation reuses its cached prefix.
 
 ### Strata (`strata`)
 

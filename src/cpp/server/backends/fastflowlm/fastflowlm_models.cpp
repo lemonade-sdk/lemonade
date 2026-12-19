@@ -1,5 +1,5 @@
 #include "lemon/backends/fastflowlm/fastflowlm_models.h"
-#include "lemon/backends/fastflowlm/fastflowlm.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
 #include "lemon/backends/fastflowlm/flm_model_labels.h"
 
@@ -677,11 +677,12 @@ bool flm_runtime_matches() {
         !find_flm_in_path().empty()) {
         return true;
     }
+    const auto& flm_spec = *spec();
     const std::string install_dir = BackendUtils::get_install_directory("flm", "npu");
-    if (BackendUtils::find_executable_in_install_dir(install_dir, descriptor.binary).empty()) {
+    if (BackendUtils::find_executable_in_install_dir(install_dir, flm_spec.binary).empty()) {
         return true;
     }
-    return flm_build_matches(install_dir, FastFlowLMServer::get_install_params("npu", "").filename);
+    return flm_build_matches(install_dir, configured_install_params_for_version(flm_spec, "npu", "").filename);
 }
 
 bool flm_build_matches(const fs::path& install_dir, const std::string& asset) {

@@ -7,6 +7,7 @@
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/configured/backend_spec_utils.h"
 #include "lemon/backends/fastflowlm/fastflowlm_server.h"
 #include "lemon/model_manager.h"
 #include "lemon/runtime_config.h"
@@ -284,6 +285,10 @@ void check(const std::string& name, bool ok) {
     if (!ok) ++failures;
 }
 
+lemon::backends::InstallParams flm_install_params(const std::string& backend, const std::string& version) {
+    return lemon::backends::configured_install_params_for_version(*lemon::backends::fastflowlm::spec(), backend, version);
+}
+
 class Fixture {
 public:
     Fixture()
@@ -336,12 +341,12 @@ private:
 int run() {
     Fixture fixture;
     auto* config = lemon::RuntimeConfig::global();
-    const auto xrt = lemon::backends::FastFlowLMServer::get_install_params("npu", "v1.0.11");
+    const auto xrt = flm_install_params("npu", "v1.0.11");
     config->set({{"flm", {{"runtime", "xrt"}}}});
     check("XRT is used when no runtime is configured",
-          lemon::backends::FastFlowLMServer::get_install_params("npu", "v1.0.11").filename == xrt.filename);
+          flm_install_params("npu", "v1.0.11").filename == xrt.filename);
     config->set({{"flm", {{"runtime", "hrx"}}}});
-    const auto hrx = lemon::backends::FastFlowLMServer::get_install_params("npu", "v1.0.11");
+    const auto hrx = flm_install_params("npu", "v1.0.11");
     check("HRX uses the matching prefixed release asset",
           hrx.repo == xrt.repo && hrx.filename == "HRX_" + xrt.filename);
 
@@ -381,7 +386,7 @@ int run() {
         check("a different selected build requires updating even at the same version",
               !status.installed && unavailable && unavailable->state == "update_required" &&
               unavailable->action == update_command);
-        const auto selected = lemon::backends::FastFlowLMServer::get_install_params("npu", "v1.0.11");
+        const auto selected = flm_install_params("npu", "v1.0.11");
         check("the installed build does not match the same-version replacement asset",
               !spec->build_matches(install_dir, selected.filename));
 

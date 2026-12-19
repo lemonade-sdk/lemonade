@@ -1,6 +1,8 @@
-#include <lemon/backends/llamacpp/llamacpp.h>
+#include <lemon/backends/backend_descriptor_registry.h>
+#include <lemon/backends/backend_utils.h>
+#include <lemon/backends/configured/backend_spec_utils.h>
+#include <lemon/backends/configured/configured_backend_ops.h>
 #include <lemon/backends/thenoise/thenoise_server.h>
-#include <lemon/backends/whispercpp/whispercpp.h>
 #include <lemon/runtime_config.h>
 
 #include <nlohmann/json.hpp>
@@ -137,9 +139,9 @@ int main() {
 #endif
     }
 
-    expect_args_variant(lemon::backends::llamacpp::descriptor, "cuda", "--threads 4");
-    expect_args_variant(lemon::backends::whispercpp::descriptor, "vulkan", "--convert");
-    expect_args_variant(lemon::backends::whispercpp::descriptor, "rocm", "--convert");
+    expect_args_variant(*lemon::backends::descriptor_for("llamacpp"), "cuda", "--threads 4");
+    expect_args_variant(*lemon::backends::descriptor_for("whispercpp"), "vulkan", "--convert");
+    expect_args_variant(*lemon::backends::descriptor_for("whispercpp"), "rocm", "--convert");
 
     // _bin / _args keys must name a backend variant the section actually has.
     expect_unknown_key("flm", "flm_bin", "builtin");
@@ -166,7 +168,9 @@ int main() {
 
 #if defined(__linux__) && defined(__x86_64__)
     try {
-        const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        const auto* spec = lemon::backends::thenoise::spec();
+        const auto cuda = spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "cuda", "", "test-tag", lemon::backends::native_platform()));
         if (cuda.repo == "lemonade-sdk/thenoise" &&
             cuda.filename == "test-tag-cuda-x64.tar.gz") {
             std::puts("[PASS] TheNoise CUDA uses the shared Linux release asset");
@@ -180,7 +184,9 @@ int main() {
     }
 #elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
     try {
-        const auto cuda = lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        const auto* spec = lemon::backends::thenoise::spec();
+        const auto cuda = spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "cuda", "", "test-tag", lemon::backends::native_platform()));
         if (cuda.repo == "lemonade-sdk/thenoise" &&
             cuda.filename == "test-tag-cuda-win-x64.zip") {
             std::puts("[PASS] TheNoise CUDA uses the shared Windows release asset");
@@ -194,7 +200,9 @@ int main() {
     }
 #else
     try {
-        (void)lemon::backends::TheNoiseServer::get_install_params("cuda", "test-tag");
+        const auto* spec = lemon::backends::thenoise::spec();
+        (void)spec->install_params_fn(lemon::backends::configured_install_context(
+            *spec, "cuda", "", "test-tag", lemon::backends::native_platform()));
         std::puts("[FAIL] TheNoise CUDA is accepted on an unsupported platform");
         ++failures;
     } catch (const std::runtime_error&) {

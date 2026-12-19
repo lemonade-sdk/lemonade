@@ -10,11 +10,13 @@
 
 #include <curl/curl.h>
 #include <httplib.h>
+#include <lemon/backends/backend_registry.h>
 #include <lemon/backends/cloud/cloud_server.h>
 #include <lemon/models/model_info.h>
 #include <lemon/recipe_options.h>
 #include <lemon/streaming_proxy.h>
 #include <lemon/utils/http_client.h>
+#include <lemon/wrapped_server.h>
 
 static int g_failures = 0;
 
@@ -426,11 +428,14 @@ static void test_cloud_silent_stream(bool sse, bool send_first_event, bool expir
     const std::string provider = "test-cloud-disconnect";
     registry.install(provider, "http://127.0.0.1:" + std::to_string(port) + "/v1", options);
     registry.set_runtime_key(provider, "test-key");
-    lemon::backends::CloudServer cloud(provider, "info", nullptr, nullptr, &registry);
+    lemon::backends::BackendContext context;
+    context.log_level = "info";
+    context.cloud_registry = &registry;
+    const auto cloud = lemon::backends::cloud::create(context);
     lemon::ModelInfo model;
     model.cloud_provider = provider;
     model.checkpoints["main"] = "mock-model";
-    cloud.load("mock-model", model, lemon::RecipeOptions{});
+    cloud->load("mock-model", model, lemon::RecipeOptions{});
 
     std::string output;
     bool cancelled = false;
@@ -452,7 +457,7 @@ static void test_cloud_silent_stream(bool sse, bool send_first_event, bool expir
     const long saved_timeout = HttpClient::inference_io_idle_timeout_seconds();
     HttpClient::set_inference_io_idle_timeout_seconds(expire ? 1 : 0);
     const auto start = std::chrono::steady_clock::now();
-    cloud.forward_streaming_request(
+    cloud->forward_streaming_request(
         "/v1/chat/completions",
         R"({"model":"mock-model","stream":true,"stream_options":{"include_usage":true}})",
         sink, sse, HttpClient::kNoTimeout,

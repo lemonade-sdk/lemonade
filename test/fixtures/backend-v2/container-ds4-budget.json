@@ -1,0 +1,997 @@
+{
+  "schema_version": 1,
+  "definition": {
+    "schema_version": 2,
+    "id": "gufo",
+    "recipe": "gufo",
+    "merge": {
+      "kind": "container",
+      "metadata": {
+        "display_name": "Gufo",
+        "server_name": "gufo",
+        "binary": "gufo",
+        "support": [
+          {
+            "id": "rocm",
+            "backend": "rocm",
+            "tier": "experimental",
+            "format": "container",
+            "supported_os": [
+              "linux"
+            ],
+            "devices": {
+              "gpu": [
+                "gfx1151"
+              ]
+            },
+            "device_summary": "Strix Halo"
+          }
+        ],
+        "supported_modes": [
+          "chat"
+        ],
+        "uses_ctx_size": true,
+        "slot_policy": "standard"
+      },
+      "containers": {
+        "rocm": {
+          "repository": "ghcr.io/peonist-ai/gufo",
+          "pin": {
+            "source": "backend_versions",
+            "recipe": "gufo",
+            "backend": "rocm"
+          },
+          "devices": [
+            "/dev/dri",
+            "/dev/kfd"
+          ],
+          "cap_add": [],
+          "policy": "lemonade-isolated-v1",
+          "network": "private_internal",
+          "teardown": "stop_remove_reap",
+          "stop_grace_seconds": 10
+        }
+      },
+      "install": {
+        "strategy": "oci"
+      },
+      "artifacts": {
+        "main": {
+          "role": "main",
+          "strategy": "resolved_path",
+          "missing_error": "GGUF checkpoint is required",
+          "hook": {
+            "id": "llamacpp.artifacts.v1",
+            "params": {}
+          }
+        },
+        "draft": {
+          "role": "draft",
+          "strategy": "resolved_path",
+          "required_when": false,
+          "missing_error": "Missing draft"
+        }
+      },
+      "launch": {
+        "prepare_order": [
+          "backend",
+          "artifacts",
+          "program",
+          "ports"
+        ],
+        "backend": {
+          "fixed": "rocm"
+        },
+        "execution": {
+          "cases": [
+            {
+              "id": "rocm-container",
+              "backends": [
+                "rocm"
+              ],
+              "kind": "container",
+              "container": "rocm",
+              "program": {
+                "source": "image_command",
+                "name": "ds4-server"
+              },
+              "memory_plan": "ds4_rocm_v1"
+            }
+          ]
+        },
+        "mounts": [
+          {
+            "id": "main",
+            "artifact": "main",
+            "expand": "file",
+            "destination": "/mnt/models",
+            "layout": "basename_numbered"
+          },
+          {
+            "id": "draft",
+            "artifact": "draft",
+            "expand": "file",
+            "destination": "/mnt/models",
+            "layout": "basename_numbered",
+            "when": {
+              "all": [
+                {
+                  "ref": "/memory/resident"
+                },
+                {
+                  "not": {
+                    "eq": [
+                      {
+                        "ref": "/artifacts/draft"
+                      },
+                      ""
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "address": {
+          "source": "process_start"
+        },
+        "ports": [
+          {
+            "name": "http",
+            "reject_zero": true,
+            "error": "No HTTP port available"
+          }
+        ],
+        "argv": [
+          {
+            "id": "model",
+            "flag": "-m",
+            "value": {
+              "ref": "/artifacts/main"
+            }
+          },
+          {
+            "id": "host",
+            "flag": "--host",
+            "value": "0.0.0.0"
+          },
+          {
+            "id": "port",
+            "flag": "--port",
+            "value": {
+              "string": {
+                "ref": "/launch/ports/http"
+              }
+            }
+          },
+          {
+            "id": "ctx",
+            "flag": "-c",
+            "value": {
+              "string": {
+                "ref": "/options/ctx_size"
+              }
+            },
+            "when": {
+              "gt": [
+                {
+                  "ref": "/options/ctx_size"
+                },
+                0
+              ]
+            }
+          },
+          {
+            "id": "prefill",
+            "flag": "--prefill-chunk",
+            "value": "2048"
+          },
+          {
+            "id": "draft",
+            "args": [
+              "--dspark",
+              "--mtp-model",
+              {
+                "ref": "/artifacts/draft"
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "ref": "/memory/resident"
+                },
+                {
+                  "not": {
+                    "eq": [
+                      {
+                        "ref": "/artifacts/draft"
+                      },
+                      ""
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "streaming",
+            "args": [
+              "--ssd-streaming"
+            ],
+            "when": {
+              "not": {
+                "ref": "/memory/resident"
+              }
+            }
+          },
+          {
+            "id": "experts",
+            "flag": "--ssd-streaming-cache-experts",
+            "value": {
+              "concat": [
+                {
+                  "string": {
+                    "ref": "/memory/expert_cache_gb"
+                  }
+                },
+                "GB"
+              ]
+            },
+            "when": {
+              "gt": [
+                {
+                  "ref": "/memory/expert_cache_gb"
+                },
+                0
+              ]
+            }
+          }
+        ],
+        "environment": {
+          "preset": "inherit",
+          "set": [
+            {
+              "name": "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+              "value": {
+                "string": {
+                  "ref": "/memory/model_cache_gb"
+                }
+              },
+              "when": {
+                "gt": [
+                  {
+                    "ref": "/memory/model_cache_gb"
+                  },
+                  0
+                ]
+              }
+            },
+            {
+              "name": "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+              "value": {
+                "string": {
+                  "ref": "/memory/free_reserve_gb"
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "not": {
+                      "ref": "/memory/resident"
+                    }
+                  },
+                  {
+                    "gt": [
+                      {
+                        "ref": "/memory/free_reserve_gb"
+                      },
+                      0
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "working_directory": "inherit",
+        "output": {
+          "inherit_levels": [
+            "info",
+            "debug",
+            "trace"
+          ],
+          "filter": false
+        },
+        "readiness": {
+          "port": "http",
+          "path": "/v1/models",
+          "timeout": "global"
+        },
+        "watchdog": {
+          "policy": "standard",
+          "port": "http",
+          "path": "/v1/models"
+        },
+        "direct_stream_policy": "bound_passthrough"
+      },
+      "operations": [
+        {
+          "id": "chat.buffered",
+          "operation": "chat_completion",
+          "delivery": "buffered",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity",
+            "content_transform": "ds4_no_think_v1"
+          }
+        },
+        {
+          "id": "chat.streaming",
+          "operation": "chat_completion",
+          "delivery": "streaming",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity",
+            "content_transform": "ds4_no_think_v1"
+          }
+        },
+        {
+          "id": "completion.buffered",
+          "operation": "completion",
+          "delivery": "buffered",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity"
+          }
+        },
+        {
+          "id": "completion.streaming",
+          "operation": "completion",
+          "delivery": "streaming",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/completions",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity"
+          }
+        },
+        {
+          "id": "responses.buffered",
+          "operation": "responses",
+          "delivery": "buffered",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_json",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity"
+          }
+        },
+        {
+          "id": "responses.streaming",
+          "operation": "responses",
+          "delivery": "streaming",
+          "model_modes": [
+            "chat"
+          ],
+          "transport": {
+            "kind": "http_sse",
+            "method": "POST",
+            "path": "/v1/responses",
+            "port": "http",
+            "timeout": "global"
+          },
+          "request": {
+            "base": "identity"
+          }
+        }
+      ],
+      "model_contract": "ds4_rocm_v1"
+    }
+  },
+  "memory_cases": [
+    {
+      "name": "resident-at-threshold",
+      "available": true,
+      "vram": 8,
+      "virtual": 80,
+      "main_bytes": 64424509440,
+      "draft_bytes": 4294967296,
+      "min_resident_gb": 8,
+      "free_known": true,
+      "free_gib": 80,
+      "expected": {
+        "resident": true,
+        "expert_cache_gb": 0,
+        "model_cache_gb": 0,
+        "free_reserve_gb": 16,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--dspark",
+          "--mtp-model",
+          "/mnt/models/draft.fake"
+        ],
+        "env": [
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 80,
+        "weights_gib": 64
+      },
+      "error": null
+    },
+    {
+      "name": "draft-counts-for-residency",
+      "available": true,
+      "vram": 8,
+      "virtual": 78,
+      "main_bytes": 64424509440,
+      "draft_bytes": 4294967296,
+      "min_resident_gb": 8,
+      "free_known": true,
+      "free_gib": 100,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 31,
+        "model_cache_gb": 15,
+        "free_reserve_gb": 46,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "31GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "15"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "46"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 78,
+        "weights_gib": 64
+      },
+      "error": null
+    },
+    {
+      "name": "streaming",
+      "available": true,
+      "vram": 8,
+      "virtual": 62,
+      "main_bytes": 64424509440,
+      "draft_bytes": 4294967296,
+      "min_resident_gb": 8,
+      "free_known": true,
+      "free_gib": 45,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 24,
+        "model_cache_gb": 12,
+        "free_reserve_gb": 37,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "24GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "12"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "37"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 62,
+        "weights_gib": 64
+      },
+      "error": null
+    },
+    {
+      "name": "carveout-wins",
+      "available": true,
+      "vram": 64,
+      "virtual": 32,
+      "main_bytes": 64424509440,
+      "draft_bytes": 0,
+      "min_resident_gb": 8,
+      "free_known": true,
+      "free_gib": 100,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 25,
+        "model_cache_gb": 12,
+        "free_reserve_gb": 38,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "25GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "12"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "38"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 64,
+        "weights_gib": 60
+      },
+      "error": null
+    },
+    {
+      "name": "no-integrated-pool",
+      "available": false,
+      "vram": 0,
+      "virtual": 0,
+      "main_bytes": 68719476736,
+      "draft_bytes": 0,
+      "min_resident_gb": 8,
+      "free_known": false,
+      "free_gib": 0,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 0,
+        "model_cache_gb": 0,
+        "free_reserve_gb": 0,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming"
+        ],
+        "env": [
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 0,
+        "pool_gib": 0,
+        "weights_gib": 64
+      },
+      "error": null
+    },
+    {
+      "name": "zero-weights",
+      "available": true,
+      "vram": 8,
+      "virtual": 62,
+      "main_bytes": 0,
+      "draft_bytes": 0,
+      "min_resident_gb": 0,
+      "free_known": false,
+      "free_gib": 0,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 24,
+        "model_cache_gb": 12,
+        "free_reserve_gb": 37,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "24GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "12"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "37"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 0,
+        "pool_gib": 62,
+        "weights_gib": 0
+      },
+      "error": null
+    },
+    {
+      "name": "unknown-free-memory",
+      "available": true,
+      "vram": 8,
+      "virtual": 62,
+      "main_bytes": 68719476736,
+      "draft_bytes": 0,
+      "min_resident_gb": 8,
+      "free_known": false,
+      "free_gib": 0,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 24,
+        "model_cache_gb": 12,
+        "free_reserve_gb": 37,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "24GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "12"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "37"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 62,
+        "weights_gib": 64
+      },
+      "error": null
+    },
+    {
+      "name": "insufficient-free-memory",
+      "available": true,
+      "vram": 8,
+      "virtual": 62,
+      "main_bytes": 68719476736,
+      "draft_bytes": 0,
+      "min_resident_gb": 8,
+      "free_known": true,
+      "free_gib": 44.9,
+      "expected": {
+        "resident": false,
+        "expert_cache_gb": 24,
+        "model_cache_gb": 12,
+        "free_reserve_gb": 37,
+        "args": [
+          "-m",
+          "/mnt/models/main.fake",
+          "--host",
+          "0.0.0.0",
+          "--port",
+          "1",
+          "-c",
+          "8192",
+          "--prefill-chunk",
+          "2048",
+          "--ssd-streaming",
+          "--ssd-streaming-cache-experts",
+          "24GB"
+        ],
+        "env": [
+          [
+            "DS4_ROCM_STREAM_MODEL_CACHE_GB",
+            "12"
+          ],
+          [
+            "DS4_ROCM_STREAM_FREE_RESERVE_GB",
+            "37"
+          ],
+          [
+            "HIP_VISIBLE_DEVICES",
+            "1"
+          ]
+        ],
+        "free_queries": 1,
+        "pool_gib": 62,
+        "weights_gib": 64
+      },
+      "error": "ds4 needs 45.0 GiB of free GPU memory to start, and 44.9 GiB is free"
+    }
+  ],
+  "request": {
+    "model": "caller",
+    "messages": [
+      {
+        "role": "user",
+        "content": "/no_think\nfirst"
+      },
+      {
+        "role": "assistant",
+        "content": "/no_think\nassistant"
+      },
+      {
+        "role": "user",
+        "content": "/no_think\n/no_think\nsecond"
+      },
+      {
+        "role": "system",
+        "content": "/no_think\nsystem"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "/no_think\npart"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": " /no_think\nspace"
+      },
+      {
+        "role": "user",
+        "content": "/no_think"
+      },
+      {
+        "role": "user",
+        "content": "/no_think\n"
+      },
+      42
+    ]
+  },
+  "expected": {
+    "model": "caller",
+    "messages": [
+      {
+        "role": "user",
+        "content": "first"
+      },
+      {
+        "role": "assistant",
+        "content": "/no_think\nassistant"
+      },
+      {
+        "role": "user",
+        "content": "/no_think\nsecond"
+      },
+      {
+        "role": "system",
+        "content": "/no_think\nsystem"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "/no_think\npart"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": " /no_think\nspace"
+      },
+      {
+        "role": "user",
+        "content": "/no_think"
+      },
+      {
+        "role": "user",
+        "content": ""
+      },
+      42
+    ]
+  },
+  "malformed": [
+    "{",
+    "{\"messages\": [",
+    "not-json"
+  ],
+  "unchanged": [
+    {},
+    null,
+    [],
+    true,
+    "text",
+    {
+      "messages": {}
+    },
+    {
+      "messages": [
+        {
+          "content": "/no_think\nno role"
+        },
+        {
+          "role": "User",
+          "content": "/no_think\nwrong case"
+        },
+        {
+          "role": "user",
+          "content": 23
+        }
+      ]
+    }
+  ],
+  "budget_cases": [
+    {
+      "name": "resident",
+      "pool": 80,
+      "main_gib": 60,
+      "draft_gib": 4,
+      "working_gib": 8,
+      "available_gib": 100,
+      "budget_gib": 20
+    },
+    {
+      "name": "draft-forces-streaming",
+      "pool": 78,
+      "main_gib": 60,
+      "draft_gib": 4,
+      "working_gib": 8,
+      "available_gib": 60,
+      "budget_gib": 6
+    },
+    {
+      "name": "context-counterexample",
+      "pool": 62,
+      "main_gib": 64,
+      "draft_gib": 0,
+      "working_gib": 8,
+      "available_gib": 50,
+      "budget_gib": 5
+    },
+    {
+      "name": "draft-accounting",
+      "pool": 62,
+      "main_gib": 60,
+      "draft_gib": 4,
+      "working_gib": 8,
+      "available_gib": 50,
+      "budget_gib": 5
+    },
+    {
+      "name": "no-pool",
+      "pool": 0,
+      "main_gib": 64,
+      "draft_gib": 0,
+      "working_gib": 8,
+      "available_gib": 50,
+      "budget_gib": 42
+    },
+    {
+      "name": "no-working-set",
+      "pool": 62,
+      "main_gib": 0,
+      "draft_gib": 0,
+      "working_gib": 0,
+      "available_gib": 50,
+      "budget_gib": null
+    },
+    {
+      "name": "no-capacity",
+      "pool": 62,
+      "main_gib": 64,
+      "draft_gib": 0,
+      "working_gib": 8,
+      "available_gib": 42,
+      "budget_gib": -3
+    }
+  ]
+}

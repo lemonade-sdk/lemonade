@@ -11,6 +11,7 @@ import { WorkspaceList, WorkspaceListRow } from './WorkspacePanels';
 import { backendCompactLabel, capabilityColor } from '../modelPresentation';
 import { scheduleIdleWork } from '../startupScheduler';
 import { useI18n, type Translate } from '../i18n';
+import { useServerRecipeNames } from '../hooks/useBackendCatalog';
 import ChatReadinessProgress from './ChatReadinessProgress';
 import ContextMeter from './ContextMeter';
 
@@ -1029,6 +1030,7 @@ const ChatView: React.FC<ChatViewProps> = ({
   onOpenModelDetails,
   onRefresh,
 }) => {
+  useServerRecipeNames();
   const { t } = useI18n();
   const [showLoadedOverview, setShowLoadedOverview] = useState(
     () => modelSelectionEpoch === 0,

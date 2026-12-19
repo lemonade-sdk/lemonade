@@ -483,13 +483,10 @@ src/cpp/
 │   ├── lemonade.manifest.in    # Windows manifest template
 │   ├── version.rc              # Windows version resource
 │   │
-│   ├── backends/               # Model backend implementations
+│   ├── backends/               # Backend registration and runtime
 │   │   ├── backend_utils.cpp     # Shared backend utilities
-│   │   ├── llamacpp_server.cpp   # Wraps llama.cpp for LLM inference (CPU/GPU)
-│   │   ├── fastflowlm_server.cpp # Wraps FastFlowLM for NPU inference
-│   │   ├── ryzenaiserver.cpp     # Wraps RyzenAI server for hybrid NPU
-│   │   ├── sd_server.cpp         # Wraps Stable Diffusion for image generation
-│   │   └── whisper_server.cpp    # Wraps whisper.cpp for audio transcription (CPU/NPU)
+│   │   ├── configured/           # ConfiguredServer: runs every backend from its JSON definition
+│   │   └── <stem>/               # Per-backend registration and engine-specific hooks
 │   │
 │   └── utils/                  # Utility functions
 │       ├── http_client.cpp     # HTTP client using libcurl
@@ -516,11 +513,8 @@ src/cpp/
 │   ├── version.h.in            # Version header template
 │   ├── backends/               # Backend headers
 │   │   ├── backend_utils.h       # Backend utilities
-│   │   ├── llamacpp_server.h     # LlamaCpp backend
-│   │   ├── fastflowlm_server.h   # FastFlowLM backend
-│   │   ├── ryzenaiserver.h       # RyzenAI backend
-│   │   ├── sd_server.h           # Stable Diffusion backend
-│   │   └── whisper_server.h      # Whisper backend
+│   │   ├── configured/           # Definition, catalog and ConfiguredServer headers
+│   │   └── <stem>/               # Per-backend registration declarations
 │   └── utils/                  # Utility headers
 │       ├── http_client.h       # HTTP client
 │       ├── json_utils.h        # JSON utilities

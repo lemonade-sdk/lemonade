@@ -302,9 +302,9 @@ int main() {
     const std::vector<std::string> allowed_escaping = {
         "src/cpp/include/lemon/backends/backend_ops.h",              // ArtifactFetchService
         "src/cpp/server/backends/backend_ops.cpp",                   // ArtifactRef, artifacts
+        "src/cpp/server/backends/configured/backend_artifact_services.cpp",  // interrupted_download
         "src/cpp/server/backends/loom/loom_server.cpp",              // the bundle's own layout
-        "src/cpp/server/backends/strata/strata_server.cpp",           // compatible-device memory pool
-        "src/cpp/server/backends/whispercpp/whispercpp_server.cpp",  // the lazy side cache
+        "src/cpp/server/backends/strata/strata_runtime.cpp",          // compatible-device memory pool
         "src/cpp/server/hf_variants.cpp",                            // variant reads via source
         "src/cpp/server/model_registry.cpp",                         // RegistryId
         "src/cpp/server/model_registry.h",                           // the adapter's own side
@@ -340,7 +340,6 @@ int main() {
         "src/cpp/include/lemon/model_manager.h",      // the aggregator S8 is shrinking
         "src/cpp/include/lemon/backend_manager.h",    // DownloadProgressCallback
         "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_models.h",  // flm discovery rows
-        "src/cpp/include/lemon/backends/fastflowlm/fastflowlm_server.h",  // RegistryId it passes
         "src/cpp/server/model_registry.h",            // the adapter's own side
         "src/cpp/include/lemon/server/download_manager.h",  // DownloadProgressCallback
     };
