@@ -220,7 +220,7 @@ struct CapabilitySignals {
 // capability defaults OFF — under-offering an input is safer than letting the
 // client attach an image the provider rejects (the per-model override covers
 // cases auto-detection can't).
-CapabilitySignals capability_labels(const json& m) {
+CapabilitySignals capability_labels(const json& m, const json* listed_array) {
     CapabilitySignals signals;
     auto& labels = signals.labels;
     if (!m.is_object()) return signals;
@@ -265,15 +265,17 @@ CapabilitySignals capability_labels(const json& m) {
         m, {"supports_tools", "function_calling", "supports_function_calling"});
     if (!tools_flag.has_value()) tools_flag = caps_boolean(m, "tool_calling");
     // An overlay that replaced a listing capabilities array with a
-    // model-info object stashes the array here; its string evidence still
-    // counts until an explicit decision decides.
-    const json caps_listed = m.value("capabilities_listed", json::array());
+    // model-info object passes that array out-of-band (never through
+    // provider JSON); its string evidence counts until an explicit
+    // decision decides.
     bool tools = tools_flag.value_or(
         array_has(params, "tools") || array_has(params, "tool_choice") ||
         array_has(caps, "tools") || array_has(caps, "function_calling") ||
         array_has(caps, "tool_calling") ||
-        array_has(caps_listed, "tools") || array_has(caps_listed, "function_calling") ||
-        array_has(caps_listed, "tool_calling") ||
+        (listed_array != nullptr &&
+         (array_has(*listed_array, "tools") ||
+          array_has(*listed_array, "function_calling") ||
+          array_has(*listed_array, "tool_calling"))) ||
         array_has(openai_params, "tools") || array_has(openai_params, "tool_choice"));
 
     std::optional<bool> reasoning_flag = explicit_flag(m, {"reasoning", "supports_reasoning"});
@@ -769,19 +771,22 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     const std::optional<bool> listing_reasoning =
         explicit_flag(listing, {"reasoning", "supports_reasoning"});
     json merged = listing;
+    // A model-info capabilities object replaces a listing capabilities
+    // array wholesale in the overlay below; the array's string evidence
+    // must survive that replacement, so it is passed to the reader
+    // out-of-band — never through provider JSON, where a provider could
+    // supply the same key itself. Only the object-overlay case needs it:
+    // with no model-info capabilities key the listing's array stays in
+    // `capabilities` itself, and with a model-info array the
+    // array-to-array precedence (model-info wins) applies. The model-info
+    // object stays in place — the tier parser and the temperature
+    // resolution read its nested values.
+    const json* listed_caps_array = nullptr;
     if (model_info != nullptr && model_info->is_object()) {
-        // A model-info capabilities object replaces a listing capabilities
-        // array wholesale below; the array's string evidence must survive
-        // the replacement, so it travels under a dedicated key the readers
-        // consult — but only for that object-overlay case: when model-info
-        // supplies an array too, the arrays follow the array-to-array
-        // precedence (model-info wins) and the listing's array must not
-        // leak back in. The model-info object stays in place — the tier
-        // parser and the temperature resolution read its nested values.
         const auto mi_caps = model_info->find("capabilities");
         if (listing.contains("capabilities") && listing["capabilities"].is_array() &&
             mi_caps != model_info->end() && mi_caps->is_object()) {
-            merged["capabilities_listed"] = listing["capabilities"];
+            listed_caps_array = &listing["capabilities"];
         }
         for (auto it = model_info->begin(); it != model_info->end(); ++it) {
             if (it.key() == "id" || it.value().is_null()) continue;
@@ -897,7 +902,7 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.type = ModelType::LLM;
     info.device = DEVICE_NONE;
     info.labels = chat_labels();
-    const auto signals = capability_labels(merged);
+    const auto signals = capability_labels(merged, listed_caps_array);
     for (auto& cap : signals.labels) {
         info.labels.push_back(std::move(cap));
     }

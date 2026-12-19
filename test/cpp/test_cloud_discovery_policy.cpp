@@ -1604,6 +1604,19 @@ int main() {
                     "round-trip: a model-info array replaces the listing array without restoring its evidence");
         }
         {
+            // The saved array never travels through provider JSON: a
+            // provider-supplied capabilities_listed key is ignored, with
+            // or without a model-info object overlay.
+            nlohmann::json listing = {
+                {"id", "smuggled"}, {"supports_chat", true},
+                {"capabilities_listed", nlohmann::json::array({"tools"})}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "tool-calling"),
+                    "round-trip: a provider-supplied capabilities_listed key is ignored");
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: the smuggled key stays ignored under an object overlay too");
+        }
+        {
             // Tier evidence is the parsed result: a raw list of
             // unrecognized names is not reasoning evidence.
             nlohmann::json listing = {
