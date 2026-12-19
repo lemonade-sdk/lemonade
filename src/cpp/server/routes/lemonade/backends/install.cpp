@@ -76,7 +76,7 @@ ordered_json install_schema() {
             "auth_header_name": {"type": "string", "description": "The header that carries the API key."},
             "auth_header_prefix": {"type": "string", "description": "The text before the key in that header."},
             "wire_format": {"enum": ["openai", "anthropic"], "description": "The API the provider speaks: `openai` or `anthropic`."},
-            "models_discovered": {"type": "integer", "description": "Chat models discovered with the resolved API key; `0` when no key resolves."},
+            "models_discovered": {"type": "integer", "description": "Chat models the provider holds in the catalog after this request's discovery; a refresh that raced a concurrent auth change reports the retained rows instead of its own fetch. `0` when no key resolves."},
             "auth_state": {
                 "type": "object",
                 "description": "Which API keys are set for the provider.",
@@ -380,9 +380,11 @@ private:
 
         // An api_key makes this install and auth in one call. The provider's environment
         // variable still wins: the key is not stored, and the install succeeds anyway.
+        // The save is ordered against the auth-clear transition like any key save.
         bool runtime_key_stored = false;
         if (!api_key.empty()) {
-            runtime_key_stored = registry.set_runtime_key(provider, api_key);
+            ctx_.model_manager->with_auth_transition(
+                [&] { runtime_key_stored = registry.set_runtime_key(provider, api_key); });
         }
 
         // Install means registered, not verified: discovery may find nothing, and

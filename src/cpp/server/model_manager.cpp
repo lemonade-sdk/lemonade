@@ -918,6 +918,11 @@ std::size_t ModelManager::evict_cloud_models(const std::string& provider) {
     return cloud_rows_.evict(provider);
 }
 
+void ModelManager::with_auth_transition(const std::function<void()>& transition) {
+    std::lock_guard<std::mutex> lock(auth_transition_mutex_);
+    transition();
+}
+
 std::size_t ModelManager::count_cloud_models(const std::string& provider) const {
     return cloud_rows_.count(provider);
 }

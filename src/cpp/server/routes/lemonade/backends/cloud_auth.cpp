@@ -58,7 +58,7 @@ public:
                         "runtime_key_set": {"type": "boolean", "description": "Whether a key is held in `lemond`'s memory."}
                     }
                 },
-                "models_discovered": {"type": "integer", "description": "Chat models discovered with the key; `0` when discovery fails."},
+                "models_discovered": {"type": "integer", "description": "Chat models the provider holds in the catalog after this request's discovery; a refresh that raced a concurrent auth change reports the retained rows instead of its own fetch. `0` when discovery fails."},
                 "warnings": {"type": "array", "items": {"type": "string"}, "description": "Present when the provider's base URL is `http://`."},
                 "warning": {"type": "string", "description": "The warnings joined into one string, for older clients."}
             }
@@ -105,11 +105,24 @@ public:
                 }
             }
 
+            // The key save is ordered against the auth-clear transition: a clear
+            // that is mid-check cannot evict a key stored here, and a clear
+            // that already evicted cannot race this save's eviction guard.
+            // The save's own discovery fetch runs after the lock — it can
+            // take 15 s and needs no ordering.
+            bool stored = false;
+            std::string env_name;
+            ctx_.model_manager->with_auth_transition([&] {
+                stored = registry.set_runtime_key(provider, api_key);
+                if (!stored) {
+                    env_name = CloudProviderRegistry::env_var_name(provider);
+                }
+            });
+
             // The environment variable wins over a runtime key, so refusing with 409
             // tells the caller its POST had no effect.
-            if (!registry.set_runtime_key(provider, api_key)) {
+            if (!stored) {
                 res.status = kAuthConflict.status;
-                const auto env_name = CloudProviderRegistry::env_var_name(provider);
                 json error = {{"error", {
                     {"message", env_name + " is set in the lemond process; the env var "
                                 "takes precedence and the supplied API key was not stored."},

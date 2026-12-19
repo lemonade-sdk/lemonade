@@ -119,7 +119,13 @@ public:
                     }
                 }
                 bool removed = ctx_.cloud_registry->uninstall(provider);
-                size_t evicted = ctx_.model_manager->evict_cloud_models(provider);
+                // The eviction is ordered against a concurrent key save: a
+                // re-install of the same provider must not have its
+                // discovery cancelled by this uninstall's stale generation
+                // bump.
+                size_t evicted = 0;
+                ctx_.model_manager->with_auth_transition(
+                    [&] { evicted = ctx_.model_manager->evict_cloud_models(provider); });
                 if (!removed) {
                     write_provider_not_installed(res, provider);
                     return;
