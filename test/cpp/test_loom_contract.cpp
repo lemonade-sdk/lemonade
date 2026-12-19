@@ -1,45 +1,65 @@
 // Proves the loom recipe's bundle planning, launch, request shaping, readiness,
-// install, catalog and cache layout contracts without a GPU, a network or a
+// install, catalog and cache layout contracts without a GPU, an external network or a
 // running loom-serve.
 
 #include "lemon/backend_manager.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/hf_cache_util.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/backends/loom/loom_server.h"
 #include "lemon/config_file.h"
+#include "lemon/error_types.h"
+#include "lemon/models/fetchable_repository.h"
 #include "lemon/models/json_catalog.h"
+#include "lemon/models/scan_catalog.h"
 #include "lemon/router.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
+#include "lemon/utils/http_security_policy.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include "lemon/wrapped_server.h"
 
 #include "support/test_state_isolation.h"
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 #ifdef __linux__
 #include <csignal>
 #endif
 
 namespace lemon {
+
+namespace models {
+std::unique_ptr<FetchableRepository> fixture_with_listing(
+    const ArtifactRef& ref, std::function<void(RepoListing&)> adjust);
+}
 
 struct LoomRouterTestHook {
     static void add_server(Router& router, std::unique_ptr<WrappedServer> server) {
@@ -1071,6 +1091,21 @@ void check_system_backend() {
         lemon::LoomRouterTestHook::add_server(router, std::move(explicit_hrx));
         lemon::LoomRouterTestHook::add_server(router, std::move(other_recipe));
 
+        const auto absent = router.prepare_unload_for_delete("New-Loom");
+        lemon::LoomRouterTestHook::add_server(router, std::make_unique<StubLoomServer>(
+            "New-Loom", lemon::RecipeOptions("loom", json::object()), "system"));
+        check("A delete started without a runtime cannot unload a later one",
+              throws_exception(absent) && lemon::LoomRouterTestHook::is_loaded(router, "New-Loom"));
+        const auto unload = router.prepare_unload_for_delete("Other-Llama");
+        unload();
+        check("Deletion releases the original runtime",
+              !lemon::LoomRouterTestHook::is_loaded(router, "Other-Llama"));
+        unload();
+        lemon::LoomRouterTestHook::add_server(router, std::make_unique<StubLoomServer>(
+            "Other-Llama", lemon::RecipeOptions("llamacpp", json::object()), ""));
+        check("A delete retry refuses to evict a replacement runtime",
+              throws_exception(unload) && lemon::LoomRouterTestHook::is_loaded(router, "Other-Llama"));
+
         router.unload_models_for_backend("loom", "hrx");
 
         check("Uninstalling loom:hrx keeps auto-loaded loom:system models running",
@@ -1243,6 +1278,1015 @@ fs::path relocate_bundle(FixtureHub& hub, const fs::path& extra) {
     return moved;
 }
 
+class LocalBundleFetch : public lemon::models::ArtifactFetchService {
+public:
+    explicit LocalBundleFetch(std::function<void(lemon::models::RepoListing&)> adjust)
+        : adjust_(std::move(adjust)) {}
+
+    explicit LocalBundleFetch(
+        lemon::utils::HttpSecurityPolicy policy = lemon::utils::HttpSecurityPolicy::ExternalHttpsOnly)
+        : policy_(policy) {}
+
+    lemon::models::RegistryId download_source_for(const lemon::ModelInfo&) const override {
+        return lemon::models::huggingface_descriptor().id;
+    }
+
+    void fetch_registry_artifacts(const lemon::ModelInfo&, lemon::DownloadProgressCallback,
+                                  const lemon::utils::CancelToken&) override {
+        throw std::logic_error("Expected a self-managed pull");
+    }
+
+    std::unique_ptr<lemon::models::FetchableRepository> repository_for(
+        const lemon::models::ArtifactRef& ref) const override {
+        if (adjust_) return lemon::models::fixture_with_listing(ref, adjust_);
+        return lemon::models::create_repository(lemon::models::RegistryId("fixture-hub"), ref);
+    }
+
+    lemon::utils::HttpSecurityPolicy http_security_policy() const override { return policy_; }
+
+private:
+    std::function<void(lemon::models::RepoListing&)> adjust_;
+    lemon::utils::HttpSecurityPolicy policy_ = lemon::utils::HttpSecurityPolicy::ExternalHttpsOnly;
+};
+
+void check_bundle_update() {
+    FixtureHub hub("loom_update");
+    hub.write_bundle();
+    hub.write_card_only("preview");
+    hub.write_ref_main("preview");
+    const fs::path weight = "parameter/model.gguf";
+    FixtureHub::write(hub.snapshot() / weight, "GGUFa");
+    const auto extra = lemon::test::make_scratch_dir("loom_extra");
+    const auto cache = relocate_bundle(hub, extra);
+    ExtraModelsDirScope scope(extra);
+
+    const auto remote = lemon::test::make_scratch_dir("loom_registry");
+    lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ROOT", remote.string());
+    lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ENDPOINT", "");
+    const auto repo = remote / FixtureHub::kBundleRepo;
+    const auto old = cache / "snapshots" / FixtureHub::kSnapshot;
+    fs::create_directories(repo.parent_path());
+    fs::copy(old, repo, fs::copy_options::recursive);
+    fs::remove_all(repo / "parameter");
+    json lock = FixtureHub::lock();
+    lock["files"][0]["size"] = 5;
+    lock["files"][0]["sha256"] = "5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab";
+    lock["files"][1]["sha256"] = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    FixtureHub::write(repo / "model.json.lock", lock.dump());
+    FixtureHub::write(old / "model.json.lock", lock.dump());
+
+    LocalBundleFetch fetch;
+    lemon::backends::BackendOpsContext context;
+    context.fetch = &fetch;
+    const auto pull = [&] { loom::ops()->download_model(FixtureHub::model(), false, {}, context); };
+    const auto ref = [&] { return lemon::backends::hf_cache::read_ref_main(cache); };
+
+    const auto main = cache / "refs" / "main";
+    const auto rejected = [&] {
+        try {
+            pull();
+        } catch (const lemon::ConfigurationException&) {
+            return true;
+        }
+        return false;
+    };
+    lemon::models::ArtifactRef request;
+    request.repo_id = FixtureHub::kBundleRepo;
+    const auto fixture_revision = [&] {
+        return fetch.repository_for(request)->list(request.repo_id).revision.id;
+    };
+
+    fs::remove(repo / "program/llm.loom");
+    const auto missing_program_rev = fixture_revision();
+    check("A missing program leaves the fallback snapshot selected and installs no snapshot",
+          throws_exception(pull) && ref() == "preview" && FixtureHub::resolved() == old &&
+              !fs::exists(cache / "snapshots" / missing_program_rev));
+    FixtureHub::write(repo / "program/llm.loom", "l");
+
+    FixtureHub::write(repo / "tokenizer.json", "!!");
+    const auto bad_lock_rev = fixture_revision();
+    check("A bad lock leaves the fallback snapshot selected and installs no snapshot",
+          throws_exception(pull) && ref() == "preview" && FixtureHub::resolved() == old &&
+              !fs::exists(cache / "snapshots" / bad_lock_rev));
+    FixtureHub::write(repo / "tokenizer.json", "{}");
+
+    const auto revision = fixture_revision();
+    const auto incoming = cache / "snapshots" / revision;
+    check("Rejected snapshots stay outside the fallback search", !fs::exists(incoming));
+    const auto staging = cache / ".lemonade-loom-update";
+    const auto stage = staging / "work";
+    const auto pending = staging / "pending" / revision;
+    FixtureHub::write(pending, revision);
+    fs::copy(old, incoming, fs::copy_options::recursive);
+    fs::last_write_time(incoming, fs::last_write_time(old) + std::chrono::seconds(5));
+    const auto legacy = cache / "snapshots/.lemonade-loom-copy";
+    const auto nested_copy = incoming / "parameter/.lemonade-loom-copy";
+    const auto unowned = incoming / "program/.lemonade-loom-copy";
+    const auto unrelated = unowned / "payload/file.partial";
+    for (const auto& dir : {legacy, nested_copy}) {
+        FixtureHub::write(dir / ".lemonade-scratch-v1", "");
+        FixtureHub::write(dir / "payload/file.partial", "interrupted");
+    }
+    FixtureHub::write(unrelated, "operator");
+    check("Fallback ignores a complete snapshot until its ref commits", FixtureHub::resolved() == old);
+    pull();
+    check("Retry commits a complete pending revision", !fs::exists(pending) && ref() == revision);
+    check("A retry with nothing to install reclaims only owned payloads",
+          !fs::exists(legacy / "payload") && !fs::exists(nested_copy / "payload") &&
+              fs::exists(unrelated));
+
+    const auto late_conflict = [&](const fs::path& input, const std::string& previous) {
+        fs::remove(main);
+        if (!previous.empty()) FixtureHub::write(main, previous);
+        const auto target = incoming / input;
+        const auto copy = target.parent_path() / ".lemonade-loom-copy/payload/file";
+        fs::remove(target);
+        bool inserted = false;
+        context.cancel.should_cancel = [&] {
+            if (!inserted && fs::exists(copy)) {
+                FixtureHub::write(target, "operator");
+                inserted = true;
+            }
+            return false;
+        };
+        const bool failed = rejected();
+        context.cancel = {};
+        check("Late conflict preserves the competing " + input.string(),
+              inserted && failed && fs::file_size(target) == 8 && !fs::exists(copy));
+        check("Failed activation restores the prior ref for " + input.string(),
+              ref() == previous && fs::exists(main) == !previous.empty() &&
+                  fs::exists(pending) && FixtureHub::resolved() == old);
+        fs::remove(target);
+        pull();
+        check("Retry completes after removing the conflicting " + input.string(),
+              !fs::exists(pending) && ref() == revision && FixtureHub::resolved() == incoming);
+    };
+    fs::remove_all(unowned);
+    late_conflict(weight, "preview");
+    late_conflict("program/llm.loom", "");
+    late_conflict("model.json", FixtureHub::kSnapshot);
+
+    const auto journal = main.parent_path() / ".lemonade-loom-ref";
+    FixtureHub::write(journal / "previous", "preview");
+    FixtureHub::write(journal / "undo", revision);
+    FixtureHub::write(pending, revision);
+    FixtureHub::write(incoming / "tokenizer.json", "!!");
+    check("After a crash the old ref returns even if another error stops the retry",
+          rejected() && ref() == "preview" && fs::exists(pending) &&
+              !fs::exists(journal / "undo") && FixtureHub::resolved() == old);
+    FixtureHub::write(journal / "previous", "preview");
+    FixtureHub::write(journal / "undo", revision);
+    FixtureHub::write(main, FixtureHub::kSnapshot);
+    check("Recovery respects a ref changed by another writer",
+          rejected() && ref() == FixtureHub::kSnapshot && !fs::exists(journal / "undo"));
+    fs::remove(pending);
+
+    FixtureHub::write(main, "preview");
+    fs::remove_all(incoming);
+    size_t previous_bytes = 0;
+    const auto pause = [&] {
+        loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {
+            if (progress.file != "program/llm.loom" || !progress.bytes_downloaded) return true;
+            previous_bytes = progress.bytes_previously_downloaded;
+            return false;
+        }, context);
+    };
+    const auto saved = stage / revision / "program/llm.loom.partial";
+    check("A paused pull keeps its partial outside snapshots",
+          throws_exception(pause) && fs::exists(saved) && FixtureHub::resolved() == old);
+    check("A retry sees the bytes saved for this revision", throws_exception(pause) && previous_bytes == 1);
+    fs::remove(saved);
+    fs::create_hard_link(old / weight, saved);
+    check("A resumed transfer cannot write through a link to an installed weight",
+          throws_exception(pause) && previous_bytes == 0 && fs::file_size(old / weight) == 5);
+#ifndef _WIN32
+    fs::create_directory_symlink(remote, incoming);
+    check("An incoming revision link cannot redirect writes",
+          rejected() && !fs::exists(remote / "model.json") && ref() == "preview");
+    fs::remove(incoming);
+#endif
+    fs::remove(main);
+    fs::create_directory(main);
+    check("Failed ref replacement keeps the new snapshot hidden behind pending",
+          rejected() && fs::is_directory(main) && fs::exists(pending) &&
+              FixtureHub::resolved() == old);
+    check("Readers without pending support still see an incomplete snapshot",
+          !fs::exists(incoming / "model.json") && fs::exists(incoming / weight));
+    fs::remove(main);
+    const auto outside = remote / "outside";
+    FixtureHub::write(outside, "preview");
+#ifdef _WIN32
+    fs::create_hard_link(outside, main);
+#else
+    fs::create_symlink(outside, main);
+#endif
+    bool transferred_on_pending_commit = false;
+    loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {
+        if (!progress.file.empty()) transferred_on_pending_commit = true;
+        return true;
+    }, context);
+    check("Retrying after ref replacement failure commits without transferring weights again",
+          !transferred_on_pending_commit && !fs::exists(pending) && ref() == revision &&
+              FixtureHub::resolved() == incoming);
+    check("Activation replaces the ref without writing through it",
+          !fs::equivalent(main, outside) && fs::file_size(outside) == 7);
+
+    FixtureHub::write(main, "preview");
+    fs::remove_all(incoming);
+    const auto partial = stage / "obsolete" / "old.partial";
+    FixtureHub::write(partial, "interrupted");
+    const auto obsolete = cache / "snapshots/obsolete/parameter/.lemonade-loom-copy";
+    FixtureHub::write(obsolete / ".lemonade-scratch-v1", "");
+    FixtureHub::write(obsolete / "payload/file.partial", "interrupted");
+    bool checked_owner = false;
+    loom::ops()->download_model(FixtureHub::model(), false, [&](const auto&) {
+        if (!checked_owner) {
+            checked_owner = true;
+            check("A retry reclaims abandoned bytes before transfer",
+                  !fs::exists(partial) && !fs::exists(obsolete / "payload"));
+            check("Another pull cannot reclaim a live stage",
+                  fs::exists(stage / revision / "model.json") && rejected());
+        }
+        return true;
+    }, context);
+    check("The owner releases its stage after activation", checked_owner && !fs::exists(stage));
+    check("An update activates the new revision where the bundle was found",
+          ref() == revision && FixtureHub::resolved() == incoming &&
+              !fs::exists(hub.bundle_cache()));
+    check("The new snapshot reuses the previous weights without fetching them",
+          fs::exists(old / weight) && fs::file_size(incoming / weight) == 5);
+    check("Snapshots in the same extra cache share unchanged weights",
+          fs::equivalent(old / weight, incoming / weight));
+    for (const auto& active : {revision, std::string(FixtureHub::kSnapshot)}) {
+        FixtureHub::write(main, active);
+        int polls = 0;
+        context.cancel.should_cancel = [&] { return ++polls >= 2; };
+        check("Cancellation while verifying an existing revision stops the pull",
+              throws_exception(pull) && polls >= 2 && ref() == active);
+        context.cancel = {};
+    }
+    FixtureHub::write(main, revision);
+    const auto stamp = fs::last_write_time(main);
+#ifndef _WIN32
+    if (::geteuid() != 0) {
+        FixtureHub::write(journal / "undo", revision);
+        FixtureHub::write(journal / "previous", "preview");
+        fs::permissions(journal, fs::perms::owner_read | fs::perms::owner_exec);
+        const bool committed = !throws_exception(pull);
+        fs::permissions(journal, fs::perms::owner_all);
+        check("A cleanup error after commit leaves the revision active",
+              committed && ref() == revision && fs::exists(journal / "undo"));
+        pull();
+        check("A later pull retries cleanup without rolling back a committed ref",
+              ref() == revision && !fs::exists(journal / "undo") && !fs::exists(journal / "previous"));
+    }
+#endif
+    FixtureHub::write(partial, "interrupted");
+    pull();
+    check("A current pull reclaims abandoned work", !fs::exists(stage));
+    auto invalid_lock = lock;
+    invalid_lock["files"][0]["sha256"] =
+        "f3c16f525a1b7c204fc953d6d7db7168d84ebf4902f83c3a37d113b18c28981f";
+    FixtureHub::write(incoming / weight, "bogus");
+    FixtureHub::write(incoming / "model.json.lock", invalid_lock.dump());
+    check("A matching digest cannot make an invalid GGUF reusable", rejected());
+    FixtureHub::write(incoming / weight, "GGUFa");
+    FixtureHub::write(incoming / "model.json.lock", lock.dump());
+#ifndef _WIN32
+    fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+    pull();
+#ifndef _WIN32
+    fs::permissions(cache, fs::perms::owner_all);
+#endif
+    check("A current bundle needs no ref write", fs::last_write_time(main) == stamp);
+    FixtureHub::write(incoming / "tokenizer.json", "!!");
+    check("An explicit pull detects same-size corruption", rejected());
+    FixtureHub::write(incoming / "tokenizer.json", "{}");
+
+    const auto nested = cache / "managed";
+    lemon::utils::set_models_dir(nested.string());
+    const auto managed = nested / cache.filename();
+    fs::create_directories(managed / "snapshots");
+    fs::copy(incoming, managed / "snapshots" / ref(), fs::copy_options::recursive);
+    fs::remove(managed / "snapshots" / ref() / weight);
+    const auto origin = extra / hub.gguf_cache().filename() / "snapshots" /
+                        FixtureHub::kGgufRevision / "model.gguf";
+    FixtureHub::write(origin, "GGUFa");
+    FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+    const auto abandoned = managed / "snapshots/older/parameter/.lemonade-loom-copy";
+    const auto marker = abandoned / ".lemonade-scratch-v1";
+    const auto payload = abandoned / "payload/file.partial";
+    FixtureHub::write(marker, "");
+    FixtureHub::write(payload, "interrupted");
+#ifndef _WIN32
+    {
+        std::unique_ptr<FILE, int (*)(FILE*)> held(std::fopen(marker.c_str(), "r+"), std::fclose);
+        check("Hold the load's private workspace lock",
+              held && flock(fileno(held.get()), LOCK_EX | LOCK_NB) == 0);
+        fs::permissions(nested, fs::perms::owner_read | fs::perms::owner_exec);
+        const bool completed = !throws_exception(pull);
+        fs::permissions(nested, fs::perms::owner_all);
+        check("A writable managed repository needs no new sibling to update",
+              completed && fs::exists(managed / "snapshots" / ref() / weight));
+        check("A pull leaves a live copy in an older snapshot alone", fs::exists(payload));
+    }
+#endif
+    bool unloaded = false;
+    const auto remove_managed = [&] {
+        loom::ops()->remove_self_managed_model(FixtureHub::model(), [&] { unloaded = true; });
+    };
+    bool delete_blocked = false;
+    context.cancel.should_cancel = [&] {
+        if (!delete_blocked && fs::exists(managed / ".lemonade-loom-update/work")) {
+            delete_blocked = throws_exception(remove_managed);
+        }
+        return false;
+    };
+    pull();
+    context.cancel = {};
+    check("A busy delete leaves inference running", delete_blocked && !unloaded);
+    check("An old load's abandoned copy is reclaimed after the lock is released",
+          !fs::exists(payload));
+    check("A nested managed cache takes precedence and gains its missing weight",
+          FixtureHub::resolved() == managed / "snapshots" / ref() &&
+              fs::exists(FixtureHub::resolved() / weight));
+    check("A managed bundle copies a missing weight from the extra origin repository",
+          !fs::equivalent(FixtureHub::resolved() / weight, origin));
+    remove_managed();
+    check("Deleting the managed copy unloads it and preserves the moved bundle",
+          unloaded && !fs::exists(managed) && FixtureHub::resolved() == incoming);
+#ifndef _WIN32
+    if (const char* volume = std::getenv("LEMONADE_TEST_SECOND_VOLUME")) {
+        const auto snapshots = fs::path(volume) / remote.parent_path().filename();
+        if (!fs::create_directory(snapshots)) {
+            throw std::runtime_error("Expected a fresh snapshot directory");
+        }
+        fs::create_directories(managed);
+        fs::create_directory_symlink(snapshots, managed / "snapshots");
+        fs::copy(old, snapshots / FixtureHub::kSnapshot, fs::copy_options::recursive);
+        std::error_code ec;
+        fs::create_hard_link(main, snapshots / "probe", ec);
+        check("Snapshot volume prevents hard links from staging", ec == std::errc::cross_device_link);
+        pull();
+        const auto installed = snapshots / revision;
+        std::string bytes;
+        std::ifstream(installed / weight, std::ios::binary) >> bytes;
+        check("Cross-device activation copies the weight and removes both scratch payloads",
+              fs::equivalent(FixtureHub::resolved(), installed) && bytes == "GGUFa" &&
+                  !fs::exists(installed / "parameter/.lemonade-loom-copy/payload") &&
+                  !fs::exists(installed / ".lemonade-loom-copy/payload"));
+        remove_managed();
+        fs::remove_all(snapshots);
+    }
+#endif
+    FixtureHub::write(repo / weight, "GGUFb");
+    bool listed_weight = false;
+    loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& progress) {
+        if (progress.file == weight.generic_string()) listed_weight = true;
+        return true;
+    }, context);
+    const auto current = FixtureHub::resolved();
+    std::string digest_error;
+    check("Only the lock supplies a weight also listed by the bundle",
+          !listed_weight && current != incoming &&
+              lemon::utils::HttpClient::verify_file_digest(
+                  (current / weight).string(), "sha256", lock["files"][0]["sha256"], digest_error));
+    check("Verifying the new revision applies the same origin policy", !throws_exception(pull));
+    fs::remove_all(repo / "parameter");
+    ExtraModelsDirScope no_extra({});
+    FixtureHub::write(repo / "tokenizer.json", "!!");
+    check("A managed pull cannot expose a snapshot that failed its lock",
+          throws_exception(pull) && !FixtureHub::downloaded());
+    lemon::utils::set_models_dir("");
+}
+
+struct RecordedRequest {
+    std::string range;
+    int status = 0;
+    std::size_t bytes_sent = 0;
+    bool complete = false;
+};
+
+void check_bundle_http_resume() {
+    const std::string w1_body = "GGUF" + std::string(65532, '1');
+    const std::string w2_body = "GGUF" + std::string(65532, '2');
+    const std::string w1_corrupt = "GGUF" + std::string(65532, '9');
+    constexpr const char* kW1Sha =
+        "1c7fef010739d4ab33e6d588f25c0eeb02e84f1175b567dd1fef81de65046bea";
+    constexpr const char* kW2Sha =
+        "71bec9938914b86f5e96bcf08a1370d2db52fa3964832f04c7d30593b324e646";
+    constexpr const char* kTokSha =
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+    FixtureHub hub("loom_http_resume");
+    hub.write_bundle();
+    const fs::path old_weight = "parameter/model.gguf";
+    FixtureHub::write(hub.snapshot() / old_weight, "GGUFa");
+    json old_lock = FixtureHub::lock();
+    old_lock["files"][0]["size"] = 5;
+    old_lock["files"][0]["sha256"] =
+        "5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab";
+    old_lock["files"][1]["sha256"] = kTokSha;
+    FixtureHub::write(hub.snapshot() / "model.json.lock", old_lock.dump());
+    hub.write_ref_main(FixtureHub::kSnapshot);
+
+    const auto extra = lemon::test::make_scratch_dir("loom_http_extra");
+    const auto cache = relocate_bundle(hub, extra);
+    ExtraModelsDirScope scope(extra);
+    const auto old_snap = cache / "snapshots" / FixtureHub::kSnapshot;
+
+    const auto remote = lemon::test::make_scratch_dir("loom_http_remote");
+    const auto repo = remote / FixtureHub::kBundleRepo;
+    json two_weight_card = FixtureHub::card();
+    two_weight_card["variants"]["gguf"]["services"]["chat"]["parameters"]["model"]["files"] =
+        json::array({
+            {{"path", "parameter/w1.gguf"}, {"format", "gguf"}, {"origin", "@checkpoint/w1.gguf"}},
+            {{"path", "parameter/w2.gguf"}, {"format", "gguf"}, {"origin", "@checkpoint/w2.gguf"}},
+        });
+    json two_weight_lock = {
+        {"schema_version", 2},
+        {"files",
+         {
+             {{"origin", "@checkpoint/w1.gguf"}, {"size", w1_body.size()}, {"sha256", kW1Sha}},
+             {{"origin", "@checkpoint/w2.gguf"}, {"size", w2_body.size()}, {"sha256", kW2Sha}},
+             {{"origin", "tokenizer.json"}, {"size", 2}, {"sha256", kTokSha}},
+         }},
+    };
+    FixtureHub::write(repo / "model.json", two_weight_card.dump());
+    FixtureHub::write(repo / "model.json.lock", two_weight_lock.dump());
+    FixtureHub::write(repo / "tokenizer.json", "{}");
+    FixtureHub::write(repo / "weights.loom", "w");
+    FixtureHub::write(repo / "program/prepare.loom", "p");
+    FixtureHub::write(repo / "program/llm.loom", "l");
+
+    std::mutex mu;
+    std::condition_variable response_finished;
+    std::map<std::string, std::vector<RecordedRequest>> requests;
+    std::map<const httplib::Request*, std::size_t> request_indices;
+    std::atomic<bool> drip_w2{true};
+
+    httplib::Server server;
+    server.set_mount_point("/" + std::string(FixtureHub::kBundleRepo), repo.string());
+    server.Get(R"(/fixture-org/Fixture-GGUF/w[12]\.gguf)", [&](const auto& req, auto& res) {
+        const auto rel = req.path.substr(1);
+        const bool second = rel == "fixture-org/Fixture-GGUF/w2.gguf";
+        const auto& body = second ? w2_body : w1_body;
+        const bool slow = second && drip_w2;
+        std::size_t index;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto& records = requests[rel];
+            index = records.size();
+            records.push_back({req.get_header_value("Range")});
+            request_indices.emplace(&req, index);
+        }
+        res.set_content_provider(body.size(), "application/octet-stream",
+            [&, body, rel, slow, index](size_t offset, size_t length, httplib::DataSink& sink) {
+                const auto n = slow ? (std::min)(length, size_t{4096}) : length;
+                if (!sink.write(body.data() + offset, n)) return false;
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    requests.at(rel)[index].bytes_sent += n;
+                }
+                if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                return true;
+            },
+            [&, rel, index](bool) {
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    requests.at(rel)[index].complete = true;
+                }
+                response_finished.notify_all();
+            });
+    });
+    server.set_post_routing_handler([&](const auto& req, auto& res) {
+        std::lock_guard<std::mutex> lock(mu);
+        const auto index = request_indices.find(&req);
+        if (index == request_indices.end()) return;
+        requests.at(req.path.substr(1))[index->second].status = res.status;
+        request_indices.erase(index);
+    });
+
+    const int port = server.bind_to_any_port("127.0.0.1");
+    if (port < 0) throw std::runtime_error("Cannot bind loopback server");
+    struct ServerGuard {
+        httplib::Server& srv;
+        std::thread thread;
+        ~ServerGuard() {
+            srv.stop();
+            if (thread.joinable()) thread.join();
+            lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ENDPOINT", "");
+        }
+    } guard{server, std::thread([&] { server.listen_after_bind(); })};
+    server.wait_until_ready();
+    const std::string endpoint = "http://127.0.0.1:" + std::to_string(port);
+    lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ROOT", remote.string());
+    lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ENDPOINT", endpoint);
+
+    LocalBundleFetch fetch(lemon::utils::HttpSecurityPolicy::TrustedLoopback);
+    lemon::backends::BackendOpsContext ctx;
+    ctx.fetch = &fetch;
+
+    lemon::models::ArtifactRef ref_req;
+    ref_req.repo_id = FixtureHub::kBundleRepo;
+    const std::string rev_b = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+    const fs::path work_b = cache / ".lemonade-loom-update" / "work" / rev_b;
+    const fs::path snap_b = cache / "snapshots" / rev_b;
+
+    std::atomic<bool> cancel_flag{false};
+    ctx.cancel.flag = &cancel_flag;
+    bool paused_mid_w2 = false;
+    check("First pull pauses partway through the second HTTP weight",
+          throws_exception([&] {
+              loom::ops()->download_model(
+                  FixtureHub::model(), false,
+                  [&](const lemon::DownloadProgress& progress) {
+                      if (progress.file == "parameter/w2.gguf" &&
+                          progress.bytes_downloaded >= 8192 &&
+                          progress.bytes_downloaded < w2_body.size()) {
+                          paused_mid_w2 = true;
+                          cancel_flag.store(true);
+                          return false;
+                      }
+                      return true;
+                  },
+                  ctx);
+          }) && paused_mid_w2);
+
+    const fs::path w1_staged = work_b / "parameter/w1.gguf";
+    const fs::path w2_partial = work_b / "parameter/w2.gguf.partial";
+    const std::size_t saved_n =
+        fs::exists(w2_partial) ? static_cast<std::size_t>(fs::file_size(w2_partial)) : 0;
+    check("Paused HTTP pull keeps completed W1 and partial W2 outside snapshots",
+          fs::exists(w1_staged) && fs::file_size(w1_staged) == w1_body.size() &&
+              saved_n > 0 && saved_n < w2_body.size() && FixtureHub::resolved() == old_snap &&
+              !fs::exists(snap_b));
+    check("Generic scanner omits paused staged weights",
+          lemon::models::ScanCatalog::for_dir(extra.string()).enumerate({}).empty());
+
+    drip_w2.store(false);
+    cancel_flag.store(false);
+    ctx.cancel = {};
+    loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+
+    std::size_t w1_hits = 0;
+    std::vector<RecordedRequest> w2_reqs;
+    bool resumed_response_finished;
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        const auto& w2 = requests["fixture-org/Fixture-GGUF/w2.gguf"];
+        resumed_response_finished = response_finished.wait_for(
+            lock, std::chrono::seconds(5), [&] { return w2.size() >= 2 && w2[1].complete; });
+        w1_hits = requests["fixture-org/Fixture-GGUF/w1.gguf"].size();
+        w2_reqs = w2;
+    }
+    check("Resumed HTTP pull reuses verified completed W1 without downloading it again",
+          w1_hits == 1);
+    check("Resumed HTTP pull sends Range at saved offset and receives only remaining W2 bytes",
+          resumed_response_finished && w2_reqs.size() == 2 &&
+              w2_reqs[1].range == "bytes=" + std::to_string(saved_n) + "-" &&
+              w2_reqs[1].status == 206 &&
+              w2_reqs[1].bytes_sent == w2_body.size() - saved_n);
+    std::string digest_err;
+    check("Resumed HTTP pull commits valid W1 and W2 with no orphan scan imports",
+          lemon::backends::hf_cache::read_ref_main(cache) == rev_b &&
+              FixtureHub::resolved() == snap_b &&
+              lemon::utils::HttpClient::verify_file_digest(
+                  (snap_b / "parameter/w1.gguf").string(), "sha256", kW1Sha, digest_err) &&
+              lemon::utils::HttpClient::verify_file_digest(
+                  (snap_b / "parameter/w2.gguf").string(), "sha256", kW2Sha, digest_err) &&
+              lemon::models::ScanCatalog::for_dir(extra.string()).enumerate({}).empty());
+
+    FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+    fs::remove_all(snap_b);
+    FixtureHub::write(w1_staged, w1_corrupt);
+    loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        w1_hits = requests["fixture-org/Fixture-GGUF/w1.gguf"].size();
+    }
+    check("Same-size corrupted W1 in work is rejected and transferred again",
+          w1_hits == 2 &&
+              lemon::utils::HttpClient::verify_file_digest(
+                  (snap_b / "parameter/w1.gguf").string(), "sha256", kW1Sha, digest_err));
+
+    lemon::utils::set_models_dir("");
+}
+
+bool independent_weights(const fs::path& managed, const fs::path& extra) {
+    FixtureHub::write(extra, "GGUFx");
+    std::string bytes;
+    std::ifstream(managed, std::ios::binary) >> bytes;
+    FixtureHub::write(extra, "GGUFa");
+    return bytes == "GGUFa" && !fs::equivalent(managed, extra);
+}
+
+void check_card_only_and_recovery() {
+    const auto card = FixtureHub::card().dump();
+    constexpr const char* kFixedCardSha =
+        "be2635ce0c4a642859024f9594b9d986116c64944ac7e222ab8a415a8dfd8417";
+    constexpr const char* kGgufASha =
+        "5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab";
+    constexpr const char* kGgufBSha =
+        "3cf1b45ceb8cc9e87827871bda64e46cc12b6dfb4d9b0ffbba3c8b790e8d48a2";
+    constexpr const char* kTokSha =
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+    {
+        FixtureHub hub("loom_card_only_repair");
+        hub.write_bundle();
+        const fs::path weight = "parameter/model.gguf";
+        FixtureHub::write(hub.snapshot() / weight, "GGUFa");
+        json lock = FixtureHub::lock();
+        lock["files"][0]["size"] = 5;
+        lock["files"][0]["sha256"] = kGgufASha;
+        lock["files"][1]["sha256"] = kTokSha;
+        FixtureHub::write(hub.snapshot() / "model.json", card);
+        FixtureHub::write(hub.snapshot() / "model.json.lock", lock.dump());
+        hub.write_ref_main(FixtureHub::kSnapshot);
+
+        const auto extra = lemon::test::make_scratch_dir("loom_card_only_extra");
+        const auto cache = relocate_bundle(hub, extra);
+        ExtraModelsDirScope scope(extra);
+        const auto snap_a = cache / "snapshots" / FixtureHub::kSnapshot;
+
+        const auto remote = lemon::test::make_scratch_dir("loom_card_only_remote");
+        lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ROOT", remote.string());
+        lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_ENDPOINT", "");
+        const auto repo = remote / FixtureHub::kBundleRepo;
+        FixtureHub::write(repo / "model.json", card);
+        FixtureHub::write(repo / "model.json.lock", lock.dump());
+        FixtureHub::write(repo / "info.json", "{}");
+        FixtureHub::write(repo / "tokenizer.json", "{}");
+        FixtureHub::write(repo / "weights.loom", "w");
+        FixtureHub::write(repo / "program/prepare.loom", "p");
+        FixtureHub::write(repo / "program/llm.loom", "l");
+
+        LocalBundleFetch fetch;
+        lemon::backends::BackendOpsContext ctx;
+        ctx.fetch = &fetch;
+        lemon::models::ArtifactRef ref_req;
+        ref_req.repo_id = FixtureHub::kBundleRepo;
+        const std::string rev_b = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+        const fs::path snap_b = cache / "snapshots" / rev_b;
+        const fs::path pending_b = cache / ".lemonade-loom-update" / "pending" / rev_b;
+
+        const auto managed = hub.bundle_cache();
+        const auto refresh = [&] {
+            loom::fetch_for_load(fetch.repository_for(ref_req), loom::kStrixHaloTarget, {},
+                                 {managed.parent_path(), extra});
+        };
+        check("A missing Quick Start cannot displace the installed bundle",
+              throws_exception(refresh) && FixtureHub::resolved() == snap_a);
+        FixtureHub::write(repo / "info.json", R"({
+          "devices":{"strix-halo":{"quick_start":{"preset":"chat","device":"amdgpu://","args":[]}}}
+        })");
+        const auto refreshed = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+        const auto stage = cache / loom::kUpdateDir;
+#ifndef _WIN32
+        const auto permissions = fs::status(cache).permissions();
+        fs::permissions(cache, fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+        const bool refreshed_card = !throws_exception(refresh);
+#ifndef _WIN32
+        fs::permissions(cache, permissions);
+#endif
+        check("An implicit Quick Start refresh works without a writable extra cache",
+              refreshed_card && FixtureHub::resolved() == managed / "snapshots" / refreshed &&
+                  !fs::exists(stage) && fs::exists(snap_a / weight));
+        check("Quick Start isolates managed weights from later writes to the extra bundle",
+              refreshed_card && independent_weights(managed / "snapshots" / refreshed / weight,
+                                                    snap_a / weight));
+        fs::remove_all(managed);
+        FixtureHub::write(repo / "info.json", "{}");
+
+        lemon::utils::set_environment_variable_utf8("LEMONADE_FIXTURE_HUB_TOKEN", "test-token");
+        const bool authenticated = !throws_exception([&] {
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+        });
+        lemon::utils::unset_environment_variable_utf8("LEMONADE_FIXTURE_HUB_TOKEN");
+        check("Credentialed transfers stay out of the extra cache, including staging",
+              authenticated && FixtureHub::resolved() == managed / "snapshots" / rev_b &&
+                  !fs::exists(snap_b) && !fs::exists(cache / loom::kUpdateDir) &&
+                  lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot);
+        check("An authenticated pull isolates managed weights from the served extra bundle",
+              authenticated && independent_weights(managed / "snapshots" / rev_b / weight,
+                                                   snap_a / weight));
+        fs::remove_all(managed);
+
+        const auto pull = [&] { loom::ops()->download_model(FixtureHub::model(), false, {}, ctx); };
+        const auto private_weight = hub.gguf_cache() / "snapshots" /
+                                    FixtureHub::kGgufRevision / "model.gguf";
+        FixtureHub::write(private_weight, "GGUFa");
+        FixtureHub::write(snap_a / weight, "GGUFb");
+        const auto staged = stage / loom::kWorkDir / rev_b / weight;
+        const auto unpublished = [&] {
+            return throws_exception(pull) && FixtureHub::resolved() == snap_a &&
+                   lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot &&
+                   !fs::exists(snap_b / weight) && !fs::exists(staged);
+        };
+        check("An anonymous pull cannot publish a managed-only origin", unpublished());
+        fs::create_directories(staged.parent_path());
+        fs::create_hard_link(private_weight, staged);
+        check("A retry discards a staged hard link to a managed origin", unpublished());
+#ifndef _WIN32
+        const auto alias = extra / hub.gguf_cache().filename() / "snapshots" /
+                           FixtureHub::kGgufRevision / "model.gguf";
+        fs::create_directories(alias.parent_path());
+        fs::create_symlink(private_weight, alias);
+        check("An extra origin symlink cannot publish a managed-only weight", unpublished());
+        fs::remove(alias);
+#endif
+        FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+        pull();
+        check("An anonymous download leaves the managed origin independent",
+              FixtureHub::resolved() == snap_b && independent_weights(private_weight, snap_b / weight));
+        fs::remove_all(hub.gguf_cache());
+        FixtureHub::write(snap_a / weight, "GGUFa");
+
+        for (const std::string& initial_ref : {rev_b, std::string(""), std::string(FixtureHub::kSnapshot)}) {
+            fs::remove_all(snap_b);
+            fs::remove(pending_b);
+            if (initial_ref.empty()) {
+                std::error_code ec;
+                fs::remove(cache / "refs" / "main", ec);
+            } else {
+                FixtureHub::write(cache / "refs" / "main", initial_ref);
+            }
+            FixtureHub::write(snap_b / "model.json", card);
+            FixtureHub::write(snap_b / "model.json.lock", lock.dump());
+            FixtureHub::write(snap_b / "info.json", "{}");
+            FixtureHub::write(snap_b / "operator-notes.txt", "keep-me");
+
+            check("Card-only destination resolves A before repair",
+                  FixtureHub::resolved() == snap_a);
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            std::ifstream notes(snap_b / "operator-notes.txt");
+            std::string notes_text;
+            std::getline(notes, notes_text);
+            check("Card-only repair completes B, keeps operator file and commits ref",
+                  FixtureHub::resolved() == snap_b &&
+                      lemon::backends::hf_cache::read_ref_main(cache) == rev_b &&
+                      notes_text == "keep-me" && fs::exists(snap_a / weight) &&
+                      !fs::exists(pending_b) &&
+                      lemon::models::ScanCatalog::for_dir(extra.string()).enumerate({}).empty());
+        }
+
+        // Partial installation behind pending marker stays hidden from Loom and ScanCatalog,
+        // and retry finishes without re-downloading the already-installed verified weight.
+        fs::remove_all(snap_b);
+        FixtureHub::write(cache / "refs" / "main", rev_b);
+        FixtureHub::write(pending_b, rev_b);
+        FixtureHub::write(snap_b / "model.json", card);
+        FixtureHub::write(snap_b / "model.json.lock", lock.dump());
+        FixtureHub::write(snap_b / weight, "GGUFa");
+        FixtureHub::write(snap_b / "operator-notes.txt", "keep-partial");
+        check("Partially installed pending B resolves A and is omitted by scanner",
+              FixtureHub::resolved() == snap_a &&
+                  lemon::models::ScanCatalog::for_dir(extra.string()).enumerate({}).empty());
+        bool transferred_weight = false;
+        loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& p) {
+            if (p.file == weight.generic_string()) transferred_weight = true;
+            return true;
+        }, ctx);
+        check("Retrying partially installed pending B finishes without transferring verified weight",
+              !transferred_weight && FixtureHub::resolved() == snap_b && !fs::exists(pending_b) &&
+                  fs::exists(snap_b / "operator-notes.txt"));
+
+        // Corrupt existing file in card-only B rejects without overwriting operator files or A.
+        fs::remove_all(snap_b);
+        FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+        FixtureHub::write(snap_b / "model.json", card);
+        FixtureHub::write(snap_b / "model.json.lock", lock.dump());
+        FixtureHub::write(snap_b / "tokenizer.json", "!!");
+        FixtureHub::write(snap_b / "operator-notes.txt", "do-not-touch");
+        bool threw_config = false;
+        try {
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+        } catch (const lemon::ConfigurationException&) {
+            threw_config = true;
+        }
+        check("Conflicting bytes in card-only B fail safely while preserving A and operator files",
+              threw_config && FixtureHub::resolved() == snap_a &&
+                  fs::exists(snap_b / "operator-notes.txt") &&
+                  lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot);
+
+        fs::remove_all(snap_b);
+        fs::copy(snap_a, snap_b, fs::copy_options::recursive);
+        FixtureHub::write(snap_b / "info.json", "{}");
+        FixtureHub::write(pending_b, rev_b);
+        fs::remove_all(snap_a);
+        FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+        check("Pending extra revision is never served even when A is gone",
+              !FixtureHub::downloaded() && FixtureHub::resolved().empty());
+        loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+        check("Pending extra revision recovers in extra_models_dir even after A disappeared",
+              FixtureHub::resolved() == snap_b &&
+                  lemon::backends::hf_cache::read_ref_main(cache) == rev_b &&
+                  !fs::exists(pending_b) && !fs::exists(hub.bundle_cache()));
+
+        fs::copy(snap_b, snap_a, fs::copy_options::recursive);
+        FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+        fs::remove_all(snap_b);
+        const fs::path work_b = cache / ".lemonade-loom-update" / "work" / rev_b;
+        const fs::path origin_partial = work_b / "parameter/model.gguf.partial";
+        FixtureHub::write(origin_partial, "stale-partial-bytes");
+        loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+        check("Origin partial is removed after verified reuse from previous snapshot",
+              FixtureHub::resolved() == snap_b && !fs::exists(snap_b / "parameter/model.gguf.partial"));
+
+        // Reuse fails (remote wants GGUFb while previous has GGUFa): partial is preserved on cancel.
+        json lock_b = lock;
+        lock_b["files"][0]["sha256"] = kGgufBSha;
+        FixtureHub::write(repo / "model.json.lock", lock_b.dump());
+        FixtureHub::write(repo / "info.json", "{\"rev\":\"c\"}");
+        FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFb");
+        const std::string rev_c = fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+        const fs::path work_c = cache / ".lemonade-loom-update" / "work" / rev_c;
+        const fs::path origin_partial_c = work_c / "parameter/model.gguf.partial";
+        FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+        FixtureHub::write(origin_partial_c, "GG");
+        std::atomic<bool> cancel_before_weight{false};
+        ctx.cancel.flag = &cancel_before_weight;
+        check("Origin partial is preserved when reuse fails and transfer pauses",
+              throws_exception([&] {
+                  loom::ops()->download_model(FixtureHub::model(), false, [&](const auto& p) {
+                      if (p.file == weight.generic_string()) {
+                          cancel_before_weight.store(true);
+                          return false;
+                      }
+                      return true;
+                  }, ctx);
+              }) && fs::exists(origin_partial_c) && fs::file_size(origin_partial_c) == 2);
+        ctx.cancel = {};
+        FixtureHub::write(repo / "model.json.lock", lock.dump());
+        FixtureHub::write(repo / "info.json", "{}");
+        FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+
+        {
+            const auto card_listing = [&](std::uint64_t size, std::string digest) {
+                LocalBundleFetch custom([&](auto& listing) {
+                    for (auto& f : listing.files) {
+                        if (f.path != "model.json") continue;
+                        f.size = size;
+                        f.hash_algorithm = "sha256";
+                        f.hash = digest;
+                    }
+                });
+                auto context = ctx;
+                context.fetch = &custom;
+                loom::ops()->download_model(FixtureHub::model(), false, {}, context);
+            };
+            FixtureHub::write(cache / "refs/main", FixtureHub::kSnapshot);
+            fs::remove_all(snap_b);
+            card_listing(0, kFixedCardSha);
+            check("Omitted listing size installs nonempty card", FixtureHub::resolved() == snap_b);
+            card_listing(0, kFixedCardSha);
+            FixtureHub::write(pending_b, rev_b);
+            card_listing(0, kFixedCardSha);
+            check("Omitted listing size verifies and recovers pending revision",
+                  FixtureHub::resolved() == snap_b && !fs::exists(pending_b));
+
+            FixtureHub::write(cache / "refs/main", FixtureHub::kSnapshot);
+            check("Omitted size still checks the supplied digest",
+                  throws_exception([&] { card_listing(0, std::string(64, '0')); }) &&
+                      FixtureHub::resolved() == snap_a);
+            check("Incorrect positive listing size cannot commit",
+                  throws_exception([&] { card_listing(12345, kFixedCardSha); }) &&
+                      FixtureHub::resolved() == snap_a);
+
+            json zero_lock = lock;
+            zero_lock["files"][1]["size"] = 0;
+            FixtureHub::write(repo / "model.json.lock", zero_lock.dump());
+            FixtureHub::write(repo / "info.json", "{\"rev\":\"zero-lock\"}");
+            const std::string zero_rev =
+                fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+            LocalBundleFetch omit_tok_size_fetch([&](lemon::models::RepoListing& listing) {
+                for (auto& f : listing.files) {
+                    if (f.path == "tokenizer.json") f.size = 0;
+                }
+            });
+            lemon::backends::BackendOpsContext zero_ctx;
+            zero_ctx.fetch = &omit_tok_size_fetch;
+            check("Exact zero lock size rejects nonempty bytes without committing",
+                  throws_exception([&] {
+                      loom::ops()->download_model(FixtureHub::model(), false, {}, zero_ctx);
+                  }) && !fs::exists(cache / "snapshots" / zero_rev));
+            FixtureHub::write(repo / "model.json.lock", lock.dump());
+            FixtureHub::write(repo / "info.json", "{}");
+        }
+
+#ifdef __linux__
+        {
+            const std::string big_gguf = "GGUF" + std::string(2 * 1024 * 1024 - 4, 'b');
+            constexpr const char* kBigGgufSha =
+                "5028d4823a68fa49a3d35e3c10a14c82e1efb5125d8a034c6789a15c065bff8d";
+            json lock_alt = lock;
+            lock_alt["files"][0]["size"] = big_gguf.size();
+            lock_alt["files"][0]["sha256"] = kBigGgufSha;
+            FixtureHub::write(repo / "model.json.lock", lock_alt.dump());
+            FixtureHub::write(repo / "info.json", "{\"rev\":\"alt-origin\"}");
+            FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", big_gguf);
+            const std::string rev_alt =
+                fetch.repository_for(ref_req)->list(ref_req.repo_id).revision.id;
+            const fs::path alt_origin_cache = extra / hub.gguf_cache().filename();
+            const std::string alt_rev(40, 'a');
+            FixtureHub::write(alt_origin_cache / "refs" / "main", alt_rev);
+            FixtureHub::write(alt_origin_cache / "snapshots" / alt_rev / "model.gguf", big_gguf);
+            const auto origin = alt_origin_cache / "snapshots" / alt_rev / "model.gguf";
+            int hash_polls = 0;
+            bool started_weight_transfer = false;
+            lemon::backends::BackendOpsContext cancel_ctx;
+            cancel_ctx.fetch = &fetch;
+            cancel_ctx.cancel.should_cancel = [&] {
+                // Only count digest polls while the alternate weight is open.
+                for (const auto& fd : fs::directory_iterator("/proc/self/fd")) {
+                    std::error_code ec;
+                    if (fs::equivalent(fd.path(), origin, ec)) return ++hash_polls >= 2;
+                }
+                return false;
+            };
+            FixtureHub::write(cache / "refs" / "main", FixtureHub::kSnapshot);
+            bool threw_cancel = false;
+            try {
+                loom::ops()->download_model(
+                    FixtureHub::model(), false,
+                    [&](const auto& p) {
+                        if (p.file == weight.generic_string()) started_weight_transfer = true;
+                        return true;
+                    },
+                    cancel_ctx);
+            } catch (const std::exception& e) {
+                threw_cancel = std::string(e.what()).find("cancelled") != std::string::npos;
+            }
+            check("Cancelling during cached-origin verification exits early without transfer or ref change",
+                  threw_cancel && hash_polls >= 2 && !started_weight_transfer &&
+                      lemon::backends::hf_cache::read_ref_main(cache) == FixtureHub::kSnapshot &&
+                      !fs::exists(cache / "snapshots" / rev_alt));
+
+            // Subsequent retry acquires the lock promptly and succeeds.
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            check("Retry after cancelled cached-origin verification acquires lock and succeeds",
+                  FixtureHub::resolved() == cache / "snapshots" / rev_alt);
+            FixtureHub::write(repo / "model.json.lock", lock.dump());
+            FixtureHub::write(repo / "info.json", "{}");
+            FixtureHub::write(remote / "fixture-org/Fixture-GGUF/model.gguf", "GGUFa");
+            fs::remove_all(alt_origin_cache);
+        }
+#endif
+
+#ifndef _WIN32
+        if (::geteuid() != 0) {
+            const fs::path staging_dir = cache / ".lemonade-loom-update";
+            fs::create_directories(staging_dir);
+            fs::permissions(staging_dir, fs::perms::none);
+            std::string staging_err;
+            bool threw_staging_config = false;
+            try {
+                loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            } catch (const lemon::ConfigurationException& e) {
+                threw_staging_config = true;
+                staging_err = e.what();
+            }
+            fs::permissions(staging_dir, fs::perms::owner_all);
+            check("Unreadable staging metadata reports staging path and never falls back to managed",
+                  threw_staging_config &&
+                      staging_err.find(".lemonade-loom-update") != std::string::npos &&
+                      !fs::exists(hub.bundle_cache()));
+
+            ExtraModelsDirScope no_extra({});
+            fs::create_directories(extra / "managed");
+            fs::create_directory_symlink(extra / "managed", hub.bundle_cache());
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            const fs::path managed_snap = FixtureHub::resolved();
+            const fs::path managed_tok = managed_snap / "tokenizer.json";
+            const fs::path managed_lock = managed_snap / "model.json.lock";
+            check("Managed bundle installed before temporary read failure check",
+                  !managed_snap.empty() && fs::exists(managed_lock));
+            fs::permissions(managed_tok, fs::perms::none);
+            const bool failed_while_unreadable = throws_exception([&] {
+                loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            });
+            const bool lock_preserved = fs::exists(managed_lock);
+            fs::permissions(managed_tok, fs::perms::owner_read | fs::perms::owner_write);
+            check("Temporary read failure preserves installed managed lock and recovers on chmod",
+                  failed_while_unreadable && lock_preserved && FixtureHub::downloaded() &&
+                      FixtureHub::resolved() == managed_snap);
+            FixtureHub::write(managed_tok, "!!");
+            fs::remove(managed_snap / "info.json");
+            loom::ops()->download_model(FixtureHub::model(), false, {}, ctx);
+            std::string error;
+            check("A managed pull repairs the same revision through a linked cache root",
+                  FixtureHub::resolved() == managed_snap && fs::exists(managed_snap / "info.json") &&
+                      lemon::utils::HttpClient::verify_file_digest(
+                          managed_tok.string(), "sha256", kTokSha, error));
+        }
+#endif
+    }
+    lemon::utils::set_models_dir("");
+}
+
 void check_cache_layout() {
     {
         FixtureHub hub("loom_fetch_layout");
@@ -1365,8 +2409,22 @@ void check_cache_layout() {
               FixtureHub::downloaded());
         check("A bundle moved to extra_models_dir resolves there",
               same_path(FixtureHub::resolved(), moved_snapshot));
-        check("Deleting a bundle stored in extra_models_dir is refused",
-              throws_exception([&] { loom::ops()->remove_self_managed_model(FixtureHub::model()); }));
+        const auto managed_root = hub.bundle_cache().parent_path();
+        const auto owner = managed_root / (".lemonade-loom-" + hub.bundle_cache().filename().string());
+#ifndef _WIN32
+        fs::permissions(managed_root, fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+        std::string reason;
+        try {
+            loom::ops()->remove_self_managed_model(FixtureHub::model());
+        } catch (const std::exception& error) {
+            reason = error.what();
+        }
+#ifndef _WIN32
+        fs::permissions(managed_root, fs::perms::owner_all);
+#endif
+        check("Refusing an external delete needs no managed lock and names the bundle",
+              !fs::exists(owner) && reason.find(lemon::utils::path_to_utf8(moved)) != std::string::npos);
         check("A refused delete keeps the extra-directory bundle", fs::exists(moved_snapshot));
         hub.write_bundle();
         check("A fetched bundle wins over the copy in extra_models_dir",
@@ -1474,6 +2532,9 @@ int main() {
         check_system_backend();
         check_catalog_contract();
         check_cache_layout();
+        check_bundle_update();
+        check_bundle_http_resume();
+        check_card_only_and_recovery();
     } catch (const std::exception& error) {
         check(std::string("unexpected exception: ") + error.what(), false);
     }

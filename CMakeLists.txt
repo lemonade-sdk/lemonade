@@ -2898,7 +2898,10 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_hrx_contr
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_loom_contract.cpp")
-    add_executable(test_loom_contract test/cpp/test_loom_contract.cpp)
+    add_executable(test_loom_contract
+        test/cpp/test_loom_contract.cpp
+        test/cpp/fixtures/fixture_hub_repository.cpp
+    )
     target_link_libraries(test_loom_contract PRIVATE lemonade-server-core)
     target_compile_definitions(test_loom_contract PRIVATE
         LOOM_TEST_CATALOG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/server_models.json")

@@ -1575,6 +1575,22 @@ bool Router::should_reload_for_option_change(const WrappedServer& existing,
     return existing_opts != requested_opts;
 }
 
+std::function<void()> Router::prepare_unload_for_delete(const std::string& canonical_name) {
+    std::lock_guard<std::mutex> guard(load_mutex_);
+    const auto* original = find_server_by_model_name(canonical_name);
+    const auto instance = original ? original->get_instance_id() : 0;
+    return [this, canonical_name, instance] {
+        std::unique_lock<std::mutex> lock(load_mutex_);
+        wait_for_slot_clearance(lock);
+        auto* server = find_server_by_model_name(canonical_name);
+        if (!server || !server->is_backend_alive()) return;
+        if (server->get_instance_id() != instance) {
+            throw std::runtime_error("Model was loaded during deletion. Retry the delete request.");
+        }
+        evict_server(server);
+    };
+}
+
 void Router::unload_model(const std::string& model_name) {
     std::unique_lock<std::mutex> lock(load_mutex_);
     wait_for_slot_clearance(lock);

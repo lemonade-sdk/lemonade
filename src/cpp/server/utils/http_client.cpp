@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <fstream>
 #include <memory>
@@ -19,6 +20,17 @@
 #include <string_view>
 #include <vector>
 #include <openssl/evp.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -145,7 +157,8 @@ static std::string bytes_to_hex(const unsigned char* bytes, size_t len) {
 
 static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const ExpectedHash& expected,
-                                                const std::string& git_blob_prefix) {
+                                                const std::string& git_blob_prefix,
+                                                const CancelToken& cancel) {
     HashCheckResult result;
 
     const EVP_MD* md =
@@ -180,6 +193,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
     while (file.good()) {
+        if (cancel.cancelled()) throw HttpClientCancellationException(
+            CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
         file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = file.gcount();
         if (count > 0 &&
@@ -188,6 +203,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
             return result;
         }
     }
+    if (cancel.cancelled()) throw HttpClientCancellationException(
+        CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
     if (file.bad()) {
         result.error = "failed while reading file for hash verification";
         return result;
@@ -205,7 +222,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     return result;
 }
 
-static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected) {
+static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                           const CancelToken& cancel) {
     HashCheckResult result;
     if (!expected.present()) {
         result.ok = true;
@@ -223,7 +241,7 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
         git_blob_prefix = "blob " + std::to_string(size) + std::string(1, '\0');
     }
 
-    result = digest_file_with_library(path, expected, git_blob_prefix);
+    result = digest_file_with_library(path, expected, git_blob_prefix, cancel);
     if (!result.ok && result.error.empty()) {
         result.error = "hash mismatch: expected " + expected.algorithm + ":" + expected.value +
                        ", got " + expected.algorithm + ":" + result.actual;
@@ -231,8 +249,9 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
     return result;
 }
 
-static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected) {
-    auto result = calculate_file_hash(path, expected);
+static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                        const CancelToken& cancel = {}) {
+    auto result = calculate_file_hash(path, expected, cancel);
     if (!expected.present() || result.ok) {
         return result;
     }
@@ -292,6 +311,7 @@ struct ProgressData;
 struct DownloadSink {
     FILE* file = nullptr;
     ProgressData* prog = nullptr;
+    int write_errno = 0;
 };
 
 // Lowercased scheme://host[:port] with the default port made explicit; the
@@ -480,10 +500,13 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
     if (sink->prog != nullptr && (sink->prog->range_ignored || sink->prog->range_mismatch)) {
         return 0;
     }
-    if (sink->prog != nullptr && sink->prog->redirecting_body) {
+    if (sink->prog != nullptr &&
+        (sink->prog->redirecting_body ||
+         (sink->prog->expect_partial_response && sink->prog->current_response_code == 416))) {
         return size * nmemb;
     }
     size_t written = fwrite(ptr, size, nmemb, sink->file);
+    if (written != nmemb) sink->write_errno = errno;
     return written;
 }
 
@@ -1118,6 +1141,55 @@ HttpResponse HttpClient::post_stream(const std::string& url,
     return response;
 }
 
+// A completed weight can share an inode with an installed snapshot. Check the
+// handle that will receive the bytes before allowing any append or truncation.
+FILE* open_download_file(const fs::path& path, std::uint64_t offset, bool private_partial) {
+    if (!private_partial) {
+#ifdef _WIN32
+        return _wfopen(path.c_str(), offset ? L"ab" : L"wb");
+#else
+        return std::fopen(path.c_str(), offset ? "ab" : "wb");
+#endif
+    }
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                offset ? OPEN_EXISTING : OPEN_ALWAYS,
+                                FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return nullptr;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        GetFileType(handle) != FILE_TYPE_DISK || info.nNumberOfLinks != 1 ||
+        (offset && ((std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow) != offset) ||
+        (!offset && !SetEndOfFile(handle))) {
+        CloseHandle(handle);
+        return nullptr;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle),
+                                   _O_BINARY | _O_WRONLY | (offset ? _O_APPEND : 0));
+    if (fd < 0) {
+        CloseHandle(handle);
+        return nullptr;
+    }
+    FILE* file = _fdopen(fd, offset ? "ab" : "wb");
+    if (!file) _close(fd);
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
+                          (offset ? O_APPEND : O_CREAT), 0666);
+    if (fd < 0) return nullptr;
+    struct stat st {};
+    if (::fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        (offset ? std::uint64_t(st.st_size) != offset : ::ftruncate(fd, 0) != 0)) {
+        ::close(fd);
+        return nullptr;
+    }
+    FILE* file = ::fdopen(fd, offset ? "ab" : "wb");
+    if (!file) ::close(fd);
+#endif
+    return file;
+}
+
+
 DownloadResult HttpClient::download_attempt(const std::string& url,
                                             const std::string& output_path,
                                             size_t resume_from,
@@ -1135,15 +1207,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         return result;
     }
 
-    const char* mode = (resume_from > 0) ? "ab" : "wb";
-    fs::path output_path_fs = path_from_utf8(output_path);
-#ifdef _WIN32
-    std::wstring wide_mode = (resume_from > 0) ? L"ab" : L"wb";
-    FILE* fp = _wfopen(output_path_fs.c_str(), wide_mode.c_str());
-#else
-    FILE* fp = fopen(output_path.c_str(), mode);
-#endif
+    const fs::path output_path_fs = path_from_utf8(output_path);
+    FILE* fp = open_download_file(output_path_fs, resume_from, options.private_partial);
     if (!fp) {
+        result.permanent = options.private_partial;
+        result.filesystem_error = true;
         result.error_message = "Failed to open file for writing: " + output_path;
         curl_easy_cleanup(curl);
         return result;
@@ -1285,7 +1353,9 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     result.bytes_downloaded = static_cast<size_t>(downloaded);
     result.total_bytes = (total > 0) ? static_cast<size_t>(total) : 0;
 
-    fclose(fp);
+    const bool write_error = ferror(fp) != 0;
+    const int close_status = fclose(fp);
+    const int close_errno = close_status != 0 ? errno : 0;
     curl_slist_free_all(header_list);
     curl_slist_free_all(range_list);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.http_code);
@@ -1343,10 +1413,18 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         return result;
     }
 
-    if (res != CURLE_OK) {
+    const bool local_write_failure = close_status != 0 || write_error;
+    if (res != CURLE_OK || local_write_failure) {
         bool retryable = false;
-        bool disk_full = false;
-        const fs::path disk_space_probe_path = get_disk_space_probe_path(output_path_fs);
+        std::error_code space_error;
+        fs::space_info space{};
+        if (local_write_failure || res == CURLE_WRITE_ERROR) {
+            space = fs::space(get_disk_space_probe_path(output_path_fs), space_error);
+            result.disk_full = sink.write_errno == ENOSPC || close_errno == ENOSPC ||
+                               (!space_error && space.available < 1024 * 1024);
+        }
+        result.permanent = local_write_failure;
+        result.filesystem_error = local_write_failure;
         switch (res) {
             case CURLE_COULDNT_CONNECT:
             case CURLE_COULDNT_RESOLVE_HOST:
@@ -1368,37 +1446,24 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 result.permanent = true;
                 retryable = false;
                 break;
-            case CURLE_WRITE_ERROR: {
-                // CURLE_WRITE_ERROR (23) typically means disk full.
-                // Check available disk space to confirm.
-                std::error_code ec;
-                auto si = fs::space(disk_space_probe_path, ec);
-                if (!ec && si.available < 1024 * 1024) {  // Less than 1 MB free
-                    disk_full = true;
-                }
-                retryable = false;
-                break;
-            }
             default:
                 retryable = false;
         }
 
-        size_t current_file_size = 0;
-        if (fs::exists(output_path_fs)) {
-            current_file_size = fs::file_size(output_path_fs);
-        }
-        result.can_resume = retryable && (current_file_size > 0);
-        result.disk_full = disk_full;
+        std::error_code size_error;
+        const auto actual_size = fs::file_size(output_path_fs, size_error);
+        const auto current_file_size = size_error ? 0 : actual_size;
+        result.can_resume = !local_write_failure && retryable && (current_file_size > 0);
 
         std::ostringstream oss;
-        if (disk_full) {
+        if (result.disk_full) {
             oss << "Disk full: not enough space to complete download";
-            std::error_code ec;
-            auto si = fs::space(disk_space_probe_path, ec);
-            if (!ec) {
+            if (!space_error) {
                 oss << " (" << std::fixed << std::setprecision(1)
-                    << (si.available / (1024.0 * 1024.0)) << " MB free)";
+                    << (space.available / (1024.0 * 1024.0)) << " MB free)";
             }
+        } else if (local_write_failure) {
+            oss << "Failed to write file: " << output_path;
         } else {
             oss << "Download failed: " << result.curl_error << " (CURL code: " << result.curl_code << ")";
         }
@@ -1445,16 +1510,18 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 }
 
                 CURLcode head_res = curl_easy_perform(head_curl);
+                long head_status = 0;
+                curl_easy_getinfo(head_curl, CURLINFO_RESPONSE_CODE, &head_status);
 
-                if (head_res == CURLE_OK) {
+                if (head_res == CURLE_OK && head_status >= 200 && head_status < 300) {
                     curl_off_t remote_size = 0;
                     curl_easy_getinfo(head_curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &remote_size);
 
                     curl_slist_free_all(head_headers);
                     curl_easy_cleanup(head_curl);
 
-                    if (remote_size > 0 && static_cast<size_t>(remote_size) <= resume_from) {
-                        // Local file is >= remote size, file is complete
+                    if (remote_size > 0 && static_cast<size_t>(remote_size) == resume_from) {
+                        // Local file matches remote size, file is complete
                         LOG(INFO, "Download") << " File verified complete (local: "
                                   << (resume_from / (1024.0 * 1024.0)) << " MB, remote: "
                                   << (remote_size / (1024.0 * 1024.0)) << " MB)" << std::endl;
@@ -1462,12 +1529,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                         result.bytes_downloaded = 0;
                         return result;
                     } else {
-                        // Local file is smaller than remote, or size unknown - corrupted or needs restart
                         std::ostringstream oss;
                         oss << "Resume failed - local file (" << (resume_from / (1024.0 * 1024.0))
                             << " MB) doesn't match remote size (" << (remote_size / (1024.0 * 1024.0)) << " MB)";
                         result.error_message = oss.str();
-                        result.can_resume = false;  // Force fresh download
+                        result.restart_from_zero = remote_size >= 0;
                         return result;
                     }
                 }
@@ -1496,7 +1562,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 bool HttpClient::verify_file_digest(const std::string& path,
                                     const std::string& algorithm,
                                     const std::string& value,
-                                    std::string& error) {
+                                    std::string& error,
+                                    const CancelToken& cancel) {
     DownloadOptions options;
     options.expected_hash_algorithm = algorithm;
     options.expected_hash = value;
@@ -1510,7 +1577,7 @@ bool HttpClient::verify_file_digest(const std::string& path,
         return false;
     }
 
-    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected);
+    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected, cancel);
     if (!result.ok) {
         error = result.error.empty() ? "content does not match the expected hash" : result.error;
         return false;
@@ -1524,7 +1591,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                                          const std::map<std::string, std::string>& headers,
                                          const DownloadOptions& options,
                                          HttpSecurityPolicy policy,
-                                         const CancelToken& cancel) {
+                                         const CancelToken& cancel) try {
     DownloadResult final_result;
     int retry_delay_ms = options.initial_retry_delay_ms;
     const ExpectedHash expected_hash = parse_expected_hash(options);
@@ -1556,7 +1623,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
     if (expected_hash.present() && fs::exists(output_path_fs) && fs::exists(partial_path_fs)) {
-        auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+        auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
         if (hash_result.ok) {
             std::error_code remove_partial_ec;
             fs::remove(partial_path_fs, remove_partial_ec);
@@ -1582,7 +1649,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // matches; otherwise remove it and force a fresh download.
     if (fs::exists(output_path_fs) && !fs::exists(partial_path_fs)) {
         if (expected_hash.present()) {
-            auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+            auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
             if (hash_result.ok) {
                 final_result.success = true;
                 final_result.bytes_downloaded = 0;
@@ -1691,7 +1758,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
         if (final_result.success) {
             if (expected_hash.present()) {
-                auto hash_result = verify_file_hash(partial_path_fs, expected_hash);
+                auto hash_result = verify_file_hash(partial_path_fs, expected_hash, cancel);
                 if (!hash_result.ok) {
                     final_result.success = false;
                     final_result.can_resume = false;
@@ -1715,8 +1782,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
             // Download complete - rename .partial to final path
             std::error_code ec;
             fs::rename(partial_path_fs, output_path_fs, ec);
-            if (ec) {
-                // Rename failed - try copy and delete
+            if (ec && !options.private_partial) {
                 fs::copy_file(partial_path_fs, output_path_fs, fs::copy_options::overwrite_existing, ec);
                 if (!ec) {
                     fs::remove(partial_path_fs, ec);
@@ -1724,7 +1790,9 @@ DownloadResult HttpClient::download_file(const std::string& url,
             }
             if (ec) {
                 final_result.success = false;
-                final_result.error_message = "Download succeeded but failed to rename file: " + ec.message();
+                final_result.filesystem_error = true;
+                final_result.error_message = "Download succeeded but failed to rename file: " +
+                                             output_path + " (" + ec.message() + ")";
             }
             return final_result;
         }
@@ -1742,6 +1810,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
         bool is_permanent_4xx = (final_result.http_code >= 400 && final_result.http_code < 500
                                  && final_result.http_code != 408
                                  && final_result.http_code != 429
+                                 && !(final_result.restart_from_zero && attempt < options.max_retries)
                                  && !(options.retry_forbidden && final_result.http_code == 403));
         if (is_permanent_4xx) {
             LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
@@ -1784,6 +1853,12 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     final_result.error_message = oss.str();
     return final_result;
+} catch (const HttpClientCancellationException& error) {
+    DownloadResult result;
+    result.cancelled = true;
+    result.can_resume = options.resume_partial;
+    result.error_message = error.what();
+    return result;
 }
 
 bool HttpClient::is_reachable(const std::string& url,

@@ -373,7 +373,7 @@ Every registered alias is exposed as an independent model entry in `/v1/models`,
 lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 ```
 
-`lemonade pull` still downloads into `models_dir`. Point `extra_models_dir` at files you already have:
+New downloads go to `models_dir`. Point `extra_models_dir` at files you already have:
 
 | Source | Typical path |
 |---|---|
@@ -381,7 +381,15 @@ lemonade config set extra_models_dir="/home/you/.lmstudio/models"
 | A Hugging Face or ModelScope cache | `~/.cache/huggingface/hub` |
 | Your own folder of GGUFs | anywhere readable, absolute or relative |
 
-A Loom bundle differs from that scan in both directions. `models_dir` is read first, so a bundle under `extra_models_dir` serves only while the managed copy is not complete. A bundle is not found recursively either: move it out of `models_dir` as it was fetched — its cache folder (such as `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`, with the weights beside the card and lock. A bundle in a subfolder, or one missing those weights, is not read from there: with no complete managed copy it reads as not downloaded and `pull` fetches it into `models_dir`. The `.gguf` files a bundle carries are not listed as imported models of their own.
+To move a Loom bundle, put its entire cache folder (for example `models--loom-fun--Qwen-Qwen4-35B-A3B-loom`) directly under `extra_models_dir`. Keep the weights beside `model.json` and `model.json.lock`. Loom skips nested and incomplete bundles. The GGUF scanner skips weights under any folder containing both files, even in a nested bundle. Without the lock, weights can appear as separate imports.
+
+Lemonade loads the first complete copy it finds, checking `models_dir` before `extra_models_dir`. An anonymous `pull` updates that copy in place. If neither copy is complete, it uses `models_dir` unless it can finish a pending installation of that revision in `extra_models_dir`.
+
+Two kinds of downloads always use `models_dir`. A pull with registry credentials keeps the downloaded files off a potentially shared mount, even for public models. A load that needs a newer Quick Start record for your GPU can fetch it without writing to a read-only mount. Both can reuse verified weights from the existing bundle. The managed copy takes precedence afterward.
+
+If an anonymous pull needs to write to a read-only mount, it fails and leaves the existing copy in place. To install a separate copy in `models_dir`, temporarily clear `extra_models_dir`, pull the bundle, then restore the setting. This temporarily hides all extra models from every client of that server.
+
+Lemonade downloads files into `.lemonade-loom-update` and keeps the previous revision available until the new one passes verification. Both scanners skip private downloads and pending installations. Retrying the same revision reuses verified files and resumes HTTP downloads from private, single-link partial files. A different revision discards obsolete downloads but can still reuse matching installed weights. To remove a moved bundle, delete its entire cache folder manually.
 
 > Note: With the Linux `.deb`/`.rpm` packages, `lemond` runs as the `lemonade` system user under a systemd unit with `ProtectHome=yes`, which hides `/home` from the service. A folder under `/home` is then rejected as "not accessible by the Lemonade server (Permission denied)" even when its permissions allow the `lemonade` user. Either keep the models outside `/home` (for example `/srv/models`), or expose just that folder to the service with a drop-in, and make sure the `lemonade` user can read the folder:
 >

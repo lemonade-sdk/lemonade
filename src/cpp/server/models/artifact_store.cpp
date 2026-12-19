@@ -823,18 +823,20 @@ std::set<fs::path> paths_named_in(const ModelInfo& resolved, const std::string& 
 }  // namespace
 
 DeleteReport ModelArtifactStore::delete_artifacts(const ModelInfo& info,
-                                                  const KnownModels& all_models) const {
+                                                  const KnownModels& all_models,
+                                                  const std::function<void()>& before_remove) const {
     DeleteReport report;
     const Ownership ownership = ownership_of(info);
 
     // A backend that fetched its own weights removes them; lemond held only the
     // registration.
     if (!ownership.delegated_recipe.empty()) {
-        backends::ops_for(ownership.delegated_recipe)->remove_self_managed_model(info);
+        backends::ops_for(ownership.delegated_recipe)->remove_self_managed_model(info, before_remove);
         report.delegated = true;
         return report;
     }
 
+    before_remove();
     // Another application can fill a shared repository at any moment, so the delete
     // resolves again rather than trusting the cached answer.
     ModelInfo current = info;

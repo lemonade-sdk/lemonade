@@ -1961,7 +1961,7 @@ const ModelConfigurationTab: React.FC<{
       await onReloadModel(loadedModel, buildLoadOptions());
       if (currentNameRef.current === reloadName) setNotice(successNotice);
     } catch {
-      if (currentNameRef.current === reloadName) setNotice(t('Reload failed. Check the server logs.'));
+      if (currentNameRef.current === reloadName) setNotice(t('Reload failed. If the model stopped, load it again on the original server.'));
     } finally {
       setReloadingNames(prev => {
         const next = new Set(prev);
@@ -3103,7 +3103,7 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
         </>
       ) : isOnDemandModel ? (
         isDownloaded ? null : (
-          <WorkspaceActionButton appearance="primary" icon="download" onClick={() => onPull(model)} aria-label={`Download ${name}`}>
+          <WorkspaceActionButton appearance="primary" icon="download" disabled={isLoadingThis} onClick={() => onPull(model)} aria-label={`Download ${name}`}>
             {t('Download')}
           </WorkspaceActionButton>
         )
@@ -3141,10 +3141,10 @@ export const ModelDetailPanel: React.FC<ModelDetailPanelProps> = ({
         )
       ) : (
         <>
-          <WorkspaceActionButton appearance="primary" icon="download" onClick={() => loadWithShownConfiguration(onPullAndLoad, model)} aria-label={`Get and load ${name}`}>
+          <WorkspaceActionButton appearance="primary" icon="download" disabled={isLoadingThis} onClick={() => loadWithShownConfiguration(onPullAndLoad, model)} aria-label={`Get and load ${name}`}>
             {t('Get & Load')}
           </WorkspaceActionButton>
-          <WorkspaceActionButton appearance="secondary" icon="download" onClick={() => onPull(model)} aria-label={`Download ${name}`}>
+          <WorkspaceActionButton appearance="secondary" icon="download" disabled={isLoadingThis} onClick={() => onPull(model)} aria-label={`Download ${name}`}>
             {t('Download')}
           </WorkspaceActionButton>
         </>

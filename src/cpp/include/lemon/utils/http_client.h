@@ -6,6 +6,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -52,6 +54,8 @@ struct DownloadResult {
     bool can_resume = false;          // Whether partial download can be resumed
     bool disk_full = false;            // True if download failed due to insufficient disk space
     bool permanent = false;            // Non-recoverable failure (e.g. unsupported protocol, malformed URL); do not retry
+    bool filesystem_error = false;     // Local filesystem open/write/rename failure
+    bool restart_from_zero = false;
 };
 
 class HttpClientException : public std::runtime_error {
@@ -105,7 +109,10 @@ struct DownloadOptions {
     // for non-LFS file ETags. SHA256 is used for LFS objects and release assets.
     std::string expected_hash;
     std::string expected_hash_algorithm;
+    bool private_partial = false;
 };
+
+FILE* open_download_file(const std::filesystem::path& path, std::uint64_t offset, bool private_partial);
 
 class HttpClient {
 public:
@@ -205,11 +212,12 @@ public:
     // parsing and digests as download_file, so a transfer that does not go over
     // HTTP can still honour a manifest hash. Returns true when the file matches
     // or nothing was expected; `error` describes a mismatch or a malformed
-    // expectation.
+    // expectation. Cancellation interrupts the read by throwing.
     static bool verify_file_digest(const std::string& path,
                                    const std::string& algorithm,
                                    const std::string& value,
-                                   std::string& error);
+                                   std::string& error,
+                                   const CancelToken& cancel = {});
 
     // A cancelled token stops the transfer between attempts and on the next
     // progress tick; the partial file survives for a later resume.

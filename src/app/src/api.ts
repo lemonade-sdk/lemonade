@@ -38,6 +38,7 @@ export interface LemonadeRequestError extends Error {
   url?: string;
   endpoint?: string;
   userMessage?: string;
+  serverMessage?: string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -305,6 +306,7 @@ export interface HealthModelSync {
  * copies and issuing their own startup requests.
  */
 export interface ModelStateSnapshot {
+  serverGeneration: number;
   status: ConnectionStatus;
   health: HealthData | null;
   models: ModelsData | null;
@@ -858,7 +860,9 @@ class LemonadeAPI {
   private _systemInfoGeneration = 0;
   private _systemInfoServer: string | null = null;
   private _serverChangeListeners = new Set<() => void>();
+  private _serverGeneration = 0;
   private _modelStateSnapshot: ModelStateSnapshot = {
+    serverGeneration: 0,
     status: 'disconnected',
     health: null,
     models: null,
@@ -880,11 +884,26 @@ class LemonadeAPI {
   private _sessionAdminApiKey = '';
   private _apiKeyPersisted = false;
   private _videoJobKeys = new Map<string, string>();
-  private _hostBaseUrl: string | null = null;
+  private _hostBaseUrl = safeGetLocalStorage(LS_BASE_URL);
   private _connectionSettingsPromise: Promise<void> | null = null;
   public readonly clientSessionId: string = createSecureClientSessionId();
   public sessionHeadersEnabled = false;
   public onSessionHeadersFailed?: () => void;
+
+  constructor() {
+    this.onServerChange(() => {
+      this._serverGeneration++;
+      this._modelsMutationRevision++;
+      this._refreshInFlight = null;
+      this._connectInFlight = null;
+      this._refreshQueued = false;
+      this._lastConnectionError = null;
+      this._healthData = null;
+      this._modelsData = null;
+      this._serverModelsGeneration = null;
+      this._setStatus('disconnected');
+    });
+  }
 
   // ── Config ──────────────────────────────────────────────────────
   // Remembered browser API keys belong to this browser origin's localStorage.
@@ -893,8 +912,8 @@ class LemonadeAPI {
 
   get baseUrl(): string {
     try {
-      const hasExplicitUrl = Boolean(this._hostBaseUrl || safeGetLocalStorage(LS_BASE_URL));
-      const raw = normalizeBaseUrl(this._hostBaseUrl || safeGetLocalStorage(LS_BASE_URL) || DEFAULT_BASE_URL);
+      const hasExplicitUrl = Boolean(this._hostBaseUrl);
+      const raw = normalizeBaseUrl(this._hostBaseUrl || DEFAULT_BASE_URL);
       // On mobile, window.location.hostname is the PC's LAN IP (e.g. 192.168.3.35).
       // Substitute it when the configured host is localhost/127.0.0.1 so that all
       // API calls and WebSocket connections resolve to the serving machine, not the phone.
@@ -1195,15 +1214,17 @@ class LemonadeAPI {
 
   private _publishModelState(): void {
     const next: ModelStateSnapshot = {
+      serverGeneration: this._serverGeneration,
       status: this._status,
       health: this._healthData,
       models: this._modelsData,
-      refreshing: this._modelStateSnapshot.refreshing,
+      refreshing: this._refreshInFlight !== null,
       error: this._lastConnectionError,
     };
     const current = this._modelStateSnapshot;
     if (
-      current.status === next.status
+      current.serverGeneration === next.serverGeneration
+      && current.status === next.status
       && current.health === next.health
       && current.models === next.models
       && current.refreshing === next.refreshing
@@ -1311,19 +1332,23 @@ class LemonadeAPI {
 
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
-      const serverMessage = serverErrorMessage(text);
+      const reason = serverErrorMessage(text).trim();
+      const serverMessage = reason.startsWith('<') ? '' : reason;
       const statusText = resp.statusText || `HTTP ${resp.status}`;
       const err = new Error(`${method} ${url} failed with ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`) as LemonadeRequestError;
       err.status = resp.status;
       err.url = url;
       err.endpoint = endpoint;
-      err.userMessage = resp.status === 401
-        ? auth === 'admin'
+      if (resp.status === 401) {
+        err.userMessage = auth === 'admin'
           ? 'The server rejected the admin API key. Enter the matching admin key in the MCP panel.'
-          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.'
-        : resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed'
-          ? originNotAllowedMessage(this.baseUrl)
-          : `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.';
+      } else if (resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed') {
+        err.userMessage = originNotAllowedMessage(this.baseUrl);
+      } else {
+        err.serverMessage = serverMessage;
+        err.userMessage = `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+      }
       throw err;
     }
     return resp;
@@ -1571,7 +1596,9 @@ class LemonadeAPI {
   }
 
   async health(): Promise<HealthData> {
+    const server = this._serverGeneration;
     const data = normalizeHealth(await this._json<unknown>('/api/v1/health'));
+    if (server !== this._serverGeneration) throw new Error('Connection changed during health check');
     const signature = JSON.stringify(data);
     if (!this._healthData || signature !== this._healthDataSignature) {
       this._healthData = data;
@@ -1694,7 +1721,12 @@ class LemonadeAPI {
     restart: boolean,
     expectedBaseUrl?: string,
   ): Promise<unknown> {
+    const server = this._serverGeneration;
+    const assertCurrent = () => {
+      if (server !== this._serverGeneration) throw new Error('Connection changed during model load');
+    };
     await this._assertModelNotDownloading(modelName);
+    assertCurrent();
     const target = modelName.trim().toLowerCase();
     const cachedModelInfo = modelInfo || this.allModels.find(model => modelInfoKey(model).toLowerCase() === target) || null;
     const cachedRecipe = String((cachedModelInfo as any)?.recipe || '').trim().toLowerCase();
@@ -1724,29 +1756,35 @@ class LemonadeAPI {
       ...recipeOptions,
       save_options: false,
     };
+    const downloads = await import(
+      /* webpackChunkName: "download-store" */ './features/downloadManager/downloadStore'
+    ).catch(error => {
+      console.warn('Could not watch model load progress:', error);
+      return undefined;
+    });
     let stopDownloadWatch: (() => void) | undefined;
     try {
-      const { downloadStore } = await import(
-        /* webpackChunkName: "download-store" */ './features/downloadManager/downloadStore'
-      );
-      stopDownloadWatch = downloadStore.watchForModelLoad();
-    } catch (error) {
-      console.warn('Could not watch model load progress:', error);
-    }
-    try {
+      assertCurrent();
       if (restart) {
+        const { baseUrl, apiKey } = this;
         if (Object.keys(body).some(key => key.endsWith('_args'))) {
           // Use the load credential to check admin access before stopping the
           // model. HEAD checks the route without transferring the configuration.
-          const server = this.baseUrl;
-          const credential = this.apiKey;
           await this._fetch('/internal/config', { method: 'HEAD', cache: 'no-store' });
-          if (this.baseUrl !== server || this.apiKey !== credential) {
+          assertCurrent();
+          if (this.apiKey !== apiKey) {
             throw new Error('Connection changed while authorizing the model reload');
           }
         }
         await this.unloadModel(modelName);
+        // Once the model has stopped, finish the reload if the user has
+        // returned to the same server with the same credential.
+        if (this.baseUrl !== baseUrl || this.apiKey !== apiKey) {
+          throw new Error('Connection changed during model reload');
+        }
       }
+      // A server switch during unload invalidates any earlier watch.
+      stopDownloadWatch = downloads?.downloadStore.watchForModelLoad();
       // The awaits above can span a connection change, so the server is checked
       // again right before the load is sent.
       if (expectedBaseUrl !== undefined && this.baseUrl !== expectedBaseUrl) {
@@ -3116,10 +3154,12 @@ class LemonadeAPI {
    * in Models/Connect appear to refresh periodically.
    */
   private async _pollConnection(): Promise<boolean> {
+    const server = this._serverGeneration;
     try {
       await this.health();
       return true;
     } catch (err) {
+      if (server !== this._serverGeneration) return false;
       this._lastConnectionError = friendlyErrorMessage(err);
       this._healthData = null;
       this._healthDataSignature = '';
@@ -3151,6 +3191,7 @@ class LemonadeAPI {
       return result;
     }
 
+    const server = this._serverGeneration;
     const generationAtStart = this._modelStateGeneration;
     const modelsRevisionAtStart = this._modelsFetchRevision;
     this._refreshGenerationInFlight = generationAtStart;
@@ -3158,12 +3199,14 @@ class LemonadeAPI {
     const request = (async (): Promise<{ health: HealthData; models: ModelsData } | null> => {
       try {
         const health = await this.health();
+        if (server !== this._serverGeneration) return null;
         let models: ModelsData;
         try {
           models = this._modelsData && this._modelsFetchRevision > modelsRevisionAtStart
             ? this._modelsData
             : await this.models(true);
         } catch (err) {
+          if (server !== this._serverGeneration) return null;
           // Health is the connection source of truth. Some tests and lightweight
           // servers expose health/MCP before the model registry is available; do
           // not flip the whole app back to disconnected merely because /models
@@ -3177,8 +3220,9 @@ class LemonadeAPI {
           }
           this._publishModelState();
         }
-        return { health, models };
+        return server === this._serverGeneration ? { health, models } : null;
       } catch (err) {
+        if (server !== this._serverGeneration) return null;
         this._lastConnectionError = friendlyErrorMessage(err);
         this._healthData = null;
         this._healthDataSignature = '';
@@ -3191,12 +3235,14 @@ class LemonadeAPI {
     try {
       return await request;
     } finally {
-      if (this._refreshInFlight === request) this._refreshInFlight = null;
-      if (this._refreshGenerationInFlight === generationAtStart) this._refreshGenerationInFlight = -1;
-      const needsFollowUp = this._refreshQueued || generationAtStart !== this._modelStateGeneration;
-      this._refreshQueued = false;
-      if (needsFollowUp) void this.refresh();
-      else this._setModelStateRefreshing(false);
+      if (this._refreshInFlight === request) {
+        this._refreshInFlight = null;
+        this._refreshGenerationInFlight = -1;
+        const needsFollowUp = this._refreshQueued || generationAtStart !== this._modelStateGeneration;
+        this._refreshQueued = false;
+        if (needsFollowUp) void this.refresh();
+        else this._setModelStateRefreshing(false);
+      }
     }
   }
 

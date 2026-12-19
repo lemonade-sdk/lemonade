@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
+import api, { LemonadeRequestError, ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { capabilityFromModelInfo, modelCapabilityTags, modelSupportsChatImageInput } from '../modelCapabilities';
 import { Icon } from './Icon';
@@ -1099,6 +1099,8 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     void preloadModelManagerSecondarySurfaces().catch(() => undefined);
   }, []);
   const serverModelState = useServerModelState();
+  const { serverGeneration } = serverModelState;
+  const isCurrentServer = useCallback(() => api.modelStateSnapshot.serverGeneration === serverGeneration, [serverGeneration]);
   const models = serverModelState.models?.data ?? EMPTY_MODELS;
   const fullModelStateReady = serverModelState.models !== null;
   const [fastLocalModels, setFastLocalModels] = useState<ModelInfo[]>(EMPTY_MODELS);
@@ -1236,6 +1238,8 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   }, []);
 
   useEffect(() => () => {
+    for (const controller of Object.values(pullAbortRef.current)) controller.abort();
+    for (const controller of Object.values(pullRemoteAbortRef.current)) controller.abort();
     if (externalModelDeleteNoticeTimerRef.current != null) {
       window.clearTimeout(externalModelDeleteNoticeTimerRef.current);
     }
@@ -1315,13 +1319,13 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   }, [connectionStatus, refreshCustomRecipeAvailability]);
 
   const refresh = useCallback(async () => {
-    if (!api.isConnected) return;
+    if (!isCurrentServer() || !api.isConnected) return;
     try {
       await api.refresh();
     } catch (err) {
       console.warn('Failed to refresh model list:', err);
     }
-  }, []);
+  }, [isCurrentServer]);
 
   useEffect(() => modelSyncStore.subscribe(setModelSync), []);
 
@@ -1673,6 +1677,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     visited = new Set<string>(),
     overrideOptions?: Record<string, unknown>,
   ) => {
+    if (!isCurrentServer()) return;
     const name = typeof target === 'string' ? target : modelName(target);
     if (!name) return;
     const key = name.toLowerCase();
@@ -1728,7 +1733,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     try {
       await loadModelRuntime(model, new Set<string>(), overrideOptions);
       await refresh();
-      if (latestLoadRequestRef.current === name) onModelSelect(name);
+      if (isCurrentServer() && latestLoadRequestRef.current === name) onModelSelect(name);
     } catch (err) {
       console.error('Load failed:', err);
       showModelError(name, friendlyErrorMessage(err));
@@ -1768,6 +1773,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     model: LoadedModel,
     recipeOptions?: Record<string, unknown>,
   ) => {
+    if (!isCurrentServer()) return;
     const name = model.model_name;
     const info = allModels.find(m => modelName(m) === name) ?? null;
     markBusy(name);
@@ -1830,37 +1836,34 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
       setRouterDeleteCandidate(model);
       return;
     }
-    if (modelIsCustom(model)) {
-      const displayName = model.display_name || name;
-      const message = isCollectionModel(model)
-        ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
-        : `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`;
-      const confirmation = isCollectionModel(model) ? message : `${message}
+    const custom = modelIsCustom(model);
+    const displayName = model.display_name || name;
+    const collection = custom && isCollectionModel(model);
+    const message = collection
+      ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
+      : custom
+        ? `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`
+        : `Delete the downloaded files for "${displayName}"? If the model is loaded, it will be unloaded first.`;
+    const confirmation = collection ? message : `${message}
 
 ${t('Shared model files are kept while another registration references them.')}`;
-      if (!confirm(confirmation)) return;
-      try {
-        if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
-        await api.deleteModel(name);
-        await refresh();
-        setSelectedDetailModelId(current => current === name ? null : current);
-      } catch (err) {
-        console.error('Custom model delete failed:', err);
-      }
-      return;
-    }
-    const confirmation = `Delete "${model.display_name || name}"? This removes the downloaded files. If the model is loaded, it will be unloaded first.`;
-    if (!confirm(`${confirmation}
-
-${t('Shared model files are kept while another registration references them.')}`)) return;
+    if (!confirm(confirmation)) return;
+    clearModelError(name);
     markBusy(name);
     try {
+      if (custom && !api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
       await api.deleteModel(name);
       await refresh();
-    } catch (err: any) {
-      console.error('Delete failed:', err);
+      if (custom) setSelectedDetailModelId(current => current === name ? null : current);
+    } catch (err) {
+      const failure = err as LemonadeRequestError;
+      const reason = failure?.serverMessage === undefined
+        ? friendlyErrorMessage(err)
+        : failure.serverMessage || t('Could not delete {name} (HTTP {status}). Check the server log.', { name, status: String(failure.status) });
+      showModelError(name, reason, null);
+    } finally {
+      clearBusy(name);
     }
-    clearBusy(name);
   };
 
   const handlePull = async (model: ModelInfo) => {
@@ -1937,7 +1940,7 @@ ${t('Shared model files are kept while another registration references them.')}`
         try {
           await loadModelRuntime(model, new Set<string>(), overrideOptions);
           await refresh();
-          if (latestLoadRequestRef.current === name) onModelSelect(name);
+          if (isCurrentServer() && latestLoadRequestRef.current === name) onModelSelect(name);
         } catch (err) {
           console.error('Load after pull failed:', err);
           showModelError(name, friendlyErrorMessage(err));

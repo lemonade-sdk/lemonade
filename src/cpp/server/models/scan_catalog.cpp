@@ -157,6 +157,27 @@ bool is_draft_gguf_filename(std::string filename) {
            filename.rfind("dflash-", 0) == 0 || filename == "dflash.gguf";
 }
 
+bool is_loom_cache_path(const fs::path& path) {
+    const auto name = path_to_utf8(path.filename());
+    const std::string prefix = "models--";
+    const auto separator = name.find("--", prefix.size());
+    return name.rfind(prefix, 0) == 0 && separator != std::string::npos &&
+           separator > prefix.size() && separator + 2 < name.size();
+}
+
+bool excluded_loom_directory(const fs::path& dir) {
+    namespace loom = backends::loom;
+    const auto parent = dir.parent_path();
+    std::error_code ec;
+    if (dir.filename() == loom::kUpdateDir && is_loom_cache_path(parent)) {
+        return fs::is_directory(fs::symlink_status(dir / loom::kWorkDir, ec));
+    }
+    if (parent.filename() == "snapshots" && is_loom_cache_path(parent.parent_path())) {
+        return fs::symlink_status(loom::pending_marker(dir), ec).type() != fs::file_type::not_found;
+    }
+    return false;
+}
+
 }  // namespace
 
 ModelInfo ScanCatalog::init_info(const std::string& name) const {
@@ -231,9 +252,28 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
 
     // Recursively find all .gguf files
     try {
-        for (const auto& entry : fs::recursive_directory_iterator(
-                 search_path, fs::directory_options::skip_permission_denied)) {
+        const auto absolute_root = fs::absolute(search_path).lexically_normal();
+        const auto resolved_root = fs::canonical(search_path, status_ec);
+        for (const auto& root : {absolute_root, resolved_root}) {
+            for (auto dir = root; dir != dir.parent_path(); dir = dir.parent_path()) {
+                if (excluded_loom_directory(dir)) return discovered;
+            }
+        }
+        for (fs::recursive_directory_iterator it(
+                 search_path, fs::directory_options::skip_permission_denied),
+             end;
+             it != end; ++it) {
+            const auto& entry = *it;
             std::error_code entry_ec;
+            if (entry.is_directory(entry_ec)) {
+                const auto dir = search_path.is_absolute()
+                    ? entry.path()
+                    : absolute_root / entry.path().lexically_relative(search_path);
+                if (excluded_loom_directory(dir)) {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
             if (!entry.is_regular_file(entry_ec)) continue;
 
             std::string filename = entry.path().filename().string();

@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,15 @@ inline constexpr const char* kCardFile = "model.json";
 inline constexpr const char* kLockFile = "model.json.lock";
 inline constexpr const char* kInfoFile = "info.json";
 inline constexpr const char* kConfigFile = "llm_config.json";
+inline constexpr const char* kUpdateDir = ".lemonade-loom-update";
+inline constexpr const char* kUpdateLockFile = "lock";
+inline constexpr const char* kPendingDir = "pending";
+inline constexpr const char* kWorkDir = "work";
+
+inline std::filesystem::path pending_marker(const std::filesystem::path& snapshot) {
+    return snapshot.parent_path().parent_path() / kUpdateDir / kPendingDir / snapshot.filename();
+}
+
 // Bound on the card, lock, and info.json read while inspecting a repository.
 inline constexpr std::uint64_t kMaxMetadataBytes = 8 * 1024 * 1024;
 

@@ -495,6 +495,75 @@ async function waitFor(predicate, timeoutMs = 1500) {
       clearSessionArgsOverride('staged-model');
     }
 
+    const { downloadStore } = require('../src/features/downloadManager/downloadStore.ts');
+    const beforeSwitch = api.baseUrl;
+    const other = 'http://localhost:55443';
+    const originalJson = api._json.bind(api);
+    const heldCatalog = holdNextModelsRead();
+    const oldRefresh = api.refresh();
+    await heldCatalog.started;
+    api.baseUrl = other;
+    assert.equal(api.modelsData, null, 'switching servers drops the old catalog immediately');
+    assert.equal(api.healthData, null);
+    modelRows = [{ id: 'B', model_name: 'B' }];
+    await api.connect();
+    heldCatalog.release();
+    await oldRefresh;
+    assert.deepEqual(api.allModels.map(m => m.id), ['B'], 'late catalog cannot replace B');
+
+    const active = [{ id: 'model:X', model_name: 'X', status: 'downloading', running: true, percent: 41 }];
+    api.downloads = async () => active;
+    await downloadStore.refresh();
+    assert.equal(downloadStore.snapshot().length, 1);
+    let releaseDownloads;
+    api.downloads = () => new Promise(resolve => { releaseDownloads = resolve; });
+    const oldDownloads = downloadStore.refresh();
+    api.downloads = async () => [];
+    api.baseUrl = beforeSwitch;
+    assert.deepEqual(downloadStore.snapshot(), []);
+    releaseDownloads(active);
+    await oldDownloads;
+    assert.deepEqual(downloadStore.snapshot(), [], 'late download cannot reappear on another server');
+
+    const posts = [];
+    api._json = async (endpoint, opts) => {
+      if (opts?.method === 'POST') posts.push(endpoint);
+      if (endpoint === '/api/v1/load') {
+        api.downloads = async () => active;
+        try {
+          await waitFor(() => downloadStore.snapshot().some(item => item.percent === 41), 2500);
+        } finally {
+          api.downloads = async () => [];
+        }
+      }
+      return originalJson(endpoint, opts);
+    };
+    for (const action of ['loadModel', 'reloadModel']) {
+      const delayed = api[action]('X');
+      api.baseUrl = other;
+      api.baseUrl = beforeSwitch;
+      await assert.rejects(delayed, /Connection changed/);
+      assert.deepEqual(posts, [], 'an old load must stop even after returning to the same URL');
+    }
+    const originalKey = api.apiKey;
+    api.unloadModel = async () => {
+      api.baseUrl = other;
+      api.baseUrl = beforeSwitch;
+      await downloadStore.refresh();
+    };
+    await api.reloadModel('X');
+    assert.equal(downloadStore.modelLoadsInFlight, 0, 'release the resumed load watch');
+    assert.deepEqual(posts.splice(0), ['/api/v1/load'],
+      'finish an accepted reload when the original connection is active again');
+
+    api.unloadModel = async () => { api.apiKey = 'different-key'; };
+    await assert.rejects(api.reloadModel('X'), /Connection changed/);
+    assert.deepEqual(posts, [], 'never finish a reload under a different credential');
+    api.apiKey = originalKey;
+    api.unloadModel = async () => { api.baseUrl = other; };
+    await assert.rejects(api.reloadModel('X'), /Connection changed/);
+    assert.deepEqual(posts, [], 'reload must stop if the server changes during unload');
+
     unsubscribe();
     console.log('Model state deduplication checks passed.');
   } finally {
