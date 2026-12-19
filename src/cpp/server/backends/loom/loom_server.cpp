@@ -425,21 +425,31 @@ private:
 // The iGPU is checked first so a Strix Point/Halo with an attached dGPU keeps the
 // target it had before the R9700 was supported.
 std::string detect_supported_gpu(std::vector<std::string>* found = nullptr) {
+    std::string target = "";
+
     try {
         const auto system_info = create_system_info();
         std::vector<GPUInfo> gpus = {system_info->get_amd_igpu_device()};
         const auto dgpus = system_info->get_amd_dgpu_devices();
         gpus.insert(gpus.end(), dgpus.begin(), dgpus.end());
+
         for (const auto& gpu : gpus) {
             if (!gpu.available) continue;
             const std::string arch = identify_rocm_arch_from_name(gpu.name);
-            const std::string target = loom::device_target(arch, gpu.name, gpu.vram_gb);
-            if (!target.empty()) return target;
+            const std::string cur_target = loom::device_target(arch, gpu.name, gpu.vram_gb);
+
+            if (target.empty())
+              target = cur_target;
+            else if (cur_target == lemon::backends::loom::kStrixHaloTarget ||
+                     cur_target == lemon::backends::loom::kRadeonR9700Target)
+              target = cur_target;
+
             if (found != nullptr && !arch.empty()) found->push_back(arch);
         }
     } catch (...) {
     }
-    return "";
+
+    return target; 
 }
 
 std::string require_supported_gpu() {
@@ -449,7 +459,8 @@ std::string require_supported_gpu() {
     std::string detail;
     for (const auto& arch : found) detail += (detail.empty() ? ", found " : ", ") + arch;
     throw std::runtime_error(
-        "Loom requires an AMD Phoenix (gfx1103)"
+        "Loom requires an AMD"
+        " Phoenix (gfx1103)"
         ", Strix Point (gfx1150)"
         ", Strix Halo (gfx1151)"
         ", Radeon gfx1201 32 GB (AI PRO R9700)"
