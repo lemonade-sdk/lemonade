@@ -266,7 +266,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "max_completion_tokens": {"type": "integer", "description": "Cloud models only: `max_output_tokens` under its OpenAI name."},
             "capabilities": {
                 "type": "object",
-                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling` and `vision` (booleans; each appears only when the server holds a decision — an explicit provider decision or a label-derived positive — so an explicit negative is preserved and an undecided capability is omitted), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
+                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling` and `vision` (booleans; each appears only when the server holds a decision, either an explicit provider decision or a label-derived positive, so an explicit negative is preserved and an undecided capability is omitted), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
                 "properties": {
                     "reasoning": {"type": "boolean"},
                     "tool_calling": {"type": "boolean"},
