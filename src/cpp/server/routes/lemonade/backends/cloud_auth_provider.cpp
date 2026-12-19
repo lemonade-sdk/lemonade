@@ -67,10 +67,13 @@ public:
             const std::string provider = req.value(kProvider, std::string());
 
             const bool cleared = ctx_.cloud_registry->clear_runtime_key(provider);
-            // With the env var set, the models stay discovered because it still
-            // authenticates them.
+            // The rows go only when nothing authenticates them any more:
+            // with the env var set they stay, and a key a concurrent save
+            // stored during this clear authenticates them too — evicting
+            // then would cancel the successor's own discovery and leave a
+            // valid key with an empty catalog.
             const auto state = ctx_.cloud_registry->auth_state(provider);
-            if (!state.env_var_set) {
+            if (!state.env_var_set && !state.runtime_key_set) {
                 ctx_.model_manager->evict_cloud_models(provider);
             }
 

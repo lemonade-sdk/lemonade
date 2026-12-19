@@ -2688,7 +2688,7 @@ A cloud provider registered.
 - `auth_header_name` - The header that carries the API key.
 - `auth_header_prefix` - The text before the key in that header.
 - `wire_format` - The API the provider speaks: `openai` or `anthropic`.
-- `models_discovered` - Chat models discovered with the resolved API key; `0` when no key resolves.
+- `models_discovered` - Chat models the provider holds in the catalog after this request's discovery; a refresh that raced a concurrent auth change reports the retained rows instead of its own fetch. `0` when no key resolves.
 - `auth_state` - Which API keys are set for the provider.
   - `env_var_set` - Whether `LEMONADE_<PROVIDER>_API_KEY` is set for `lemond`.
   - `runtime_key_set` - Whether a key is held in `lemond`'s memory.
@@ -2994,7 +2994,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `auth_state` - Which API keys are set for the provider.
   - `env_var_set` - Whether `LEMONADE_<PROVIDER>_API_KEY` is set for `lemond`.
   - `runtime_key_set` - Whether a key is held in `lemond`'s memory.
-- `models_discovered` - Chat models discovered with the key; `0` when discovery fails.
+- `models_discovered` - Chat models the provider holds in the catalog after this request's discovery; a refresh that raced a concurrent auth change reports the retained rows instead of its own fetch. `0` when discovery fails.
 - `warnings` - Present when the provider's base URL is `http://`.
 - `warning` - The warnings joined into one string, for older clients.
 
