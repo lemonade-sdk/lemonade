@@ -100,7 +100,7 @@ struct DownloadOptions {
     bool force_initial_range_request = false;   // Force Range: 0- even on the first attempt
     bool retry_forbidden = false;     // Retry HTTP 403 too, for hosts that 403 a valid file transiently
     // Above 1, a server that honours Range is fetched over this many
-    // connections at once. The .partial file still only grows in order.
+    // connections at once. The partial file still only grows in order.
     int connections = 1;
 
     // Optional content verification. expected_hash accepts plain hex or
