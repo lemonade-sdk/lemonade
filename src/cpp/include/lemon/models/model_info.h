@@ -122,6 +122,12 @@ struct ModelInfo {
     // Cloud models only.
     std::vector<std::string> input_modalities;
     std::vector<std::string> output_modalities;
+    // Whether a modality list was reported for each direction at all — an
+    // explicitly reported empty list is a decision (and is emitted as []),
+    // while an unknown one is omitted. Cloud models only; false for local
+    // models and entries that never went through cloud discovery.
+    bool input_modalities_reported = false;
+    bool output_modalities_reported = false;
     // Whether the provider reports the model accepts a "temperature"
     // parameter. nullopt when the provider reports no parameter metadata at
     // all — false and not-reported stay distinguishable for consumers.
