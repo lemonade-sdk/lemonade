@@ -520,6 +520,25 @@ Without `output_path` or `output_dir`, success returns one native MCP `image` co
 | `size` | no | `{"type":"string"}` | Requested image size as WIDTHxHEIGHT, for example 512x512. |
 | `steps` | no | `{"type":"integer"}` | Number of diffusion sampling steps. |
 
+### `lemonade_edit_image`
+
+Edit an image using a model advertising the image-edit capability. The host chooses the source image and passes it as base64 or a data:image/...;base64 URL. An explicit model must be an image-edit capable IMAGE model. Without a model, Lemonade prefers an already loaded eligible model, then an already downloaded one. Generation-only image models are skipped and no model is downloaded automatically.
+
+**Returns**
+
+On success returns native MCP image content blocks containing the edited images as base64 PNG data. If an explicit model lacks image-edit or no local eligible model exists, returns one error text block with isError=true.
+
+| Argument | Required | Schema | Description |
+|---|:---:|---|---|
+| `cfg_scale` | no | `{"type":"number"}` | Classifier-free guidance scale. |
+| `image` | yes | `{"type":"string"}` | Raw base64 image bytes or a data:image/...;base64 URL. |
+| `model` | no | `{"type":"string"}` | Optional. An IMAGE model with image-edit capability; omit to select an eligible local model. |
+| `n` | no | `{"maximum":10,"minimum":1,"type":"integer"}` | Number of edited images to return. |
+| `prompt` | yes | `{"type":"string"}` | Instructions for editing the source image. |
+| `seed` | no | `{"type":"integer"}` | Optional random seed. |
+| `size` | no | `{"type":"string"}` | Output size as WIDTHxHEIGHT. |
+| `steps` | no | `{"minimum":1,"type":"integer"}` | Number of image editing steps. |
+
 ### `lemonade_generate_video`
 
 Start a video generation job from text, an image, or both. Choose an exact video model from lemonade_list_models; image conditioning requires a video model with the image-to-video label. An explicitly selected model may be downloaded on first use. Returns immediately; poll lemonade_get_video with the returned id instead of resubmitting.
