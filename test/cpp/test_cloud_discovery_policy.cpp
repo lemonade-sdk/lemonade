@@ -1377,6 +1377,78 @@ int main() {
             r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
                     "merge: openai parameter metadata suppresses the o1 reasoning inference");
         }
+
+        // 32. Round-trip: one lemonade configured as an OpenAI-compatible
+        //     provider of another. The entries below are shaped like what
+        //     /v1/models emits (capabilities object, top-level modality
+        //     arrays, no supported_parameters, no supports_chat — chat-ness
+        //     re-derives from the id), so discovery must keep the
+        //     capabilities the emission carries instead of degrading to
+        //     ID-pattern inference.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-2024-11-20"},
+                {"capabilities", {{"reasoning", false}, {"tool_calling", true},
+                                  {"vision", true}, {"temperature", true}}},
+                {"input_modalities", nlohmann::json::array({"text", "image"})},
+                {"output_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: capabilities.vision survives the object format");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: capabilities.tool_calling survives the object format");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: capabilities.reasoning:false stays off for gpt-4o");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: capabilities.temperature:true is read back");
+            r.check(info.input_modalities.size() == 2 &&
+                        info.input_modalities[0] == "text" && info.input_modalities[1] == "image",
+                    "round-trip: emitted input modalities are preserved");
+        }
+        {
+            // An emitted explicit false is authoritative: the gpt-4o id must
+            // not re-infer vision or tools the first hop said are absent.
+            nlohmann::json listing = {
+                {"id", "gpt-4o-mini-text-only"},
+                {"capabilities", {{"reasoning", false}, {"tool_calling", false},
+                                  {"vision", false}, {"temperature", false}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision") && !has_label(info.labels, "tool-calling") &&
+                        !has_label(info.labels, "reasoning"),
+                    "round-trip: explicit false in the object suppresses ID inference");
+            r.check(info.supports_temperature.has_value() && !*info.supports_temperature,
+                    "round-trip: capabilities.temperature:false stays reported-false");
+        }
+        {
+            // Effort tiers imply reasoning without an explicit reasoning flag.
+            nlohmann::json listing = {
+                {"id", "qwen-reasoner"},
+                {"capabilities", {{"reasoning", true},
+                                  {"effort_tiers", nlohmann::json::array({"low", "high"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "reasoning"),
+                    "round-trip: capabilities.reasoning implies the reasoning label");
+            r.check(info.reasoning_effort_levels.size() == 2 &&
+                        info.reasoning_effort_levels[0] == "low" &&
+                        info.reasoning_effort_levels[1] == "high",
+                    "round-trip: capabilities.effort_tiers are read back");
+        }
+        {
+            // effort_tiers alone (no reasoning boolean) are positive evidence.
+            nlohmann::json listing = {
+                {"id", "tiers-only"},
+                {"capabilities", {{"effort_tiers", nlohmann::json::array({"minimal", "high"})}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "round-trip: effort_tiers alone imply the reasoning label");
+        }
+        {
+            // Existing array-based providers must keep working unchanged.
+            nlohmann::json listing = {
+                {"id", "array-provider-model"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"function_calling"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "tool-calling"),
+                    "round-trip: array-format capabilities still read as tool-calling");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

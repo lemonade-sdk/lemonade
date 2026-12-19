@@ -136,14 +136,17 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
     const bool has_reasoning = has_label(info.labels, "reasoning");
     const bool has_tools = has_label(info.labels, "tool-calling") || has_label(info.labels, "tools");
     const bool has_vision = has_label(info.labels, "vision");
-    if (has_reasoning || has_tools || has_vision || info.supports_temperature.value_or(false) ||
+    // Tri-state: an explicit provider "unsupported" must survive as
+    // temperature:false, not collapse into the unreported case.
+    const bool has_temperature = info.supports_temperature.has_value();
+    if (has_reasoning || has_tools || has_vision || has_temperature ||
         !info.reasoning_effort_levels.empty()) {
         json caps = json::object();
         // Effort tiers imply reasoning support even if the label was missed.
         caps["reasoning"] = has_reasoning || !info.reasoning_effort_levels.empty();
         caps["tool_calling"] = has_tools;
         caps["vision"] = has_vision;
-        if (info.supports_temperature.value_or(false)) caps["temperature"] = true;
+        if (has_temperature) caps["temperature"] = *info.supports_temperature;
         if (!info.reasoning_effort_levels.empty()) caps["effort_tiers"] = info.reasoning_effort_levels;
         model_json["capabilities"] = caps;
     }
@@ -239,7 +242,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "max_completion_tokens": {"type": "integer", "description": "Cloud models only: `max_output_tokens` under its OpenAI name."},
             "capabilities": {
                 "type": "object",
-                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
+                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
                 "properties": {
                     "reasoning": {"type": "boolean"},
                     "tool_calling": {"type": "boolean"},
