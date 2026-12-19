@@ -1524,6 +1524,50 @@ int main() {
             r.check(info.input_modalities.empty() && info.input_modalities_reported,
                     "round-trip: the explicit empty input list stays reported");
         }
+        {
+            // Temperature is resolved per source first, then across sources:
+            // a listing parameter list can neither confirm nor refute a
+            // model-info nested temperature decision, and vice versa.
+            nlohmann::json listing = {
+                {"id", "temp-precedence"}, {"supports_chat", true},
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", false}}}};
+            const auto denied = discover(listing, mi);
+            r.check(denied.supports_temperature.has_value() && !*denied.supports_temperature,
+                    "round-trip: model-info nested temperature:false beats a listing parameter list");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "temp-precedence-2"}, {"supports_chat", true},
+                {"capabilities", {{"temperature", false}}}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"temperature"})}};
+            const auto granted = discover(listing, mi);
+            r.check(granted.supports_temperature.has_value() && *granted.supports_temperature,
+                    "round-trip: model-info parameter list beats a listing nested temperature:false");
+        }
+        {
+            // Non-boolean model-info enrichment must not stop the listing's
+            // own decision from governing the merged view.
+            nlohmann::json listing = {
+                {"id", "restore-false"}, {"supports_chat", true},
+                {"supports_tools", false}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "round-trip: non-boolean enrichment keeps the listing's tools decision off");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "restore-true"}, {"supports_chat", true},
+                {"supports_tools", true}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: non-boolean enrichment keeps the listing's tools decision on");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
