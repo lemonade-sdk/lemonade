@@ -233,9 +233,9 @@ void check_launch_contract() {
 
 void check_device_targets() {
     check("Phoenix runs the gfx1103 build",
-          loom::device_target("gfx1103", "110301") == loom::kPhoenixTarget);
+          loom::device_target("gfx1103", "110003") == loom::kPhoenixTarget);
     check("Strix Point runs the gfx1150 build",
-          loom::device_target("gfx1150", "115001") == loom::kStrixPointTarget);
+          loom::device_target("gfx1150", "110500") == loom::kStrixPointTarget);
     check("Strix Halo runs the strix-halo build",
           loom::device_target("gfx1151", "110501") == loom::kStrixHaloTarget);
     check("A gfx1201 ISA runs the radeon-r9700 build",

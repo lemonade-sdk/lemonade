@@ -3988,7 +3988,9 @@
         "labels": [
             "chat",
             "tool-calling",
-            "reasoning"
+            "reasoning",
+            "dflash",
+            "vision"
         ],
         "size": 18.1
     },
@@ -4459,13 +4461,12 @@
         ],
         "size": 38.2
     },
-    "Qwen4-35B-A3B-Loom-780M-890M": {
+    "Qwen4-35B-A3B-Loom-890M": {
         "checkpoint": "loom-fun/Qwen4-35B-A3B-loom-780M-890M",
         "recipe": "loom",
         "suggested": true,
         "labels": [
             "chat",
-            "vision",
             "tool-calling",
             "reasoning",
             "mtp",
@@ -4512,13 +4513,12 @@
         ],
         "size": 65.2
     },
-    "Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M": {
+    "Qwen4-35B-A3B-UD-IQ4_XS-Loom-890M": {
         "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M",
         "recipe": "loom",
         "suggested": true,
         "labels": [
             "chat",
-            "vision",
             "tool-calling",
             "reasoning",
             "mtp"
