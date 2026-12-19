@@ -1449,6 +1449,81 @@ int main() {
             r.check(has_label(discover(listing, nlohmann::json()).labels, "tool-calling"),
                     "round-trip: array-format capabilities still read as tool-calling");
         }
+        {
+            // An explicit nested reasoning false is a structured decision:
+            // the reasoning ID patterns must not override it.
+            nlohmann::json listing = {
+                {"id", "o3-mini-reasoner"},
+                {"capabilities", {{"reasoning", false}, {"temperature", true}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: nested reasoning:false beats the o3 ID pattern");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: nested temperature survives beside the reasoning decision");
+        }
+        {
+            // Without a reasoning decision the ID patterns still fire.
+            nlohmann::json listing = {
+                {"id", "o3-mini-reasoner"},
+                {"capabilities", {{"tool_calling", true}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "round-trip: no nested reasoning decision keeps the ID inference");
+        }
+        {
+            // A nested reasoning false clears the tiers it sits beside, as a
+            // top-level supports_reasoning:false does; true or undecided
+            // preserves them.
+            nlohmann::json listing = {
+                {"id", "plain"},
+                {"capabilities", {{"reasoning", false},
+                                  {"effort_tiers", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: nested reasoning:false clears the tiers' label");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "round-trip: nested reasoning:false clears the tier list");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "plain"},
+                {"capabilities", {{"reasoning", true},
+                                  {"effort_tiers", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "reasoning") &&
+                        info.reasoning_effort_levels.size() == 1,
+                    "round-trip: nested reasoning:true keeps the tiers");
+        }
+        {
+            // Model-info decides per source across equivalent spellings: a
+            // nested tool_calling:false overrides a listing top-level true,
+            // and a nested true overrides a listing false.
+            nlohmann::json listing = {
+                {"id", "cross-source"}, {"supports_chat", true}, {"supports_tools", true}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", false}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: model-info nested tool_calling:false overrides the listing flag");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "cross-source"}, {"supports_chat", true}, {"supports_tools", false}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", true}}}};
+            r.check(has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: model-info nested tool_calling:true overrides the listing flag");
+        }
+        {
+            // An explicitly reported empty input list stays reported (with
+            // the vision label intact) so the serializer can carry the []
+            // decision instead of letting the next hop derive from vision.
+            nlohmann::json listing = {
+                {"id", "explicit-empty"}, {"supports_chat", true},
+                {"supports_vision", true},
+                {"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "round-trip: vision label survives an explicit empty input list");
+            r.check(info.input_modalities.empty() && info.input_modalities_reported,
+                    "round-trip: the explicit empty input list stays reported");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

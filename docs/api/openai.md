@@ -1871,7 +1871,7 @@ With cloud providers configured, their models are listed too, with `recipe: "clo
   - `max_output_tokens` - Cloud models only: the most tokens one completion can generate, when the provider reports it.
   - `max_completion_tokens` - Cloud models only: `max_output_tokens` under its OpenAI name.
   - `capabilities` - Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).
-  - `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`.
+  - `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`; an explicitly reported empty list is preserved as `[]`.
   - `output_modalities` - Cloud models only: output modalities the provider reports, e.g. `["text"]`.
   - `downloaded` - Whether the model is downloaded.
   - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.
@@ -2064,7 +2064,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `max_output_tokens` - Cloud models only: the most tokens one completion can generate, when the provider reports it.
 - `max_completion_tokens` - Cloud models only: `max_output_tokens` under its OpenAI name.
 - `capabilities` - Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).
-- `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`.
+- `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`; an explicitly reported empty list is preserved as `[]`.
 - `output_modalities` - Cloud models only: output modalities the provider reports, e.g. `["text"]`.
 - `downloaded` - Whether the model is downloaded.
 - `update_available` - Whether the model's registry has a newer commit; `false` except for downloaded registry models.

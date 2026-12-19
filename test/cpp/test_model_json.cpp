@@ -106,6 +106,28 @@ int main() {
                   out["output_modalities"] == json::array({"text"}));
     }
 
+    // An explicitly reported empty modality list is a decision and is
+    // emitted as []; an unknown one stays omitted so the reading side's
+    // vision-based derivation still fires.
+    {
+        ModelInfo info;
+        info.recipe = "cloud";
+        info.input_modalities_reported = true;
+        const json out = model_json.to_json("m6", info);
+        check("modalities: explicitly empty input list emitted as []",
+              out.contains("input_modalities") && out["input_modalities"].is_array() &&
+                  out["input_modalities"].empty());
+        check("modalities: unknown output list stays omitted",
+              !out.contains("output_modalities"));
+    }
+    {
+        ModelInfo info;
+        info.recipe = "cloud";
+        const json out = model_json.to_json("m7", info);
+        check("modalities: unknown lists stay omitted",
+              !out.contains("input_modalities") && !out.contains("output_modalities"));
+    }
+
     std::printf("\n=== %s ===\n", g_failures == 0 ? "all passed" : "FAILURES PRESENT");
     return g_failures == 0 ? 0 : 1;
 }
