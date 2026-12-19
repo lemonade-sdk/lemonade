@@ -147,7 +147,7 @@ When the provider serves `/v1/model/info`, discovery also fetches it (best-effor
 
 LiteLLM-style load balancing (several deployments under one `model_name`) is not enriched: when the same `model_name` appears more than once in the `model/info` response — even with identical entries — the name is skipped and discovery uses the listing metadata for it.
 
-These enriched fields are captured on lemonade's internal model record but are not yet exposed on `/v1/models`; a follow-up change surfaces them for discovery clients (that is also what makes them useful to the desktop app, whose image/audio attachment gating already reads `input_modalities`). The exceptions are the capability labels, the context window and the completion limit, which `/v1/models` already returns.
+These enriched fields are surfaced on `/v1/models`: the capability labels (as `capabilities.reasoning` / `capabilities.tool_calling` / `capabilities.vision` with top-level `supports_*` mirrors, plus `capabilities.temperature` and `capabilities.effort_tiers`) and the input/output modality lists (top-level `input_modalities` / `output_modalities`); a list the provider explicitly reported as empty is carried as `[]`. The context window and the completion limit were already returned before the enrichment. See [the `/v1/models` field reference](../../api/openai.md) for the exact shapes.
 
 Discovery runs at every cache build (server startup, install, auth) and is best-effort: an unreachable provider logs a warning and is skipped without blocking the rest of the catalog.
 
