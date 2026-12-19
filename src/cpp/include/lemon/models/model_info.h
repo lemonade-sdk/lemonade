@@ -132,6 +132,15 @@ struct ModelInfo {
     // parameter. nullopt when the provider reports no parameter metadata at
     // all — false and not-reported stay distinguishable for consumers.
     std::optional<bool> supports_temperature;
+    // Explicit per-capability decisions cloud discovery resolved from the
+    // provider's entry (any spelling: the top-level flags or the object-form
+    // capabilities block). nullopt when the entry decided nothing — label
+    // evidence and ID patterns are not decisions and stay out, so the
+    // serializer can tell an explicit negative from an undecided capability.
+    // nullopt for local models, which publish their labels directly.
+    std::optional<bool> capability_vision;
+    std::optional<bool> capability_tools;
+    std::optional<bool> capability_reasoning;
 
     // Generic per-model fields a backend declares for itself. Any server_models.json
     // key not consumed by a typed field above lands here, so a new backend can read
