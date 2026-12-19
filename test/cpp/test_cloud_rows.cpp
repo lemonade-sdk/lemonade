@@ -236,6 +236,56 @@ static void test_refresh_discarded_after_a_racing_evict() {
               store.read()->find("stale") == nullptr);
 }
 
+static void test_newer_refresh_supersedes_without_an_evict() {
+    // Refresh ordering does not need an eviction: starting a newer refresh
+    // invalidates one still in flight, so a fetch holding deleted
+    // credentials can never publish over its successor's listing.
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+    size_t raced_result = 0;
+
+    int calls = 0;
+    CloudRows rows(store, [&](const std::string&) {
+        const int call = ++calls;
+        if (call == 1) {
+            std::unique_lock<std::mutex> lock(m);
+            entered = true;
+            cv.notify_all();
+            cv.wait(lock, [&] { return release; });
+        }
+        return call == 1
+                   ? std::vector<ModelInfo>{listed("stale", "p1")}
+                   : std::vector<ModelInfo>{listed("fresh", "p1")};
+    });
+
+    std::thread in_flight([&] { raced_result = rows.refresh("p1"); });
+    {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return entered; });
+    }
+    // No eviction anywhere: the newer refresh's start alone supersedes the
+    // parked one.
+    check("a newer refresh publishes while the older one waits",
+          rows.refresh("p1") == 1);
+    {
+        std::lock_guard<std::mutex> lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    in_flight.join();
+
+    check("the superseded refresh discards without any eviction",
+          raced_result == 1);
+    check("only the newer listing stays",
+          store.read()->find("fresh") != nullptr &&
+              store.read()->find("stale") == nullptr);
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
@@ -243,6 +293,7 @@ int main() {
     test_rows_a_listing_left_undressed();
     test_evict_and_the_empty_ask();
     test_refresh_discarded_after_a_racing_evict();
+    test_newer_refresh_supersedes_without_an_evict();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);

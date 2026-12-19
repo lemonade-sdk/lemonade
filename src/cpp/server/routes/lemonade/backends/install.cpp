@@ -380,9 +380,11 @@ private:
 
         // An api_key makes this install and auth in one call. The provider's environment
         // variable still wins: the key is not stored, and the install succeeds anyway.
+        // The save is ordered against the auth-clear transition like any key save.
         bool runtime_key_stored = false;
         if (!api_key.empty()) {
-            runtime_key_stored = registry.set_runtime_key(provider, api_key);
+            ctx_.model_manager->with_auth_transition(
+                [&] { runtime_key_stored = registry.set_runtime_key(provider, api_key); });
         }
 
         // Install means registered, not verified: discovery may find nothing, and

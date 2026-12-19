@@ -17,9 +17,14 @@ constexpr const char* kCloudRecipe = "cloud";
 
 CloudRows::CloudRows(ModelStore& store, List list) : store_(store), list_(std::move(list)) {}
 
-std::uint64_t CloudRows::register_refresh(const std::string& provider) {
+std::uint64_t CloudRows::start_refresh(const std::string& provider) {
     std::lock_guard<std::mutex> lock(generations_mutex_);
     InFlight& state = generations_[provider];
+    // Bump and register under one lock: this refresh publishes against the
+    // generation it just produced, and every refresh registered earlier
+    // discards when it resumes. Nothing can interleave between the bump
+    // and the registration.
+    ++state.generation;
     ++state.refreshes;
     return state.generation;
 }
@@ -55,10 +60,11 @@ std::size_t CloudRows::refresh(const std::string& provider) {
         return 0;
     }
 
-    // Registration precedes the fetch: an evict that lands while this
-    // refresh is out must find the bookkeeping and invalidate it, even when
-    // the eviction itself takes no rows yet.
-    const std::uint64_t fetched_at = register_refresh(provider);
+    // Starting the refresh invalidates every refresh still in flight from
+    // before it: the generation is bumped and registered under one lock, so
+    // the latest listing wins and an older fetch — possibly holding
+    // credentials deleted since — can never publish over this one.
+    const std::uint64_t fetched_at = start_refresh(provider);
 
     // Releases the registration however this refresh ends: a stranded
     // count would make every later evict invalidate the provider's

@@ -105,11 +105,24 @@ public:
                 }
             }
 
+            // The key save is ordered against the auth-clear transition: a clear
+            // that is mid-check cannot evict a key stored here, and a clear
+            // that already evicted cannot race this save's eviction guard.
+            // The save's own discovery fetch runs after the lock — it can
+            // take 15 s and needs no ordering.
+            bool stored = false;
+            std::string env_name;
+            ctx_.model_manager->with_auth_transition([&] {
+                stored = registry.set_runtime_key(provider, api_key);
+                if (!stored) {
+                    env_name = CloudProviderRegistry::env_var_name(provider);
+                }
+            });
+
             // The environment variable wins over a runtime key, so refusing with 409
             // tells the caller its POST had no effect.
-            if (!registry.set_runtime_key(provider, api_key)) {
+            if (!stored) {
                 res.status = kAuthConflict.status;
-                const auto env_name = CloudProviderRegistry::env_var_name(provider);
                 json error = {{"error", {
                     {"message", env_name + " is set in the lemond process; the env var "
                                 "takes precedence and the supplied API key was not stored."},

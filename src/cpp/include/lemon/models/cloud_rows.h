@@ -49,8 +49,11 @@ private:
         std::size_t refreshes = 0;
     };
 
-    // Registers a refresh and returns the generation it publishes against.
-    std::uint64_t register_refresh(const std::string& provider);
+    // Starts a refresh: bumps the provider's generation and registers the
+    // refresh under it, so any refresh still in flight from before this
+    // one discards at publication — latest listing wins, and one holding
+    // deleted credentials can never publish over a successor's rows.
+    std::uint64_t start_refresh(const std::string& provider);
     // The generation the provider's registered refreshes publish against.
     std::uint64_t generation(const std::string& provider);
     void bump_generation(const std::string& provider);

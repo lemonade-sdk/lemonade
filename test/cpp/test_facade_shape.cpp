@@ -247,8 +247,9 @@ int main() {
     // One seam asks a recipe's ops what models it can see; anything beyond that and the
     // facade is back to branching on backends.
     at_most("the facade dispatches to backend ops once", kFacade, "ops_for(", 1);
-    // Locks the facade takes for itself; publishing goes through StoreWrite.
-    at_most("the facade takes no store lock of its own", kFacade, "lock_guard", 2);
+    // Locks the facade takes for itself: two recipe-options write locks and one
+    // auth-transition ordering lock; publishing goes through StoreWrite.
+    at_most("the facade takes no store lock of its own", kFacade, "lock_guard", 3);
     at_most("the facade holds no condition waits", kFacade, "unique_lock", 0);
     at_most("the facade declares no test hook", kFacade, "_for_test", 0);
 
