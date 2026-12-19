@@ -132,23 +132,44 @@ json ModelJson::to_json(const std::string& model_id, const ModelInfo& info, int 
     // Capability block for OpenAI-compatible discovery clients (e.g. the
     // opencode models-discovery plugin's omniroute format): reasoning flag,
     // tool-calling, vision, temperature and reasoning effort tiers, derived
-    // from the same labels/extraction the rest of the server uses.
+    // from the same labels/extraction the rest of the server uses. Each
+    // capability is written only when the server holds a decision for it —
+    // an explicit provider decision recorded by discovery, or a positive
+    // derived from the labels — so an explicit negative survives the hop
+    // while an undecided one never becomes a fabricated false (which would
+    // wrongly suppress a reader's own inference).
     const bool has_reasoning = has_label(info.labels, "reasoning");
     const bool has_tools = has_label(info.labels, "tool-calling") || has_label(info.labels, "tools");
     const bool has_vision = has_label(info.labels, "vision");
+    auto decide = [](const std::optional<bool>& decision, bool label_positive)
+        -> std::optional<bool> {
+        if (decision.has_value()) return decision;
+        return label_positive ? std::optional<bool>(true) : std::nullopt;
+    };
+    const std::optional<bool> reasoning_out =
+        decide(info.capability_reasoning, has_reasoning || !info.reasoning_effort_levels.empty());
+    const std::optional<bool> tools_out = decide(info.capability_tools, has_tools);
+    const std::optional<bool> vision_out = decide(info.capability_vision, has_vision);
     // Tri-state: an explicit provider "unsupported" must survive as
     // temperature:false, not collapse into the unreported case.
     const bool has_temperature = info.supports_temperature.has_value();
-    if (has_reasoning || has_tools || has_vision || has_temperature ||
-        !info.reasoning_effort_levels.empty()) {
+    if (reasoning_out.has_value() || tools_out.has_value() || vision_out.has_value() ||
+        has_temperature || !info.reasoning_effort_levels.empty()) {
         json caps = json::object();
-        // Effort tiers imply reasoning support even if the label was missed.
-        caps["reasoning"] = has_reasoning || !info.reasoning_effort_levels.empty();
-        caps["tool_calling"] = has_tools;
-        caps["vision"] = has_vision;
+        if (reasoning_out.has_value()) caps["reasoning"] = *reasoning_out;
+        if (tools_out.has_value()) caps["tool_calling"] = *tools_out;
+        if (vision_out.has_value()) caps["vision"] = *vision_out;
         if (has_temperature) caps["temperature"] = *info.supports_temperature;
         if (!info.reasoning_effort_levels.empty()) caps["effort_tiers"] = info.reasoning_effort_levels;
         model_json["capabilities"] = caps;
+
+        // Legacy-readable hints: a discovery reader that predates the
+        // object format still parses these top-level flags as explicit
+        // decisions, so a re-served listing keeps its capabilities while a
+        // publisher and a reader run different versions.
+        if (vision_out.has_value()) model_json["supports_vision"] = *vision_out;
+        if (tools_out.has_value()) model_json["supports_tools"] = *tools_out;
+        if (reasoning_out.has_value()) model_json["supports_reasoning"] = *reasoning_out;
     }
 
     // Modalities, top-level, for the same discovery clients. An explicitly
@@ -245,7 +266,7 @@ nlohmann::ordered_json ModelJson::schema() {
             "max_completion_tokens": {"type": "integer", "description": "Cloud models only: `max_output_tokens` under its OpenAI name."},
             "capabilities": {
                 "type": "object",
-                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling`, `vision` (booleans, derived from the model's labels), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
+                "description": "Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling` and `vision` (booleans; each appears only when the server holds a decision — an explicit provider decision or a label-derived positive — so an explicit negative is preserved and an undecided capability is omitted), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).",
                 "properties": {
                     "reasoning": {"type": "boolean"},
                     "tool_calling": {"type": "boolean"},
@@ -254,6 +275,9 @@ nlohmann::ordered_json ModelJson::schema() {
                     "effort_tiers": {"type": "array", "items": {"type": "string"}}
                 }
             },
+            "supports_vision": {"type": "boolean", "description": "Legacy-readable mirror of `capabilities.vision`, present whenever that flag is; discovery readers that predate the `capabilities` object parse it as an explicit decision."},
+            "supports_tools": {"type": "boolean", "description": "Legacy-readable mirror of `capabilities.tool_calling`, present whenever that flag is; discovery readers that predate the `capabilities` object parse it as an explicit decision."},
+            "supports_reasoning": {"type": "boolean", "description": "Legacy-readable mirror of `capabilities.reasoning`, present whenever that flag is; discovery readers that predate the `capabilities` object parse it as an explicit decision."},
             "input_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: input modalities the provider reports, e.g. [\"text\", \"image\"]; an explicitly reported empty list is preserved as []."},
             "output_modalities": {"type": "array", "items": {"type": "string"}, "description": "Cloud models only: output modalities the provider reports, e.g. [\"text\"]."},
             "downloaded": {"type": "boolean", "description": "Whether the model is downloaded."},

@@ -202,6 +202,17 @@ bool reports_modality_list(const json& m, bool input) {
     return false;
 }
 
+// The labels a provider's entry yields plus the explicit decisions behind
+// them: the tri-state flags capability_labels resolved (any spelling),
+// before array/ID evidence — evidence is not a decision, so an undecided
+// capability stays nullopt and the serializer never fabricates a false.
+struct CapabilitySignals {
+    std::vector<std::string> labels;
+    std::optional<bool> vision;
+    std::optional<bool> tools;
+    std::optional<bool> reasoning;
+};
+
 // Detect capability labels (vision / tool-calling / reasoning) from a
 // provider's model entry, normalising the
 // divergent fields providers use into lemonade's shared label vocabulary so
@@ -209,9 +220,10 @@ bool reports_modality_list(const json& m, bool input) {
 // capability defaults OFF — under-offering an input is safer than letting the
 // client attach an image the provider rejects (the per-model override covers
 // cases auto-detection can't).
-std::vector<std::string> capability_labels(const json& m) {
-    std::vector<std::string> labels;
-    if (!m.is_object()) return labels;
+CapabilitySignals capability_labels(const json& m) {
+    CapabilitySignals signals;
+    auto& labels = signals.labels;
+    if (!m.is_object()) return signals;
 
     auto array_has = [](const json& arr, std::string_view needle) -> bool {
         if (!arr.is_array()) return false;
@@ -331,7 +343,10 @@ std::vector<std::string> capability_labels(const json& m) {
     if (vision) labels.push_back("vision");
     if (tools) labels.push_back("tool-calling");
     if (reasoning) labels.push_back("reasoning");
-    return labels;
+    signals.vision = vision_flag;
+    signals.tools = tools_flag;
+    signals.reasoning = reasoning_flag;
+    return signals;
 }
 
 } // namespace
@@ -804,15 +819,15 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                     }
                 }
                 merged[group.canonical] = *mi_decision;
-            } else if (!group_decision(merged, group).has_value()) {
-                // No model-info boolean: restore the listing's decision under
-                // the canonical key — the overlay may have replaced it with
-                // non-boolean metadata, and only booleans decide. The
-                // metadata itself stays for the parsers.
-                const std::optional<bool> listing_decision = group_decision(listing, group);
-                if (listing_decision.has_value()) {
-                    merged[group.canonical] = *listing_decision;
-                }
+            } else if (const std::optional<bool> listing_decision = group_decision(listing, group)) {
+                // No model-info decision: the listing's own decision governs,
+                // restored under the canonical key. Both the condition and the
+                // value read the listing, not the merged view — the overlay
+                // may have replaced the listing's boolean with non-boolean
+                // metadata (only booleans decide), and a nested value the
+                // overlay carried in without deciding anything must not stop
+                // the listing's decision from governing.
+                merged[group.canonical] = *listing_decision;
             }
         }
 
@@ -862,9 +877,15 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.type = ModelType::LLM;
     info.device = DEVICE_NONE;
     info.labels = chat_labels();
-    for (auto& cap : capability_labels(merged)) {
+    const auto signals = capability_labels(merged);
+    for (auto& cap : signals.labels) {
         info.labels.push_back(std::move(cap));
     }
+    // The explicit decisions behind the labels travel with the model so the
+    // serializer can re-emit an explicit negative instead of dropping it.
+    info.capability_vision = signals.vision;
+    info.capability_tools = signals.tools;
+    info.capability_reasoning = signals.reasoning;
     // Display-only metadata; never affects routing. Limits are parsed from the
     // original sources, not the overlay: a zero or budget-tier value in
     // model-info must not erase a listing value it does not actually replace,
@@ -927,10 +948,15 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     // source reported one, so its shape answers this directly.
     info.input_modalities_reported = reports_modality_list(merged, /*input=*/true);
     info.output_modalities_reported = reports_modality_list(merged, /*input=*/false);
-    // nullopt when no usable parameter metadata exists: "not reported" and
-    // "reported without temperature" stay distinguishable. A key carrying a
-    // non-array (e.g. JSON null) is not a list and must not produce a
-    // reported-negative; an empty array is a real list and yields false.
+    // nullopt when neither source reports anything usable: "not reported" and
+    // "reported without temperature" stay distinguishable. Within each
+    // source a parameter list decides over the object-form spelling (the
+    // same precedence the single-source reader applies), and across sources
+    // the richer model-info response wins — so a listing parameter can
+    // neither confirm nor refute a model-info capabilities.temperature
+    // decision. A key carrying a non-array (e.g. JSON null) is not a list
+    // and must not produce a reported-negative; an empty array is a real
+    // list and yields false.
     auto has_parameter_list = [](const json& m) {
         for (const char* key : {"supported_parameters", "supported_openai_params"}) {
             auto it = m.find(key);
@@ -938,19 +964,26 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         }
         return false;
     };
-    if (has_parameter_list(merged)) {
-        info.supports_temperature = parse_cloud_temperature(merged);
-    } else {
+    auto nested_temperature = [](const json& m) -> std::optional<bool> {
         // Lemonade's own emission carries the tri-state temperature decision
         // inside the capabilities object; keep it across a re-discovery hop.
-        auto caps_it = merged.find("capabilities");
-        if (caps_it != merged.end() && caps_it->is_object()) {
-            auto temp_it = caps_it->find("temperature");
-            if (temp_it != caps_it->end() && temp_it->is_boolean()) {
-                info.supports_temperature = temp_it->get<bool>();
-            }
+        auto caps_it = m.find("capabilities");
+        if (caps_it == m.end() || !caps_it->is_object()) return std::nullopt;
+        auto temp_it = caps_it->find("temperature");
+        if (temp_it == caps_it->end() || !temp_it->is_boolean()) return std::nullopt;
+        return temp_it->get<bool>();
+    };
+    auto source_temperature = [&](const json& src) -> std::optional<bool> {
+        if (has_parameter_list(src)) return parse_cloud_temperature(src);
+        return nested_temperature(src);
+    };
+    std::optional<bool> temperature = source_temperature(listing);
+    if (model_info != nullptr && model_info->is_object()) {
+        if (const auto mi_temperature = source_temperature(*model_info); mi_temperature.has_value()) {
+            temperature = mi_temperature;
         }
     }
+    info.supports_temperature = temperature;
 
     // Effort tiers imply the reasoning label, which the Ollama show route
     // uses to advertise the thinking capability.
