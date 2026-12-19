@@ -302,7 +302,8 @@ void validate_repo_id(const std::string& repo_id) {
 }
 
 std::string device_target(const std::string& arch, const std::string& gpu_name, double vram_gb) {
-    if (arch == "gfx1151" || arch == "gfx1150") return kStrixHaloTarget;
+    if (arch == "gfx1150") return kStrixPointTarget;
+    if (arch == "gfx1151") return kStrixHaloTarget;
     std::string lower = gpu_name;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -312,6 +313,46 @@ std::string device_target(const std::string& arch, const std::string& gpu_name, 
     if (!navi48) return "";
     if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
     return vram_gb >= 14.0 ? kGfx120116gbTarget : "";
+}
+
+TargetList device_targets(const std::string& arch, const std::string& gpu_name,
+                          double vram_gb) {
+    if (arch == "gfx1150") return {kStrixPointTarget, kStrixHaloTarget};
+    const std::string target = device_target(arch, gpu_name, vram_gb);
+    if (target.empty()) return {};
+    return {target};
+}
+
+namespace {
+
+bool target_explicitly_rejected(const json& info, const std::string& target) {
+    const auto devices = info.is_object() ? info.find("devices") : info.end();
+    if (!info.is_object() || devices == info.end() || !devices->is_object()) return false;
+    const auto entry = devices->find(target);
+    if (entry == devices->end() || !entry->is_object()) return false;
+    const std::string state = string_field(*entry, "state");
+    return state == "unsupported" || state == "not_a_target";
+}
+
+}  // namespace
+
+std::string select_bundle_target(const CandidateList& candidates,
+                                 const json& info, TargetList* found) {
+    std::string fallback_target;
+    for (const auto& candidate : candidates) {
+        const TargetList targets =
+            device_targets(candidate.arch, candidate.gpu_name, candidate.vram_gb);
+        if (targets.empty()) {
+            if (found != nullptr && !candidate.arch.empty()) found->push_back(candidate.arch);
+            continue;
+        }
+        if (fallback_target.empty()) fallback_target = targets.front();
+        for (const auto& target : targets) {
+            if (bundle_supports_target(info, target)) return target;
+            if (target == kStrixPointTarget && target_explicitly_rejected(info, target)) break;
+        }
+    }
+    return fallback_target;
 }
 
 bool bundle_supports_target(const json& info, const std::string& target) {
