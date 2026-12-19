@@ -1,0 +1,391 @@
+{
+  "comment": "Profiles that Lemonade's parser (sglang_profile.cpp parse_profile) and the release tool (tools/sglang_rocm_profile.py check_profile) must judge alike. Each case changes `valid`: `set` replaces values by JSON pointer, `remove` deletes by JSON pointer, `add_package` appends a package; `local` validates it as a local profile. `cpp_error` is part of the C++ message.",
+  "valid": {
+    "schema_version": 1,
+    "id": "test-r1",
+    "target": "gfx1151",
+    "python": "3.12.13",
+    "sglang_source": "16f6c2486550c81cb373efd13c5e02c74035cb1f",
+    "expect": {
+      "sglang": "1.0.0+lemonade.gfx1151.g16f6c248.rocm100",
+      "sglang-kernel": "0.4.12+lemonade.gfx1151.g16f6c248.rocm100",
+      "aiter": true,
+      "torch": "2.11.0+rocm10.0.0",
+      "hip": "7.15.26333",
+      "cxx11_abi": true
+    },
+    "packages": [
+      {
+        "name": "torch",
+        "version": "2.11.0+rocm10.0.0",
+        "url": "https://wheels.example.invalid/torch-2.11.0+rocm10.0.0-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      },
+      {
+        "name": "sglang",
+        "version": "1.0.0+lemonade.gfx1151.g16f6c248.rocm100",
+        "url": "https://wheels.example.invalid/sglang-1.0.0+lemonade.gfx1151.g16f6c248.rocm100-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      },
+      {
+        "name": "sglang-kernel",
+        "version": "0.4.12+lemonade.gfx1151.g16f6c248.rocm100",
+        "url": "https://wheels.example.invalid/sglang-kernel-0.4.12+lemonade.gfx1151.g16f6c248.rocm100-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      },
+      {
+        "name": "amd-aiter",
+        "version": "0.1.10",
+        "url": "https://wheels.example.invalid/amd-aiter-0.1.10-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      },
+      {
+        "name": "numpy",
+        "version": "2.2.6",
+        "url": "https://wheels.example.invalid/numpy-2.2.6-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      },
+      {
+        "name": "lemonade-sglang-rocm",
+        "version": "0.1.0",
+        "url": "https://wheels.example.invalid/lemonade-sglang-rocm-0.1.0-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      }
+    ]
+  },
+  "accepted": [
+    {
+      "label": "the valid profile"
+    },
+    {
+      "label": "a glibc floor",
+      "set": {
+        "/min_glibc": "2.39"
+      }
+    },
+    {
+      "label": "aiter under its short name",
+      "set": {
+        "/packages/3/name": "aiter"
+      }
+    },
+    {
+      "label": "a file URL in a local profile",
+      "local": true,
+      "set": {
+        "/packages/1/url": "file:///wheels/sglang-1.0.0%2Blemonade.gfx1151-cp312.whl"
+      }
+    },
+    {
+      "label": "a bare wheel name in a local profile",
+      "local": true,
+      "set": {
+        "/packages/1/url": "sglang-1.0.0-py3-none-any.whl"
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "label": "unsupported target",
+      "cpp_error": "not supported",
+      "set": {
+        "/target": "gfx942"
+      }
+    },
+    {
+      "label": "inexact Python",
+      "cpp_error": "exact CPython",
+      "set": {
+        "/python": "3.12"
+      }
+    },
+    {
+      "label": "unknown schema",
+      "cpp_error": "schema_version",
+      "set": {
+        "/schema_version": 2
+      }
+    },
+    {
+      "label": "schema version as a float",
+      "cpp_error": "schema_version",
+      "set": {
+        "/schema_version": 1.0
+      }
+    },
+    {
+      "label": "schema version as a boolean",
+      "cpp_error": "schema_version",
+      "set": {
+        "/schema_version": true
+      }
+    },
+    {
+      "label": "profile without aiter",
+      "cpp_error": "aiter",
+      "set": {
+        "/expect/aiter": false
+      }
+    },
+    {
+      "label": "aiter wheel missing",
+      "cpp_error": "missing required package aiter",
+      "remove": [
+        "/packages/3"
+      ]
+    },
+    {
+      "label": "missing kernel wheel",
+      "cpp_error": "missing required package sglang-kernel",
+      "remove": [
+        "/packages/2"
+      ]
+    },
+    {
+      "label": "missing SGLang plugin wheel",
+      "cpp_error": "missing required package lemonade-sglang-rocm",
+      "remove": [
+        "/packages/5"
+      ]
+    },
+    {
+      "label": "torch version mismatch",
+      "cpp_error": "does not match expect",
+      "set": {
+        "/packages/0/version": "2.9.1"
+      }
+    },
+    {
+      "label": "package without a version",
+      "cpp_error": "'version'",
+      "remove": [
+        "/packages/4/version"
+      ]
+    },
+    {
+      "label": "version with a space",
+      "cpp_error": "invalid version",
+      "set": {
+        "/packages/4/version": "2.2 6"
+      }
+    },
+    {
+      "label": "invalid package name",
+      "cpp_error": "invalid package name",
+      "set": {
+        "/packages/4/name": "-numpy"
+      }
+    },
+    {
+      "label": "schema version past 32 bits",
+      "cpp_error": "schema_version",
+      "set": {
+        "/schema_version": 4294967297
+      }
+    },
+    {
+      "label": "Python version with a trailing newline",
+      "cpp_error": "exact CPython",
+      "set": {
+        "/python": "3.12.13\n"
+      }
+    },
+    {
+      "label": "Python version in non-ASCII digits",
+      "cpp_error": "exact CPython",
+      "set": {
+        "/python": "3.\u0661\u0662.3"
+      }
+    },
+    {
+      "label": "glibc floor with a trailing newline",
+      "cpp_error": "min_glibc",
+      "set": {
+        "/min_glibc": "2.39\n"
+      }
+    },
+    {
+      "label": "hash with a trailing newline",
+      "cpp_error": "lowercase hex",
+      "set": {
+        "/packages/1/sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+      }
+    },
+    {
+      "label": "package name with a trailing newline",
+      "cpp_error": "invalid package name",
+      "set": {
+        "/packages/4/name": "numpy\n"
+      }
+    },
+    {
+      "label": "package name ending in a separator",
+      "cpp_error": "invalid package name",
+      "set": {
+        "/packages/4/name": "numpy_"
+      }
+    },
+    {
+      "label": "packages not an array",
+      "cpp_error": "non-empty array",
+      "set": {
+        "/packages": {}
+      }
+    },
+    {
+      "label": "CUDA torch from PyPI",
+      "cpp_error": "from PyPI",
+      "set": {
+        "/packages/0/url": "https://files.pythonhosted.org/packages/torch-2.9.1.whl"
+      }
+    },
+    {
+      "label": "CUDA torch from PyPI with a port",
+      "cpp_error": "from PyPI",
+      "set": {
+        "/packages/0/url": "https://files.pythonhosted.org:443/packages/torch-2.9.1.whl"
+      }
+    },
+    {
+      "label": "CUDA torch from PyPI in capitals",
+      "cpp_error": "from PyPI",
+      "set": {
+        "/packages/0/url": "https://FILES.PYTHONHOSTED.ORG/packages/torch-2.9.1.whl"
+      }
+    },
+    {
+      "label": "CUDA dependency",
+      "cpp_error": "CUDA package",
+      "add_package": {
+        "name": "nvidia-nccl-cu12",
+        "version": "2.21",
+        "url": "https://wheels.example.invalid/nvidia-nccl-cu12-2.21-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      }
+    },
+    {
+      "label": "corrupted hash",
+      "cpp_error": "lowercase hex",
+      "set": {
+        "/packages/1/sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "label": "zero size",
+      "cpp_error": "positive integer",
+      "set": {
+        "/packages/1/size": 0
+      }
+    },
+    {
+      "label": "size as a boolean",
+      "cpp_error": "positive integer",
+      "set": {
+        "/packages/1/size": true
+      }
+    },
+    {
+      "label": "source distribution",
+      "cpp_error": ".whl",
+      "set": {
+        "/packages/1/url": "https://h/sglang-1.0.0.tar.gz"
+      }
+    },
+    {
+      "label": "URL with a space",
+      "cpp_error": ".whl",
+      "set": {
+        "/packages/1/url": "https://h/a b.whl"
+      }
+    },
+    {
+      "label": "URL with a fragment",
+      "cpp_error": ".whl",
+      "set": {
+        "/packages/1/url": "https://h/x.whl#sha256=1"
+      }
+    },
+    {
+      "label": "URL with a query",
+      "cpp_error": ".whl",
+      "set": {
+        "/packages/1/url": "https://h/x.whl?a=1.whl"
+      }
+    },
+    {
+      "label": "plain http",
+      "cpp_error": "https://",
+      "set": {
+        "/packages/1/url": "http://h/sglang.whl"
+      }
+    },
+    {
+      "label": "scheme in capitals",
+      "cpp_error": "https://",
+      "set": {
+        "/packages/1/url": "HTTPS://h/sglang.whl"
+      }
+    },
+    {
+      "label": "file URL in a built-in profile",
+      "cpp_error": "https://",
+      "set": {
+        "/packages/1/url": "file:///wheels/sglang.whl"
+      }
+    },
+    {
+      "label": "credentials in a URL",
+      "cpp_error": "credentials",
+      "set": {
+        "/packages/1/url": "https://user:token@h/sglang.whl"
+      }
+    },
+    {
+      "label": "duplicate after normalization",
+      "cpp_error": "duplicate",
+      "add_package": {
+        "name": "Torch",
+        "version": "2.11.0+rocm10.0.0",
+        "url": "https://wheels.example.invalid/Torch-2.11.0+rocm10.0.0-py3-none-any.whl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 10
+      }
+    },
+    {
+      "label": "bare wheel name in a built-in profile",
+      "cpp_error": "https://",
+      "set": {
+        "/packages/1/url": "sglang-1.0.0-py3-none-any.whl"
+      }
+    },
+    {
+      "label": "relative wheel path outside the profile directory",
+      "cpp_error": "wheel file name",
+      "local": true,
+      "set": {
+        "/packages/1/url": "../sglang-1.0.0-py3-none-any.whl"
+      }
+    },
+    {
+      "label": "malformed glibc floor",
+      "cpp_error": "min_glibc",
+      "set": {
+        "/min_glibc": "2"
+      }
+    },
+    {
+      "label": "glibc floor as a number",
+      "cpp_error": "min_glibc",
+      "set": {
+        "/min_glibc": 2.39
+      }
+    }
+  ]
+}

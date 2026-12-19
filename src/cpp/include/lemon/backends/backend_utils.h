@@ -68,6 +68,16 @@ namespace lemon::backends {
 
         using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
         BuildMatchesFn build_matches;
+        // Replaces the archive download for a backend whose install is not one
+        // archive (sglang builds a locked Python environment). It owns gating,
+        // offline handling, progress and cancellation via `progress_cb`.
+        using CustomInstallFn = void(*)(const std::string& backend, bool force,
+                                        DownloadProgressCallback progress_cb);
+        CustomInstallFn custom_install_fn = nullptr;
+        // Replaces removing the install directory, for an install that other
+        // processes may be running from.
+        using CustomUninstallFn = void(*)(const std::string& backend);
+        CustomUninstallFn custom_uninstall_fn = nullptr;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
                     bool split = false, BuildMatchesFn matches = nullptr)

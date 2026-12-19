@@ -1964,7 +1964,7 @@ an error naming it; the file is left for you to correct.
 
 | Label | Description |
 |-------|-------------|
-| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. |
+| `mtp` | Enables llama.cpp MTP draft decoding defaults (`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.75`); users can override these with `llamacpp_args`. For SGLang it enables `--speculative-algorithm NEXTN` with two draft steps; see [SGLang](../guide/configuration/sglang.md#launch-settings). |
 
 **Execution labels:** control how a model is invoked:
 
