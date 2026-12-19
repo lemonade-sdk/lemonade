@@ -264,10 +264,16 @@ CapabilitySignals capability_labels(const json& m) {
     std::optional<bool> tools_flag = explicit_flag(
         m, {"supports_tools", "function_calling", "supports_function_calling"});
     if (!tools_flag.has_value()) tools_flag = caps_boolean(m, "tool_calling");
+    // An overlay that replaced a listing capabilities array with a
+    // model-info object stashes the array here; its string evidence still
+    // counts until an explicit decision decides.
+    const json caps_listed = m.value("capabilities_listed", json::array());
     bool tools = tools_flag.value_or(
         array_has(params, "tools") || array_has(params, "tool_choice") ||
         array_has(caps, "tools") || array_has(caps, "function_calling") ||
         array_has(caps, "tool_calling") ||
+        array_has(caps_listed, "tools") || array_has(caps_listed, "function_calling") ||
+        array_has(caps_listed, "tool_calling") ||
         array_has(openai_params, "tools") || array_has(openai_params, "tool_choice"));
 
     std::optional<bool> reasoning_flag = explicit_flag(m, {"reasoning", "supports_reasoning"});
@@ -276,18 +282,12 @@ CapabilitySignals capability_labels(const json& m) {
         array_has(params, "reasoning") || array_has(params, "include_reasoning") ||
         array_has(openai_params, "reasoning") ||
         array_has(openai_params, "include_reasoning"));
-    // LiteLLM-style supports_<tier>_reasoning_effort flags and a reported
-    // effort-tier list: positive evidence only, consulted when the explicit
-    // flags did not decide.
-    if (!reasoning_flag.has_value()) {
-        for (const auto& tier : kEffortTiers) {
-            const std::string key = "supports_" + tier + "_reasoning_effort";
-            if (explicit_flag(m, {key.c_str()}).value_or(false)) reasoning = true;
-        }
-        auto tiers = caps.find("effort_tiers");
-        if (tiers != caps.end() && tiers->is_array() && !tiers->empty()) {
-            reasoning = true;
-        }
+    // Positive evidence only, consulted when the explicit flags did not
+    // decide: the effort sources the tier parser reads (per-tier flags,
+    // flat and nested lists). The parsed result decides — a raw array of
+    // unrecognized names is not evidence of reasoning support.
+    if (!reasoning_flag.has_value() && !CloudServer::parse_cloud_reasoning_efforts(m).empty()) {
+        reasoning = true;
     }
 
     // Id-pattern fallback, consulted only when the entry carries no structured
@@ -763,6 +763,14 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
         explicit_flag(listing, {"reasoning", "supports_reasoning"});
     json merged = listing;
     if (model_info != nullptr && model_info->is_object()) {
+        // A model-info capabilities object replaces a listing capabilities
+        // array wholesale below; the array's string evidence must survive
+        // the replacement, so it travels under a dedicated key the readers
+        // consult. The model-info object stays in place — the tier parser
+        // and the temperature resolution read its nested values.
+        if (listing.contains("capabilities") && listing["capabilities"].is_array()) {
+            merged["capabilities_listed"] = listing["capabilities"];
+        }
         for (auto it = model_info->begin(); it != model_info->end(); ++it) {
             if (it.key() == "id" || it.value().is_null()) continue;
             auto listed = merged.find(it.key());

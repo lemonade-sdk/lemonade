@@ -2065,7 +2065,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 - `max_output_tokens` - Cloud models only: the most tokens one completion can generate, when the provider reports it.
 - `max_completion_tokens` - Cloud models only: `max_output_tokens` under its OpenAI name.
 - `capabilities` - Capability flags for OpenAI-compatible discovery clients: `reasoning`, `tool_calling` and `vision` (booleans; each appears only when the server holds a decision — an explicit provider decision or a label-derived positive — so an explicit negative is preserved and an undecided capability is omitted), `temperature` (bool, cloud models only: `false` when the provider reports temperature as unsupported, omitted when it reports no parameter metadata) and `effort_tiers` (array of reasoning effort strings, cloud models only).
-  - `supports_vision` / `supports_tools` / `supports_reasoning` - Legacy-readable mirrors of the corresponding `capabilities` flag, present whenever that flag is; discovery readers that predate the `capabilities` object parse them as explicit decisions.
+- `supports_vision` / `supports_tools` / `supports_reasoning` - Legacy-readable mirrors of the corresponding `capabilities` flag, present whenever that flag is; discovery readers that predate the `capabilities` object parse them as explicit decisions.
 - `input_modalities` - Cloud models only: input modalities the provider reports, e.g. `["text", "image"]`; an explicitly reported empty list is preserved as `[]`.
 - `output_modalities` - Cloud models only: output modalities the provider reports, e.g. `["text"]`.
 - `downloaded` - Whether the model is downloaded.
