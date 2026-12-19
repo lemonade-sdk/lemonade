@@ -1568,6 +1568,42 @@ int main() {
             r.check(has_label(info.labels, "tool-calling"),
                     "round-trip: non-boolean enrichment keeps the listing's tools decision on");
         }
+        {
+            // A model-info capabilities object replaces a listing
+            // capabilities array in the overlay: the array's string evidence
+            // must survive the replacement (stashed beside the object).
+            nlohmann::json listing = {
+                {"id", "array-vs-object"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "round-trip: listing array evidence survives a model-info object overlay");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "round-trip: the overlay object's nested values stay readable");
+        }
+        {
+            // An explicit decision still outranks the stashed array
+            // evidence.
+            nlohmann::json listing = {
+                {"id", "array-vs-object-2"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"capabilities", {{"tool_calling", false}}}};
+            r.check(!has_label(discover(listing, mi).labels, "tool-calling"),
+                    "round-trip: the model-info tool decision outranks the listing array");
+        }
+        {
+            // Tier evidence is the parsed result: a raw list of
+            // unrecognized names is not reasoning evidence.
+            nlohmann::json listing = {
+                {"id", "bogus-tiers"},
+                {"capabilities", {{"effort_tiers", nlohmann::json::array({"bogus"})}}}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "reasoning"),
+                    "round-trip: only unrecognized tiers do not imply reasoning");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "round-trip: unrecognized tiers parse to none");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);
