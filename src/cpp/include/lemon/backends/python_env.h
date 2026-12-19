@@ -101,7 +101,6 @@ struct SharedTools {
     std::filesystem::path lock_file() const { return root / ".tools.lock"; }
 };
 
-// <bin>/uv in Lemonade's backend directory.
 SharedTools shared_tools();
 
 // The environment for every uv invocation: no user configuration, the shared
@@ -116,7 +115,6 @@ public:
     InstallCancelled() : std::runtime_error("Install cancelled") {}
 };
 
-// Reports a fixed number of install steps to a download progress listener.
 class InstallProgress {
 public:
     InstallProgress(DownloadProgressCallback callback, int steps, uint64_t download_bytes);
@@ -155,7 +153,6 @@ std::filesystem::path ensure_uv(const SharedTools& tools, const UvPin& pin,
 
 std::filesystem::path env_python(const std::filesystem::path& env_dir);
 
-// A virtualenv at <env_dir>/venv on the exact CPython `python_version`.
 void create_venv(const std::filesystem::path& uv, const SharedTools& tools,
                  const std::filesystem::path& env_dir, const std::string& python_version,
                  const std::function<void()>& heartbeat, const std::string& tag);

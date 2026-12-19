@@ -33,6 +33,7 @@ own tests in lemonade-sdk/sglang-build.
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 import re
 import shlex
@@ -111,12 +112,18 @@ def chat(prompt, max_tokens):
 
 def compare(with_mtp, reference):
     """Mean logprob difference where both chose the same tokens, and where they
-    first differ, how far MTP's token was below the reference's choice."""
+    first differ, how far MTP's token was below the reference's choice.
+
+    An empty sample proves nothing. Where one output stops first, the logprobs
+    do not list its end-of-text token, so that gap counts as unbounded."""
+    if not with_mtp or not reference:
+        return math.inf, 0, math.inf
     chosen = [t["token"] for t in with_mtp]
     expected = [t["token"] for t in reference]
+    shorter = min(len(chosen), len(expected))
     agreed = next(
         (i for i, (a, b) in enumerate(zip(chosen, expected)) if a != b),
-        min(len(chosen), len(expected)),
+        shorter,
     )
     drift = (
         statistics.fmean(
@@ -125,8 +132,10 @@ def compare(with_mtp, reference):
         if agreed
         else 0.0
     )
-    if agreed == min(len(chosen), len(expected)):
+    if len(chosen) == len(expected) == agreed:
         return drift, None, None
+    if agreed == shorter:
+        return drift, agreed, math.inf
     top = {t["token"]: t["logprob"] for t in reference[agreed]["top_logprobs"]}
     gap = max(top.values()) - top.get(chosen[agreed], float("-inf"))
     return drift, agreed, gap

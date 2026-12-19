@@ -380,7 +380,10 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
       'audio-generation': ['audio-generation'],
       '3d': ['model3d'],
     };
-    return [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    const capabilities = [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    // A chat mode does not say whether the recipe takes images.
+    const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
+    return explicit && !explicit.includes('omni') ? capabilities.filter(c => c !== 'omni') : capabilities;
   }
   const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
   if (explicit) return explicit;

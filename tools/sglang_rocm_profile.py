@@ -23,16 +23,21 @@ import sys
 import urllib.request
 import zipfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 TARGETS = {"gfx1151"}
 BUILT_HERE = {"sglang", "sglang-kernel", "amd-aiter", "rocm", "lemonade-sglang-rocm"}
 ROCM_STACK = {"torch", "torchvision", "torchaudio", "triton", "pytorch-triton-rocm"}
 PYPI_HOSTS = {"files.pythonhosted.org", "pypi.org"}
 CUDA_PREFIXES = ("nvidia-", "cuda-", "cupy-cuda")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-SAFE_URL_RE = re.compile(r"^[!$%&()*+,\-./0-9:;=@A-Z\[\]^_a-z{|}~]+$")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Used with fullmatch only: re.match and $ accept a trailing newline, which
+# Lemonade's parser refuses.
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+SAFE_URL_RE = re.compile(r"[!$%&()*+,\-./0-9:;=@A-Z\[\]^_a-z{|}~]+")
+NAME_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
+PYTHON_RE = re.compile(r"3\.[0-9]+\.[0-9]+")
+GLIBC_RE = re.compile(r"[0-9]+\.[0-9]+")
+LINUX_X86_64_RE = re.compile(r"(linux|manylinux[0-9_]*)_x86_64")
 PLUGIN = "lemonade-sglang-rocm"
 RESOURCE = Path(__file__).resolve().parent.parent / (
     "src/cpp/resources/sglang_rocm_profiles.json"
@@ -64,7 +69,7 @@ def read_sha256sums(path):
         name = name.strip().lstrip("*")
         if name.startswith("./"):
             name = name[2:]
-        if not SHA256_RE.match(digest) or not name:
+        if not SHA256_RE.fullmatch(digest) or not name:
             raise ProfileError(f"SHA256SUMS: malformed line {line!r}")
         sums[name] = digest
     return sums
@@ -124,12 +129,12 @@ def check_profile(profile, local):
             raise ProfileError(f"profile: needs a non-empty string '{key}'")
     if "min_glibc" in profile and not (
         isinstance(profile["min_glibc"], str)
-        and re.match(r"^\d+\.\d+$", profile["min_glibc"])
+        and GLIBC_RE.fullmatch(profile["min_glibc"])
     ):
         raise ProfileError("profile: min_glibc must be a version such as 2.39")
     if profile["target"] not in TARGETS:
         raise ProfileError(f"profile: target {profile['target']} is not supported")
-    if not re.match(r"^3\.\d+\.\d+$", profile["python"]):
+    if not PYTHON_RE.fullmatch(profile["python"]):
         raise ProfileError("profile: python must be an exact CPython version")
     expect = profile.get("expect")
     if not isinstance(expect, dict):
@@ -148,7 +153,7 @@ def check_profile(profile, local):
         if not isinstance(entry, dict):
             raise ProfileError("profile: each package must be an object")
         raw = entry.get("name")
-        if not isinstance(raw, str) or not NAME_RE.match(raw):
+        if not isinstance(raw, str) or not NAME_RE.fullmatch(raw):
             raise ProfileError(f"profile: invalid package name {raw!r}")
         name = normalize(raw)
         if name in packages:
@@ -156,7 +161,7 @@ def check_profile(profile, local):
         version = entry.get("version")
         if not isinstance(version, str) or not version or re.search(r"\s", version):
             raise ProfileError(f"profile: {name} needs a version without spaces")
-        if not isinstance(entry.get("sha256"), str) or not SHA256_RE.match(
+        if not isinstance(entry.get("sha256"), str) or not SHA256_RE.fullmatch(
             entry["sha256"]
         ):
             raise ProfileError(f"profile: {name} needs a lowercase hex sha256")
@@ -166,7 +171,7 @@ def check_profile(profile, local):
         if (
             not isinstance(url, str)
             or not url.endswith(".whl")
-            or not SAFE_URL_RE.match(url)
+            or not SAFE_URL_RE.fullmatch(url)
         ):
             raise ProfileError(f"profile: {name} must name a .whl URL")
         bare = "/" not in url and ":" not in url
@@ -214,6 +219,10 @@ def check_dist(dist):
         raise ProfileError(f"wheels missing from SHA256SUMS: {sorted(unlisted)}")
 
     manifest = json.loads((dist / "manifest.json").read_text())
+    if not isinstance(manifest, dict) or not isinstance(
+        manifest.get("wheels", {}), dict
+    ):
+        raise ProfileError("manifest.json: expected an object with a wheels object")
     target = manifest.get("target")
     if target not in TARGETS:
         raise ProfileError(f"manifest.json: unsupported target {target!r}")
@@ -231,7 +240,8 @@ def check_dist(dist):
     for filename, record in sorted(manifest.get("wheels", {}).items()):
         path = dist / filename
         if (
-            record.get("sha256") != sums.get(filename)
+            not isinstance(record, dict)
+            or record.get("sha256") != sums.get(filename)
             or record.get("bytes") != path.stat().st_size
         ):
             raise ProfileError(f"{filename}: hash or size differs from manifest.json")
@@ -239,11 +249,13 @@ def check_dist(dist):
         name = normalize(headers.get("Name", ""))
         if name not in BUILT_HERE or name in built:
             raise ProfileError(f"{filename}: unexpected or duplicate wheel {name!r}")
-        tags = filename[: -len(".whl")].split("-")[-3:]
-        if tags[0] not in ("cp312", "py3") or not (
-            tags[2] == "any" or tags[2].endswith("x86_64")
+        python_tag, abi_tag, platform_tag = filename[: -len(".whl")].split("-")[-3:]
+        abis = {"cp312": {"cp312", "abi3"}, "py3": {"none"}}.get(python_tag, set())
+        platforms = platform_tag.split(".")
+        if abi_tag not in abis or not (
+            platforms == ["any"] or all(LINUX_X86_64_RE.fullmatch(p) for p in platforms)
         ):
-            raise ProfileError(f"{filename}: not a CPython 3.12 x86_64 wheel")
+            raise ProfileError(f"{filename}: not a CPython 3.12 Linux x86_64 wheel")
         if name in ("sglang", "sglang-kernel") and f"lemonade.{target}" not in (
             headers.get("Version", "")
         ):
@@ -289,14 +301,26 @@ def verify_download(entry):
     size = 0
     with urllib.request.urlopen(entry["url"]) as response:
         while chunk := response.read(1 << 20):
-            digest.update(chunk)
             size += len(chunk)
+            if size > entry["size"]:
+                raise ProfileError(
+                    f"{entry['url']}: more than the pinned {entry['size']} bytes"
+                )
+            digest.update(chunk)
     if digest.hexdigest() != entry["sha256"] or size != entry["size"]:
         raise ProfileError(f"{entry['url']}: downloaded SHA-256 or size differs")
 
 
+def check_wheel_names(packages):
+    """Lemonade judges each wheel by its entry name, so that must be the wheel's."""
+    for name, entry in packages.items():
+        filename = unquote(urlparse(entry["url"]).path.rsplit("/", 1)[-1])
+        if normalize(filename[: -len(".whl")].split("-", 1)[0]) != name:
+            raise ProfileError(f"profile: {name} points at the wheel {filename}")
+
+
 def pin(profile, write_resource, resource_path=RESOURCE, fetch=verify_download):
-    check_profile(profile, local=False)
+    check_wheel_names(check_profile(profile, local=False))
     for entry in profile["packages"]:
         fetch(entry)
     if write_resource:

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -163,7 +164,7 @@ std::vector<LockedWheel> parse_wheels(const json& packages, bool local, const st
                                       const WheelCheck& check) {
     auto fail = [&](const std::string& message) { throw std::invalid_argument(what + ": " + message); };
     if (!packages.is_array() || packages.empty()) fail("packages must be a non-empty array");
-    static const std::regex name_re(R"(^[A-Za-z0-9][A-Za-z0-9._-]*$)");
+    static const std::regex name_re(R"(^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$)");
     std::vector<LockedWheel> wheels;
     for (const auto& entry : packages) {
         if (!entry.is_object()) fail("each package must be an object");
@@ -524,7 +525,7 @@ void install_wheels(const fs::path& uv, const SharedTools& tools, const fs::path
                     const std::vector<LockedWheel>& wheels, const std::function<void()>& heartbeat,
                     const std::string& tag) {
     const fs::path requirements = env_dir / "requirements.txt";
-    std::ofstream(requirements, std::ios::trunc) << requirements_text(wheels);
+    write_file_atomically(requirements, requirements_text(wheels));
     // Hard links share a wheel's files with the cache and with every other
     // environment that installs it. At run time packages only add files
     // (bytecode, JIT builds), which are never shared.
@@ -598,6 +599,15 @@ std::unique_ptr<FileLock> FileLock::try_acquire(const fs::path& path, bool exclu
         errno = error;
         fail("take");
     }
+    // Whoever held the lock may have removed or replaced the file before this
+    // flock got it. A lock on a file no longer at `path` protects nothing.
+    struct stat held {};
+    struct stat current {};
+    if (::fstat(fd, &held) != 0 || ::stat(path.c_str(), &current) != 0 ||
+        held.st_dev != current.st_dev || held.st_ino != current.st_ino) {
+        ::close(fd);
+        return nullptr;
+    }
     return std::unique_ptr<FileLock>(new FileLock(fd));
 #endif
 }
@@ -629,6 +639,17 @@ void commit_active_env(const Layout& layout, const std::string& id, const fs::pa
     write_file_atomically(layout.active_file(), active.dump(2) + "\n");
 }
 
+// active.json decides what runs; version.txt only mirrors it for readers of
+// installed versions, so failing to write it cannot fail an active install.
+void record_version(const Layout& layout, const std::string& id) {
+    try {
+        write_file_atomically(layout.version_file(), id);
+    } catch (const std::exception& e) {
+        LOG(WARNING, "PythonEnv") << "Could not record " << id << " in "
+                                  << path_to_utf8(layout.version_file()) << ": " << e.what() << std::endl;
+    }
+}
+
 }  // namespace
 
 InstallOutcome install_env(const Layout& layout, const std::string& id, bool force,
@@ -642,7 +663,7 @@ InstallOutcome install_env(const Layout& layout, const std::string& id, bool for
 
     if (!force) {
         if (auto active = read_active_env(layout); active && active->id == id) {
-            write_file_atomically(layout.version_file(), id);
+            record_version(layout, id);
             return InstallOutcome::AlreadyInstalled;
         }
     }
@@ -661,9 +682,13 @@ InstallOutcome install_env(const Layout& layout, const std::string& id, bool for
         fs::remove_all(env_dir, ec);
         throw;
     }
-    // The environment is active from here on; a failure below must not remove it.
-    write_file_atomically(layout.version_file(), id);
-    remove_inactive_envs(layout);
+    // The environment is active from here on, so the install has succeeded.
+    record_version(layout, id);
+    try {
+        remove_inactive_envs(layout);
+    } catch (const std::exception& e) {
+        LOG(WARNING, "PythonEnv") << "Could not remove old environments: " << e.what() << std::endl;
+    }
     return InstallOutcome::Installed;
 }
 

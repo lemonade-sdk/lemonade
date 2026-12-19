@@ -183,7 +183,7 @@ The default `unload()` calls `stop_server()`. Override it when the backend owns 
 
 A backend that ships as locked Python wheels (`BackendFormat::Python`, such as `sglang:rocm`) installs them with `lemon/backends/python_env.h` instead of its own installer. `python_env::install_env()` builds a new environment beside the active one under a file lock, runs the backend's `InstallSteps`, and switches `active.json` only after they pass, so a failed or cancelled install keeps the previous environment. In those steps, `create_venv()` and `install_wheels()` install exactly the wheels the backend pins by URL, SHA-256 and size, with uv and without resolving anything. The backend keeps its own profile format, wheel checks, probe and launch environment. Installed files are hard links into uv's shared cache, so nothing may rewrite them in place: a change would reach the cache and every environment built from it. Write generated files, such as JIT builds, to new paths. Its `BackendSpec::custom_uninstall_fn` should call `python_env::remove_store()`, which takes the same locks, so an uninstall cannot remove an environment that another `lemond` runs from.
 
-All Python backends share `bin/uv` in the cache directory: the uv pinned in `resources/uv.json`, its wheel cache and the CPython builds it provisions. Environments hard-link wheel files from that cache, so a second backend on the same Torch build adds little disk space.
+Backends that install with `python_env` share `bin/uv` in the cache directory: the uv pinned in `resources/uv.json`, its wheel cache and the CPython builds it provisions. Environments hard-link wheel files from that cache, so a second backend on the same Torch build adds little disk space.
 
 ### Register it: one line
 
