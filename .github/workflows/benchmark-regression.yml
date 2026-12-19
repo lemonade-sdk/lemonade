@@ -479,11 +479,36 @@ jobs:
 
           # (B) Did at least one model produce a valid result? If EVERY model
           # crashed, there is nothing worth publishing — fail so it's visible.
-          VALID=$(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null | xargs -r grep -lE '"(ttft_ms|tps)"' 2>/dev/null | wc -l || echo 0)
-          # (fallback count: any fresh file containing a ttft_ms or tps block)
+          count_valid_fresh() {
+            python3 - "$@" << 'PY'
+          import json, sys
+          count = 0
+          for path in sys.argv[1:]:
+              try:
+                  data = json.load(open(path))
+              except Exception:
+                  continue
+              models = data.get("models")
+              if not isinstance(models, list):
+                  models = [data]
+              measured = False
+              for me in models:
+                  for br in me.get("results", []) or []:
+                      for sc in br.get("scenarios", []) or []:
+                          for metric in ("ttft_ms", "tps"):
+                              block = sc.get(metric)
+                              if isinstance(block, dict) and block.get("mean") is not None:
+                                  measured = True
+              if measured:
+                  count += 1
+          print(count)
+          PY
+          }
+          VALID=$(count_valid_fresh $(find ci/results -name 'run-*.json' 2>/dev/null -newer /tmp/pre-bench-files -print 2>/dev/null) || echo 0)
+          # (fallback count: any fresh file whose current scenario results carry measurements)
           if [ "${VALID:-0}" = "0" ]; then
             FRESH=$(comm -13 /tmp/pre-bench-files <(find ci/results -name 'run-*.json' 2>/dev/null | sort) 2>/dev/null || true)
-            VALID=$(printf '%s\n' "$FRESH" | xargs -r grep -lE '"(ttft_ms|tps)"' 2>/dev/null | wc -l || echo 0)
+            VALID=$(count_valid_fresh $FRESH || echo 0)
           fi
           if [ "${VALID:-0}" = "0" ]; then
             echo "ERROR: no model produced a valid result (all loads failed)."

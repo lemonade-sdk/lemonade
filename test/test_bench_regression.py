@@ -15,12 +15,14 @@ prefill_tps_mean = runner["prefill_tps_mean"]
 update_leaderboard = runner["update_leaderboard"]
 
 
-def result(version, tps, ttft, *, context=4096):
+def result(version, tps, ttft, *, context=4096, output_tokens=None):
     scenario = {"name": "chat"}
     if tps is not None:
         scenario["tps"] = tps
     if ttft is not None:
         scenario["ttft_ms"] = ttft
+    if output_tokens is not None:
+        scenario["output_tokens"] = output_tokens
     model = {
         "model": "model",
         "results": [
@@ -121,6 +123,39 @@ def main():
     assert {a["metric"] for a in alerts} == {"tps"}, alerts
     assert unavailable == [], unavailable
 
+    alerts, unavailable = check_regression_detail(
+        result(2, None, slow_ttft), previous, "fork", "model"
+    )
+    assert {a["metric"] for a in alerts} == {"ttft_ms"}, alerts
+    assert [(u["metric"], u["reason"]) for u in unavailable] == [
+        ("tps", "current measurement missing")
+    ], unavailable
+
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft),
+        result(2, backend, ttft, context=32768),
+        "fork",
+        "model",
+        [previous],
+    )
+    assert {a["metric"] for a in alerts} == {"tps"}, alerts
+    assert unavailable == [], unavailable
+
+    prefix_tps = {"method": "backend", "mean": 1000000.0}
+    prefixed = result(2, prefix_tps, ttft, output_tokens=1)
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), prefixed, "fork", "model"
+    )
+    assert alerts == [], alerts
+    assert [(u["metric"], u["reason"]) for u in unavailable] == [
+        ("tps", "no comparable baseline measurement")
+    ], unavailable
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), prefixed, "fork", "model", [previous]
+    )
+    assert {a["metric"] for a in alerts} == {"tps"}, alerts
+    assert unavailable == [], unavailable
+
     lb = {}
     fork = {"fork_id": "fork", "label": "F", "repo": "r"}
     update_leaderboard(lb, fork, "v1", "model", result(2, backend, ttft))
@@ -131,7 +166,9 @@ def main():
     assert entries[0]["ttft_ms_mean"] == 200, entries
     update_leaderboard(lb, fork, "v3", "model", result(2, slow_tps, slow_ttft))
     entries = lb["model|chat"]
-    assert [(e["fork_version"], e["ranked"]) for e in entries] == [("v3", True)], entries
+    assert [(e["fork_version"], e["ranked"]) for e in entries] == [
+        ("v3", True)
+    ], entries
     print("Benchmark regression comparison checks passed.")
 
 

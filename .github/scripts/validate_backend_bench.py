@@ -646,28 +646,46 @@ def check_regression_detail(
             return None
         return means
 
+    def baseline_usable(previous_scenario, metric):
+        if metric != "tps":
+            return True
+        # Pre-fix runs derived a one-token TPS estimate from a clamped decode
+        # duration and labeled it "backend"; never compare against it.
+        output_tokens = previous_scenario.get("output_tokens")
+        if type(output_tokens) is int and 0 < output_tokens <= 1:
+            return False
+        return True
+
     prev_layers = [by_backend_scenario(p) for p in (previous, *older)]
     curr_scenarios = by_backend_scenario(current)
     for key, (curr_version, curr_sc) in curr_scenarios.items():
-        if key not in prev_layers[0]:
-            continue
-        if type(curr_version) is not int:
-            continue
-        baseline_scs = [
-            layer[key][1]
-            for layer in prev_layers
-            if key in layer
-            and type(layer[key][0]) is int
-            and layer[key][0] == curr_version
-        ]
-        if not baseline_scs:
-            continue
+        if type(curr_version) is int:
+            baseline_scs = [
+                layer[key][1]
+                for layer in prev_layers
+                if key in layer
+                and type(layer[key][0]) is int
+                and layer[key][0] == curr_version
+            ]
+        else:
+            baseline_scs = []
         sc_name = key[-1]
         for metric in ("tps", "ttft_ms"):
             if not _measurable_metric(curr_sc, metric):
+                unavailable.append(
+                    {
+                        "fork_id": fork_id,
+                        "model": model,
+                        "scenario": sc_name,
+                        "metric": metric,
+                        "reason": "current measurement missing",
+                    }
+                )
                 continue
             means = None
             for baseline_sc in baseline_scs:
+                if not baseline_usable(baseline_sc, metric):
+                    continue
                 means = metric_means(curr_sc, baseline_sc, metric)
                 if means:
                     break
@@ -1076,6 +1094,9 @@ def main() -> int:
     if criticals:
         print("\nCRITICAL regressions detected — exit 1")
         return 1
+    if all_unavailable:
+        print("\nValidation incomplete — some comparisons were unavailable.")
+        return 0
     print("\nAll checks passed.")
     return 0
 
