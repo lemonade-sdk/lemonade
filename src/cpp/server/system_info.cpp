@@ -37,7 +37,7 @@
 #include <comdef.h>
 #include <Wbemidl.h>
 #include <intrin.h>
-#include "platform/amd_metrics_windows.h"
+#include "platform/windows_adapter_metrics.h"
 #include "utils/wmi_helper.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -3032,7 +3032,7 @@ static bool query_dxgi_amd_memory(const std::string& name,
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
 
-    const amd_metrics_detail::D3dkmtLibrary d3dkmt;
+    const windows_adapter_detail::D3dkmtLibrary d3dkmt;
     std::vector<DXGI_ADAPTER_DESC1> amd_adapters;
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
@@ -3065,8 +3065,8 @@ static bool query_dxgi_amd_memory(const std::string& name,
     dedicated_gb = static_cast<double>(match->DedicatedVideoMemory) / BYTES_PER_GIB;
     shared_gb = static_cast<double>(match->SharedSystemMemory) / BYTES_PER_GIB;
 
-    const auto live = amd_metrics_detail::sample_live_metrics();
-    const std::string luid = amd_metrics_detail::luid_token(match->AdapterLuid);
+    const auto live = windows_adapter_detail::sample_live_metrics();
+    const std::string luid = windows_adapter_detail::luid_token(match->AdapterLuid);
     if (const auto it = live.dedicated_used.find(luid); it != live.dedicated_used.end())
         dedicated_used_gb = it->second / BYTES_PER_GIB;
     if (const auto it = live.shared_used.find(luid); it != live.shared_used.end())

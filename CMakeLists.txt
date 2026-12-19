@@ -2478,6 +2478,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
 endif()
 
+# How a Windows GPU-counter sample maps to npu_percent: idle vs unavailable.
+set(_NPU_UTILIZATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_utilization.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_UTILIZATION_TEST_SRC}")
+    add_executable(test_npu_utilization
+        test/cpp/test_npu_utilization.cpp
+    )
+    target_include_directories(test_npu_utilization PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(NpuUtilizationTest CI ON COMMAND test_npu_utilization)
+endif()
+
 # cmd.exe command-line construction used by the Windows run_command().
 set(_CMD_COMMAND_LINE_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_cmd_command_line.cpp")
 if(BUILD_TESTING AND EXISTS "${_CMD_COMMAND_LINE_TEST_SRC}")
