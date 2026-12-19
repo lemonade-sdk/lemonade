@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <thread>
@@ -128,6 +129,33 @@ static bool create_startup_stderr_pipe(HANDLE& reader, HANDLE& writer) {
     reader = pipe;
     writer = child;
     return true;
+}
+
+static BOOL create_child_process(char* command, DWORD flags, void* environment, const char* working_dir,
+                                 STARTUPINFOA& startup, PROCESS_INFORMATION& process,
+                                 HANDLE* startup_stderr_reader = nullptr) {
+    DWORD error = ERROR_SUCCESS;
+    BOOL success = FALSE;
+    {
+        // Broad-inheritance launches must not overlap the lifetime of the diagnostic writer.
+        static std::mutex inheritance_mutex;
+        const std::lock_guard<std::mutex> lock(inheritance_mutex);
+        const HANDLE original_stderr = startup.hStdError;
+        HANDLE writer = nullptr;
+        if (startup_stderr_reader) {
+            if (!create_startup_stderr_pipe(*startup_stderr_reader, writer)) return FALSE;
+            startup.hStdError = writer;
+        }
+        success = CreateProcessA(nullptr, command, nullptr, nullptr, TRUE, flags,
+                                 environment, working_dir, &startup, &process);
+        if (!success) error = GetLastError();
+        if (writer) {
+            CloseHandle(writer);
+            startup.hStdError = original_stderr;
+        }
+    }
+    if (!success) SetLastError(error);
+    return success;
 }
 
 static void inspect_startup_stderr(HANDLE pipe, HANDLE process, HANDLE event, StartupStderr& diagnostics) {
@@ -306,16 +334,6 @@ public:
         HANDLE stderr_write = nullptr;
         HANDLE nul_input = nullptr;
         HANDLE nul_output = nullptr;
-        HANDLE stderr_event = nullptr;
-        bool inspect_stderr = false;
-        if (!inherit_output && startup_stderr) {
-            stderr_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            inspect_stderr = stderr_event && create_startup_stderr_pipe(stderr_read, stderr_write);
-            if (!inspect_stderr) {
-                if (stderr_event) CloseHandle(stderr_event);
-                startup_stderr->discard();
-            }
-        }
 
         bool use_filtered_output = (inherit_output && filter_health_logs);
 
@@ -400,17 +418,17 @@ public:
         }
 
         const DWORD flags = (inherit_output && !use_filtered_output) ? 0 : CREATE_NO_WINDOW;
-        auto launch = [&](DWORD extra_flags) {
+        auto launch = [&](DWORD extra_flags, HANDLE* startup_stderr_reader = nullptr) {
             std::string command = cmdline;
-            return CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, flags | extra_flags,
-                                  environment_block.empty() ? nullptr : environment_block.data(),
-                                  working_dir.empty() ? nullptr : working_dir.c_str(), &si, &pi);
+            return create_child_process(command.data(), flags | extra_flags,
+                                        environment_block.empty() ? nullptr : environment_block.data(),
+                                        working_dir.empty() ? nullptr : working_dir.c_str(), si, pi,
+                                        startup_stderr_reader);
         };
         BOOL success = FALSE;
-        if (inspect_stderr) {
-            const HANDLE quiet_stderr = si.hStdError;
-            si.hStdError = stderr_write;
-            if (launch(CREATE_SUSPENDED)) {
+        if (!inherit_output && startup_stderr) {
+            HANDLE stderr_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (stderr_event && launch(CREATE_SUSPENDED, &stderr_read)) {
                 HANDLE process = nullptr;
                 if (DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &process,
                                     SYNCHRONIZE, FALSE, 0)) {
@@ -434,15 +452,10 @@ public:
                     CloseHandle(pi.hProcess);
                 }
             }
-            CloseHandle(stderr_write);
-            stderr_write = nullptr;
             if (stderr_read) CloseHandle(stderr_read);
             if (stderr_event) CloseHandle(stderr_event);
             stderr_read = nullptr;
-            if (!success) {
-                si.hStdError = quiet_stderr;
-                startup_stderr->discard();
-            }
+            if (!success) startup_stderr->discard();
         }
         if (!success) success = launch(0);
 
@@ -668,18 +681,11 @@ public:
             environment_block = build_windows_environment_block(env_vars);
         }
 
-        BOOL success = CreateProcessA(
-            nullptr,
-            const_cast<char*>(cmdline.c_str()),
-            nullptr,
-            nullptr,
-            TRUE,  // Inherit handles
-            CREATE_NO_WINDOW,
+        BOOL success = create_child_process(
+            cmdline.data(), CREATE_NO_WINDOW,
             environment_block.empty() ? nullptr : environment_block.data(),
             working_dir.empty() ? nullptr : working_dir.c_str(),
-            &si,
-            &pi
-        );
+            si, pi);
 
         // Close write end in parent
         CloseHandle(stdout_write);
@@ -865,10 +871,8 @@ public:
         PROCESS_INFORMATION pi = {};
         // Run through cmd.exe so shell features (redirection, pipes) work
         std::string cmdline = build_cmd_exe_command_line(command);
-        BOOL success = CreateProcessA(
-            nullptr, const_cast<char*>(cmdline.c_str()),
-            nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-            nullptr, nullptr, &si, &pi);
+        BOOL success = create_child_process(cmdline.data(), CREATE_NO_WINDOW,
+                                            nullptr, nullptr, si, pi);
 
         CloseHandle(stdout_write);
 
