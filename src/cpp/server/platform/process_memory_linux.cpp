@@ -30,14 +30,14 @@ std::optional<uint64_t> parse_size(const std::string& value) {
     return std::nullopt;
 }
 
-// VmRSS rather than smaps_rollup Pss: Pss walks every page table, which takes
-// tens of milliseconds for a large model.
-std::optional<uint64_t> read_rss_bytes(const std::string& proc_dir) {
+// Status counters rather than smaps_rollup Pss: Pss walks every page table,
+// which takes tens of milliseconds for a large model, on every /health.
+std::optional<uint64_t> read_status_bytes(const std::string& proc_dir, const std::string& key) {
     std::ifstream in(proc_dir + "/status");
     std::string line;
     while (std::getline(in, line)) {
-        if (line.rfind("VmRSS:", 0) == 0) {
-            return parse_size(line.substr(6));
+        if (line.rfind(key, 0) == 0) {
+            return parse_size(line.substr(key.size()));
         }
     }
     return std::nullopt;
@@ -187,6 +187,25 @@ private:
     ProcessesFn processes_ = nullptr;
 };
 
+// Multiprocess servers keep their GPU memory in workers, not in the process
+// Lemonade launched. Without CONFIG_PROC_CHILDREN only the root is counted.
+std::vector<int> process_tree(const std::string& proc_root, int pid) {
+    std::vector<int> tree{pid};
+    std::set<int> listed{pid};
+    for (size_t i = 0; i < tree.size(); ++i) {
+        std::error_code ec;
+        const std::string tasks = proc_root + "/" + std::to_string(tree[i]) + "/task";
+        for (fs::directory_iterator task(tasks, ec), end; !ec && task != end; task.increment(ec)) {
+            std::ifstream in(task->path() / "children");
+            int child = 0;
+            while (in >> child) {
+                if (listed.insert(child).second) tree.push_back(child);
+            }
+        }
+    }
+    return tree;
+}
+
 std::string accel_driver(const std::string& device_path) {
     std::error_code ec;
     const std::string node = fs::path(device_path).filename().string();
@@ -195,7 +214,9 @@ std::string accel_driver(const std::string& device_path) {
         .string();
 }
 
-std::optional<uint64_t> read_gpu_bytes(int pid, const std::string& proc_dir) {
+std::optional<uint64_t> read_gpu_bytes(int pid,
+                                       const std::string& proc_dir,
+                                       std::set<std::string>& seen) {
     std::error_code ec;
     fs::directory_iterator fds(proc_dir + "/fd", ec);
     if (ec) return std::nullopt;
@@ -205,7 +226,6 @@ std::optional<uint64_t> read_gpu_bytes(int pid, const std::string& proc_dir) {
     bool has_amdgpu_client = false;
     bool has_npu = false;
     bool has_nvidia = false;
-    std::set<std::string> seen;
     for (const auto& entry : fds) {
         std::error_code link_ec;
         const std::string target = fs::read_symlink(entry.path(), link_ec).string();
@@ -262,15 +282,31 @@ std::optional<uint64_t> read_gpu_bytes(int pid, const std::string& proc_dir) {
 
 } // namespace
 
-std::optional<uint64_t> sample_process_memory_bytes(int pid) {
+std::optional<uint64_t> sample_process_memory_bytes(int pid, const std::string& proc_root) {
     if (pid <= 0) return std::nullopt;
-    const std::string proc_dir = "/proc/" + std::to_string(pid);
-    const std::optional<uint64_t> gpu = read_gpu_bytes(pid, proc_dir);
-    if (!gpu) return std::nullopt;
-    // Read last so a process that exits mid-sample reads as gone.
-    const std::optional<uint64_t> rss = read_rss_bytes(proc_dir);
-    if (!rss) return std::nullopt;
-    return *rss + *gpu;
+    const std::vector<int> tree = process_tree(proc_root, pid);
+    std::set<std::string> seen;
+    uint64_t total = 0;
+    for (size_t i = 0; i < tree.size(); ++i) {
+        const std::string proc_dir = proc_root + "/" + std::to_string(tree[i]);
+        const std::optional<uint64_t> gpu = read_gpu_bytes(tree[i], proc_dir, seen);
+        // A child's file-backed and shared pages are mostly the libraries and
+        // shared memory it maps beside the root, already in the root's VmRSS, so
+        // only its anonymous pages are added. Pages a forked child still shares
+        // copy-on-write with its parent are the exception and count twice.
+        // Read last so a process that exits mid-sample reads as gone.
+        const std::optional<uint64_t> ram =
+            read_status_bytes(proc_dir, i == 0 ? "VmRSS:" : "RssAnon:");
+        // A child that exited or is a zombie has no memory lines and holds nothing.
+        if (!ram && i > 0) continue;
+        if (!gpu || !ram) return std::nullopt;
+        total += *ram + *gpu;
+    }
+    return total;
+}
+
+std::optional<uint64_t> sample_process_memory_bytes(int pid) {
+    return sample_process_memory_bytes(pid, "/proc");
 }
 
 } // namespace lemon
