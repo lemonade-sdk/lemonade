@@ -1,0 +1,35 @@
+{
+  "name": "AnythingLLM",
+  "source": "https://github.com/Mintplex-Labs/anything-llm",
+  "modes": {
+    "external": "server/utils/AiProviders/lemonade/index.js; prefix /api/v1; user-typed path is replaced",
+    "docker-builtin": "server/utils/AiProviders/embeddedLemonade/; launches lemond <cache> <config> --port --host --no-broadcast",
+    "desktop-builtin": "closed source; call list supplied by the AnythingLLM team"
+  },
+  "depends_on": [
+    "C-01",
+    "C-02",
+    "C-04",
+    "C-05",
+    "C-06",
+    "C-07",
+    "C-08",
+    "C-09",
+    "C-10",
+    "C-11",
+    "C-12",
+    "C-15",
+    "C-16",
+    "C-17",
+    "C-18",
+    "C-19",
+    "C-20",
+    "C-21",
+    "C-22",
+    "C-23",
+    "C-24",
+    "C-25",
+    "C-26",
+    "C-27"
+  ]
+}

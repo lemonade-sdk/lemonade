@@ -1,0 +1,275 @@
+{
+  "major": 1,
+  "released": true,
+  "rows": {
+    "C-01": {
+      "control": "gated",
+      "fields": {
+        "ok:all_models_loaded": "array",
+        "ok:all_models_loaded[].device": "string",
+        "ok:all_models_loaded[].loaded": "boolean",
+        "ok:all_models_loaded[].model_name": "string",
+        "ok:all_models_loaded[].recipe": "string",
+        "ok:all_models_loaded[].recipe_options.ctx_size": "integer",
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-02": {
+      "control": "gated",
+      "fields": {
+        "list:data": "array",
+        "list:data[].checkpoint": "string",
+        "list:data[].downloaded": "boolean",
+        "list:data[].id": "string",
+        "list:data[].labels": "array",
+        "list:data[].labels[]": "string",
+        "list:data[].max_context_window?": "integer",
+        "list:data[].recipe": "string",
+        "list:data[].size?": "number"
+      },
+      "status": "active"
+    },
+    "C-03": {
+      "control": "gated",
+      "fields": {
+        "ok:backend": "string",
+        "ok:recipe": "string",
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-04": {
+      "control": "gated",
+      "fields": {
+        "ok:status": "string",
+        "progress:bytes_downloaded": "integer",
+        "progress:bytes_total": "integer",
+        "progress:file": "string",
+        "progress:file_index": "integer",
+        "progress:percent": "number",
+        "progress:total_files": "integer"
+      },
+      "status": "active"
+    },
+    "C-05": {
+      "control": "gated",
+      "fields": {
+        "ok:model_name": "string",
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-06": {
+      "control": "gated",
+      "fields": {
+        "ok:message": "string",
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-07": {
+      "control": "gated",
+      "fields": {
+        "ok:message": "string",
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-08": {
+      "control": "gated",
+      "fields": {
+        "chunk:choices": "array",
+        "chunk:choices[].delta": "object",
+        "chunk:choices[].delta.content?": "string|null",
+        "chunk:choices[].delta.reasoning_content?": "string|null",
+        "chunk:choices[].delta.tool_calls?": "array",
+        "chunk:choices[].finish_reason?": "string|null",
+        "message:choices": "array",
+        "message:choices[].finish_reason": "string",
+        "message:choices[].message.content": "string|null",
+        "message:choices[].message.reasoning_content?": "string|null",
+        "message:usage.completion_tokens": "integer",
+        "message:usage.prompt_tokens": "integer",
+        "message:usage.total_tokens": "integer",
+        "usage:usage.completion_tokens": "integer",
+        "usage:usage.prompt_tokens": "integer",
+        "usage:usage.total_tokens": "integer"
+      },
+      "status": "active"
+    },
+    "C-09": {
+      "control": "gated",
+      "fields": {},
+      "status": "active"
+    },
+    "C-10": {
+      "control": "gated",
+      "fields": {},
+      "status": "active"
+    },
+    "C-11": {
+      "control": "gated",
+      "fields": {},
+      "status": "active"
+    },
+    "C-12": {
+      "control": "gated",
+      "fields": {
+        "config:llamacpp.backend": "string",
+        "config:log_level": "string",
+        "set_ok:status": "string",
+        "set_ok:updated": "object"
+      },
+      "status": "active"
+    },
+    "C-13": {
+      "control": "tested",
+      "fields": {},
+      "status": "pending"
+    },
+    "C-14": {
+      "control": "tested",
+      "fields": {},
+      "status": "pending"
+    },
+    "C-15": {
+      "control": "tested",
+      "fields": {},
+      "status": "active"
+    },
+    "C-16": {
+      "control": "tested",
+      "fields": {},
+      "status": "active"
+    },
+    "C-17": {
+      "control": "gated",
+      "fields": {
+        "ok:checkpoint": "string",
+        "ok:checkpoints.main": "string",
+        "ok:checkpoints.mmproj?": "string",
+        "ok:context_length?": "integer",
+        "ok:downloaded": "boolean",
+        "ok:id": "string",
+        "ok:labels": "array",
+        "ok:max_context_window?": "integer"
+      },
+      "status": "active"
+    },
+    "C-18": {
+      "control": "gated",
+      "fields": {
+        "ok:devices": "object",
+        "ok:devices.amd_gpu?": "array",
+        "ok:devices.amd_gpu?[].available": "boolean",
+        "ok:devices.amd_gpu?[].vram_gb?": "number",
+        "ok:devices.nvidia_gpu?": "array",
+        "ok:devices.nvidia_gpu?[].available": "boolean",
+        "ok:devices.nvidia_gpu?[].vram_gb?": "number",
+        "ok:recipes": "object",
+        "ok:recipes{}.backends{}.state": "string"
+      },
+      "status": "active"
+    },
+    "C-19": {
+      "control": "gated",
+      "fields": {
+        "error:error": "string",
+        "ok:mmproj_files": "array",
+        "ok:recipe": "string",
+        "ok:suggested_labels": "array",
+        "ok:variants": "array",
+        "ok:variants[].name": "string",
+        "ok:variants[].size_bytes?": "integer"
+      },
+      "status": "active"
+    },
+    "C-20": {
+      "control": "gated",
+      "fields": {
+        "ok:data": "array",
+        "ok:data[].embedding": "array",
+        "ok:data[].embedding[]": "number"
+      },
+      "status": "active"
+    },
+    "C-21": {
+      "control": "gated",
+      "fields": {
+        "ok:text": "string"
+      },
+      "status": "active"
+    },
+    "C-22": {
+      "control": "gated",
+      "fields": {
+        "ok:data": "array",
+        "ok:data[].b64_json?": "string",
+        "ok:data[].url?": "string"
+      },
+      "status": "active"
+    },
+    "C-23": {
+      "control": "gated",
+      "fields": {},
+      "lists": {
+        "flm_passthrough_labels": [
+          "decision",
+          "single-turn"
+        ],
+        "protected_labels": [
+          "chat",
+          "embeddings",
+          "image",
+          "mtp",
+          "reasoning",
+          "reranking",
+          "tool-calling",
+          "transcription",
+          "vision"
+        ]
+      },
+      "status": "active"
+    },
+    "C-24": {
+      "control": "gated",
+      "fields": {},
+      "lists": {
+        "stable_recipes": [
+          "flm",
+          "llamacpp"
+        ]
+      },
+      "status": "active"
+    },
+    "C-25": {
+      "control": "gated",
+      "fields": {},
+      "status": "active"
+    },
+    "C-26": {
+      "control": "gated",
+      "fields": {},
+      "status": "active"
+    },
+    "C-27": {
+      "control": "gated",
+      "fields": {
+        "ok:status": "string"
+      },
+      "status": "active"
+    },
+    "C-28": {
+      "control": "gated",
+      "fields": {
+        "flm:effective.flm_args": "string",
+        "ok:effective": "object",
+        "ok:effective.ctx_size": "integer",
+        "ok:model_name": "string",
+        "ok:recipe": "string"
+      },
+      "status": "active"
+    }
+  }
+}
