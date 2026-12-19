@@ -1,14 +1,18 @@
 // Standalone contract test for the rules that follow a failed model load.
 // Compile manually with:
-//   g++ -std=c++17 -I src/cpp/include test/cpp/test_load_recovery.cpp -o test_load_recovery
+//   g++ -std=c++17 -I src/cpp/include -I <json include dir> test/cpp/test_load_recovery.cpp -o test_load_recovery
 
+#include "lemon/error_types.h"
 #include "lemon/load_recovery.h"
 
 #include <cstdio>
+#include <string>
 
+using lemon::BackendStartException;
 using lemon::ResidentModel;
 using lemon::is_permanent_start_failure;
 using lemon::load_recovery_victims;
+using lemon::rethrow_start_failure;
 
 static int failures = 0;
 
@@ -18,17 +22,29 @@ static void check(const char* name, bool ok) {
 }
 
 int main() {
-    using Names = std::vector<std::string>;
+    using Positions = std::vector<std::size_t>;
+    const ResidentModel idle{false, false}, pinned{true, false}, busy{false, true};
 
-    check("idle, unpinned models may be unloaded",
-          load_recovery_victims({{"a", false, false}, {"b", false, false}}) == Names({"a", "b"}));
-    check("a pinned model stays",
-          load_recovery_victims({{"pinned", true, false}, {"b", false, false}}) == Names({"b"}));
-    check("a model that answers a request stays",
-          load_recovery_victims({{"a", false, true}, {"b", false, false}}) == Names({"b"}));
+    check("idle, unpinned models may be unloaded", load_recovery_victims({idle, idle}) == Positions({0, 1}));
+    check("a pinned model stays", load_recovery_victims({pinned, idle}) == Positions({1}));
+    check("a model that answers a request stays", load_recovery_victims({busy, idle}) == Positions({1}));
     check("only pinned and busy models leaves nothing to unload",
-          load_recovery_victims({{"a", true, false}, {"b", false, true}, {"c", true, true}}).empty());
+          load_recovery_victims({pinned, busy, ResidentModel{true, true}}).empty());
     check("no resident models leaves nothing to unload", load_recovery_victims({}).empty());
+
+    check("the message has the exit code",
+          BackendStartException::describe("x-server", 127) == "x-server failed to start (exit code 127)");
+    check("a negative crash code is shown",
+          BackendStartException::describe("x-server", -1073741515) == "x-server failed to start (exit code -1073741515)");
+    check("an unknown exit code is left out",
+          BackendStartException::describe("x-server", BackendStartException::kUnknownExit) == "x-server failed to start");
+    try {
+        rethrow_start_failure(BackendStartException("x-server failed to start", 127), "with details");
+    } catch (const BackendStartException& e) {
+        check("an explained failure keeps its exit code", e.exit_code() == 127 && std::string(e.what()) == "with details");
+    } catch (const std::exception&) {
+        check("an explained failure keeps its exit code", false);
+    }
 
 #ifdef _WIN32
     check("illegal instruction is permanent", is_permanent_start_failure(static_cast<int>(0xC000001Du)));

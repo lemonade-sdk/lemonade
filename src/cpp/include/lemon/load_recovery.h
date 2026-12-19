@@ -1,7 +1,7 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 namespace lemon {
@@ -11,7 +11,6 @@ namespace lemon {
 // models may be unloaded for it.
 
 struct ResidentModel {
-    std::string name;
     bool pinned = false;
     bool busy = false;
 };
@@ -42,14 +41,15 @@ inline bool is_permanent_start_failure(int exit_code) {
 #endif
 }
 
-// The models that may be unloaded to retry a failed load: neither pinned nor
-// answering a request. When this is empty, a retry cannot have more memory than
-// the first attempt had.
-inline std::vector<std::string> load_recovery_victims(const std::vector<ResidentModel>& residents) {
-    std::vector<std::string> victims;
-    for (const auto& model : residents) {
-        if (!model.pinned && !model.busy) {
-            victims.push_back(model.name);
+// The positions in `residents` of the models that may be unloaded to retry a
+// failed load: neither pinned nor answering a request. When this is empty, a
+// retry cannot have more memory than the first attempt had. Positions, not
+// names: an old instance that still drains and its replacement share a name.
+inline std::vector<std::size_t> load_recovery_victims(const std::vector<ResidentModel>& residents) {
+    std::vector<std::size_t> victims;
+    for (std::size_t i = 0; i < residents.size(); ++i) {
+        if (!residents[i].pinned && !residents[i].busy) {
+            victims.push_back(i);
         }
     }
     return victims;

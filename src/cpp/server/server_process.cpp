@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "lemon/backends/backend_ops.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/container_manager.h"
@@ -80,11 +81,11 @@ void ServerProcess::stop() {
 }
 
 int ServerProcess::exit_code() {
-    if (!reaped_ && has_handle(handle_) && !ProcessManager::is_running(handle_)) {
+    if (has_handle(handle_) && !ProcessManager::is_running(handle_)) {
         exit_code_ = ProcessManager::reap_process(handle_);
-        reaped_ = true;
         LOG(ERROR, "ServerProcess") << command_line_.front() << " (PID " << handle_.pid
                                     << ") had exited with code " << exit_code_ << std::endl;
+        handle_ = {nullptr, 0};
     }
     return exit_code_;
 }
@@ -201,7 +202,8 @@ std::string ContainerProcess::start(const ServerCommand& command) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
     if (!running()) {
-        throw std::runtime_error(name_ + " exited before it started; its error is in the log above");
+        throw BackendStartException(name_ + " exited before it started; its error is in the log above",
+                                    exit_code());
     }
     throw std::runtime_error(name_ + " got no address on its network");
 }

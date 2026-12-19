@@ -6,6 +6,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backend_manager.h"
+#include "lemon/error_types.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
@@ -214,8 +215,7 @@ void OnnxRuntimeServer::load(const std::string& model_name,
         // tray), so a startup failure would otherwise surface only as "not
         // ready". Re-run it briefly to capture the reason it refused the model.
         std::string details = capture_startup_error(executable, args);
-        throw std::runtime_error(std::string(e.what()) +
-                                 (details.empty() ? "" : ": " + details));
+        rethrow_start_failure(e, std::string(e.what()) + (details.empty() ? "" : ": " + details));
     }
 
     // The pin does not decide the binary: a `cpu_bin` path or tag can run an

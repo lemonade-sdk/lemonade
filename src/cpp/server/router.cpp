@@ -905,21 +905,23 @@ void Router::evict_all_servers() {
 }
 
 std::vector<std::string> Router::evict_for_load_retry() {
+    // load_mutex_ is held, so these pointers stay valid until evict_server()
+    // releases the one it is given.
+    std::vector<WrappedServer*> servers;
     std::vector<ResidentModel> residents;
-    residents.reserve(loaded_servers_.size());
     for (const auto& server : loaded_servers_) {
-        residents.push_back({server->get_model_name(), server->is_pinned(), server->is_busy()});
+        servers.push_back(server.get());
+        residents.push_back({server->is_pinned(), server->is_busy()});
     }
 
     std::vector<std::string> unloaded;
-    for (const auto& name : load_recovery_victims(residents)) {
-        // Looked up again each time: evict_server() releases nothing it cannot
-        // finish, and it changes loaded_servers_.
-        WrappedServer* server = find_server_by_model_name(name);
-        if (!server) continue;
+    for (const std::size_t i : load_recovery_victims(residents)) {
+        const std::string name = servers[i]->get_model_name();
         LOG(WARNING, "Router") << "Load failed; unloading idle model " << name << " to retry" << std::endl;
-        evict_server(server, EVICTION_TIMEOUT);
-        if (!find_server_by_model_name(name)) unloaded.push_back(name);
+        evict_server(servers[i], EVICTION_TIMEOUT);
+        const bool gone = std::none_of(loaded_servers_.begin(), loaded_servers_.end(),
+                                       [&](const auto& server) { return server.get() == servers[i]; });
+        if (gone) unloaded.push_back(name);
     }
     return unloaded;
 }
@@ -1531,6 +1533,12 @@ void Router::load_model(const std::string& model_name,
                 load_cv_.notify_all();
 
                 LOG(ERROR, "Router") << "Retry also failed: " << retry_error.what() << std::endl;
+                if (dynamic_cast<const BackendStartException*>(&retry_error)) {
+                    std::string names;
+                    for (const auto& name : unloaded) names += (names.empty() ? "" : ", ") + name;
+                    rethrow_start_failure(retry_error, std::string(retry_error.what()) +
+                                                           ". Unloaded to make room: " + names);
+                }
                 throw;
             }
         }

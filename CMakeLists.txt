@@ -2794,6 +2794,7 @@ if(BUILD_TESTING AND EXISTS "${_LOAD_RECOVERY_TEST_SRC}")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
         ${CMAKE_CURRENT_BINARY_DIR}/include
     )
+    target_link_libraries(test_load_recovery PRIVATE nlohmann_json::nlohmann_json)
 
     include(CTest)
     add_cpp_ci_test(LoadRecoveryTest CI ON COMMAND test_load_recovery)

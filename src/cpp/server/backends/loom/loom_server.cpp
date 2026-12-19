@@ -2,6 +2,7 @@
 
 #include "lemon/backend_manager.h"
 #include "lemon/chat_context.h"
+#include "lemon/error_types.h"
 #include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
@@ -719,11 +720,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const bool inherit_output = (log_level_ == "info") || is_debug();
     try {
         start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, false}), command);
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error& e) {
         if (load_cancelled()) throw;
         const std::string detail = diagnose_startup_failure(command);
         if (detail.empty()) throw;
-        throw std::runtime_error("loom-serve failed to start: " + detail);
+        rethrow_start_failure(e, "loom-serve failed to start: " + detail);
     }
     // Older bundle releases may omit context_length from the catalog. The
     // selected compiled preset fixes this limit; prefer the deployed value.

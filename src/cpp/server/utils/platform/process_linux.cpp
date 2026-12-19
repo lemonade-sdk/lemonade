@@ -18,6 +18,7 @@
 #include <thread>
 #include <chrono>
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 
 #include <sys/prctl.h>
@@ -236,9 +237,11 @@ pid_t LinuxProcessPlatform::spawn_process(
 
         execvp(executable.c_str(), argv_ptrs.data());
 
-        // If execvp returns, it failed
+        // If execvp returns, it failed. Exit like a shell does, so that the
+        // parent can tell a program that cannot run from one that ran and failed.
+        const int exit_code = errno == ENOENT ? 127 : 126;
         std::cerr << "Failed to execute: " << executable << std::endl;
-        _exit(1);
+        _exit(exit_code);
     }
 
     return pid;

@@ -100,17 +100,32 @@ public:
 // The backend process ended, or never became ready, while its model was loading.
 class BackendStartException : public std::runtime_error {
 public:
-    // `exit_code` is -1 when the process did not end by itself.
-    BackendStartException(const std::string& server_name, int exit_code)
-        : std::runtime_error(server_name + " failed to start" +
-                             (exit_code < 0 ? "" : " (exit code " + std::to_string(exit_code) + ")")),
-          exit_code_(exit_code) {}
+    // The process did not end by itself, or its exit code is unknown. Windows
+    // crash codes are negative as an int, so only this value means "unknown".
+    static constexpr int kUnknownExit = -1;
+
+    BackendStartException(const std::string& message, int exit_code)
+        : std::runtime_error(message), exit_code_(exit_code) {}
+
+    static std::string describe(const std::string& server_name, int exit_code) {
+        return server_name + " failed to start" +
+               (exit_code == kUnknownExit ? "" : " (exit code " + std::to_string(exit_code) + ")");
+    }
 
     int exit_code() const { return exit_code_; }
 
 private:
     int exit_code_;
 };
+
+// Throws `message` in place of the start failure `cause`, and keeps its exit
+// code: a backend that explains a failure must not hide that it is permanent.
+[[noreturn]] inline void rethrow_start_failure(const std::exception& cause, const std::string& message) {
+    if (const auto* start = dynamic_cast<const BackendStartException*>(&cause)) {
+        throw BackendStartException(message, start->exit_code());
+    }
+    throw std::runtime_error(message);
+}
 
 class BackendException : public LemonException {
 public:
