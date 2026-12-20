@@ -222,7 +222,8 @@ void TheNoiseServer::load(const std::string& model_name,
     RuntimeConfig::validate_backend_choice("thenoise", backend);
     const std::string selected_device = options.get_option("thenoise_device");
     const std::string custom_args = options.string_option("thenoise_args").value_or("");
-    const std::string args_error = utils::validate_custom_args(custom_args, thenoise::reserved_custom_arg_flags());
+    const std::string args_error = utils::validate_custom_args(
+        custom_args, thenoise::reserved_custom_arg_flags(), /*abbreviations*/ true);
     if (!args_error.empty()) {
         throw std::invalid_argument("Invalid custom thenoise arguments:\n" + args_error);
     }
