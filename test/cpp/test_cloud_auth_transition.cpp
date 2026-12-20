@@ -147,6 +147,83 @@ int main() {
               registry.is_installed("acme") && registry.auth_state("acme").runtime_key_set);
     }
 
+    // Scenario 3 — a reinstall that moves the endpoint invalidates a
+    // refresh still fetching from the old one: the stale listing cannot
+    // publish over the new endpoint's rows.
+    {
+        httplib::Server svr2;
+        const int port2 = svr2.bind_to_any_port("127.0.0.1");
+        check("endpoint-reinstall: second loopback provider bound", port2 > 0);
+        svr2.Get("/v1/models", [&](const httplib::Request&, httplib::Response& res) {
+            res.set_content(R"json({"data": [
+                {"id": "acme-model-2", "owned_by": "acme", "supports_chat": true},
+                {"id": "acme-model-3", "owned_by": "acme", "supports_chat": true}
+            ]})json", "application/json");
+        });
+        svr2.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+            res.status = 404;
+            res.set_content("not found", "text/plain");
+        });
+        std::thread server2_thread([&svr2]() { svr2.listen_after_bind(); });
+        svr2.wait_until_ready();
+        const std::string base_url2 = "http://127.0.0.1:" + std::to_string(port2) + "/v1";
+
+        // The provider is installed on the first URL with one published row.
+        install_op("k4");
+        check("endpoint-reinstall: setup row published",
+              manager.refresh_cloud_models("acme") == 1);
+
+        // Park a refresh fetching from the old URL, then move the endpoint
+        // under the install route's transition (endpoint read before and
+        // after registration, invalidation when it changed).
+        {
+            std::lock_guard<std::mutex> lock(park_m);
+            parked = false;
+            release = false;
+        }
+        park_enabled = true;
+        size_t raced_result = 99;
+        std::thread stale_refresh([&] { raced_result = manager.refresh_cloud_models("acme"); });
+        bool got_park = false;
+        {
+            std::unique_lock<std::mutex> lock(park_m);
+            got_park = park_cv.wait_for(lock, std::chrono::seconds(10),
+                                        [&] { return parked; });
+        }
+        check("endpoint-reinstall: the stale refresh reached the parked fetch", got_park);
+        manager.with_auth_transition([&] {
+            const std::string previous_base_url = registry.base_url_for("acme");
+            registry.install("acme", base_url2);
+            registry.set_allow_insecure_http("acme", true);
+            const bool key_stored = registry.set_runtime_key("acme", "k5");
+            const bool endpoint_changed =
+                !previous_base_url.empty() && registry.base_url_for("acme") != previous_base_url;
+            check("endpoint-reinstall: the endpoint change was detected", endpoint_changed);
+            if (endpoint_changed || key_stored) {
+                manager.note_credential_change("acme");
+            }
+        });
+        {
+            std::lock_guard<std::mutex> lock(park_m);
+            release = true;
+        }
+        park_cv.notify_all();
+        stale_refresh.join();
+        // The stale fetch discards; its count reports the old row the
+        // catalog still holds (a URL change does not evict rows — the
+        // successor's reseed replaces them).
+        check("endpoint-reinstall: the stale fetch discards and reports the retained row",
+              raced_result == 1);
+
+        // The new endpoint's listing publishes and is the only content.
+        const size_t discovered = manager.refresh_cloud_models("acme");
+        check("endpoint-reinstall: the new endpoint's listing publishes",
+              discovered == 2 && manager.count_cloud_models("acme") == 2);
+
+        svr2.stop();
+        server2_thread.join();
+    }
+
     // The transition is mutually exclusive: a second participant's
     // transition cannot run while one is in progress — this is what orders
     // the uninstall's removal+eviction against the reinstall's
