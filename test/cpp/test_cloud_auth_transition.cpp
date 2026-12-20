@@ -191,34 +191,37 @@ int main() {
                                         [&] { return parked; });
         }
         check("endpoint-reinstall: the stale refresh reached the parked fetch", got_park);
+        // URL-only reinstall: the key is untouched, so only the endpoint
+        // change can drive the invalidation.
         manager.with_auth_transition([&] {
             const std::string previous_base_url = registry.base_url_for("acme");
             registry.install("acme", base_url2);
             registry.set_allow_insecure_http("acme", true);
-            const bool key_stored = registry.set_runtime_key("acme", "k5");
             const bool endpoint_changed =
                 !previous_base_url.empty() && registry.base_url_for("acme") != previous_base_url;
             check("endpoint-reinstall: the endpoint change was detected", endpoint_changed);
-            if (endpoint_changed || key_stored) {
+            if (endpoint_changed) {
                 manager.note_credential_change("acme");
             }
         });
+
+        // Publish the new endpoint's listing before releasing the parked
+        // fetch: the stale refresh must discard and report the successor's
+        // rows, not republish its own listing over them.
+        const size_t successor = manager.refresh_cloud_models("acme");
+        check("endpoint-reinstall: the successor listing publishes", successor == 2);
         {
             std::lock_guard<std::mutex> lock(park_m);
             release = true;
         }
         park_cv.notify_all();
         stale_refresh.join();
-        // The stale fetch discards; its count reports the old row the
-        // catalog still holds (a URL change does not evict rows — the
-        // successor's reseed replaces them).
-        check("endpoint-reinstall: the stale fetch discards and reports the retained row",
-              raced_result == 1);
-
-        // The new endpoint's listing publishes and is the only content.
-        const size_t discovered = manager.refresh_cloud_models("acme");
-        check("endpoint-reinstall: the new endpoint's listing publishes",
-              discovered == 2 && manager.count_cloud_models("acme") == 2);
+        // A discard after the successor published reports the successor's
+        // two rows; a stale publication would reseed with its one row.
+        check("endpoint-reinstall: the stale fetch discards and reports the successor's rows",
+              raced_result == 2);
+        check("endpoint-reinstall: only the successor's listing remains",
+              manager.count_cloud_models("acme") == 2);
 
         svr2.stop();
         server2_thread.join();
