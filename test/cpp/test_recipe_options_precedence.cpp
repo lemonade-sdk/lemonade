@@ -401,6 +401,8 @@ int main() {
             const std::string error = lemon::utils::validate_custom_args(args, reserved, true);
             failures += fail(("thenoise_args may not abbreviate a managed flag: " + args).c_str(), !error.empty(), error, "an error");
         }
+        const std::string nul = lemon::utils::validate_custom_args(std::string("--port\0x 1", 10), reserved, true);
+        failures += fail("thenoise_args may not hide a managed flag behind a NUL", !nul.empty(), nul, "an error");
         // A longer flag that only begins like a managed one is the engine's own.
         const std::string longer = lemon::utils::validate_custom_args("--device cuda:0 --variant fp16 --portal x", reserved, true);
         failures += fail("thenoise_args keeps unmanaged flags", longer.empty(), longer, "");

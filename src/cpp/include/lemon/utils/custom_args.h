@@ -115,6 +115,11 @@ inline CustomArgsMap build_custom_args_map(const std::vector<std::string>& token
 // so the start of a reserved flag is refused like the flag itself.
 inline std::string validate_custom_args(const std::string& custom_args_str, const std::set<std::string>& reserved_flags,
                                         bool abbreviations = false) {
+    // execvp ends an argument at the first NUL, so "--port\0x" would arrive as "--port".
+    if (custom_args_str.find('\0') != std::string::npos) {
+        return "Arguments cannot contain a NUL character.";
+    }
+
     std::vector<std::string> custom_args = parse_custom_args(custom_args_str);
 
     for (const auto& arg : custom_args) {
