@@ -107,7 +107,7 @@ Oracle Cloud Infrastructure Generative AI is one such provider: its OpenAI-compa
 export LEMONADE_OCI_API_KEY=sk-XXXXX
 lemonade cloud install oci \
   --base-url https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/openai/v1 \
-  --model openai.gpt-4.1-mini \
+  --model xai.grok-4.3 \
   --model meta.llama-3.3-70b-instruct
 ```
 

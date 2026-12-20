@@ -298,7 +298,7 @@ int main() {
     }
 
     {
-        r.check(CloudProviderRegistry::validate_model_id("openai.gpt-4.1-mini").empty(),
+        r.check(CloudProviderRegistry::validate_model_id("xai.grok-4.3").empty(),
                 "validate_model_id() accepts a dotted id");
         r.check(CloudProviderRegistry::validate_model_id("accounts/acme/models/kimi").empty(),
                 "validate_model_id() accepts a slashed id");
