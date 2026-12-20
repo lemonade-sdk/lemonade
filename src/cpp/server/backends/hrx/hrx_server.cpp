@@ -82,10 +82,7 @@ std::vector<std::pair<std::string, std::string>> build_server_environment_for_de
     const std::string& igpu_arch,
     const std::vector<std::string>& dgpu_archs) {
     std::vector<std::pair<std::string, std::string>> env = {{"GGML_DISABLE_VULKAN", "1"}};
-    const bool has_amd_dgpu = std::any_of(
-        dgpu_archs.begin(), dgpu_archs.end(),
-        [](const std::string& arch) { return !arch.empty(); });
-    if (igpu_arch == "gfx1150" && !has_amd_dgpu) {
+    if (igpu_arch == "gfx1150" && dgpu_archs.empty()) {
         env.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
     }
     return env;
@@ -107,10 +104,12 @@ std::vector<std::pair<std::string, std::string>> build_server_environment() {
         }
         for (const auto& dgpu : sys->get_amd_dgpu_devices()) {
             if (dgpu.available) {
-                dgpu_archs.push_back(identify_rocm_arch_from_name(dgpu.name));
+                const std::string arch = identify_rocm_arch_from_name(dgpu.name);
+                dgpu_archs.push_back(arch.empty() ? "unknown" : arch);
             }
         }
     } catch (...) {
+        return build_server_environment_for_devices("", {});
     }
     return build_server_environment_for_devices(igpu_arch, dgpu_archs);
 }

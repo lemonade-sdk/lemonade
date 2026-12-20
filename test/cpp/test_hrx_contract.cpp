@@ -98,10 +98,13 @@ void check_launch_contract() {
         }
         for (const auto& dgpu : sys->get_amd_dgpu_devices()) {
             if (dgpu.available) {
-                host_dgpu_archs.push_back(lemon::identify_rocm_arch_from_name(dgpu.name));
+                const std::string arch = lemon::identify_rocm_arch_from_name(dgpu.name);
+                host_dgpu_archs.push_back(arch.empty() ? "unknown" : arch);
             }
         }
     } catch (...) {
+        host_igpu_arch.clear();
+        host_dgpu_archs.clear();
     }
     check("HRX builds the exact process environment",
           hrx::build_server_environment() ==
@@ -121,6 +124,8 @@ void check_launch_contract() {
           hrx::build_server_environment_for_devices("gfx1150", {"gfx1100"}) == default_env);
     check("HRX does not set HSA_OVERRIDE_GFX_VERSION on mixed gfx1150 iGPU + gfx1151 dGPU",
           hrx::build_server_environment_for_devices("gfx1150", {"gfx1151"}) == default_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION on mixed gfx1150 iGPU + unidentified dGPU",
+          hrx::build_server_environment_for_devices("gfx1150", {"unknown"}) == default_env);
     check("HRX does not set HSA_OVERRIDE_GFX_VERSION for other architectures",
           hrx::build_server_environment_for_arch("gfx1100") == default_env);
     check("HRX does not set HSA_OVERRIDE_GFX_VERSION when architecture is empty",
