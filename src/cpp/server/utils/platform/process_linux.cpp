@@ -239,7 +239,21 @@ pid_t LinuxProcessPlatform::spawn_process(
 
         // If execvp returns, it failed. Exit like a shell does, so that the
         // parent can tell a program that cannot run from one that ran and failed.
-        const int exit_code = errno == ENOENT ? 127 : 126;
+        // Only errors that mean "this program can never run" get the shell's
+        // codes; a busy or out-of-resource error (ENOMEM, EAGAIN, ETXTBSY,
+        // EMFILE ...) may pass once memory is freed, so it keeps the generic 1.
+        int exit_code = 1;
+        switch (errno) {
+            case ENOENT:
+            case ENOTDIR: exit_code = 127; break;
+            case EACCES:
+            case ENOEXEC:
+            case EISDIR:
+            case ELOOP:
+            case ENAMETOOLONG:
+            case EPERM: exit_code = 126; break;
+            default: break;
+        }
         std::cerr << "Failed to execute: " << executable << std::endl;
         _exit(exit_code);
     }

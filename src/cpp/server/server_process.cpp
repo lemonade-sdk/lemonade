@@ -202,8 +202,10 @@ std::string ContainerProcess::start(const ServerCommand& command) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
     if (!running()) {
-        throw BackendStartException(name_ + " exited before it started; its error is in the log above",
-                                    exit_code());
+        const int code = exit_code();
+        throw BackendStartException(BackendStartException::describe(name_, code) +
+                                        "; it exited before it started, its error is in the log above",
+                                    code);
     }
     throw std::runtime_error(name_ + " got no address on its network");
 }

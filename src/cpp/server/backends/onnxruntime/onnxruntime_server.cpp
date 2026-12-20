@@ -7,6 +7,7 @@
 #include "lemon/backends/hf_cache_util.h"
 #include "lemon/backend_manager.h"
 #include "lemon/error_types.h"
+#include "lemon/load_recovery.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
@@ -211,6 +212,11 @@ void OnnxRuntimeServer::load(const std::string& model_name,
                      command);
     } catch (const std::runtime_error& e) {
         if (load_cancelled()) throw;
+        // A program that can never run fails the same way again: report it at
+        // once instead of running it a second time for diagnostics.
+        if (const auto* start = dynamic_cast<const BackendStartException*>(&e)) {
+            if (is_permanent_start_failure(start->exit_code())) throw;
+        }
         // The subprocess's stderr is invisible when lemond runs windowless (CI,
         // tray), so a startup failure would otherwise surface only as "not
         // ready". Re-run it briefly to capture the reason it refused the model.
