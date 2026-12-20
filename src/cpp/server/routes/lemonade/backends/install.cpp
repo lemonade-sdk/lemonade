@@ -381,11 +381,12 @@ private:
         // eviction, so its discovery starts past the stale generation and
         // publishes. Discovery itself runs outside the lock — it can take
         // 15 s and needs no ordering.
-        const bool request_opt_in = install_options.allow_insecure_http.value_or(false);
         // With a key in the request, the opt-in applies only once the key
         // is stored: withhold it from the registration so a refused key
-        // save (environment key wins) does not persist a policy change.
-        // An option-only install keeps applying it at registration.
+        // save (environment key wins) changes neither the credential nor
+        // the policy — including an explicit revocation. An option-only
+        // install keeps applying it at registration.
+        const std::optional<bool> requested_opt_in = install_options.allow_insecure_http;
         if (!api_key.empty()) {
             install_options.allow_insecure_http.reset();
         }
@@ -400,8 +401,10 @@ private:
             if (!api_key.empty()) {
                 runtime_key_stored = registry.set_runtime_key(provider, api_key);
                 if (runtime_key_stored) {
-                    if (request_opt_in && !registry.allow_insecure_http_for(provider)) {
-                        registry.set_allow_insecure_http(provider, true);
+                    // Apply the requested opt-in — a grant or an explicit
+                    // revocation — now that the key is stored.
+                    if (requested_opt_in.has_value()) {
+                        registry.set_allow_insecure_http(provider, *requested_opt_in);
                     }
                     // A saved key replaces the previous credential: invalidate
                     // refreshes still in flight from before it; this install's
@@ -422,18 +425,33 @@ private:
         // Install means registered, not verified: discovery may find nothing, and
         // /v1/system-info reports the count later.
         size_t models_after = ctx_.model_manager->refresh_cloud_models(provider);
-        const auto state = registry.auth_state(provider);
-        const auto auth_header = registry.auth_header_for(provider);
+
+        // Discovery reads the live registry: capture the response fields in
+        // one short transition so a concurrent uninstall or reinstall cannot
+        // mix fields from different provider states between the separate
+        // reads (the response and its warnings share the snapshot).
+        CloudProviderRegistry::AuthState state;
+        CloudProviderRegistry::AuthHeader auth_header;
+        std::string effective_base_url;
+        bool allow_insecure_http_effective = false;
+        std::string wire_format;
+        ctx_.model_manager->with_auth_transition([&] {
+            state = registry.auth_state(provider);
+            auth_header = registry.auth_header_for(provider);
+            effective_base_url = registry.base_url_for(provider);
+            allow_insecure_http_effective = registry.allow_insecure_http_for(provider);
+            wire_format = registry.wire_format_for(provider);
+        });
 
         json response = {
             {"status", "success"},
             {"backend", "cloud"},
             {"provider", provider},
-            {"base_url", registry.base_url_for(provider)},
-            {"allow_insecure_http", registry.allow_insecure_http_for(provider)},
+            {"base_url", effective_base_url},
+            {"allow_insecure_http", allow_insecure_http_effective},
             {"auth_header_name", auth_header.name},
             {"auth_header_prefix", auth_header.prefix},
-            {"wire_format", registry.wire_format_for(provider)},
+            {"wire_format", wire_format},
             {"models_discovered", models_after},
             {"auth_state", {
                 {"env_var_set", state.env_var_set},
@@ -441,7 +459,7 @@ private:
             }}
         };
         std::vector<std::string> warnings = CloudProviderRegistry::base_url_warnings(
-            registry.base_url_for(provider),
+            effective_base_url,
             state.env_var_set || state.runtime_key_set);
         if (!api_key.empty() && !runtime_key_stored) {
             warnings.push_back(CloudProviderRegistry::env_var_name(provider) +
