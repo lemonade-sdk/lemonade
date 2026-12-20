@@ -76,7 +76,7 @@ ordered_json install_schema() {
             "auth_header_name": {"type": "string", "description": "The header that carries the API key."},
             "auth_header_prefix": {"type": "string", "description": "The text before the key in that header."},
             "wire_format": {"enum": ["openai", "anthropic"], "description": "The API the provider speaks: `openai` or `anthropic`."},
-            "models_discovered": {"type": "integer", "description": "Chat models discovered with the resolved API key; `0` when no key resolves."},
+            "models_discovered": {"type": "integer", "description": "Number of chat models the provider holds in the catalog after this request's discovery."},
             "auth_state": {
                 "type": "object",
                 "description": "Which API keys are set for the provider.",
@@ -375,15 +375,29 @@ private:
         }
         LOG(INFO, "Server") << "Installing cloud provider '" << provider
                             << "' with base_url " << base_url << std::endl;
-        registry.install(provider, base_url, install_options);
-        persist_cloud_providers(ctx_);
-
-        // An api_key makes this install and auth in one call. The provider's environment
-        // variable still wins: the key is not stored, and the install succeeds anyway.
+        // Registration and the optional key storage are one atomic
+        // transition, ordered against the uninstall route's removal+eviction:
+        // a reinstall sequenced after an uninstall registers after the
+        // eviction, so its discovery starts past the stale generation and
+        // publishes. Discovery itself runs outside the lock — it can take
+        // 15 s and needs no ordering.
         bool runtime_key_stored = false;
-        if (!api_key.empty()) {
-            runtime_key_stored = registry.set_runtime_key(provider, api_key);
-        }
+        ctx_.model_manager->with_auth_transition([&] {
+            registry.install(provider, base_url, install_options);
+            // An api_key makes this install and auth in one call. The provider's
+            // environment variable still wins: the key is not stored, and the
+            // install succeeds anyway.
+            if (!api_key.empty()) {
+                runtime_key_stored = registry.set_runtime_key(provider, api_key);
+                if (runtime_key_stored) {
+                    // A saved key replaces the previous credential: invalidate
+                    // refreshes still in flight from before it; this install's
+                    // own discovery starts afterwards and publishes.
+                    ctx_.model_manager->note_credential_change(provider);
+                }
+            }
+        });
+        persist_cloud_providers(ctx_);
 
         // Install means registered, not verified: discovery may find nothing, and
         // /v1/system-info reports the count later.
