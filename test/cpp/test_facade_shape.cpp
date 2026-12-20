@@ -216,7 +216,7 @@ std::vector<std::string> repo_files(const std::string& subdir) {
         if (!entry.is_regular_file()) continue;
         const std::string ext = entry.path().extension().string();
         if (ext != ".h" && ext != ".cpp") continue;
-        files.push_back(fs::relative(entry.path(), kRoot).string());
+        files.push_back(fs::relative(entry.path(), kRoot).generic_string());
     }
     std::sort(files.begin(), files.end());
     return files;
