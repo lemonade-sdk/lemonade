@@ -33,8 +33,7 @@ bool supports_card(const json& card);
 // bundle's last revision for an SDK when its default branch moves to the next.
 std::vector<std::string> sdk_tags_newest_first(const json& refs);
 
-// Keys of info.json's `devices` map, one per GPU a bundle is built and gated for.
-inline constexpr const char* kStrixPointTarget = "gfx1150";
+// Keys of info.json's `devices` map that do not match the GPU's ISA token.
 inline constexpr const char* kStrixHaloTarget = "strix-halo";
 inline constexpr const char* kRadeonR9700Target = "radeon-r9700";
 // gfx1201 is configured by VRAM class: radeon-r9700 is the 32 GB class (R9700),
@@ -81,13 +80,12 @@ bool is_contained_relative_path(const std::string& path);
 // Throws std::invalid_argument unless `repo_id` is a plain `org/name` repository id.
 void validate_repo_id(const std::string& repo_id);
 
-// The device target a GPU runs, or "" when Loom has no build for it. `arch` is
-// what identify_rocm_arch_from_name gives for `gpu_name`: the exact ISA on Linux,
-// but only the gfx120X family on Windows, where the name tells gfx1201 (Navi 48:
-// R9700, RX 9070) from gfx1200 (RX 9060). gfx1201 is chosen by VRAM class
-// (`vram_gb`, 0 when unknown): >= 24 GiB is the 32 GB class (radeon-r9700),
-// 14 to 24 GiB the 16 GB class (gfx1201-16gb), less has no build. An unknown
-// size is taken as the 32 GB class.
+// Key in info.json's `devices` map for a GPU: known card aliases (strix-halo,
+// radeon-r9700, gfx1201-16gb), or `arch` verbatim for any other ISA ("" when unknown).
+// `arch` is what identify_rocm_arch_from_name gives for `gpu_name`: the exact ISA on
+// Linux, or a family token on Windows, where the name distinguishes Navi 48 (R9700,
+// RX 9070) from RX 9060 (gfx1200) and `vram_gb` (0 when unknown) splits 32 GB (>= 24 GiB)
+// from 16 GB (14 to 24 GiB).
 struct DeviceCandidate {
     std::string arch;
     std::string gpu_name;
@@ -95,16 +93,16 @@ struct DeviceCandidate {
 };
 
 using CandidateList = std::vector<DeviceCandidate>;
-using TargetList = std::vector<std::string>;
+
+struct TargetSelection {
+    std::string target;
+    std::string rejected;
+};
 
 std::string device_target(const std::string& arch, const std::string& gpu_name,
                           double vram_gb = 0.0);
 
-TargetList device_targets(const std::string& arch, const std::string& gpu_name,
-                          double vram_gb = 0.0);
-
-std::string select_bundle_target(const CandidateList& candidates,
-                                 const json& info, TargetList* found = nullptr);
+TargetSelection select_bundle_target(const CandidateList& candidates, const json& info);
 
 // False when info.json gates its targets and `target` is missing or marked
 // unsupported (a bundle too large for the R9700's 32 GB) or not a target. A
@@ -126,6 +124,12 @@ struct QuickStart {
 
 // Throws when `info` records no Quick start for `target`, or one Lemonade does not allow.
 QuickStart quick_start(const json& info, const std::string& target);
+
+// Launch defaults for an AMD GPU without a recorded Quick start in info.json.
+QuickStart default_quick_start(const json& card, const json& info = json());
+
+// Recorded Quick start for `target` when present, else default_quick_start().
+QuickStart resolve_quick_start(const json& card, const json& info, const std::string& target);
 
 // Whether `info` records a Quick start for `target` at all (a bundle fetched
 // before cards recorded one does not).

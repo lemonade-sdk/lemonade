@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -296,8 +297,10 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
                              " and no SDK tag has a supported card");
 }
 
-std::string detect_supported_gpu(const json& info = json(),
-                                 loom::TargetList* found = nullptr);
+bool quick_start_refresh_checked(const fs::path& dir, const std::string& target);
+void mark_quick_start_refresh_checked(const fs::path& dir, const std::string& target);
+
+loom::CandidateList detect_amd_gpus();
 
 class BundlePlans final : public models::RegistryPlanProvider {
 public:
@@ -326,10 +329,11 @@ public:
         const auto dir = utils::path_from_utf8(ctx.snapshot);
         if (for_load_ && fs::exists(dir / loom::kInfoFile)) {
             const json info = read_info_file(dir);
-            const auto target = detect_supported_gpu(info);
-            if (!target.empty() && !loom::bundle_supports_target(info, target)) {
+            const loom::TargetSelection selection =
+                loom::select_bundle_target(detect_amd_gpus(), info);
+            if (!selection.rejected.empty()) {
                 throw std::runtime_error(listing.repo_id + " is not supported on this GPU (" +
-                                         target + ")");
+                                         selection.rejected + ")");
             }
         }
         const auto card = read_json_file(dir / loom::kCardFile);
@@ -414,37 +418,55 @@ private:
     loom::BundlePlan bundle_;
 };
 
-// The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
-// target it had before the R9700 was supported, while gfx1150 falls back to a
-// compatible dGPU when the bundle does not support Strix Point or Strix Halo.
-std::string detect_supported_gpu(const json& info,
-                                 loom::TargetList* found) {
+// The iGPU is listed first so a Strix Halo with an attached dGPU keeps its
+// recorded target, while a host whose iGPU is unlisted matches a profiled dGPU.
+loom::CandidateList detect_amd_gpus() {
+    loom::CandidateList candidates;
     try {
         const auto system_info = create_system_info();
         std::vector<GPUInfo> gpus = {system_info->get_amd_igpu_device()};
         const auto dgpus = system_info->get_amd_dgpu_devices();
         gpus.insert(gpus.end(), dgpus.begin(), dgpus.end());
-        loom::CandidateList candidates;
         for (const auto& gpu : gpus) {
             if (!gpu.available) continue;
-            candidates.push_back(
-                {identify_rocm_arch_from_name(gpu.name), gpu.name, gpu.vram_gb});
+            std::string arch;
+            try {
+                arch = identify_rocm_arch_from_name(gpu.name);
+            } catch (const std::exception&) {
+            }
+            candidates.push_back({std::move(arch), gpu.name, gpu.vram_gb});
         }
-        return loom::select_bundle_target(candidates, info, found);
     } catch (...) {
     }
-    return "";
+    return candidates;
 }
 
-std::string require_supported_gpu(const json& info = json()) {
-    loom::TargetList found;
-    const std::string target = detect_supported_gpu(info, &found);
-    if (!target.empty()) return target;
-    std::string detail;
-    for (const auto& arch : found) detail += (detail.empty() ? ", found " : ", ") + arch;
-    throw std::runtime_error(
-        "Loom requires an AMD Strix Point (gfx1150), AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700) or "
-        "Radeon gfx1201 16 GB (RX 9070 XT, RX 9070) GPU" + detail);
+loom::CandidateList require_amd_gpus() {
+    loom::CandidateList candidates = detect_amd_gpus();
+    if (!candidates.empty()) return candidates;
+    throw std::runtime_error("Loom requires an AMD GPU");
+}
+
+std::mutex& quick_start_refresh_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::set<std::pair<std::string, std::string>>& quick_start_refreshed() {
+    static std::set<std::pair<std::string, std::string>> checked;
+    return checked;
+}
+
+bool quick_start_refresh_checked(const fs::path& dir, const std::string& target) {
+    if (dir.empty() || target.empty()) return false;
+    std::lock_guard<std::mutex> lock(quick_start_refresh_mutex());
+    return quick_start_refreshed().count({utils::path_to_utf8(dir), target}) > 0;
+}
+
+void mark_quick_start_refresh_checked(const fs::path& dir, const std::string& target) {
+    if (dir.empty() || target.empty()) return;
+    std::lock_guard<std::mutex> lock(quick_start_refresh_mutex());
+    quick_start_refreshed().insert({utils::path_to_utf8(dir), target});
 }
 
 // The server process does not keep its console output, so a failed start is
@@ -549,9 +571,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     LOG(INFO, "Loom") << "Using Loom backend: " << loom_backend << std::endl;
 
     const std::string checkpoint = model_info.checkpoint();
-    const fs::path initial_dir = bundle_dir(checkpoint);
-    std::string target = require_supported_gpu(
-        initial_dir.empty() ? json() : read_info_file(initial_dir));
+    const loom::CandidateList candidates = require_amd_gpus();
     device_type_ = DEVICE_GPU;
 
     bool has_external_hrx_override = false;
@@ -586,20 +606,27 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         BundlePlans plans(/*for_load=*/true);
         model_manager_->fetch_for_load(model_info, plans, cancel);
     };
-    if (!bundle_complete(checkpoint)) fetch();
+    const bool fetched = !bundle_complete(checkpoint);
+    if (fetched) fetch();
     fs::path dir = bundle_dir(checkpoint);
     // A bundle downloaded before its card recorded a Quick start for this GPU:
-    // fetch the card's current revision once; quick_start() below refuses it if
-    // that still records none, or if the fetch fails (offline).
-    if (!dir.empty()) {
+    // fetch the card's current revision once per cached snapshot; resolve_quick_start()
+    // below falls back to default launch settings if it still records none (or offline).
+    if (!fetched && !dir.empty()) {
         const json cached = read_info_file(dir);
-        if (loom::bundle_supports_target(cached, target) &&
-            !loom::records_quick_start(cached, target)) {
-            LOG(INFO, "Loom") << checkpoint << " records no Quick start for " << target
-                              << "; fetching its current card" << std::endl;
+        const loom::TargetSelection cached_selection = loom::select_bundle_target(candidates, cached);
+        if (!cached_selection.target.empty() &&
+            !loom::records_quick_start(cached, cached_selection.target) &&
+            !quick_start_refresh_checked(dir, cached_selection.target)) {
+            LOG(INFO, "Loom") << checkpoint << " records no Quick start for "
+                              << cached_selection.target << "; fetching its current card"
+                              << std::endl;
             try {
+                const fs::path before = dir;
                 fetch();
                 dir = bundle_dir(checkpoint);
+                mark_quick_start_refresh_checked(before, cached_selection.target);
+                mark_quick_start_refresh_checked(dir, cached_selection.target);
             } catch (const std::exception& error) {
                 if (load_cancelled()) throw;
                 LOG(WARNING, "Loom") << "Cannot refresh " << checkpoint << ": " << error.what()
@@ -618,14 +645,20 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     served_model_id_ = plan.model_id;
 
     const json info = read_info_file(dir);
-    target = require_supported_gpu(info);
-    if (!loom::bundle_supports_target(info, target)) {
-        throw std::runtime_error(model_name + " is not supported on this GPU (" + target + ")");
+    const loom::TargetSelection selection = loom::select_bundle_target(candidates, info);
+    if (!selection.rejected.empty()) {
+        throw std::runtime_error(model_name + " is not supported on this GPU (" +
+                                 selection.rejected + ")");
+    }
+    if (fetched && !selection.target.empty() &&
+        !loom::records_quick_start(info, selection.target)) {
+        mark_quick_start_refresh_checked(dir, selection.target);
     }
 
     constexpr bool kPreload = true;
     const std::string loom_args = options.get_option("loom_args").get<std::string>();
-    const loom::QuickStart quick_start = loom::quick_start(info, target);
+    const loom::QuickStart quick_start =
+        loom::resolve_quick_start(card, info, selection.target);
     const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
     port_ = choose_port();
@@ -873,8 +906,9 @@ public:
             std::error_code ec;
             if (dir.empty() || !fs::is_regular_file(dir / kCardFile, ec)) return;
             const json card = read_json_file(dir / kCardFile);
-            const json bundle_info = read_json_file(dir / kInfoFile);
-            const QuickStart start = quick_start(bundle_info, detect_supported_gpu(bundle_info));
+            const json bundle_info = read_info_file(dir);
+            const TargetSelection selection = select_bundle_target(detect_amd_gpus(), bundle_info);
+            const QuickStart start = resolve_quick_start(card, bundle_info, selection.target);
             const PresetLimits limits = preset_limits(card, start.preset);
             if (limits.context_capacity > 0) {
                 info.max_context_window = limits.context_capacity;

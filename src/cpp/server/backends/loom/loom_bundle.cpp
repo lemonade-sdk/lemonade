@@ -302,7 +302,6 @@ void validate_repo_id(const std::string& repo_id) {
 }
 
 std::string device_target(const std::string& arch, const std::string& gpu_name, double vram_gb) {
-    if (arch == "gfx1150") return kStrixPointTarget;
     if (arch == "gfx1151") return kStrixHaloTarget;
     std::string lower = gpu_name;
     std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -310,17 +309,12 @@ std::string device_target(const std::string& arch, const std::string& gpu_name, 
     // Windows reports only the gfx120X family; the RX 9060 (gfx1200) is not Navi 48.
     const bool navi48 = arch == "gfx1201" ||
                         (arch == "gfx120X" && lower.find("9060") == std::string::npos);
-    if (!navi48) return "";
-    if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
-    return vram_gb >= 14.0 ? kGfx120116gbTarget : "";
-}
-
-TargetList device_targets(const std::string& arch, const std::string& gpu_name,
-                          double vram_gb) {
-    if (arch == "gfx1150") return {kStrixPointTarget, kStrixHaloTarget};
-    const std::string target = device_target(arch, gpu_name, vram_gb);
-    if (target.empty()) return {};
-    return {target};
+    if (navi48) {
+        if (vram_gb <= 0.0 || vram_gb >= 24.0) return kRadeonR9700Target;
+        if (vram_gb >= 14.0) return kGfx120116gbTarget;
+    }
+    if (arch == "gfx120X" && lower.find("9060") != std::string::npos) return "gfx1200";
+    return arch;
 }
 
 namespace {
@@ -334,25 +328,75 @@ bool target_explicitly_rejected(const json& info, const std::string& target) {
     return state == "unsupported" || state == "not_a_target";
 }
 
-}  // namespace
-
-std::string select_bundle_target(const CandidateList& candidates,
-                                 const json& info, TargetList* found) {
-    std::string fallback_target;
-    for (const auto& candidate : candidates) {
-        const TargetList targets =
-            device_targets(candidate.arch, candidate.gpu_name, candidate.vram_gb);
-        if (targets.empty()) {
-            if (found != nullptr && !candidate.arch.empty()) found->push_back(candidate.arch);
-            continue;
-        }
-        if (fallback_target.empty()) fallback_target = targets.front();
-        for (const auto& target : targets) {
-            if (bundle_supports_target(info, target)) return target;
-            if (target == kStrixPointTarget && target_explicitly_rejected(info, target)) break;
+std::string default_preset(const json& card, const json& info) {
+    const auto presets = card.is_object() ? card.find("presets") : card.end();
+    if (!card.is_object() || presets == card.end() || !presets->is_object() || presets->empty()) {
+        return "";
+    }
+    const auto allowed = [&](const std::string& name) {
+        return !name.empty() && presets->contains(name) &&
+               std::all_of(name.begin(), name.end(), is_repo_id_char);
+    };
+    if (presets->size() == 1) {
+        const std::string only = presets->begin().key();
+        return allowed(only) ? only : "";
+    }
+    if (info.is_object()) {
+        const auto devices = info.find("devices");
+        if (devices != info.end() && devices->is_object()) {
+            const auto strix = devices->find(kStrixHaloTarget);
+            if (strix != devices->end() && strix->is_object() &&
+                strix->contains("quick_start") && (*strix)["quick_start"].is_object()) {
+                const std::string preset = string_field((*strix)["quick_start"], "preset");
+                if (allowed(preset)) return preset;
+            }
         }
     }
-    return fallback_target;
+    if (allowed("chat")) return "chat";
+    std::vector<std::string> base;
+    for (const auto& [name, value] : presets->items()) {
+        (void)value;
+        if (!allowed(name)) continue;
+        bool is_variant = false;
+        for (const auto& [other, other_value] : presets->items()) {
+            (void)other_value;
+            if (other != name && starts_with(name, other + "-")) {
+                is_variant = true;
+                break;
+            }
+        }
+        if (!is_variant) base.push_back(name);
+    }
+    return base.size() == 1 ? base.front() : "";
+}
+
+}  // namespace
+
+TargetSelection select_bundle_target(const CandidateList& candidates, const json& info) {
+    if (candidates.empty()) return {};
+    const auto devices = info.is_object() ? info.find("devices") : info.end();
+    if (!info.is_object() || devices == info.end() || !devices->is_object()) {
+        return {};
+    }
+
+    for (const auto& candidate : candidates) {
+        const std::string target =
+            device_target(candidate.arch, candidate.gpu_name, candidate.vram_gb);
+        if (!target.empty() && bundle_supports_target(info, target)) {
+            return {target, ""};
+        }
+    }
+
+    // Without a supported match, preserve any explicit rejection because
+    // loom-serve receives `--device=amdgpu://` without a device exclusion.
+    for (const auto& candidate : candidates) {
+        const std::string target =
+            device_target(candidate.arch, candidate.gpu_name, candidate.vram_gb);
+        if (!target.empty() && target_explicitly_rejected(info, target)) {
+            return {"", target};
+        }
+    }
+    return {};
 }
 
 bool bundle_supports_target(const json& info, const std::string& target) {
@@ -422,6 +466,20 @@ QuickStart quick_start(const json& info, const std::string& target) {
         qs.args.push_back(text);
     }
     return qs;
+}
+
+QuickStart default_quick_start(const json& card, const json& info) {
+    QuickStart qs;
+    qs.preset = default_preset(card, info);
+    qs.args = {kPreloadFlag};
+    return qs;
+}
+
+QuickStart resolve_quick_start(const json& card, const json& info, const std::string& target) {
+    if (!target.empty() && records_quick_start(info, target)) {
+        return quick_start(info, target);
+    }
+    return default_quick_start(card, info);
 }
 
 std::vector<std::string> serve_args(const QuickStart& quick_start,
