@@ -1268,6 +1268,9 @@ if(WIN32)
     # Reports HIP's device order to the server; it must sit beside lemond.exe
     # and LemonadeServer.exe, which look for it in their own directory.
     add_executable(lemonade-hip-probe src/cpp/hip_probe/main.cpp)
+    if(MINGW)
+        target_link_options(lemonade-hip-probe PRIVATE -municode)
+    endif()
     target_compile_definitions(lemonade-hip-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
     set_target_properties(lemonade-hip-probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2476,6 +2479,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
     )
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
+endif()
+
+# How a Windows GPU-counter sample maps to npu_percent: idle vs unavailable.
+set(_NPU_UTILIZATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_utilization.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_UTILIZATION_TEST_SRC}")
+    add_executable(test_npu_utilization
+        test/cpp/test_npu_utilization.cpp
+    )
+    target_include_directories(test_npu_utilization PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(NpuUtilizationTest CI ON COMMAND test_npu_utilization)
 endif()
 
 # cmd.exe command-line construction used by the Windows run_command().
@@ -3926,6 +3941,24 @@ if(BUILD_TESTING AND EXISTS "${_GPU_MEMORY_SELECTION_TEST_SRC}")
     target_link_libraries(test_gpu_memory_selection PRIVATE nlohmann_json::nlohmann_json)
     include(CTest)
     add_cpp_ci_test(GpuMemorySelectionTest CI ON COMMAND test_gpu_memory_selection)
+endif()
+
+# Builds the Linux sampler on its own: the test runs itself as a process tree
+# and needs nothing else from the server.
+set(_PROCESS_MEMORY_LINUX_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_process_memory_linux.cpp"
+)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_PROCESS_MEMORY_LINUX_TEST_SRC}")
+    add_executable(test_process_memory_linux
+        test/cpp/test_process_memory_linux.cpp
+        src/cpp/server/platform/process_memory_linux.cpp
+    )
+    target_include_directories(test_process_memory_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_process_memory_linux PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    include(CTest)
+    add_cpp_ci_test(ProcessMemoryLinuxTest CI ON COMMAND test_process_memory_linux)
 endif()
 
 set(_TELEMETRY_HELPERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_telemetry_helpers.cpp")

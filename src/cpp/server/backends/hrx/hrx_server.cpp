@@ -16,6 +16,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hrx/hrx.h"
 #include "lemon/model_manager.h"
+#include "lemon/system_info.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/recipe_arg_resolver.h"
 
@@ -77,8 +78,40 @@ std::vector<std::string> build_server_argv(const std::string& gguf_path,
     return argv;
 }
 
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_devices(
+    const std::string& igpu_arch,
+    const std::vector<std::string>& dgpu_archs) {
+    std::vector<std::pair<std::string, std::string>> env = {{"GGML_DISABLE_VULKAN", "1"}};
+    if (igpu_arch == "gfx1150" && dgpu_archs.empty()) {
+        env.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
+    }
+    return env;
+}
+
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_arch(
+    const std::string& rocm_arch) {
+    return build_server_environment_for_devices(rocm_arch, {});
+}
+
 std::vector<std::pair<std::string, std::string>> build_server_environment() {
-    return {{"GGML_DISABLE_VULKAN", "1"}};
+    std::string igpu_arch;
+    std::vector<std::string> dgpu_archs;
+    try {
+        const auto sys = create_system_info();
+        const auto igpu = sys->get_amd_igpu_device();
+        if (igpu.available) {
+            igpu_arch = identify_rocm_arch_from_name(igpu.name);
+        }
+        for (const auto& dgpu : sys->get_amd_dgpu_devices()) {
+            if (dgpu.available) {
+                const std::string arch = identify_rocm_arch_from_name(dgpu.name);
+                dgpu_archs.push_back(arch.empty() ? "unknown" : arch);
+            }
+        }
+    } catch (...) {
+        return build_server_environment_for_devices("", {});
+    }
+    return build_server_environment_for_devices(igpu_arch, dgpu_archs);
 }
 
 }  // namespace hrx

@@ -191,7 +191,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     <tr>
       <td rowspan="1"><code>llamacpp-hrx</code></td>
       <td><code>hrx</code>†</td>
-      <td>AMD GPUs (gfx1100, gfx1151)</td>
+      <td>AMD GPUs (gfx1100, gfx1150, gfx1151)</td>
       <td>Linux</td>
     </tr>
     <tr>
@@ -202,7 +202,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     </tr>
     <tr>
       <td><code>hrx</code>†</td>
-      <td>AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)</td>
+      <td>AMD Strix Point (gfx1150), AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>

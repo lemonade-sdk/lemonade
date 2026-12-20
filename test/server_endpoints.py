@@ -785,6 +785,43 @@ class EndpointTests(ServerTestBase):
             )
         print(f"[OK] /system-stats reported {len(data['gpus'])} GPU(s)")
 
+    def test_002d_system_stats_npu_percent(self):
+        """/system-stats reports npu_percent as a percentage or null."""
+        response = requests.get(
+            f"{self.base_url}/system-stats", timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertIn("npu_percent", data)
+        npu = data["npu_percent"]
+        if npu is not None:
+            self.assertIsInstance(npu, (int, float))
+            self.assertGreaterEqual(npu, 0.0)
+            self.assertLessEqual(npu, 100.0)
+
+        # On Windows, AMD GPU load and NPU load come from the same PDH GPU Engine
+        # counter, so an AMD GPU reading proves the counter works; with that, an
+        # NPU advertised in system-info must be measurable. Without it, null is
+        # the documented result. Linux can legitimately be null (an old amdxdna
+        # driver, or no access to /dev/accel).
+        engine_counter_works = any(
+            gpu.get("vendor") == "amd" and gpu.get("gpu_percent") is not None
+            for gpu in data.get("gpus", [])
+        )
+        if platform.system() == "Windows" and engine_counter_works:
+            info = requests.get(
+                f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
+            ).json()
+            npu_info = info.get("devices", {}).get("amd_npu", {})
+            if npu_info.get("available"):
+                self.assertIsNotNone(
+                    npu,
+                    "AMD NPU advertised in system-info and the PDH GPU Engine "
+                    "counter works, but npu_percent is null",
+                )
+        print(f"[OK] /system-stats npu_percent={npu}")
+
     def test_003_models_list(self):
         """Test listing available models via /models endpoint."""
         # Model is already pulled in setUpClass

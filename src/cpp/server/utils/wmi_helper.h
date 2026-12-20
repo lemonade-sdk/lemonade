@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 
+#include <optional>
 #include <string>
 #include <vector>
 #include <functional>
@@ -68,6 +69,11 @@ std::string get_driver_version_setupapi(const std::string& device_name_substr);
 // PNPDeviceID), or "" when the device is not on PCI. Windows reports no PCI
 // domain here, so it is always 0000.
 std::string pci_bus_id_for_pnp_device(const std::string& pnp_device_id);
+
+// Present AMD PCI functions, independent of HIP visibility. Multiplicity is
+// significant because the returned addresses lack their real PCI domain.
+// nullopt means Windows could not give us a complete inventory.
+std::optional<std::vector<std::string>> present_amd_pci_bus_ids();
 
 } // namespace wmi
 } // namespace lemon

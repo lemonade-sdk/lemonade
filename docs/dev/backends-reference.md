@@ -57,9 +57,9 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | cpu | core | native | linux, windows | cpu (arm64, x86_64) |
 | `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
-| `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1151) |
+| `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1150, gfx1151) |
 | `loom` | system | experimental | native | linux | amd_gpu (gfx1151, gfx1201) |
-| `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1151, gfx120X) |
+| `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1150, gfx1151, gfx120X) |
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
 | `moonshine` | cpu | core | python | macos | cpu (arm64) |
@@ -268,6 +268,16 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `whispercpp_backend` | `--whispercpp` | BACKEND | "" | WhisperCpp backend to use |
 | `whispercpp_args` | `--whispercpp-args` | ARGS | "" | Custom arguments to pass to whisper-server |
 <!-- END GENERATED: backend-options -->
+
+### Windows ROCm device selection
+
+On Windows, llama.cpp's `--llamacpp-device` option also accepts a single AMD PCI
+ID from `/v1/system-info` with the native `rocm-stable` and `rocm-nightly`
+backends. Lemonade resolves it to the selected llama.cpp runtime's HIP index
+when the model loads. Windows discovery does not expose the PCI domain. If the
+physical bus/device/function is not unique or cannot be verified, use a
+runtime device name such as `ROCm0` instead. The selected GPU must still be
+visible to that HIP runtime.
 
 
 ## Implementation notes

@@ -2005,7 +2005,7 @@ This endpoint does not take any parameters.
   - `is_streaming` - Whether the model is generating output tokens: `true` from the first chunk until every streaming request completes.
   - `backend_url` - URL of the backend process serving the model.
   - `pid` - Process ID of the backend process serving the model.
-  - `memory_used_bytes` - Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends.
+  - `memory_used_bytes` - Platform-dependent estimate, in bytes, of the memory the model's backend process uses: RAM plus GPU or NPU memory. On Linux it includes the process's children: their GPU memory and their anonymous RAM, so libraries and shared memory they map beside the backend process count once. On Windows it counts committed GPU memory, not only resident memory. `null` when it cannot be measured, such as for container backends.
   - `launch_command` - The command that started the model's backend, program first, with the values actually used: an automatic `ctx_size` appears as a number, and flags Lemonade added are included. Absent for cloud models.
   - `recipe` - Recipe used to load the model, e.g. `llamacpp` or `flm`.
   - `recipe_options` - Options the model was loaded with, such as `ctx_size` or `llamacpp_args`.
@@ -2142,6 +2142,8 @@ This endpoint does not take any parameters.
 `gpus` retains the order in which GPUs are first detected, rather than sorting by memory size. Devices first detected in the same poll follow platform enumeration order. Missing GPUs retain their slots for up to five minutes; after expiry they are removed and appended if rediscovered, so the primary GPU may change. The first listed GPU is primary; `gpu_percent` and `vram_gb` describe it, which need not match an inference backend's device index. `vram_gb` may include shared GPU memory on AMD APUs.
 
 GPU, VRAM and NPU telemetry depends on the operating system and installed drivers. On Linux, AMD and NVIDIA GPUs are enumerated; on Windows, NVIDIA GPUs through NVML and AMD GPUs through DXGI, DXCore, D3DKMT and PDH; on macOS `gpus` is empty. NVML does not report whether memory is dedicated or shared, so NVIDIA GPUs report `memory_type` as `unknown`.
+
+`npu_percent` comes from the `amdxdna` driver's column utilization sensors on Linux, and on Windows from the PDH `GPU Engine` counters of the NPU adapter (the compute-only adapter DXCore types as an NPU, or on Windows builds without DXCore hardware types, one that runs neither graphics nor compute shaders), the same source as Task Manager's NPU graph. It is `0` while the NPU sleeps or no process has it open, and `null` on macOS, when no NPU is found, or when its counters cannot be read.
 
 ### Example
 
