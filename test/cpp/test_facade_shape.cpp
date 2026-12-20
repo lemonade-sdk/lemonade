@@ -216,7 +216,7 @@ std::vector<std::string> repo_files(const std::string& subdir) {
         if (!entry.is_regular_file()) continue;
         const std::string ext = entry.path().extension().string();
         if (ext != ".h" && ext != ".cpp") continue;
-        files.push_back(fs::relative(entry.path(), kRoot).string());
+        files.push_back(fs::relative(entry.path(), kRoot).generic_string());
     }
     std::sort(files.begin(), files.end());
     return files;
@@ -535,6 +535,7 @@ int main() {
         }
     }
     const std::vector<std::string> allowed_spawners = {
+        "test/cpp/test_http_download_partial_cleanup.cpp",  // spawns a child to verify Windows handle inheritance
         "test/cpp/test_process_manager.cpp",  // process management is the subject
         "test/cpp/test_process_memory_linux.cpp",  // it measures a tree of its own processes
     };
