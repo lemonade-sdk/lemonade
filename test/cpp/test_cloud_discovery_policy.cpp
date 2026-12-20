@@ -1660,6 +1660,21 @@ int main() {
                     "round-trip: gpt-4o has no reasoning signal or ID pattern");
         }
         {
+            // When the overlay replaces a listing capabilities array with a
+            // partial object, the entry was array-form before the overlay, so
+            // the legacy presence suppression carries through it exactly as
+            // the merge base had it.
+            nlohmann::json listing = {
+                {"id", "gpt-4o"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat"})}};
+            nlohmann::json mi = {{"capabilities", {{"temperature", true}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "round-trip: an array-to-object overlay keeps vision inference suppressed");
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "round-trip: an array-to-object overlay keeps tools inference suppressed");
+        }
+        {
             // An explicit false suppresses only its own capability.
             nlohmann::json listing = {
                 {"id", "gpt-4o"}, {"supports_chat", true},
