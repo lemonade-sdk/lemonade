@@ -383,6 +383,7 @@ private:
         // 15 s and needs no ordering.
         bool runtime_key_stored = false;
         ctx_.model_manager->with_auth_transition([&] {
+            const std::string previous_base_url = registry.base_url_for(provider);
             registry.install(provider, base_url, install_options);
             // An api_key makes this install and auth in one call. The provider's
             // environment variable still wins: the key is not stored, and the
@@ -395,6 +396,13 @@ private:
                     // own discovery starts afterwards and publishes.
                     ctx_.model_manager->note_credential_change(provider);
                 }
+            }
+            // A reinstall that moves the endpoint invalidates refreshes still
+            // fetching from the old one, exactly like a key save.
+            const bool endpoint_changed = !previous_base_url.empty() &&
+                                          registry.base_url_for(provider) != previous_base_url;
+            if (endpoint_changed && !runtime_key_stored) {
+                ctx_.model_manager->note_credential_change(provider);
             }
         });
         persist_cloud_providers(ctx_);
