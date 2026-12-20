@@ -407,6 +407,13 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;
                 std::error_code ec;
                 fs::remove(partial_path, ec);
+                if (ec) {
+                    all_valid = false;
+                    LOG(ERROR, "ModelManager")
+                        << "Could not remove stale partial file: " << file.name << ".partial"
+                        << " (" << ec.message() << ")" << std::endl;
+                    continue;
+                }
             } else {
                 all_valid = false;
                 LOG(ERROR, "ModelManager") << "Incomplete file found: " << file.name << ".partial"
