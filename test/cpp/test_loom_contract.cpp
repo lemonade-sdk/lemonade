@@ -317,6 +317,14 @@ void check_device_targets() {
               mixed_strix_halo_dgpu,
               json::parse(R"({"devices":{"strix-halo":{},"radeon-r9700":{}}})")) ==
               loom::kStrixHaloTarget);
+
+    const std::string initial_target = loom::select_bundle_target(strix_point_only, json());
+    const json refreshed_info = json::parse(R"({"devices":{"strix-halo":{}}})");
+    const std::string refreshed_target = loom::select_bundle_target(strix_point_only, refreshed_info);
+    check("Re-evaluating target after info.json refresh updates gfx1150 to strix-halo",
+          initial_target == loom::kStrixPointTarget &&
+              refreshed_target == loom::kStrixHaloTarget &&
+              loom::bundle_supports_target(refreshed_info, refreshed_target));
 }
 
 void check_request_contract() {

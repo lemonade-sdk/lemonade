@@ -319,14 +319,14 @@ std::string detect_supported_gpu(const json& info = json(),
 
 class BundleFetcher {
 public:
-    // A non-empty `target` refuses a bundle that does not support it before its
-    // weights download.
+    // When `check_gpu` is true, refuses a bundle that does not support the
+    // detected GPU before its weights download.
     BundleFetcher(std::unique_ptr<models::FetchableRepository> repository,
                   DownloadProgressCallback progress, utils::CancelToken cancel,
-                  std::string target = "")
+                  bool check_gpu = false)
         : repository_(std::move(repository)), repo_id_(repository_->ref().repo_id),
           progress_(std::move(progress)), cancel_(std::move(cancel)),
-          target_(std::move(target)) {}
+          check_gpu_(check_gpu) {}
 
     void run() {
         const models::RepoListing listing = supported_listing(*repository_, repo_id_);
@@ -363,14 +363,13 @@ public:
         const auto info_file =
             std::find_if(bundle_files.begin(), bundle_files.end(),
                          [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
-        if (info_file != bundle_files.end()) {
+        if (check_gpu_ && info_file != bundle_files.end()) {
             card_plan.files.push_back(bundle_download(*info_file, listing.revision));
         }
         execute(card_plan, nullptr);
-        if (info_file != bundle_files.end()) {
+        if (check_gpu_ && info_file != bundle_files.end()) {
             const json info = read_json_file(dir_ / loom::kInfoFile);
-            const std::string resolved_target =
-                target_.empty() ? detect_supported_gpu(info) : target_;
+            const std::string resolved_target = detect_supported_gpu(info);
             if (!resolved_target.empty() && !loom::bundle_supports_target(info, resolved_target)) {
                 throw std::runtime_error(repo_id_ + " is not supported on this GPU (" +
                                          resolved_target + ")");
@@ -426,7 +425,7 @@ private:
     std::string repo_id_;
     DownloadProgressCallback progress_;
     utils::CancelToken cancel_;
-    std::string target_;
+    bool check_gpu_ = false;
     fs::path dir_;
 };
 
@@ -599,11 +598,10 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const auto fetch = [&] {
         const models::ArtifactRef ref =
             bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}).run();
+        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}, true).run();
     };
     if (!bundle_complete(checkpoint)) fetch();
     fs::path dir = bundle_dir(checkpoint);
-    if (!dir.empty()) target = require_supported_gpu(read_info_file(dir));
     // A bundle downloaded before its card recorded a Quick start for this GPU:
     // fetch the card's current revision once; quick_start() below refuses it if
     // that still records none, or if the fetch fails (offline).
@@ -633,6 +631,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     served_model_id_ = plan.model_id;
 
     const json info = read_info_file(dir);
+    target = require_supported_gpu(info);
     if (!loom::bundle_supports_target(info, target)) {
         throw std::runtime_error(model_name + " is not supported on this GPU (" + target + ")");
     }
