@@ -10,10 +10,8 @@
 #include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/model_manager.h"
 #include "lemon/reasoning_efforts.h"
-#include "lemon/models/artifact_layout.h"
-#include "lemon/models/artifact_ref.h"
-#include "lemon/models/artifact_resolver.h"
 #include "lemon/models/artifact_transfer.h"
+#include "lemon/models/download_markers.h"
 #include "lemon/models/fetchable_repository.h"
 #include "lemon/models/registry_id.h"
 #include "lemon/models/registry_types.h"
@@ -96,8 +94,7 @@ fs::path bundle_cache(const std::string& checkpoint) {
     return repo_cache(bundle_repo_id(checkpoint));
 }
 
-// The bundle repository's cache under each root, in the order a bundle is read
-// from. Downloads and removal stay on the first one.
+// Reads prefer the managed cache. Only that cache allows removal.
 std::vector<fs::path> bundle_caches(const std::string& repo_id) {
     std::vector<fs::path> caches;
     for (const auto& root : cache_roots()) caches.push_back(repo_cache_in(root, repo_id));
@@ -165,11 +162,10 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
 
 // loom-serve reads every file relative to the card, so an origin file cached in
 // its own repository is linked beside it.
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
-                       const fs::path& previous_bundle = {}) {
+bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
     const fs::path target = dir / utils::path_from_utf8(file.path);
     if (file_matches(target, file.size, "sha256", "")) return true;
-    const fs::path source = cached_origin_copy(file, true, previous_bundle);
+    const fs::path source = cached_origin_copy(file, true);
     if (source.empty()) return false;
 
     std::error_code ec;
@@ -221,7 +217,11 @@ bool snapshot_ready(const fs::path& dir, bool may_materialize) {
 // refs/main at whatever revision it last resolved, a card-only fetch included.
 fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
     const fs::path active = hf_cache::active_snapshot_path(cache);
-    if (!active.empty() && snapshot_ready(active, may_materialize)) return active;
+    const auto ready = [may_materialize](const fs::path& dir) {
+        return models::interrupted_download(utils::path_to_utf8(dir)).empty() &&
+               snapshot_ready(dir, may_materialize);
+    };
+    if (!active.empty() && ready(active)) return active;
     std::vector<std::pair<fs::file_time_type, fs::path>> snapshots;
     std::error_code ec;
     for (fs::directory_iterator it(cache / "snapshots", hf_cache::dir_options(), ec), end;
@@ -233,7 +233,7 @@ fs::path ready_snapshot(const fs::path& cache, bool may_materialize) {
     std::sort(snapshots.begin(), snapshots.end(),
               [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& snapshot : snapshots) {
-        if (snapshot_ready(snapshot.second, may_materialize)) return snapshot.second;
+        if (ready(snapshot.second)) return snapshot.second;
     }
     return {};
 }
@@ -255,29 +255,20 @@ json read_info_file(const fs::path& dir) {
     return fs::exists(dir / loom::kInfoFile) ? read_json_file(dir / loom::kInfoFile) : json();
 }
 
-// The download re-hashes a file it finds in place, but takes one the listing
-// gives no hash for as complete whatever its size.
-void drop_if_resized(const fs::path& path, std::uint64_t size) {
-    std::error_code ec;
-    if (fs::is_regular_file(path, ec) && fs::file_size(path, ec) != size) fs::remove(path, ec);
-}
-
-models::ArtifactRef bundle_ref(const std::string& checkpoint, const models::RegistryId& source) {
+void require_huggingface(const models::RegistryId& source) {
     if (source != models::huggingface_descriptor().id) {
         throw std::runtime_error("Loom bundles download from Hugging Face only");
     }
-    models::ArtifactRef ref;
-    ref.registry = source;
-    ref.checkpoint_type = "main";
-    ref.repo_id = models::repo_id_from_checkpoint(checkpoint);
-    return ref;
 }
 
 bool listing_card_supported(const models::FetchableRepository& repository,
                             const models::RepoListing& listing) {
-    const auto response = utils::HttpClient::get(
-        repository.file_url({listing.repo_id, listing.revision, loom::kCardFile}),
-        repository.auth_headers());
+    const auto url = repository.file_url({listing.repo_id, listing.revision, loom::kCardFile});
+    if (models::LocalCopyFileTransfer().handles(url)) {
+        const auto path = utils::path_from_utf8(models::path_from_file_url(url));
+        return loom::supports_card(read_json_file(path));
+    }
+    const auto response = utils::HttpClient::get(url, repository.auth_headers());
     if (response.status_code != 200) {
         throw std::runtime_error(listing.repo_id + " has no readable " + loom::kCardFile + " (HTTP " +
                                  std::to_string(response.status_code) + ")");
@@ -312,121 +303,96 @@ models::RepoListing supported_listing(const models::FetchableRepository& reposit
                              " and no SDK tag has a supported card");
 }
 
-// Pulls a bundle repository into its Hugging Face snapshot, with the origin
-// files its lock pins beside the card, reusing any copy the cache already holds.
 std::string detect_supported_gpu(const json& info = json(),
                                  loom::TargetList* found = nullptr);
 
-class BundleFetcher {
+class BundlePlans final : public models::RegistryPlanProvider {
 public:
-    // When `check_gpu` is true, refuses a bundle that does not support the
-    // detected GPU before its weights download.
-    BundleFetcher(std::unique_ptr<models::FetchableRepository> repository,
-                  DownloadProgressCallback progress, utils::CancelToken cancel,
-                  bool check_gpu = false)
-        : repository_(std::move(repository)), repo_id_(repository_->ref().repo_id),
-          progress_(std::move(progress)), cancel_(std::move(cancel)),
-          check_gpu_(check_gpu) {}
+    explicit BundlePlans(bool for_load) : for_load_(for_load) {}
 
-    void run() {
-        const models::RepoListing listing = supported_listing(*repository_, repo_id_);
-        const models::Placement placement{
-            utils::path_to_utf8(hf_cache_root() / repository_->cache_dir_name(repo_id_)),
-            listing.revision.id.empty() ? listing.download_revision : listing.revision.id, ""};
-        const std::string snapshot = models::hf_hub_layout().directory(placement);
-        if (snapshot.empty()) {
-            throw std::runtime_error("Refusing to download " + repo_id_ + " into revision '" +
-                                     placement.revision + "'");
+    bool managed_only() const override { return for_load_; }
+
+    models::DownloadPlan metadata(const models::RegistryPlanContext& ctx) const override {
+        const auto& listing = ctx.listing;
+        models::DownloadPlan plan{ctx.snapshot, {}};
+        for (const std::string name : {loom::kCardFile, loom::kLockFile, loom::kInfoFile}) {
+            if (name == loom::kInfoFile && !for_load_) continue;
+            const auto it = std::find_if(listing.files.begin(), listing.files.end(),
+                [&](const RegistryFile& file) { return !file.directory && file.path == name; });
+            if (it != listing.files.end()) {
+                plan.files.push_back(bundle_download(ctx, *it));
+            } else if (name != loom::kInfoFile) {
+                throw std::runtime_error(listing.repo_id + " is not a Loom bundle: it has no " + name);
+            }
         }
-        dir_ = utils::path_from_utf8(snapshot);
-        std::error_code ec;
-        fs::create_directories(dir_, ec);
+        return plan;
+    }
 
-        std::vector<RegistryFile> bundle_files;
+    models::DownloadPlan payload(const models::RegistryPlanContext& ctx) override {
+        const auto& listing = ctx.listing;
+        const auto dir = utils::path_from_utf8(ctx.snapshot);
+        if (for_load_ && fs::exists(dir / loom::kInfoFile)) {
+            const json info = read_info_file(dir);
+            const auto target = detect_supported_gpu(info);
+            if (!target.empty() && !loom::bundle_supports_target(info, target)) {
+                throw std::runtime_error(listing.repo_id + " is not supported on this GPU (" +
+                                         target + ")");
+            }
+        }
+        const auto card = read_json_file(dir / loom::kCardFile);
+        bundle_ = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
+        models::DownloadPlan plan{ctx.snapshot, {}};
         for (const auto& file : listing.files) {
-            if (file.directory || file.path == ".gitattributes") continue;
+            if (file.directory || file.path == ".gitattributes" || file.path == loom::kCardFile ||
+                file.path == loom::kLockFile || (for_load_ && file.path == loom::kInfoFile)) continue;
             if (!loom::is_contained_relative_path(file.path)) {
                 throw std::runtime_error("Loom bundle file escapes its folder: " + file.path);
             }
-            bundle_files.push_back(file);
+            plan.files.push_back(bundle_download(ctx, file));
         }
 
-        models::DownloadPlan card_plan{utils::path_to_utf8(dir_), {}};
-        for (const char* name : {loom::kCardFile, loom::kLockFile}) {
-            const auto it = std::find_if(bundle_files.begin(), bundle_files.end(),
-                                         [&](const RegistryFile& file) { return file.path == name; });
-            if (it == bundle_files.end()) {
-                throw std::runtime_error(repo_id_ + " is not a Loom bundle: it has no " + name);
+        const auto previous = utils::path_from_utf8(ctx.previous);
+        for (const auto& file : bundle_.origin_files) {
+            fs::path source;
+            if (ctx.managed) {
+                source = cached_origin_copy(file, true, previous);
+            } else if (!previous.empty()) {
+                // A shared cache must never acquire weights from a private repository.
+                const auto local = previous / utils::path_from_utf8(file.path);
+                if (utils::path_inside(local, previous) &&
+                    file_matches(local, file.size, "sha256", file.sha256)) {
+                    source = local;
+                }
             }
-            card_plan.files.push_back(bundle_download(*it, listing.revision));
+            const auto url = source.empty()
+                ? ctx.repository.file_url({file.repository, {file.revision, true}, file.file})
+                : "file://" + utils::path_to_utf8(source);
+            plan.files.push_back({file.path, url, file.size, "sha256", file.sha256, ""});
         }
-        const auto info_file =
-            std::find_if(bundle_files.begin(), bundle_files.end(),
-                         [](const RegistryFile& file) { return file.path == loom::kInfoFile; });
-        if (check_gpu_ && info_file != bundle_files.end()) {
-            card_plan.files.push_back(bundle_download(*info_file, listing.revision));
-        }
-        execute(card_plan, nullptr);
-        if (check_gpu_ && info_file != bundle_files.end()) {
-            const json info = read_json_file(dir_ / loom::kInfoFile);
-            const std::string resolved_target = detect_supported_gpu(info);
-            if (!resolved_target.empty() && !loom::bundle_supports_target(info, resolved_target)) {
-                throw std::runtime_error(repo_id_ + " is not supported on this GPU (" +
-                                         resolved_target + ")");
-            }
-        }
-        const loom::BundlePlan bundle =
-            loom::plan_bundle(read_json_file(dir_ / loom::kCardFile),
-                              read_json_file(dir_ / loom::kLockFile));
+        return plan;
+    }
 
-        models::DownloadPlan plan{utils::path_to_utf8(dir_), {}};
-        for (const auto& file : bundle_files) plan.files.push_back(bundle_download(file, listing.revision));
-        const fs::path previous = hf_cache::active_snapshot_path(repo_cache(repo_id_));
-        for (const auto& file : bundle.origin_files) plan.files.push_back(origin_download(file, previous));
-        execute(plan, progress_);
-        for (const auto& file : bundle.locked_files) {
-            if (!file_matches(dir_ / utils::path_from_utf8(file.path), file.size, "sha256",
-                              file.sha256)) {
+    void verify(const std::string& snapshot) const override {
+        const auto dir = utils::path_from_utf8(snapshot);
+        if (!snapshot_ready(dir, false)) {
+            throw std::runtime_error("Incomplete Loom bundle in " + snapshot);
+        }
+        for (const auto& file : bundle_.locked_files) {
+            if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", file.sha256)) {
                 throw std::runtime_error(file.path + " does not match the bundle's lock");
             }
-        }
-
-        models::hf_hub_layout().activate(placement);
-
-        if (progress_) {
-            DownloadProgress done;
-            done.complete = true;
-            done.percent = 100;
-            (void)progress_(done);
         }
     }
 
 private:
-    models::DownloadFile bundle_download(const RegistryFile& file, const models::Revision& revision) {
-        drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        return {file.path, repository_->file_url({repo_id_, revision, file.path}), file.size,
-                file.hash_algorithm, file.hash, ""};
+    static models::DownloadFile bundle_download(const models::RegistryPlanContext& ctx,
+                                                const RegistryFile& file) {
+        const auto url = ctx.repository.file_url({ctx.listing.repo_id, ctx.listing.revision, file.path});
+        return {file.path, url, file.size, file.hash_algorithm, file.hash, ""};
     }
 
-    models::DownloadFile origin_download(const loom::OriginFile& file, const fs::path& previous) {
-        drop_if_resized(dir_ / utils::path_from_utf8(file.path), file.size);
-        (void)place_origin_file(file, dir_, previous);
-        return {file.path,
-                repository_->file_url({file.repository, models::Revision{file.revision, true}, file.file}),
-                file.size, "sha256", file.sha256, ""};
-    }
-
-    void execute(const models::DownloadPlan& plan, DownloadProgressCallback progress) {
-        models::ArtifactTransfer::with_default_transfers().execute(
-            plan, repository_->auth_headers(), std::move(progress), cancel_);
-    }
-
-    std::unique_ptr<models::FetchableRepository> repository_;
-    std::string repo_id_;
-    DownloadProgressCallback progress_;
-    utils::CancelToken cancel_;
-    bool check_gpu_ = false;
-    fs::path dir_;
+    bool for_load_;
+    loom::BundlePlan bundle_;
 };
 
 // The iGPU is checked first so a Strix Halo with an attached dGPU keeps the
@@ -596,9 +562,9 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     }
 
     const auto fetch = [&] {
-        const models::ArtifactRef ref =
-            bundle_ref(checkpoint, model_manager_->download_source_for(model_info));
-        BundleFetcher(model_manager_->resolver().repository_for(ref, {}), nullptr, {}, true).run();
+        require_huggingface(model_manager_->download_source_for(model_info));
+        BundlePlans plans(/*for_load=*/true);
+        model_manager_->fetch_for_load(model_info, plans);
     };
     if (!bundle_complete(checkpoint)) fetch();
     fs::path dir = bundle_dir(checkpoint);
@@ -828,9 +794,9 @@ public:
             throw std::runtime_error("No fetch service while resolving the download source for: " +
                                      info.checkpoint());
         }
-        const models::ArtifactRef ref =
-            bundle_ref(info.checkpoint(), ctx.fetch->download_source_for(info));
-        BundleFetcher(ctx.fetch->repository_for(ref), std::move(progress), ctx.cancel).run();
+        require_huggingface(ctx.fetch->download_source_for(info));
+        BundlePlans plans(/*for_load=*/false);
+        ctx.fetch->fetch_registry_artifacts(info, std::move(progress), ctx.cancel, &plans);
     }
 
     models::RepoListing latest_listing(const models::FetchableRepository& repository,

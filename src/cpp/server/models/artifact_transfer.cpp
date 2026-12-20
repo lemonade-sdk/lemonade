@@ -32,18 +32,6 @@ std::string lower_ascii(std::string value) {
     return value;
 }
 
-// A file URL for an absolute Windows path adds a third slash before the drive
-// letter. Percent-encoding is not decoded: nothing mints a file URL with an
-// encoded character today.
-std::string path_from_file_url(const std::string& url) {
-    std::string rest = url.substr(std::strlen(kFileScheme));
-    if (rest.size() >= 3 && rest[0] == '/' &&
-        std::isalpha(static_cast<unsigned char>(rest[1])) && rest[2] == ':') {
-        rest.erase(rest.begin());
-    }
-    return rest;
-}
-
 std::string target_directory_of(const DownloadPlan& plan, const DownloadFile& file) {
     return file.download_path.empty() ? plan.download_path : file.download_path;
 }
@@ -102,6 +90,18 @@ std::string size_in_gb(std::uint64_t bytes) {
 }
 
 }  // namespace
+
+// A file URL for an absolute Windows path adds a third slash before the drive
+// letter. Percent-encoding is not decoded: nothing mints a file URL with an
+// encoded character today.
+std::string path_from_file_url(const std::string& url) {
+    std::string rest = url.substr(std::strlen(kFileScheme));
+    if (rest.size() >= 3 && rest[0] == '/' &&
+        std::isalpha(static_cast<unsigned char>(rest[1])) && rest[2] == ':') {
+        rest.erase(rest.begin());
+    }
+    return rest;
+}
 
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest) {
     DownloadPlan plan;

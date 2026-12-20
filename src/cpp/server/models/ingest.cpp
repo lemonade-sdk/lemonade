@@ -228,19 +228,23 @@ RegistryId ModelIngest::download_source_for(const ModelInfo& info) const {
 
 void ModelIngest::fetch_registry_artifacts(const ModelInfo& info,
                                            DownloadProgressCallback progress,
-                                           const utils::CancelToken& cancel) {
-    download_from_registry(info, progress, cancel);
-}
-
-std::unique_ptr<FetchableRepository> ModelIngest::repository_for(const ArtifactRef& ref) const {
-    return deps_.resolver->repository_for(ref, {});
+                                           const utils::CancelToken& cancel,
+                                           RegistryPlanProvider* provider) {
+    if (provider) {
+        ModelInfo current = info;
+        artifacts().resolve_all(current);
+        download_from_registry(current, progress, cancel, provider);
+    } else {
+        download_from_registry(info, progress, cancel, nullptr);
+    }
 }
 
 // Always queries the registry for the current file tree: offline and
 // do_not_upgrade policy are the caller's, settled before this runs.
 void ModelIngest::download_from_registry(const ModelInfo& info,
                                          DownloadProgressCallback progress_callback,
-                                         const utils::CancelToken& cancel) const {
+                                         const utils::CancelToken& cancel,
+                                         RegistryPlanProvider* provider) const {
     const std::string main_repo_id = repo_id_from_checkpoint(info.checkpoint("main"));
     const std::string main_variant = variant_from_checkpoint(info.checkpoint("main"));
 
@@ -266,7 +270,9 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         if (listings.count(ref.repo_id)) continue;
         std::unique_ptr<FetchableRepository> repository =
             deps_.resolver->repository_for(ref, placement);
-        listings.emplace(ref.repo_id, repository->list(ref.repo_id, ref.revision));
+        listings.emplace(ref.repo_id, provider && ref.checkpoint_type == "main"
+            ? backends::ops_for(info.recipe)->latest_listing(*repository, ref.repo_id)
+            : repository->list(ref.repo_id, ref.revision));
         repositories.emplace(ref.repo_id, std::move(repository));
     }
 
@@ -285,15 +291,21 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         }
     }
 
-    // Selection lives in one builder. The update check calls the same selector,
-    // so a file pull would download is always a file the check compares.
+    auto headers = repositories.at(main_repo_id)->auth_headers();
+    // Credentials and implicit refreshes must stay off a potentially shared mount.
+    const bool managed_only = provider && (provider->managed_only() || !headers.empty());
     struct PlannedFile {
         std::string repo_id;
         DownloadFile file;
     };
     std::vector<PlannedFile> selected;
     std::set<std::pair<std::string, std::string>> seen;  // (repository, name)
+    std::set<std::string> repo_ids;
     for (const auto& ref : refs) {
+        if (provider && ref.checkpoint_type == "main") {
+            repo_ids.insert(ref.repo_id);
+            continue;
+        }
         const FetchableRepository& repository = *repositories.at(ref.repo_id);
         const RepoListing& listing = listings.at(ref.repo_id);
         Placement where;
@@ -306,23 +318,15 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         for (const DownloadFile& file : part.files) {
             if (seen.insert({ref.repo_id, file.name}).second) {
                 selected.push_back(PlannedFile{ref.repo_id, file});
+                repo_ids.insert(ref.repo_id);
             }
         }
     }
 
-    const int total_files = static_cast<int>(selected.size());
-    LOG(INFO, "ModelManager") << "Identified files to download:" << std::endl;
-    for (const auto& planned : selected) {
-        LOG(INFO, "ModelManager") << "  - " << source_name << ':' << planned.repo_id
-                                  << ':' << planned.file.name << std::endl;
-    }
-    if (total_files == 0) {
+    if (repo_ids.empty()) {
         throw std::runtime_error("No files selected for download from " + source_display +
                                  " repository " + main_repo_id);
     }
-
-    std::set<std::string> repo_ids;
-    for (const auto& planned : selected) repo_ids.insert(planned.repo_id);
 
     std::map<std::string, fs::path> repo_cache_paths;
     std::map<std::string, std::string> repo_previous_refs;
@@ -334,7 +338,8 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         FetchableRepository& repository = *repositories.at(repo_id);
         const RepoListing& listing = listings.at(repo_id);
         const std::string dir_name = repository.cache_dir_name(repo_id);
-        fs::path repo_cache = artifacts().repo_cache_dir(info, repo_id, dir_name);
+        const fs::path repo_cache = managed_only ? cache_root / dir_name
+                                                 : artifacts().repo_cache_dir(info, repo_id, dir_name);
         if (repo_cache != cache_root / dir_name) {
             // Falling back to the managed cache would silently move the model off
             // the disk its owner chose for it, so an unwritable copy fails instead.
@@ -361,23 +366,47 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         const std::string previous_ref = artifacts().active_snapshot_ref(repo_cache);
         const std::string snapshot_id =
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
-        fs::path snapshot = repo_cache / "snapshots" / snapshot_id;
-        ensure_create_directories(snapshot);
+        const auto snapshot = hf_hub_layout().directory({path_to_utf8(repo_cache), snapshot_id, ""});
+        if (snapshot.empty()) throw std::runtime_error("Invalid revision for " + repo_id);
+        ensure_create_directories(path_from_utf8(snapshot));
 
         repo_cache_paths[repo_id] = repo_cache;
         repo_previous_refs[repo_id] = previous_ref;
-        repo_snapshot_paths[repo_id] = path_to_utf8(snapshot);
+        repo_snapshot_paths[repo_id] = snapshot;
         repo_snapshot_ids[repo_id] = snapshot_id;
-        repo_download_paths[repo_id] = path_to_utf8(snapshot);
+        repo_download_paths[repo_id] = snapshot;
     }
 
-    // Headers are the host's fact; the source carries it.
-    std::map<std::string, std::string> headers = repositories.at(main_repo_id)->auth_headers();
+    if (provider) {
+        const auto& repository = *repositories.at(main_repo_id);
+        const RegistryPlanContext context{
+            repository, listings.at(main_repo_id), repo_snapshot_paths.at(main_repo_id),
+            info.resolved_path(),
+            repo_cache_paths.at(main_repo_id) == cache_root / repository.cache_dir_name(main_repo_id)};
+        const auto metadata = provider->metadata(context);
+        ArtifactTransfer::with_default_transfers().execute(metadata, headers, nullptr, cancel);
+        for (const auto& file : metadata.files) seen.emplace(main_repo_id, file.name);
+        const auto payload = provider->payload(context);
+        for (const auto& file : payload.files) {
+            if (!seen.insert({main_repo_id, file.name}).second) {
+                throw std::runtime_error("Duplicate download target: " + file.name);
+            }
+            selected.push_back({main_repo_id, file});
+        }
+    }
+
+    const int total_files = static_cast<int>(selected.size());
+    LOG(INFO, "ModelManager") << "Identified files to download:" << std::endl;
+    for (const auto& planned : selected) {
+        LOG(INFO, "ModelManager") << "  - " << source_name << ':' << planned.repo_id
+                                  << ':' << planned.file.name << std::endl;
+    }
 
     // Unchanged artifacts keep refs/main on the previous snapshot; ModelScope has no
     // commit pin, so its snapshots advance with the tree.
     std::set<std::string> repos_reusing_previous_snapshot;
-    if (source == models::huggingface_descriptor().id) {
+    // A repository comparison cannot account for dependencies pinned by a manifest.
+    if (!provider && source == models::huggingface_descriptor().id) {
         for (const auto& repo_id : repo_ids) {
             const std::string current_ref = repo_snapshot_ids.at(repo_id);
             const std::string previous_ref = repo_previous_refs.at(repo_id);
@@ -478,6 +507,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
     JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
     download_from_manifest(manifest, headers, progress_callback, cancel);
+    if (provider) provider->verify(repo_snapshot_paths.at(main_repo_id));
     std::error_code manifest_ec;
     fs::remove(manifest_path, manifest_ec);
 
@@ -532,7 +562,8 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         (void)type;
         if (!path.empty()) replaced.push_back(path_from_utf8(path));
     }
-    if (!replaced.empty()) {
+    // Self-managed bundles own their old snapshots, including files outside the listing.
+    if (!provider && !replaced.empty()) {
         const auto published = deps_.store->read();
         KnownModels known = published->models;
         if (published->reasons) {
@@ -1057,7 +1088,8 @@ void ModelIngest::pull(const std::string& model_name,
 
 void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
                                  DownloadProgressCallback progress_callback,
-                                 const utils::CancelToken& cancel) {
+                                 const utils::CancelToken& cancel,
+                                 RegistryPlanProvider* provider) {
     // The registry download reads every checkpoint as `repo:file`, so a path on
     // this machine would become a repository named after its drive or folder.
     if (deps_.resolver != nullptr && all_checkpoints_local(*deps_.resolver, info)) {
@@ -1123,7 +1155,11 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
             return progress_callback(progress);
         };
     }
-    backends::ops_for(info.recipe)->download_model(info, do_not_upgrade, forward, octx);
+    if (provider) {
+        fetch_registry_artifacts(info, forward, cancel, provider);
+    } else {
+        backends::ops_for(info.recipe)->download_model(info, do_not_upgrade, forward, octx);
+    }
 
     // Update cache after successful download
     deps_.store->patch_download(*deps_.artifacts, info.model_name, true, &info);

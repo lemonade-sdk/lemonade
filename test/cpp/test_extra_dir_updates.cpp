@@ -8,6 +8,7 @@
 #include <lemon/models/backend_availability.h>
 #include <lemon/models/fetchable_repository.h>
 #include <lemon/models/registry_types.h>
+#include <lemon/runtime_config.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
 
@@ -117,11 +118,12 @@ bool has_probe_leftovers(const fs::path& dir) {
 }
 
 struct Remote {
+    bool authenticated = false;
     std::map<std::string, std::string> snapshot_by_repo;
-    std::map<std::string, std::string> file_by_repo;
+    std::map<std::string, std::vector<std::string>> files_by_repo;
 };
 
-// Lists one file per repository at a scripted snapshot and serves it from a staged
+// Lists files at a scripted snapshot and serves it from a staged
 // tree over file://, so a sync really writes bytes.
 class ScriptedRepository : public FetchableRepository {
   public:
@@ -146,10 +148,12 @@ class ScriptedRepository : public FetchableRepository {
         listing.repo_id = repo_id;
         listing.revision = {remote_->snapshot_by_repo.at(repo_id), false};
         listing.download_revision = "main";
-        RegistryFile file;
-        file.path = remote_->file_by_repo.at(repo_id);
-        file.size = 0;
-        listing.files = {file};
+        for (const auto& path : remote_->files_by_repo.at(repo_id)) {
+            RegistryFile file;
+            file.path = path;
+            file.size = 0;
+            listing.files.push_back(file);
+        }
         return listing;
     }
 
@@ -157,6 +161,11 @@ class ScriptedRepository : public FetchableRepository {
         std::string flat = ref.repo_id;
         std::replace(flat.begin(), flat.end(), '/', '-');
         return "file://" + stage_ + "/" + flat + "/" + ref.path;
+    }
+
+    std::map<std::string, std::string> auth_headers() const override {
+        if (remote_->authenticated) return {{"Authorization", "Bearer fixture"}};
+        return {};
     }
 
     bool can_go_stale() const override { return true; }
@@ -196,7 +205,7 @@ Fixture make_fixture(const std::string& prefix, const std::string& extra_leaf = 
 
     write_file(fx.stage / "vendor-repo" / "model.gguf", gguf("new-main"));
     write_file(fx.stage / "vendor-proj" / "proj.gguf", gguf("new-proj"));
-    fx.remote.file_by_repo = {{"vendor/repo", "model.gguf"}, {"vendor/proj", "proj.gguf"}};
+    fx.remote.files_by_repo = {{"vendor/repo", {"model.gguf"}}, {"vendor/proj", {"proj.gguf"}}};
     fx.remote.snapshot_by_repo = {{"vendor/repo", "snap-2"}, {"vendor/proj", "proj-2"}};
 
     json user_models = {
@@ -405,6 +414,87 @@ void test_an_update_lands_beside_the_extra_copy() {
     check(std::find(again.up_to_date_models.begin(), again.up_to_date_models.end(),
                     "Extra-Upd") != again.up_to_date_models.end(),
           "after the update the extra copy is reported up to date");
+}
+
+void test_loom_bundle_update() {
+    Fixture fx = make_fixture("loom_update");
+    const std::string repo = "vendor/bundle";
+    add_user_models(fx, {{"Moved-Loom", {{"checkpoint", repo}, {"recipe", "loom"}}}});
+    lemon::RuntimeConfig config(json{{"extra_models_dir", path_to_utf8(fx.extra)},
+                                     {"offline", false},
+                                     {"no_fetch_executables", true}});
+    struct RestoreConfig {
+        lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+        ~RestoreConfig() { lemon::RuntimeConfig::set_global(previous); }
+    } restore;
+    lemon::RuntimeConfig::set_global(&config);
+
+    const std::string card = R"({
+        "schema_version":1, "model":{"id":"fixture"},
+        "origins":{"base":{"kind":"hf","repository":"vendor/weights","revision":"pinned"}},
+        "parameters":[{"path":"parameter/model.gguf","origin":"@base/model.gguf"}]
+    })";
+    const std::string lock = R"({"files":[{"origin":"@base/model.gguf","size":5,
+        "sha256":"5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab"}]})";
+    const auto cache = make_hf_repo(fx.extra, repo, "old", "model.json", card);
+    const auto old = cache / "snapshots" / "old";
+    write_file(old / "model.json.lock", lock);
+    // The pinned repository is offline. Only the moved snapshot has the weights.
+    write_file(old / "parameter/model.gguf", "GGUFa");
+    // A card-only fetch can move refs/main past the last usable snapshot.
+    make_hf_repo(fx.extra, repo, "preview", "model.json", card);
+    fx.remote.snapshot_by_repo[repo] = "new";
+    fx.remote.files_by_repo[repo] = {"model.json", "model.json.lock", "program.loom"};
+    const auto remote = fx.stage / "vendor-bundle";
+    write_file(remote / "model.json", card);
+    write_file(remote / "model.json.lock", lock);
+    write_file(remote / "program.loom", "updated");
+
+    auto mm = make_manager(fx, path_to_utf8(fx.extra), lemon::models::BackendAvailability{});
+    check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), old),
+          "Loom resolves the moved bundle before updating");
+    check_synced(*mm, "Moved-Loom", "Loom updates through the registry");
+    const auto next = cache / "snapshots" / "new";
+    check(read_file(cache / "refs/main") == "new" && read_file(next / "program.loom") == "updated",
+          "Loom activates the new revision in the extra cache");
+    check(read_file(next / "parameter/model.gguf") == "GGUFa", "Loom reuses the pinned weight");
+    const auto managed = fx.managed / repo_dir_name(repo);
+    check(!fs::exists(managed), "no duplicate in the managed cache");
+    const auto again = mm->check_updates({"user.Moved-Loom"});
+    check(std::find(again.up_to_date_models.begin(), again.up_to_date_models.end(), "Moved-Loom") !=
+              again.up_to_date_models.end(), "Loom reports the updated bundle as current");
+
+    fx.remote.snapshot_by_repo[repo] = "bad";
+    auto bad_lock = json::parse(lock);
+    bad_lock["files"].push_back({{"origin", "program.loom"}, {"size", 7},
+                                 {"sha256", std::string(64, '1')}});
+    write_file(remote / "model.json.lock", bad_lock.dump());
+    std::string why;
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom", &why) &&
+              why.find("program.loom") != std::string::npos && read_file(cache / "refs/main") == "new",
+          "a lock mismatch fails before activation");
+    check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "the last verified revision remains usable");
+
+    fx.remote.snapshot_by_repo[repo] = "private";
+    make_hf_repo(fx.managed, "vendor/weights", "pinned", "private.gguf", "GGUFa");
+    auto private_card = json::parse(card);
+    private_card["parameters"][0] = {
+        {"path", "parameter/private.gguf"}, {"origin", "@base/private.gguf"}};
+    auto private_lock = json::parse(lock);
+    private_lock["files"][0]["origin"] = "@base/private.gguf";
+    write_file(remote / "model.json", private_card.dump());
+    write_file(remote / "model.json.lock", private_lock.dump());
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom") &&
+              !fs::exists(cache / "snapshots/private/parameter/private.gguf") &&
+              read_file(cache / "refs/main") == "new",
+          "an anonymous update cannot copy private weights into the shared cache");
+
+    fx.remote.authenticated = true;
+    check_synced(*mm, "Moved-Loom", "an authenticated pull can reuse the managed weights");
+    check(read_file(managed / "snapshots/private/parameter/private.gguf") == "GGUFa" &&
+              read_file(managed / "refs/main") == "private" && read_file(cache / "refs/main") == "new",
+          "authenticated downloads stay in the managed cache");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {
@@ -955,6 +1045,7 @@ int main() {
         {"current", test_an_extra_copy_at_the_latest_snapshot_is_up_to_date},
         {"stale", test_an_older_extra_copy_is_flagged},
         {"update", test_an_update_lands_beside_the_extra_copy},
+        {"loom", test_loom_bundle_update},
         {"readonly", test_an_unwritable_extra_copy_fails_and_stays_put},
         {"in-use", test_an_open_old_file_does_not_block_the_update},
         {"managed-wins", test_a_managed_copy_still_wins},
