@@ -4,6 +4,7 @@ Set LEMONADE_TEST_BASE, LEMONADE_TEST_MODEL and LEMONADE_TEST_PCI. The model
 must already be available locally. The server and its configuration must be
 isolated because this test saves model options. LEMONADE_API_KEY is optional.
 """
+
 import json
 import os
 import sys
@@ -33,14 +34,24 @@ class WindowsRocmPciConflictTest(unittest.TestCase):
             with self.subTest(flag=flag):
                 status, _ = self.request(
                     "/models/" + quote(model, safe="") + "/options",
-                    {"llamacpp_backend": "rocm", "llamacpp_device": pci,
-                     "ctx_size": 2048, "llamacpp_args": flag + " ROCm999"},
+                    {
+                        "llamacpp_backend": "rocm",
+                        "llamacpp_device": pci,
+                        "ctx_size": 2048,
+                        "llamacpp_args": flag + " ROCm999",
+                    },
                 )
                 self.assertLess(status, 300, "saving test options failed")
                 status, body = self.request("/load", {"model_name": model})
-                self.assertGreaterEqual(status, 400, "conflicting device flag was accepted")
+                self.assertGreaterEqual(
+                    status, 400, "conflicting device flag was accepted"
+                )
                 self.assertIn("Argument '" + flag + "' is managed by Lemonade", body)
-                print("{}: load rejected conflicting custom flag (HTTP {})".format(flag, status))
+                print(
+                    "{}: load rejected conflicting custom flag (HTTP {})".format(
+                        flag, status
+                    )
+                )
 
 
 if __name__ == "__main__":
