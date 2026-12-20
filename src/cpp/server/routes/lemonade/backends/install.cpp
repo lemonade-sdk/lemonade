@@ -381,6 +381,15 @@ private:
         // eviction, so its discovery starts past the stale generation and
         // publishes. Discovery itself runs outside the lock — it can take
         // 15 s and needs no ordering.
+        const bool request_opt_in = install_options.allow_insecure_http.value_or(false);
+        // With a key in the request, the opt-in applies only once the key
+        // is stored: withhold it from the registration so a refused key
+        // save (environment key wins) does not persist a policy change.
+        // An option-only install keeps applying it at registration.
+        if (!api_key.empty()) {
+            install_options.allow_insecure_http.reset();
+        }
+
         bool runtime_key_stored = false;
         ctx_.model_manager->with_auth_transition([&] {
             const std::string previous_base_url = registry.base_url_for(provider);
@@ -391,6 +400,9 @@ private:
             if (!api_key.empty()) {
                 runtime_key_stored = registry.set_runtime_key(provider, api_key);
                 if (runtime_key_stored) {
+                    if (request_opt_in && !registry.allow_insecure_http_for(provider)) {
+                        registry.set_allow_insecure_http(provider, true);
+                    }
                     // A saved key replaces the previous credential: invalidate
                     // refreshes still in flight from before it; this install's
                     // own discovery starts afterwards and publishes.
