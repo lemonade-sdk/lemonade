@@ -299,9 +299,13 @@ CapabilitySignals capability_labels(const json& m, const json* listed_array) {
     // count as hints only when they speak about input (see the input decision
     // above for why an output-only object stays silent). A capabilities object
     // suppresses per capability — only when it decides that capability — while
-    // an array (or any other shape) keeps the legacy presence rule.
+    // an array (or any other shape) keeps the legacy presence rule. When the
+    // overlay replaced a listing array with an object (listed_array set), the
+    // entry was array-form before the overlay, so the legacy presence
+    // suppression carries through it exactly as the merge base had it.
     const bool caps_is_object = caps.is_object();
     auto caps_decides = [&](const char* key) {
+        if (listed_array != nullptr) return true;
         return caps_is_object ? caps_boolean(m, key).has_value()
                               : m.contains("capabilities");
     };
