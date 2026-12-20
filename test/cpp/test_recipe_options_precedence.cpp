@@ -2,7 +2,9 @@
 // one model's layers, inherit() folds the router's. Custom-argument scope
 // merging is separate, in resolve_scoped_custom_args().
 
+#include <lemon/backends/thenoise/thenoise.h>
 #include <lemon/recipe_options.h>
+#include <lemon/utils/custom_args.h>
 
 #include <cstdio>
 #include <string>
@@ -383,6 +385,18 @@ int main() {
         const std::string got = upper.inherit(lower).get_option("llamacpp_backend").get<std::string>();
         failures += fail("llamacpp_backend: auto still inherits the lower layer",
                          got == "vulkan", got, "vulkan");
+    }
+
+    {
+        const auto& reserved = lemon::backends::thenoise::reserved_custom_arg_flags();
+        const std::string stacked = "--devices cuda:0,cuda:1 --place dit=split";
+        RecipeOptions options("thenoise", {{"thenoise_args", stacked}});
+        const std::string got = options.string_option("thenoise_args").value_or("");
+        failures += fail("thenoise_args reaches the recipe options", got == stacked, got, stacked);
+        const std::string ok = lemon::utils::validate_custom_args(stacked, reserved);
+        failures += fail("thenoise_args may stack GPUs", ok.empty(), ok, "");
+        const std::string refused = lemon::utils::validate_custom_args("--port 1234", reserved);
+        failures += fail("thenoise_args may not replace a managed flag", !refused.empty(), refused, "an error");
     }
 
     std::printf("\n%d failures\n", failures);
