@@ -535,6 +535,7 @@ int main() {
         }
     }
     const std::vector<std::string> allowed_spawners = {
+        "test/cpp/test_http_download_partial_cleanup.cpp",  // spawns a child to verify Windows handle inheritance
         "test/cpp/test_process_manager.cpp",  // process management is the subject
         "test/cpp/test_process_memory_linux.cpp",  // it measures a tree of its own processes
     };
