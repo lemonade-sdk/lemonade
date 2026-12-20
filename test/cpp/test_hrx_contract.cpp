@@ -88,19 +88,24 @@ void check_launch_contract() {
           hrx::build_server_argv("/models/qualified.gguf", 32768, 14123,
                                  "-np 2") == expected_override_argv);
 
-    std::vector<std::pair<std::string, std::string>> expected_environment = {
-        {"GGML_DISABLE_VULKAN", "1"},
-    };
+    std::string host_igpu_arch;
+    std::vector<std::string> host_dgpu_archs;
     try {
         const auto sys = lemon::create_system_info();
         const auto igpu = sys->get_amd_igpu_device();
-        if (igpu.available && lemon::identify_rocm_arch_from_name(igpu.name) == "gfx1150") {
-            expected_environment.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
+        if (igpu.available) {
+            host_igpu_arch = lemon::identify_rocm_arch_from_name(igpu.name);
+        }
+        for (const auto& dgpu : sys->get_amd_dgpu_devices()) {
+            if (dgpu.available) {
+                host_dgpu_archs.push_back(lemon::identify_rocm_arch_from_name(dgpu.name));
+            }
         }
     } catch (...) {
     }
     check("HRX builds the exact process environment",
-          hrx::build_server_environment() == expected_environment);
+          hrx::build_server_environment() ==
+              hrx::build_server_environment_for_devices(host_igpu_arch, host_dgpu_archs));
 
     const std::vector<std::pair<std::string, std::string>> gfx1150_env = {
         {"GGML_DISABLE_VULKAN", "1"},
@@ -109,8 +114,13 @@ void check_launch_contract() {
     const std::vector<std::pair<std::string, std::string>> default_env = {
         {"GGML_DISABLE_VULKAN", "1"},
     };
-    check("HRX sets HSA_OVERRIDE_GFX_VERSION=11.5.1 for gfx1150",
-          hrx::build_server_environment_for_arch("gfx1150") == gfx1150_env);
+    check("HRX sets HSA_OVERRIDE_GFX_VERSION=11.5.1 for gfx1150 without AMD dGPU",
+          hrx::build_server_environment_for_devices("gfx1150", {}) == gfx1150_env &&
+              hrx::build_server_environment_for_arch("gfx1150") == gfx1150_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION on mixed gfx1150 iGPU + gfx1100 dGPU",
+          hrx::build_server_environment_for_devices("gfx1150", {"gfx1100"}) == default_env);
+    check("HRX does not set HSA_OVERRIDE_GFX_VERSION on mixed gfx1150 iGPU + gfx1151 dGPU",
+          hrx::build_server_environment_for_devices("gfx1150", {"gfx1151"}) == default_env);
     check("HRX does not set HSA_OVERRIDE_GFX_VERSION for other architectures",
           hrx::build_server_environment_for_arch("gfx1100") == default_env);
     check("HRX does not set HSA_OVERRIDE_GFX_VERSION when architecture is empty",

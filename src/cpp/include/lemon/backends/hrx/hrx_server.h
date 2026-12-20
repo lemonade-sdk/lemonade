@@ -28,6 +28,9 @@ std::vector<std::string> build_server_argv(const std::string& gguf_path,
                                            int ctx_size,
                                            int port,
                                            const std::string& hrx_args);
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_devices(
+    const std::string& igpu_arch,
+    const std::vector<std::string>& dgpu_archs);
 std::vector<std::pair<std::string, std::string>> build_server_environment_for_arch(
     const std::string& rocm_arch);
 std::vector<std::pair<std::string, std::string>> build_server_environment();

@@ -78,26 +78,41 @@ std::vector<std::string> build_server_argv(const std::string& gguf_path,
     return argv;
 }
 
-std::vector<std::pair<std::string, std::string>> build_server_environment_for_arch(
-    const std::string& rocm_arch) {
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_devices(
+    const std::string& igpu_arch,
+    const std::vector<std::string>& dgpu_archs) {
     std::vector<std::pair<std::string, std::string>> env = {{"GGML_DISABLE_VULKAN", "1"}};
-    if (rocm_arch == "gfx1150") {
+    const bool has_amd_dgpu = std::any_of(
+        dgpu_archs.begin(), dgpu_archs.end(),
+        [](const std::string& arch) { return !arch.empty(); });
+    if (igpu_arch == "gfx1150" && !has_amd_dgpu) {
         env.emplace_back("HSA_OVERRIDE_GFX_VERSION", "11.5.1");
     }
     return env;
 }
 
+std::vector<std::pair<std::string, std::string>> build_server_environment_for_arch(
+    const std::string& rocm_arch) {
+    return build_server_environment_for_devices(rocm_arch, {});
+}
+
 std::vector<std::pair<std::string, std::string>> build_server_environment() {
-    std::string rocm_arch;
+    std::string igpu_arch;
+    std::vector<std::string> dgpu_archs;
     try {
         const auto sys = create_system_info();
         const auto igpu = sys->get_amd_igpu_device();
         if (igpu.available) {
-            rocm_arch = identify_rocm_arch_from_name(igpu.name);
+            igpu_arch = identify_rocm_arch_from_name(igpu.name);
+        }
+        for (const auto& dgpu : sys->get_amd_dgpu_devices()) {
+            if (dgpu.available) {
+                dgpu_archs.push_back(identify_rocm_arch_from_name(dgpu.name));
+            }
         }
     } catch (...) {
     }
-    return build_server_environment_for_arch(rocm_arch);
+    return build_server_environment_for_devices(igpu_arch, dgpu_archs);
 }
 
 }  // namespace hrx
