@@ -13,6 +13,7 @@ using lemon::ResidentModel;
 using lemon::is_permanent_start_failure;
 using lemon::load_recovery_victims;
 using lemon::rethrow_start_failure;
+using lemon::spawn_failure_exit_code;
 
 static int failures = 0;
 
@@ -47,17 +48,28 @@ int main() {
     }
 
 #ifdef _WIN32
+    const unsigned long missing = 2, not_a_program = 193, no_memory = 8;  // GetLastError() values
+#else
+    const unsigned long missing = ENOENT, not_a_program = ENOEXEC, no_memory = ENOMEM;
+    check("a busy program file may pass", !is_permanent_start_failure(spawn_failure_exit_code(ETXTBSY)));
+    check("too many open files may pass", !is_permanent_start_failure(spawn_failure_exit_code(EMFILE)));
+#endif
+    check("a missing program is permanent", is_permanent_start_failure(spawn_failure_exit_code(missing)));
+    check("a file that is not a program is permanent", is_permanent_start_failure(spawn_failure_exit_code(not_a_program)));
+    check("no memory to start it may pass", !is_permanent_start_failure(spawn_failure_exit_code(no_memory)));
+
+#ifdef _WIN32
     check("illegal instruction is permanent", is_permanent_start_failure(static_cast<int>(0xC000001Du)));
     check("missing DLL is permanent", is_permanent_start_failure(static_cast<int>(0xC0000135u)));
     check("access violation may be memory", !is_permanent_start_failure(static_cast<int>(0xC0000005u)));
 #else
     check("illegal instruction is permanent", is_permanent_start_failure(132));
-    check("missing program or library is permanent", is_permanent_start_failure(127));
-    check("program that cannot be executed is permanent", is_permanent_start_failure(126));
     check("abort may be memory", !is_permanent_start_failure(134));
     check("segmentation fault may be memory", !is_permanent_start_failure(139));
     check("killed may be memory", !is_permanent_start_failure(137));
 #endif
+    check("missing program or library is permanent", is_permanent_start_failure(127));
+    check("program that cannot be executed is permanent", is_permanent_start_failure(126));
     check("ordinary failure may be memory", !is_permanent_start_failure(1));
     check("unknown exit code may be memory", !is_permanent_start_failure(-1));
 

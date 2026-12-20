@@ -724,7 +724,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         if (load_cancelled()) throw;
         const std::string detail = diagnose_startup_failure(command);
         if (detail.empty()) throw;
-        rethrow_start_failure(e, "loom-serve failed to start: " + detail);
+        rethrow_start_failure(e, std::string(e.what()) + ": " + detail);
     }
     // Older bundle releases may omit context_length from the catalog. The
     // selected compiled preset fixes this limit; prefer the deployed value.

@@ -31,6 +31,7 @@
 #include <queue>
 #include <stdexcept>
 #include <thread>
+#include <typeinfo>
 #include "lemon/utils/aixlog.hpp"
 #include "lemon/global_vram_monitor.h"
 #include "lemon/eviction_engine.h"
@@ -1533,7 +1534,9 @@ void Router::load_model(const std::string& model_name,
                 load_cv_.notify_all();
 
                 LOG(ERROR, "Router") << "Retry also failed: " << retry_error.what() << std::endl;
-                if (dynamic_cast<const BackendStartException*>(&retry_error)) {
+                // Typed errors (a wrong setting, for example) pass unchanged.
+                if (dynamic_cast<const BackendStartException*>(&retry_error) ||
+                    typeid(retry_error) == typeid(std::runtime_error)) {
                     std::string names;
                     for (const auto& name : unloaded) names += (names.empty() ? "" : ", ") + name;
                     rethrow_start_failure(retry_error, std::string(retry_error.what()) +
