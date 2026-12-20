@@ -133,6 +133,21 @@ public:
     // the count removed. Doesn't touch the registry — caller already did.
     std::size_t evict_cloud_models(const std::string& provider);
 
+    // Records a credential replacement for one provider (a key saved or
+    // replaced): invalidates refreshes still in flight from before it, so
+    // one holding deleted credentials cannot publish over the successor's
+    // rows. The key save's own refresh starts afterwards and publishes.
+    void note_credential_change(const std::string& provider);
+
+    // Runs `transition` while holding the credential-transition lock: the
+    // auth routes' check-and-evict (credential clear) and their key save
+    // must not interleave, or a stale check evicts a successor key's rows
+    // and its in-flight discovery discards beside a valid key. Auth events
+    // are rare human actions, so one lock for all providers costs nothing
+    // and never grows; `transition` must not run a discovery fetch (that
+    // takes up to 15 s and does not need this ordering).
+    void with_auth_transition(const std::function<void()>& transition);
+
     // Count of currently-cached cloud models for a provider. For system-info.
     std::size_t count_cloud_models(const std::string& provider) const;
 
@@ -446,6 +461,9 @@ private:
     models::SyncService sync_;
     // A provider's rows in that store, for the moments that cannot wait for a build.
     models::CloudRows cloud_rows_;
+    // Orders the auth routes' credential transitions against each other;
+    // see with_auth_transition().
+    std::mutex auth_transition_mutex_;
     // One row moved is not worth composing a set over.
 };
 

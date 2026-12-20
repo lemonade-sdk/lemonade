@@ -209,6 +209,12 @@ std::vector<CatalogDescriptor> ModelStore::descriptors() const {
 
 std::uint64_t ModelStore::generation() const { return read()->generation; }
 
+std::unique_lock<std::mutex> ModelStore::writer_lock() {
+    return std::unique_lock<std::mutex>(writer_mutex_);
+}
+
+void ModelStore::bump_invalidation_epoch_locked() { ++invalidations_; }
+
 void ModelStore::invalidate() {
     std::lock_guard<std::mutex> writer(writer_mutex_);
     cache_valid_ = false;
