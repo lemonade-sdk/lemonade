@@ -681,6 +681,9 @@ class CoreContract(ContractCase):
 
 @unittest.skipUnless(HEAVY, "set LEMONADE_CONTRACT_HEAVY=1 for the heavy tier")
 class HeavyContract(ContractCase):
+    # whisper.cpp's Vulkan build needs libvulkan.so.1, which hosted runners lack.
+    additional_server_args = ["--whispercpp", "cpu"]
+
     def tearDown(self):
         call("POST", "unload", json={})
 
