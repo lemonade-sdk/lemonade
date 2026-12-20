@@ -1666,6 +1666,171 @@ class OllamaTests(ServerTestBase):
         self.assertFalse(any(e["type"] == "error" for e in events))
         self.assertFalse(any("warnings" in e for e in events))
 
+    def test_028b_anthropic_tool_result_before_user_text(self):
+        """Send tool results before the user text that shares their turn.
+
+        Claude Code puts tool_result blocks and a text block in one user turn.
+        On the OpenAI wire the tool messages must follow the assistant tool_calls
+        directly, so the text has to come after them.
+        """
+        provider = "testtoolorder" + uuid.uuid4().hex[:8]
+        upstream_id = "tool-order-model"
+        seen = []
+
+        class MockProvider(BaseHTTPRequestHandler):
+            def send_json(self, data):
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                if self.path.rstrip("/").endswith("/models"):
+                    self.send_json(
+                        {
+                            "object": "list",
+                            "data": [{"id": upstream_id, "object": "model"}],
+                        }
+                    )
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):  # noqa: N802
+                if "/chat/completions" not in self.path:
+                    self.send_error(404)
+                    return
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(body)
+                self.send_json(
+                    {
+                        "id": "cmpl-tool-order",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": upstream_id,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "done"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 5,
+                            "completion_tokens": 1,
+                            "total_tokens": 6,
+                        },
+                    }
+                )
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockProvider)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop_provider():
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(stop_provider)
+        response = requests.post(
+            f"{self.base_url}/install",
+            json={
+                "backend": "cloud",
+                "provider": provider,
+                "base_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+                "allow_insecure_http": True,
+            },
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.addCleanup(
+            requests.post,
+            f"{self.base_url}/uninstall",
+            json={"backend": "cloud", "provider": provider},
+            timeout=TIMEOUT_DEFAULT,
+        )
+        response = requests.post(
+            f"{self.base_url}/cloud/auth",
+            json={
+                "provider": provider,
+                "api_key": "dummy-key",
+                "allow_insecure_http": True,
+            },
+            timeout=TIMEOUT_DEFAULT,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.addCleanup(
+            requests.delete,
+            f"{self.base_url}/cloud/auth/{provider}",
+            timeout=TIMEOUT_DEFAULT,
+        )
+        response = requests.get(f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT)
+        self.assertEqual(response.status_code, 200, response.text)
+        models = [
+            m["id"]
+            for m in response.json()["data"]
+            if m["id"].startswith(provider + ".")
+        ]
+        self.assertEqual(len(models), 1, models)
+
+        payload = {
+            "model": models[0],
+            "max_tokens": 32,
+            "messages": [
+                {"role": "user", "content": "Call ping"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_ping",
+                            "name": "ping",
+                            "input": {},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_ping",
+                            "content": "pong",
+                        },
+                        {"type": "text", "text": "Now summarize."},
+                    ],
+                },
+            ],
+            "tools": [
+                {
+                    "name": "ping",
+                    "description": "Ping",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+            "stream": False,
+        }
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/v1/messages",
+            json=payload,
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(seen), 1)
+        history = seen[0]["messages"]
+        self.assertEqual(
+            [m["role"] for m in history], ["user", "assistant", "tool", "user"]
+        )
+        self.assertEqual(history[1]["tool_calls"][0]["id"], "toolu_ping")
+        self.assertEqual(history[2]["tool_call_id"], "toolu_ping")
+        self.assertEqual(history[2]["content"], "pong")
+        self.assertEqual(history[3]["content"], "Now summarize.")
+
     def assert_stream_ends_with_error(self, path):
         """Assert a streamed request whose prompt overflows the context ends with one error line.
 
