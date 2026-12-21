@@ -765,22 +765,22 @@ void ModelManager::download_registered_model(const ModelInfo& info, bool do_not_
                                              DownloadProgressCallback progress_callback,
                                              const utils::CancelToken& cancel) {
     const bool repository_download = download_policy(info) == backends::DownloadPolicy::Repository;
-    bool switched_source = repository_download && !is_model_collection_recipe(info.recipe) &&
-        !info.extra<bool>("hf_load", false) && !info.user_registered &&
-        info.pull_source_default.empty() && default_model_source_provider_ &&
-        !info.registry_source.empty() && info.registry_source != default_model_source_provider_();
     const bool automatic = config_.automatic_model_source && config_.automatic_model_source();
-    if (!automatic && switched_source) {
+    bool can_recover = !automatic && repository_download && !is_model_collection_recipe(info.recipe) &&
+        !info.extra<bool>("hf_load", false) && !info.user_registered &&
+        info.pull_source_default.empty() && default_model_source_provider_ && !info.registry_source.empty();
+    if (can_recover) {
         const auto rows = registries_.pin();
         const auto* row = rows.row(models::RegistryDocument::Builtin, info.model_name);
-        switched_source = false;
+        can_recover = false;
         if (row) {
             json authored = *row;
             apply_default_pull_source(authored, "");
-            switched_source = authored.value("source", "").empty() && authored.value("registry_source", "").empty();
+            can_recover = authored.value("source", "").empty() && authored.value("registry_source", "").empty();
         }
     }
-    if (!automatic && switched_source && !artifacts_->complete(info)) {
+    const bool switched_source = can_recover && info.registry_source != default_model_source_provider_();
+    if (can_recover && !artifacts_->complete(info)) {
         invalidate_models_cache();
         if (get_model_info(info.model_name).downloaded) return;
     }

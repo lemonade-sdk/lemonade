@@ -426,7 +426,12 @@ void ModelStore::patch_download(const ModelArtifactStore& artifacts,
     // Self-managed downloads can use a request-only source.
     const bool check_source = downloaded_info != nullptr &&
         artifacts.download_policy(*downloaded_info) == backends::DownloadPolicy::Repository;
-    if (check_source && found->registry_source != downloaded_info->registry_source) {
+    const auto matches_download = [&](const ModelInfo& row) {
+        return (!check_source || row.registry_source == downloaded_info->registry_source) &&
+            (!downloaded || !downloaded_info ||
+             (row.recipe == downloaded_info->recipe && row.checkpoints == downloaded_info->checkpoints));
+    };
+    if (!matches_download(*found)) {
         return;
     }
 
@@ -459,8 +464,8 @@ void ModelStore::patch_download(const ModelArtifactStore& artifacts,
     }
     bool component_in_set = false;
     if (auto it = store_write.draft().find(model_name); it != store_write.draft().end()) {
-        // The source can change while paths are resolved outside the writer lock.
-        if (check_source && it->second.registry_source != downloaded_info->registry_source) {
+        // The model can be replaced while paths are resolved outside the writer lock.
+        if (!matches_download(it->second)) {
             return;
         }
         // Options are patched into the live row without invalidating, so a save that

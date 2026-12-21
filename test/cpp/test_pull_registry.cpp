@@ -430,11 +430,18 @@ void test_fixed_source_switch_keeps_the_installed_gemma_variant() {
         check(fx.trace.listings.empty() && fx.trace.urls.empty(), "local lookup does not contact a registry");
         fs::remove(fs::u8path(copy.resolved_path("mmproj")));
     }
-    mm.download_registered_model(mm.get_model_info(name));
-    const auto recovered = mm.get_model_info(name);
+    const auto ms = mm.get_model_info(name);
+    mm.download_registered_model(ms);
+    auto recovered = mm.get_model_info(name);
     check(recovered.downloaded && recovered.registry_source == "huggingface" &&
           recovered.resolved_paths == hf.resolved_paths && fx.trace.listings.empty() && fx.trace.urls.empty(),
           "a missing MS projector restores the complete HF variant without contacting a registry");
+    stage(fs::u8path(ms.resolved_path("mmproj")), staged_gguf("vision"));
+    fs::remove(fs::u8path(hf.resolved_path("mmproj")));
+    mm.ensure_downloaded_for_load(name, recovered);
+    check(recovered.downloaded && recovered.registry_source == "modelscope" && recovered.resolved_paths == ms.resolved_paths &&
+          fx.trace.listings.empty() && fx.trace.urls.empty(),
+          "a missing default HF projector loads the complete MS variant without contacting a registry");
     lemon::utils::set_models_dir("auto");
 }
 

@@ -870,6 +870,20 @@ static ModelInfo collection(const std::string& key, std::vector<std::string> com
     return kit;
 }
 
+static void test_local_validation_skips_a_replaced_checkpoint() {
+    Fixture f;
+    auto validated = row("user.Local");
+    validated.source = "local_path";
+    validated.checkpoints["main"] = "old.gguf";
+    auto replacement = validated;
+    replacement.checkpoints["main"] = "new.gguf";
+    publish(f.store, {{"user.Local", replacement}, {"coll", collection("coll", {"user.Local"})}});
+    f.store.patch_download(f.artifacts, "user.Local", true, &validated);
+    const auto current = f.store.read();
+    check("a stale local validation cannot install the replacement or its collection",
+          !current->find("user.Local")->downloaded && !current->find("coll")->downloaded);
+}
+
 // Both writers have to be inside patch_download at once to lose the collection's state, so
 // they start together and the round repeats: the window is filesystem work wide.
 static void test_two_components_landing_together() {
@@ -985,6 +999,7 @@ int run() {
     store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface");
     store_patch::test_a_model_that_is_not_here();
     store_patch::test_a_collection_follows_its_component();
+    store_patch::test_local_validation_skips_a_replaced_checkpoint();
     store_patch::test_two_components_landing_together();
     store_patch::test_what_a_delete_takes_and_leaves();
     store_patch::test_options_land_on_the_live_row();
