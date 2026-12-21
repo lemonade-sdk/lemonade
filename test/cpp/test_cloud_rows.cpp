@@ -34,6 +34,13 @@ static ModelInfo listed(const std::string& name, const std::string& provider) {
     return info;
 }
 
+static ModelInfo listed_as(const std::string& name, const std::string& provider,
+                           const std::string& upstream_id) {
+    ModelInfo info = listed(name, provider);
+    info.checkpoints["main"] = upstream_id;
+    return info;
+}
+
 // Publish `rows`, as a build would have.
 static void publish(ModelStore& store, std::map<std::string, ModelInfo> rows) {
     ModelStore::Build build(store);
@@ -175,6 +182,28 @@ static void test_another_provider_overtakes_nobody() {
               store.read()->find("p2.model") != nullptr);
 }
 
+static void test_refresh_names_what_changed_upstream_id() {
+    std::vector<std::vector<ModelInfo>> listings{
+        {listed_as("kept", "p1", "kept-id"), listed_as("moved", "p1", "old-id")},
+        {listed_as("kept", "p1", "kept-id"), listed_as("moved", "p1", "new-id"),
+         listed_as("fresh", "p1", "fresh-id")}};
+    size_t calls = 0;
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows rows(store, [&listings, &calls](const std::string&) {
+        return listings[std::min(calls++, listings.size() - 1)];
+    });
+
+    std::vector<std::string> rebound;
+    rows.refresh("p1", &rebound);
+    check("a first listing rebinds nothing", rebound.empty());
+
+    rows.refresh("p1", &rebound);
+    check("a name that now stands for another upstream id is reported, and only that one",
+          rebound == std::vector<std::string>{"moved"});
+    check("the row carries the new id", store.read()->find("moved")->checkpoint() == "new-id");
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
@@ -183,6 +212,7 @@ int main() {
     test_evict_and_the_empty_ask();
     test_an_overtaken_refresh_publishes_nothing();
     test_another_provider_overtakes_nobody();
+    test_refresh_names_what_changed_upstream_id();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);

@@ -20,7 +20,8 @@ constexpr const char* kCloudRecipe = "cloud";
 
 CloudRows::CloudRows(ModelStore& store, List list) : store_(store), list_(std::move(list)) {}
 
-std::size_t CloudRows::refresh(const std::string& provider) {
+std::size_t CloudRows::refresh(const std::string& provider,
+                               std::vector<std::string>* rebound) {
     if (provider.empty() || !list_) {
         return 0;
     }
@@ -50,8 +51,10 @@ std::size_t CloudRows::refresh(const std::string& provider) {
     // Reseed: drop this provider's previously-registered entries before
     // inserting the fresh list, so a model the provider stopped exposing
     // disappears. Other providers' entries are untouched.
+    std::map<std::string, std::string> previous_checkpoints;
     for (auto it = write.draft().begin(); it != write.draft().end();) {
         if (it->second.recipe == kCloudRecipe && it->second.cloud_provider == provider) {
+            previous_checkpoints.emplace(it->first, it->second.checkpoint());
             it = write.draft().erase(it);
         } else {
             ++it;
@@ -81,6 +84,11 @@ std::size_t CloudRows::refresh(const std::string& provider) {
             continue;
         }
         ++added;
+        const auto previous = previous_checkpoints.find(it->first);
+        if (rebound != nullptr && previous != previous_checkpoints.end() &&
+            previous->second != it->second.checkpoint()) {
+            rebound->push_back(it->first);
+        }
     }
 
     LOG(INFO, "CloudRows") << "Refreshed cloud models for provider '"

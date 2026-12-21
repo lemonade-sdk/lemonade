@@ -99,7 +99,7 @@ Declared models are registered in addition to whatever the provider lists, as `<
 
 With no listing to call, `lemond` cannot check the API key when the provider is installed: `models discovered` counts the declared models either way, and a wrong key shows up as an upstream error on the first request. A provider that answers the listing request with `401` has rejected the key: nothing is registered for it, declared or not, until it is given a key it accepts.
 
-The list persists per provider in `config.json`. A later `cloud install` that omits `--model` keeps it; one that passes `--model` replaces it. To clear it, send `"models": []` to [`POST /v1/install`](../../api/lemonade.md).
+The list persists per provider in `config.json`. A later `cloud install` that omits `--model` keeps it; one that passes `--model` replaces it, and the next request uses the new ids even for a model that is already loaded. To clear it, send `"models": []` to [`POST /v1/install`](../../api/lemonade.md).
 
 Oracle Cloud Infrastructure Generative AI is one such provider: its OpenAI-compatible endpoint serves chat completions but no model listing.
 
