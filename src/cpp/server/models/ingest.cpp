@@ -544,7 +544,6 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         }
         if (cancel.cancelled()) throw TransferError("Download cancelled", true);
     }
-    if (!refreshing) fs::remove(manifest_path);
 
     for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {
         const fs::path& cache_path = repo_cache_paths.at(repo_id);
@@ -555,6 +554,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             : snapshot_id;
 
         artifacts().write_active_snapshot(cache_path, active_snapshot_id);
+        if (repo_id == main_repo_id && !refreshing) fs::remove(manifest_path);
         if (reusing_previous_snapshot) {
             artifacts().remove_unused_snapshot(
                 cache_path, repo_snapshot_paths.at(repo_id), active_snapshot_id);

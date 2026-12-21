@@ -496,6 +496,18 @@ void test_loom_bundle_update() {
 
     const auto snapshots = cache / "snapshots";
     const auto marker = ".download_manifest.json";
+    fx.remote.snapshot_by_repo[repo] = "unpublished";
+    const auto ref = cache / "refs/main";
+    fs::rename(ref, cache / "refs/saved");
+    fs::create_directory(ref);
+    const auto publish_error = repull_error(nullptr);
+    fs::remove(ref);
+    fs::rename(cache / "refs/saved", ref);
+    check(publish_error.find("Cannot publish revision") != std::string::npos &&
+              fs::exists(snapshots / "unpublished" / marker) &&
+              fs::exists(snapshots / "unpublished/program.loom"),
+          "a failed ref replacement leaves the downloaded snapshot pending");
+    fx.remote.snapshot_by_repo[repo] = "new";
     const auto unavailable = repull_error([&](const auto& progress) {
         if (progress.file_index == progress.total_files && progress.percent == 100) {
             fs::rename(next / "model.json", next / "temporary");
@@ -549,7 +561,7 @@ void test_loom_bundle_update() {
           "a same-size corrupt weight blocks activation in the extra cache");
 
     fx.remote.snapshot_by_repo[repo] = "private";
-    make_hf_repo(fx.managed, "vendor/weights", "pinned", "private.gguf", "GGUFa");
+    const auto weights = make_hf_repo(fx.managed, "vendor/weights", "pinned", "private.gguf", "GGUFa");
     auto private_card = json::parse(card);
     private_card["parameters"][0] = {
         {"path", "parameter/private.gguf"}, {"origin", "@base/private.gguf"}};
@@ -564,10 +576,9 @@ void test_loom_bundle_update() {
 
     fx.remote.authenticated = true;
     fx.remote.snapshot_by_repo[repo] = "unfinished";
-    fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
-    check(!repull_error(nullptr).empty() && fs::exists(managed / "snapshots/unfinished" / marker),
+    check(repull_error([](const auto&) { return false; }).find("cancelled") != std::string::npos &&
+              fs::exists(managed / "snapshots/unfinished" / marker),
           "an interrupted metadata-only bundle is hidden even with cached origins");
-    fx.remote.files_by_repo[repo].pop_back();
     fx.remote.snapshot_by_repo[repo] = "private";
     check_synced(*mm, "Moved-Loom", "an authenticated pull can reuse the managed weights");
     check(read_file(managed / "snapshots/private/parameter/private.gguf") == "GGUFa" &&
@@ -584,6 +595,25 @@ void test_loom_bundle_update() {
     check(mismatch.find("parameter/private.gguf") != std::string::npos &&
               same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
           "a re-pull that detects corrupt managed weights falls back to the verified extra copy");
+
+    fx.remote.snapshot_by_repo[repo] = "recovered";
+    write_file(weights / "snapshots/pinned/private.gguf", "GGUFb");
+    write_file(weights / "blobs" / private_lock["files"][0]["sha256"].get<std::string>(), "GGUFb");
+    check(repull_error(nullptr).empty() &&
+              read_file(managed / "snapshots/recovered/parameter/private.gguf") == "GGUFa",
+          "same-size corrupt pinned and blob candidates fall back to the registry");
+
+    fx.remote.snapshot_by_repo[repo] = "overlap";
+    fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
+    fs::remove(fx.stage / "vendor-weights/private.gguf");
+    write_file(remote / "parameter/private.gguf", "GGUFa");
+    check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap",
+          "a listed weight with a pinned origin has just one download target");
+    fx.remote.snapshot_by_repo[repo] = "wrong-overlap";
+    write_file(remote / "parameter/private.gguf", "GGUFb");
+    check(!repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap" &&
+              !fs::exists(managed / "snapshots/wrong-overlap/parameter/private.gguf"),
+          "the listed transfer checks the origin digest before installing the file");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {

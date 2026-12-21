@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -116,17 +117,11 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
            utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error, cancel);
 }
 
-// An origin file in its own repository's cache, where `hf`, loom-fetch and the
-// other recipes leave it. The pinned revision and the content-addressed blob name
-// their bytes, so size is enough; an active snapshot holds another revision's
-// file under the same name, so `verify` hashes that one before it is used.
+// Discovery checks sizes only. A local transfer commits to one source, so verify
+// its contents before choosing it over the registry.
 fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
                             const fs::path& previous_bundle = {}, const utils::CancelToken& cancel = {}) {
-    struct Candidate {
-        fs::path path;
-        bool needs_digest;  // Hashed when the caller materializes the file.
-    };
-    std::vector<Candidate> candidates;
+    std::vector<fs::path> candidates;
     // Both roots: an origin repository an operator moved to extra_models_dir is a
     // copy to reuse, not weights to download again.
     const std::vector<fs::path> roots = cache_roots();
@@ -134,28 +129,24 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
         const bool managed = index == 0;
         const fs::path cache = repo_cache_in(roots[index], file.repository);
         if (utils::is_safe_path_component(file.revision)) {
-            candidates.push_back({cache / "snapshots" / file.revision / utils::path_from_utf8(file.file),
-                                  false});
+            candidates.push_back(cache / "snapshots" / file.revision / utils::path_from_utf8(file.file));
         }
-        candidates.push_back({cache / "blobs" / file.sha256, false});
+        candidates.push_back(cache / "blobs" / file.sha256);
         const fs::path active = hf_cache::active_snapshot_path(cache);
         if (active.empty()) continue;
-        // An active snapshot names no bytes: only a placement hashes it, and a
-        // moved repository's is not even considered for a listing, which must
-        // never digest a weight file tens of gigabytes large.
         if (!managed && !verify) continue;
-        candidates.push_back({active / utils::path_from_utf8(file.file), true});
+        candidates.push_back(active / utils::path_from_utf8(file.file));
     }
     if (!previous_bundle.empty()) {
-        candidates.push_back({previous_bundle / utils::path_from_utf8(file.path), true});
+        candidates.push_back(previous_bundle / utils::path_from_utf8(file.path));
     }
 
+    std::set<fs::path> checked;
     for (const auto& candidate : candidates) {
         std::error_code ec;
-        const fs::path resolved = fs::canonical(candidate.path, ec);
-        if (ec) continue;
-        const bool hash = verify && candidate.needs_digest;
-        if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "", cancel)) return resolved;
+        const fs::path resolved = fs::canonical(candidate, ec);
+        if (ec || !checked.insert(resolved).second) continue;
+        if (file_matches(resolved, file.size, "sha256", verify ? file.sha256 : "", cancel)) return resolved;
     }
     return {};
 }
@@ -353,6 +344,14 @@ public:
 
         const auto previous = utils::path_from_utf8(ctx.previous);
         for (const auto& file : bundle_.origin_files) {
+            const auto listed = std::find_if(plan.files.begin(), plan.files.end(),
+                [&](const models::DownloadFile& entry) { return entry.name == file.path; });
+            if (listed != plan.files.end()) {
+                listed->size = file.size;
+                listed->expected_hash_algorithm = "sha256";
+                listed->expected_hash = file.sha256;
+                continue;
+            }
             fs::path source;
             if (ctx.managed) {
                 // The registry transfer verifies and repairs an existing destination.

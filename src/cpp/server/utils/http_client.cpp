@@ -89,10 +89,6 @@ struct ExpectedHash {
     bool present() const { return !algorithm.empty() && !value.empty(); }
 };
 
-struct DigestCancelled : std::runtime_error {
-    DigestCancelled() : std::runtime_error("Download cancelled") {}
-};
-
 struct HashCheckResult {
     bool ok = false;
     std::string actual;
@@ -188,7 +184,9 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
     for (;;) {
-        if (cancel.cancelled()) throw DigestCancelled();
+        if (cancel.cancelled()) {
+            throw HttpClientCancellationException(CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
+        }
         const size_t count = std::fread(buffer.data(), 1, buffer.size(), file.get());
         if (count > 0 && EVP_DigestUpdate(ctx.get(), buffer.data(), count) != 1) {
             result.error = "failed while hashing file with OpenSSL";
@@ -1804,10 +1802,15 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     final_result.error_message = oss.str();
     return final_result;
-} catch (const DigestCancelled& error) {
+} catch (const HttpClientCancellationException& error) {
     DownloadResult result;
     result.cancelled = true;
     result.error_message = error.what();
+    if (options.resume_partial) {
+        std::error_code ec;
+        const auto size = fs::file_size(path_from_utf8(output_path + ".partial"), ec);
+        result.can_resume = !ec && size > 0;
+    }
     return result;
 }
 

@@ -24,6 +24,7 @@
 
 #include <lemon/models/artifact_transfer.h>
 #include <lemon/utils/cancel_token.h>
+#include <lemon/utils/http_client.h>
 #include <lemon/utils/path_utils.h>
 
 namespace fs = std::filesystem;
@@ -332,6 +333,46 @@ int main() {
     b.wait_until_ready();
 
     const std::map<std::string, std::string> credentials{{"Authorization", "Bearer minted-by-a"}};
+
+#ifndef _WIN32
+    check("a colon in a POSIX path keeps its leading slash",
+          lemon::models::path_from_file_url("file:///a:b/cache") == "/a:b/cache");
+#else
+    check("a Windows drive does not keep the URL slash",
+          lemon::models::path_from_file_url("file:///C:/cache") == "C:/cache");
+#endif
+    {
+        const auto dir = make_temp_dir("cancel_hash");
+        const auto path = lemon::utils::path_to_utf8(dir);
+        write_file(dir / "source", kWholeBody);
+        const DownloadFile file{"model.bin", file_url(dir / "source"), kWholeBody.size(),
+                                "sha256", kWholeSha256, {}};
+        int checks = 0;
+        bool cancelled = false;
+        try {
+            LocalCopyFileTransfer().transfer(file, path, {}, nullptr,
+                                             {nullptr, [&] { return ++checks == 3; }});
+        } catch (const lemon::models::TransferError& error) {
+            cancelled = error.cancelled;
+        } catch (const std::runtime_error&) {
+        }
+        const auto partial = dir / "model.bin.partial";
+        check("local digest cancellation reports TransferError and keeps staged bytes",
+              cancelled && read_file(partial) == kWholeBody && !fs::exists(dir / "model.bin"));
+
+        write_file(dir / "model.bin", kWholeBody);
+        lemon::utils::DownloadOptions options;
+        options.expected_hash = kWholeSha256;
+        for (const bool resume : {true, false}) {
+            options.resume_partial = resume;
+            const auto result = lemon::utils::HttpClient::download_file(
+                base_a + "/pinned", path + "/model.bin", nullptr, {}, options,
+                HttpSecurityPolicy::AllowInsecureHttp, {nullptr, [] { return true; }});
+            check("digest cancellation reports only resumable partials",
+                  result.cancelled && result.can_resume == resume && fs::exists(partial) == resume);
+        }
+        fs::remove_all(dir);
+    }
 
     {
         const auto dir = make_temp_dir("pinned");
