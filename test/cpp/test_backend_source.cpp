@@ -146,9 +146,9 @@ int main() {
         }
         check(BackendUtils::effective_backend_source() == "github",
               "the request source ends with its scope");
-        check(bs::is_valid("github") && bs::is_valid("modelscope") && !bs::is_valid("gitee") &&
-                  !bs::is_valid(""),
-              "only github and modelscope are valid sources");
+        check(bs::is_valid("github") && bs::is_valid("modelscope") && bs::is_valid("auto") &&
+                  !bs::is_valid("gitee") && !bs::is_valid(""),
+              "github, modelscope and auto are valid sources; others are not");
 
         std::function<std::string(int)> job;
         {
