@@ -193,6 +193,10 @@ void test_success() {
     model.video_generations({{"prompt", "opt"}, {"optimizations", "kv_cache"}});
     check("request optimizations override the stored ones",
           backend.body()["optimizations"] == json({"kv_cache"}));
+    model.video_generations({{"prompt", "wide"}, {"seed", 9223372036854775808ULL}});
+    check("a seed above INT64_MAX is forwarded unchanged, not read as negative",
+          backend.body()["seed"].is_number_unsigned() &&
+              backend.body()["seed"].get<uint64_t>() == 9223372036854775808ULL);
 }
 
 void test_references() {

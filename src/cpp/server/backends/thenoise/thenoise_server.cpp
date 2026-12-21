@@ -404,11 +404,14 @@ json TheNoiseServer::build_request(const std::string& kind, const json& request)
 
     // Any negative seed requests random noise. Draw a concrete seed locally so
     // the forwarded request, its log line and the backend's job record all name
-    // the seed that actually ran, and no arbitrary negative reaches the native
-    // seed contract.
+    // the seed that actually ran. Branch on the number kind rather than
+    // comparing: nlohmann's mixed signed/unsigned comparison wraps values past
+    // INT64_MAX, and those are unsigned, hence not negative.
     if (supplied("seed") && request["seed"].is_number_integer()) {
-        const auto seed = request["seed"].get<int64_t>();
-        body["seed"] = seed < 0 ? json(generate_random_seed()) : request["seed"];
+        const json& seed = request["seed"];
+        body["seed"] = (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)
+            ? json(generate_random_seed())
+            : seed;
     }
 
     // Video names its solver sampling_method, TheNoise names it sampler; both
