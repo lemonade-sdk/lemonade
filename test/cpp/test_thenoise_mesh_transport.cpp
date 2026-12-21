@@ -95,6 +95,7 @@ const std::string glb = std::string("glTF\x02\0\0\0\x30\0\0\0\x1c\0\0\0JSON", 20
 const std::string stl = std::string(80, '\0') + std::string("\x01\0\0\0", 4) + std::string(50, '\0');
 const std::string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
 const std::string png = "\x89PNG\r\n\x1a\n" "test";
+const std::string webp = "RIFF!2#4" "WEBPVP8 ";
 } // namespace
 
 int main() {
@@ -225,7 +226,11 @@ int main() {
             res.set_content_provider(128, "model/gltf-binary",
                 [](size_t, size_t, httplib::DataSink&) { return false; });
         } else if (path() != "/jobs/mesh") {
-            res.set_content(png, mode == 22 ? "image/x-png" : "image/png");
+            if (mode == 25) {
+                res.set_content(webp, "image/webp");
+            } else {
+                res.set_content(png, mode == 22 ? "image/x-png" : "image/png");
+            }
         } else if (mode == 4) {
             res.set_content(stl.substr(0, stl.size() - 1), "model/stl");
         } else if (payload.value("output_format", "") == "stl") {
@@ -338,6 +343,13 @@ int main() {
           lemon::utils::JsonUtils::base64_decode(edit_data[0].value("b64_json", "")) == png &&
           path() == "/jobs/edit" && body().at("image") == json::array({"first", "second"}) &&
           !body().contains("image_files") && !body().contains("upscale"));
+
+    mode = 25;
+    const auto wide = model.image_generations({{"prompt", "test"}, {"output_format", "webp"}});
+    const auto wide_data = wide.value("data", json::array());
+    check("an explicit output_format is delivered verbatim", wide_data.size() == 1 &&
+          !wide.contains("error") && body().value("output_format", "") == "webp" &&
+          lemon::utils::JsonUtils::base64_decode(wide_data[0].value("b64_json", "")) == webp);
 
     mode = 0;
     model.image_generations({{"prompt", "test"}, {"upscale", true}});

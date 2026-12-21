@@ -835,11 +835,16 @@ json TheNoiseServer::image_job(const std::string& kind, json body) {
     // control/content requests and explicit cancellation still apply.
     auto result = run_job(kind, body, current_request_cancel_context(), status, content);
     if (!result.is_null()) return result;
-    const auto type = content.headers.find("content-type");
-    if (type == content.headers.end() ||
-        (type->second != "image/png" && type->second != "image/x-png") ||
-        content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
-        return BackendException("thenoise", "invalid image job content").to_json();
+    // PNG is Lemonade's image response contract; an explicit native
+    // output_format (webp, avif) is delivered verbatim to a caller that asked
+    // for it by name.
+    if (body.value("output_format", std::string("png")) == "png") {
+        const auto type = content.headers.find("content-type");
+        if (type == content.headers.end() ||
+            (type->second != "image/png" && type->second != "image/x-png") ||
+            content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
+            return BackendException("thenoise", "invalid image job content").to_json();
+        }
     }
     return {{"b64_json", JsonUtils::base64_encode(content.body)}};
 }
