@@ -200,7 +200,7 @@ bool ModelStore::is_downloaded(const ModelArtifactStore& artifacts, const std::s
         }
         if (!snapshot->valid) return false;
         patch_download(artifacts, key, false, row);
-        const auto latest = read();
+        const auto latest = current();
         const auto* replacement = latest->find(key);
         if (!latest->valid || replacement == row || !replacement || !replacement->downloaded) return false;
     }
@@ -465,7 +465,7 @@ void ModelStore::patch_download(const ModelArtifactStore& artifacts,
     bool component_in_set = false;
     if (auto it = store_write.draft().find(model_name); it != store_write.draft().end()) {
         // The model can be replaced while paths are resolved outside the writer lock.
-        if (!matches_download(it->second)) {
+        if (!matches_download(it->second) || (downloaded && it->second.resolved_paths != found->resolved_paths)) {
             return;
         }
         // Options are patched into the live row without invalidating, so a save that

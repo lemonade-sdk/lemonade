@@ -731,7 +731,8 @@ static void test_a_download_moves_its_row() {
           f.store.read()->find("Alpha")->max_context_window == 0);
 }
 
-static void test_a_stale_file_check_cannot_clear_a_recovered_copy(const std::string& initial_source) {
+static void test_a_stale_file_check_cannot_clear_a_recovered_copy(const std::string& initial_source,
+                                                                 bool publish_download = false) {
     Fixture f;
     const auto weights = lemon::test::state_dir() / "recovered.gguf";
     const auto projector = lemon::test::state_dir() / "recovered-projector.gguf";
@@ -756,7 +757,10 @@ static void test_a_stale_file_check_cannot_clear_a_recovered_copy(const std::str
         recovery.draft().at("Alpha") = copy;
         const auto old = f.store.read();
         const auto owners = old.use_count();
-        checked = std::async(std::launch::async, [&] { return f.store.is_downloaded(f.artifacts, "Alpha", &for_load); });
+        checked = std::async(std::launch::async, [&] {
+            if (publish_download) f.store.patch_download(f.artifacts, "Alpha", true, &for_load);
+            return f.store.is_downloaded(f.artifacts, "Alpha", &for_load);
+        });
         // Publish the recovered paths after the checker has pinned the incomplete copy.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (old.use_count() == owners && std::chrono::steady_clock::now() < deadline) {
@@ -997,6 +1001,7 @@ int run() {
     store_patch::test_a_download_moves_its_row();
     store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("modelscope");
     store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface");
+    store_patch::test_a_stale_file_check_cannot_clear_a_recovered_copy("huggingface", true);
     store_patch::test_a_model_that_is_not_here();
     store_patch::test_a_collection_follows_its_component();
     store_patch::test_local_validation_skips_a_replaced_checkpoint();

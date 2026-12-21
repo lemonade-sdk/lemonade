@@ -476,6 +476,24 @@ void test_fixed_source_switch_keeps_repository_backed_upscaler() {
           fs::equivalent(fs::u8path(recovered.resolved_path()), replacement) &&
           fx.trace.listings.empty() && fx.trace.urls.empty(),
           "a missing HF upscaler recovers its complete MS copy without contacting a registry");
+    mm.download_model(name, {{"source", "huggingface"}}, false, nullptr, {}, true);
+    check(!fx.trace.urls.empty() && fs::is_regular_file(fs::u8path(path)) &&
+          mm.get_model_info(name).registry_source == "huggingface",
+          "an explicit HF pull downloads from HF despite the complete MS copy");
+    auto explicit_hf = mm.get_model_info(name);
+    fs::remove(fs::u8path(path));
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_hf);
+    check(explicit_hf.registry_source == "huggingface" && fs::is_regular_file(fs::u8path(path)) && !fx.trace.urls.empty(),
+          "a load after an explicit HF pull refetches HF despite the complete MS copy");
+    mm.download_model(name, {{"source", "modelscope"}}, false, nullptr, {}, true);
+    fs::remove(replacement);
+    mm.invalidate_models_cache();
+    auto explicit_ms = mm.get_model_info(name);
+    reset_trace(fx);
+    mm.ensure_downloaded_for_load(name, explicit_ms);
+    check(explicit_ms.registry_source == "modelscope" && fs::is_regular_file(replacement) && !fx.trace.urls.empty(),
+          "an explicit pull of the default MS source survives a rebuild while HF is complete");
 }
 
 void test_a_second_pull_reselects_but_refetches_nothing() {
