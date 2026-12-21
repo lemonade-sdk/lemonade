@@ -133,12 +133,56 @@ static void test_evict_and_the_empty_ask() {
           CloudRows(store, nullptr).refresh("p1") == 0);
 }
 
+// A listing takes as long as the provider does, so a refresh asked for later can publish
+// first. The nested call stands in for it: it starts and finishes inside the first one's
+// listing.
+static void test_an_overtaken_refresh_publishes_nothing() {
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows* later = nullptr;
+    size_t calls = 0;
+    CloudRows rows(store, [&later, &calls](const std::string& provider) {
+        if (calls++ == 0) {
+            later->refresh(provider);
+            return std::vector<ModelInfo>{listed("cleared", "p1")};
+        }
+        return std::vector<ModelInfo>{listed("current", "p1")};
+    });
+    later = &rows;
+
+    check("an overtaken refresh reports the rows the later one published",
+          rows.refresh("p1") == 1);
+    check("and leaves its own older listing out",
+          store.read()->find("cleared") == nullptr && store.read()->find("current") != nullptr);
+    check("the refresh after it publishes as usual",
+          rows.refresh("p1") == 1 && store.read()->find("current") != nullptr);
+}
+
+static void test_another_provider_overtakes_nobody() {
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows* other = nullptr;
+    CloudRows rows(store, [&other](const std::string& provider) {
+        if (provider == "p1") {
+            other->refresh("p2");
+        }
+        return std::vector<ModelInfo>{listed(provider + ".model", provider)};
+    });
+    other = &rows;
+
+    check("a refresh of another provider in the meantime is no reason to hold back",
+          rows.refresh("p1") == 1 && store.read()->find("p1.model") != nullptr &&
+              store.read()->find("p2.model") != nullptr);
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
     test_refresh_does_not_take_a_held_name();
     test_rows_a_listing_left_undressed();
     test_evict_and_the_empty_ask();
+    test_an_overtaken_refresh_publishes_nothing();
+    test_another_provider_overtakes_nobody();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);

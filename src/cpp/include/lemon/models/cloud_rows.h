@@ -3,7 +3,10 @@
 #include <lemon/models/store.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,7 +28,8 @@ public:
     CloudRows(ModelStore& store, List list);
 
     // Reseeds one provider: what it stopped listing disappears, other providers are
-    // untouched. Returns how many rows it holds.
+    // untouched. Returns how many rows it holds. A refresh that a later one for the same
+    // provider overtook publishes nothing.
     std::size_t refresh(const std::string& provider);
 
     // Drops one provider's rows, leaving every other source alone. Returns how many went.
@@ -36,6 +40,8 @@ public:
 private:
     ModelStore& store_;
     List list_;
+    std::mutex refresh_mutex_;
+    std::map<std::string, std::uint64_t> latest_refresh_;
 };
 
 }  // namespace models

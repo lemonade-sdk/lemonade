@@ -5,6 +5,9 @@
 #include <lemon/utils/aixlog.hpp>
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
+#include <mutex>
 #include <utility>
 
 namespace lemon {
@@ -22,10 +25,25 @@ std::size_t CloudRows::refresh(const std::string& provider) {
         return 0;
     }
 
+    std::uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(refresh_mutex_);
+        ticket = ++latest_refresh_[provider];
+    }
+
     // The same listing the catalogs enumerate, so a refresh and a build cannot disagree
     // about what a provider has. Runs outside the writer lock because a slow provider can
     // take 15 s.
     const std::vector<ModelInfo> models = list_(provider);
+
+    // Listings can come back in the reverse of the order they were asked for, and only
+    // the last one asked for saw the provider as it is configured now.
+    std::lock_guard<std::mutex> lock(refresh_mutex_);
+    if (latest_refresh_[provider] != ticket) {
+        LOG(INFO, "CloudRows") << "Dropped a listing for provider '" << provider
+                               << "' that a later refresh overtook" << std::endl;
+        return count(provider);
+    }
 
     ModelStore::Write write(store_);
 
