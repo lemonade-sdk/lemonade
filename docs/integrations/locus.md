@@ -25,7 +25,8 @@ Connect Lemonade to [Locus](https://github.com/oracle/locus), an open-source Pyt
         model="openai-compatible:Qwen3.5-2B-GGUF",  # any model you have pulled
         model_kwargs={
             "base_url": "http://localhost:13305/api/v1",
-            "api_key": "lemonade",  # required by the client but unused by Lemonade
+            # Any value works unless the server sets LEMONADE_API_KEY; then use that key.
+            "api_key": "lemonade",
         },
     )
 
@@ -82,6 +83,10 @@ routed = Agent(model="openai-compatible:user.My-Router", model_kwargs=LEMONADE)
 A router rule can match on request `metadata`. Locus sends it through `extra_body`:
 
 ```python
+from locus.agent import Agent
+
+LEMONADE = {"base_url": "http://localhost:13305/api/v1", "api_key": "lemonade"}
+
 private = Agent(
     model="openai-compatible:user.My-Router",
     model_kwargs={**LEMONADE, "extra_body": {"metadata": {"consent": "denied"}}},
