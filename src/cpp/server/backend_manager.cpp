@@ -900,12 +900,32 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
 
     const std::string channel_hint =
         has_existing_backend ? "" : installed_rocm_channel_hint(*spec, resolved_backend);
+    const std::string os = get_current_os();
+    const bool is_rocm_stable_backend =
+        backends::recipe_uses_therock_runtime(recipe) &&
+        resolved_backend == "rocm-stable";
+    const auto require_runtime_for_reuse = [&] {
+        if (os != "linux" || !is_rocm_stable_backend ||
+            !will_install_therock(os, backend_versions_)) {
+            return;
+        }
+        const auto arch = SystemInfo::get_rocm_arch();
+        if (is_therock_installed_for_current_arch(backend_versions_)) {
+            const auto paths = backends::BackendUtils::get_therock_lib_paths(arch);
+            std::error_code ec;
+            if (!paths.empty() && fs::is_directory(utils::path_from_utf8(paths.front()), ec)) return;
+        }
+        throw std::runtime_error("Cannot reuse " + recipe + ":" + resolved_backend +
+            ": TheRock runtime for " + arch +
+            " is missing or incomplete. Install the backend with executable downloads enabled.");
+    };
 
     if (auto* cfg = RuntimeConfig::global()) {
         const bool offline = cfg->offline();
         const bool no_fetch = cfg->no_fetch_executables();
         if (offline || no_fetch) {
             if (!force && can_use_existing_backend()) {
+                require_runtime_for_reuse();
                 LOG(WARNING, "BackendManager")
                     << (offline ? "offline mode" : "Fetching executable artifacts is disabled")
                     << "; using installed " << recipe << ":" << resolved_backend
@@ -931,6 +951,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         }
     }
     if (!force && can_use_existing_backend() && !backend_download_service_reachable(direct_url)) {
+        require_runtime_for_reuse();
         // enter install_from_github() when GitHub is reachable, so available
         // backend updates are applied before the model starts. Only skip the
         // update path when the machine is effectively offline and a usable
@@ -955,6 +976,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             !backends::ops_for(recipe)->check_install(resolved_backend, true).installed) {
             throw;
         }
+        require_runtime_for_reuse();
         LOG(WARNING, "BackendManager")
             << "Release metadata for " << recipe << ":" << resolved_backend
             << " is unavailable (" << e.what() << "); using complete installed version "
@@ -967,10 +989,6 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
     // `will_install_therock` intentionally answers whether TheRock is applicable
     // for this OS/arch/config; it does not check Lemonade's local TheRock cache.
     // Do that here before inflating the install to a multi-file UX flow.
-    const std::string os = get_current_os();
-    const bool is_rocm_stable_backend =
-        backends::recipe_uses_therock_runtime(recipe) &&
-        resolved_backend == "rocm-stable";
     const bool therock_applicable =
         is_rocm_stable_backend && will_install_therock(os, backend_versions_);
     const bool rocm_runtime_update_required =
@@ -1087,6 +1105,7 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             }
             return false;
         }
+        require_runtime_for_reuse();
         LOG(WARNING, "BackendManager")
             << "Backend update for " << recipe << ":" << resolved_backend
             << " failed (" << message << "); falling back to installed backend";

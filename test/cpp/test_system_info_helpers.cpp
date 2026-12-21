@@ -33,8 +33,8 @@ using lemon::system_info_detail::hip_visible_device;
 using lemon::system_info_detail::kfd_gpu_nodes;
 using lemon::system_info_detail::kfd_gpu_properties;
 using lemon::system_info_detail::kfd_pci_bus_id;
-using lemon::system_info_detail::rocm_arch_for_visible_devices;
 using lemon::system_info_detail::parse_hip_probe_output;
+using lemon::system_info_detail::rocm_archs_for_visible_devices;
 using lemon::system_info_detail::rocm_uuid;
 using lemon::system_info_detail::nvidia_driver_older_than;
 using lemon::system_info_detail::nvidia_driver_version_from_windows;
@@ -687,17 +687,27 @@ int main() {
         FakeSysfs sysfs("rocm_mask");
         sysfs.add_node("0", "0", "-1");
         sysfs.add_node("10", "110000", "129");
+        sysfs.add_ids("10", "170", "0", "49920");
         sysfs.add_node("2", "120001", "128");
-        failures += !expect_string("ROCm mask 0 selects the first GPU's ISA",
-            rocm_arch_for_visible_devices(sysfs.kfd_nodes(), "0"), "gfx1201");
-        failures += !expect_string("ROCm mask uses its first listed ordinal",
-            rocm_arch_for_visible_devices(sysfs.kfd_nodes(), " 1 ,0"), "gfx1100");
-        failures += !expect_string("an empty ROCm mask leaves ISA selection to the caller",
-            rocm_arch_for_visible_devices(sysfs.kfd_nodes(), ""), "");
-        failures += !expect_string("an out-of-range ROCm ordinal leaves ISA selection to the caller",
-            rocm_arch_for_visible_devices(sysfs.kfd_nodes(), "2"), "");
-        failures += !expect_string("a malformed ROCm ordinal leaves ISA selection to the caller",
-            rocm_arch_for_visible_devices(sysfs.kfd_nodes(), "1x"), "");
+        const auto archs = [&sysfs](std::string_view mask) {
+            return rocm_archs_for_visible_devices(sysfs.kfd_nodes(), mask);
+        };
+        failures += !expect_bool("ROCm mask 0 selects the first GPU's ISA",
+            archs("0") == std::vector<std::string>{"gfx1201"}, true);
+        failures += !expect_bool("a mixed ROCm mask reports both ISAs in mask order",
+            archs(" 1 ,0") == std::vector<std::string>{"gfx1100", "gfx1201"}, true);
+        failures += !expect_bool("a UUID after the first ordinal contributes its device ISA",
+            archs("0,gpu-00000000000000AA") == std::vector<std::string>{"gfx1201", "gfx1100"}, true);
+        failures += !expect_bool("ROCr ignores devices after its first invalid ordinal",
+            archs("1,2,0") == std::vector<std::string>{"gfx1100"}, true);
+        failures += !expect_bool("ROCr ignores devices after a duplicate ordinal",
+            archs("1,1,0") == std::vector<std::string>{"gfx1100"}, true);
+        failures += !expect_bool("an empty ROCm mask leaves ISA selection to the caller",
+            archs("").empty(), true);
+        failures += !expect_bool("an out-of-range ROCm ordinal leaves ISA selection to the caller",
+            archs("2").empty(), true);
+        failures += !expect_bool("a malformed ROCm ordinal leaves ISA selection to the caller",
+            archs("1x").empty(), true);
     }
 
     {

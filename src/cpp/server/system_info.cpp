@@ -2439,20 +2439,25 @@ std::string SystemInfo::rocm_asset_family(const std::string& arch) {
     return arch;
 }
 
+std::vector<std::string> SystemInfo::get_rocr_visible_archs() {
+#ifdef __linux__
+    if (const char* visible_devices = std::getenv("ROCR_VISIBLE_DEVICES")) {
+        return system_info_detail::rocm_archs_for_visible_devices(
+            "/sys/class/kfd/kfd/topology/nodes", visible_devices);
+    }
+#endif
+    return {};
+}
+
 std::string SystemInfo::select_rocm_arch(const json& amd_gpu_devices) {
     if (!amd_gpu_devices.is_array()) {
         return "";
     }
-#ifdef __linux__
     // A device mask can pin a different ISA than the default discrete GPU.
-    if (const char* visible_devices = std::getenv("ROCR_VISIBLE_DEVICES")) {
-        const auto arch = system_info_detail::rocm_arch_for_visible_devices(
-            "/sys/class/kfd/kfd/topology/nodes", visible_devices);
-        if (!arch.empty()) {
-            return arch;
-        }
+    const auto visible_archs = get_rocr_visible_archs();
+    if (!visible_archs.empty()) {
+        return visible_archs.front();
     }
-#endif
     // The device array is iGPU-first, so taking the first supported match would pick the
     // APU on a hybrid host. Prefer a discrete GPU; fall back to integrated.
     std::string integrated_fallback;

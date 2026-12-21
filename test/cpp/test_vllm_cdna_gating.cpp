@@ -520,6 +520,65 @@ int main() {
         fs::remove_all(cache);
     }
 
+#ifdef __linux__
+    {
+        const fs::path cache = fs::temp_directory_path() / "lemonade-therock-reuse-test";
+        fs::remove_all(cache);
+        lemon::utils::set_cache_dir(cache.string());
+        lemon::SystemInfo::set_rocm_arch_override("gfx1100");
+
+        const fs::path system_rocm = cache / "system-rocm";
+        fs::create_directories(system_rocm / "lib");
+        std::ofstream(system_rocm / "lib" / "libamdhip64.so");
+        std::ofstream(system_rocm / "version") << "1.0.0";
+        setenv("ROCM_PATH", system_rocm.c_str(), 1);
+
+        const fs::path launcher = cache / "bin" / "llamacpp" / "rocm-stable" / "llama-server";
+        fs::create_directories(launcher.parent_path());
+        std::ofstream(launcher) << "launcher";
+        fs::permissions(launcher, fs::perms::owner_exec, fs::perm_options::add);
+
+        const auto versions = nlohmann::json::parse(
+            std::ifstream(lemon::utils::get_resource_path("resources/backend_versions.json")));
+        const auto version = versions["therock"]["version"].get<std::string>();
+        const auto cache_runtime = [&version](const std::string& arch) {
+            const fs::path root = BackendUtils::get_therock_install_dir(arch, version);
+            fs::create_directories(root / "lib");
+            std::ofstream(root / "version.txt") << version;
+        };
+        const auto reuse_error = [](bool offline) {
+            lemon::RuntimeConfig config(nlohmann::json{
+                {"offline", offline}, {"no_fetch_executables", !offline}});
+            lemon::RuntimeConfig::set_global(&config);
+            lemon::BackendManager manager;
+            std::string message;
+            try {
+                manager.install_backend("llamacpp", "rocm-stable");
+            } catch (const std::runtime_error& error) {
+                message = error.what();
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            return message;
+        };
+
+        cache_runtime("gfx1201");
+        const std::string missing = "TheRock runtime for gfx1100 is missing or incomplete";
+        expect(reuse_error(true).find(missing) != std::string::npos,
+               "offline reuse rejects a runtime cached only for another ISA");
+        expect(reuse_error(false).find(missing) != std::string::npos,
+               "download-disabled reuse rejects a runtime cached only for another ISA");
+        cache_runtime("gfx1100");
+        expect(reuse_error(true).empty(), "offline reuse accepts the runtime for the selected ISA");
+        fs::remove_all(BackendUtils::get_therock_install_dir("gfx1100", version));
+        std::ofstream(system_rocm / "version") << version;
+        expect(reuse_error(true).empty(), "offline reuse accepts a compatible system ROCm runtime");
+
+        unsetenv("ROCM_PATH");
+        lemon::SystemInfo::set_rocm_arch_override("");
+        fs::remove_all(cache);
+    }
+#endif
+
     if (failures != 0) {
         std::cout << failures << " assertion(s) failed" << std::endl;
         return 1;
