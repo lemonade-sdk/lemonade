@@ -560,6 +560,9 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 cache_path, repo_snapshot_paths.at(repo_id), active_snapshot_id);
         }
 
+        // For self-managed bundles the active snapshot already identifies the processed revision.
+        if (provider) continue;
+
         const RepoListing& listing = listings.at(repo_id);
         std::string checkpoint_type = "main";
         if (repo_id != main_repo_id) {

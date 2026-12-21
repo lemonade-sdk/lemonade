@@ -349,9 +349,11 @@ public:
             const auto listed = std::find_if(plan.files.begin(), plan.files.end(),
                 [&](const models::DownloadFile& entry) { return entry.name == file.path; });
             if (listed != plan.files.end()) {
-                if (listed->expected_hash_algorithm == "sha256" &&
+                if (listed->expected_hash_algorithm != "sha256" || listed->expected_hash.empty() ||
                     listed->expected_hash == file.sha256) {
                     listed->size = file.size;
+                    listed->expected_hash_algorithm = "sha256";
+                    listed->expected_hash = file.sha256;
                     continue;
                 }
                 plan.files.erase(listed);

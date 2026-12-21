@@ -28,6 +28,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -121,7 +122,7 @@ struct Remote {
     bool authenticated = false;
     std::map<std::string, std::string> snapshot_by_repo;
     std::map<std::string, std::vector<std::string>> files_by_repo;
-    std::map<std::string, std::string> sha256_by_path;
+    std::map<std::string, std::pair<std::string, std::string>> hashes_by_path;
 };
 
 // Lists files at a scripted snapshot and serves it from a staged
@@ -153,9 +154,9 @@ class ScriptedRepository : public FetchableRepository {
             RegistryFile file;
             file.path = path;
             file.size = 0;
-            if (auto it = remote_->sha256_by_path.find(path); it != remote_->sha256_by_path.end()) {
-                file.hash_algorithm = "sha256";
-                file.hash = it->second;
+            if (auto it = remote_->hashes_by_path.find(path); it != remote_->hashes_by_path.end()) {
+                file.hash_algorithm = it->second.first;
+                file.hash = it->second.second;
             }
             listing.files.push_back(file);
         }
@@ -461,7 +462,8 @@ void test_loom_bundle_update() {
     auto mm = make_manager(fx, path_to_utf8(fx.extra), lemon::models::BackendAvailability{});
     check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), old),
           "Loom resolves the moved bundle before updating");
-    check_synced(*mm, "Moved-Loom", "Loom updates through the registry");
+    fs::create_directory(cache / ".lemonade_registry.json");
+    check_synced(*mm, "Moved-Loom", "Loom updates even when it cannot write registry provenance");
     const auto next = cache / "snapshots" / "new";
     check(read_file(cache / "refs/main") == "new" && read_file(next / "program.loom") == "updated",
           "Loom activates the new revision in the extra cache");
@@ -471,6 +473,7 @@ void test_loom_bundle_update() {
     const auto again = mm->check_updates({"user.Moved-Loom"});
     check(std::find(again.up_to_date_models.begin(), again.up_to_date_models.end(), "Moved-Loom") !=
               again.up_to_date_models.end(), "Loom reports the updated bundle as current");
+    fs::remove(cache / ".lemonade_registry.json");
 
     fx.remote.snapshot_by_repo[repo] = "bad";
     auto bad_lock = json::parse(lock);
@@ -619,14 +622,15 @@ void test_loom_bundle_update() {
     fx.remote.authenticated = true;
     fx.remote.snapshot_by_repo[repo] = "overlap";
     fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
-    fx.remote.sha256_by_path["parameter/private.gguf"] = private_lock["files"][0]["sha256"];
+    fx.remote.hashes_by_path["parameter/private.gguf"] = {"sha256", private_lock["files"][0]["sha256"]};
     fs::remove(fx.stage / "vendor-weights/private.gguf");
     write_file(remote / "parameter/private.gguf", "GGUFa");
     check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap",
           "a listed weight with a pinned origin has just one download target");
     fx.remote.snapshot_by_repo[repo] = "wrong-overlap";
-    private_lock["files"][0]["sha256"] =
+    const std::string pinned_sha256 =
         "0fb10151d0bfb73ed6d1368186836d401ccef957ff82301d8d57dc6e5f094f08";
+    private_lock["files"][0]["sha256"] = pinned_sha256;
     write_file(remote / "model.json.lock", private_lock.dump());
     write_file(fx.stage / "vendor-weights/private.gguf", "GGUFb");
     check(!repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap" &&
@@ -636,6 +640,26 @@ void test_loom_bundle_update() {
     check(repull_error(nullptr).empty() &&
               read_file(managed / "snapshots/wrong-overlap/parameter/private.gguf") == "GGUFc",
           "the pinned origin supplies a weight when the listed copy differs");
+
+    fs::remove(fx.stage / "vendor-weights/private.gguf");
+    for (const std::string revision : {"no-hash", "git-sha1"}) {
+        const auto path = "parameter/" + revision + ".gguf";
+        fx.remote.snapshot_by_repo[repo] = revision;
+        fx.remote.files_by_repo[repo].back() = path;
+        if (revision == "git-sha1") {
+            fx.remote.hashes_by_path[path] = {"git-sha1", "393937de728c9cccccb4ec363b15ed8a385f3ac0"};
+        }
+        private_card["parameters"][0]["path"] = path;
+        write_file(remote / "model.json", private_card.dump());
+        const auto target = managed / "snapshots" / revision / path;
+        write_file(remote / path, "GGUFb");
+        check(repull_error(nullptr).find(pinned_sha256) != std::string::npos && !fs::exists(target),
+              "the pinned digest rejects corrupt bundled bytes before installation: " + revision);
+        write_file(remote / path, "GGUFc");
+        check(repull_error(nullptr).empty() && read_file(target) == "GGUFc",
+              "Loom uses the bundled weight with the origin offline: " + revision);
+    }
+    check(!fs::exists(managed / ".lemonade_registry.json"), "Loom leaves registry provenance alone");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {
