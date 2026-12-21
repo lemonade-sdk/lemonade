@@ -150,6 +150,10 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "sglang": {
+    "args": "",
+    "backend": "auto"
+  },
   "strata": {
     "args": "",
     "backend": "auto",
@@ -285,6 +289,7 @@ lemonade config set default_model_source=modelscope
 - Only pinned versions are mirrored. With a `*_bin` of `latest`, the installed version is reused; with none installed, the install fails.
 - `thinksound`, `acestep`, `trellis`, `openmoss` and datacenter GPU builds are not mirrored; install them with `--source github`. Container backends pull from their own registries.
 - `vllm` is published by AMD rather than on GitHub, so on either ROCm channel it always downloads from AMD's servers, still checked against its pinned SHA-256.
+- `sglang` always downloads from the URLs its [profile](sglang.md#publish-a-build) pins: uv from GitHub, its own wheels from the `lemonade-sdk/sglang-build` release, the rest from PyPI and AMD. Each file is checked against its pinned SHA-256. uv then downloads the profile's CPython from GitHub, checked against the hashes built into that uv release.
 - `rocm_install_method=auto` installs the TheRock tarball, since the mirror has no pip wheel index. A runtime already installed from wheels keeps working.
 - `MODELSCOPE_ENDPOINT` moves the API, as for model pulls. No token is sent: the dataset is public.
 

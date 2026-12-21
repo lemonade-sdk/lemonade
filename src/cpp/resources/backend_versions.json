@@ -4,40 +4,42 @@
     "comment": "Expected SHA-256 of downloaded backend artifacts, verified after download (see BackendUtils::lookup_expected_asset_hash). GitHub release assets are keyed by checksums.github.<owner/repo>.<tag>.<asset>, with the sha256:<hex> digests GitHub publishes. Artifacts published outside GitHub are keyed by checksums.<recipe>.<backend>.<version>.<file>, apply to every backend_source, and are required. Update alongside the matching version pin below.",
     "github": {
       "lemonade-sdk/thenoise": {
-        "thenoise-0.20.1-rocm10.3.0": {
-          "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:b96a0cc55f4f208af23241529701782ea923a38040d98bdabca21167c14311fe",
-          "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:7139f21623092e18b3e40d9b8f7e3d305ecce342d6dde8725d32dcad4496adf0",
-          "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.sha256": "sha256:601bb3e0d6dee4d04912175afb902f3a91185576926e68a519a1317f3ad3b9d2",
-          "thenoise-0.20.1-rocm10.3.0-cuda-x64.part01-of-02.tar.gz": "sha256:6e86e6d376d001117f706a9a10180a8994c612fe61f6ed986e61883c3e76071b",
-          "thenoise-0.20.1-rocm10.3.0-cuda-x64.part02-of-02.tar.gz": "sha256:0ed49acaf1e6f82fbf91dd763a411ee7296cfb674d981fb2bd1319c7d9753467",
-          "thenoise-0.20.1-rocm10.3.0-cuda-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-cuda-x64.sha256": "sha256:008fb92a6449568fa40fcf09444df79a01744acb6fac7bcb5f0b6bac4c202132",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.part01-of-02.zip": "sha256:acd200d6de62e4b2fe6e7f0eaf18754ee4890b7b712cced3613d0d49028454ba",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.part02-of-02.zip": "sha256:10b5e3866ce748290aae68e380aae111717fb1ea44b97db4638e817a88e420f7",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.part01-of-02.tar.gz": "sha256:9d92ae834e328c3f912a9c65b5b4b56ad7562fb88f83e694cf31a407893384b3",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.part02-of-02.tar.gz": "sha256:72aeb9919a679c89c409a35b2a582fdd4885bce4bc99cfde9510271f697545be",
-          "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.part01-of-02.zip": "sha256:c5d6cc73374a71582cacddb946e87309331df8e1453aea61b3c229251d177cfd",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.part02-of-02.zip": "sha256:94587ab90bc77b867b5a17e4b7b9ab6e0addcfeafa3b6e11ed9dde13c3f82ff2",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.part01-of-02.tar.gz": "sha256:8e17781d6539e73037bf668d4e9ce2b8aa9893d9caf6e79027c6ddb5247bbdbd",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.part02-of-02.tar.gz": "sha256:ca75939dc7ba3c33e7490643aa8e595b2865c101215750ab2ead34d4b7fd551d",
-          "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-gfx1150-win-x64.zip": "sha256:209b8f3dd6006c3096b103e4df9daaf271474e9e1a5e7b8252dce84a601faf48",
-          "thenoise-0.20.1-rocm10.3.0-gfx1150-x64.tar.gz": "sha256:66396aef148ccf972b12393e4eae86cd5eb3f042442e0e9ea115a65b58b45c3f",
-          "thenoise-0.20.1-rocm10.3.0-gfx1151-win-x64.zip": "sha256:76c6d1acd04f23529099d5ab21d7b1108702dc4a31de15a4627ceef8769e9e75",
-          "thenoise-0.20.1-rocm10.3.0-gfx1151-x64.tar.gz": "sha256:896f5b526e64e392de12b92c259a1040be50be8a90cc810b66bb3ea097c249f2",
-          "thenoise-0.20.1-rocm10.3.0-gfx1152-win-x64.zip": "sha256:cfd54dc81a653d2191029fdd43f20662cae40491cd791d296b14cbfb8df52a1e",
-          "thenoise-0.20.1-rocm10.3.0-gfx1152-x64.tar.gz": "sha256:e9914119c893b1983bf2006c872ef9477aa7e25d6cd9ca6582e6fe164e641a7c",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.part01-of-02.zip": "sha256:fbdd12c850c7543beb7abc6a7603a313478c1a02998d3a65cfa210d45278329e",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.part02-of-02.zip": "sha256:0a2631db2b456457401436849163f2d8ee6d87cc66f18fc934c1bb1b2e87c56a",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part01-of-03.tar.gz": "sha256:2b0bb98b4efb45e52170e8a6179b0462f93ef6c025aeefc1a03df5a1c446938b",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part02-of-03.tar.gz": "sha256:b345a32ecce4f769edd47cac13d13887b54e727d7b980dc3a63ac9d531eeb71a",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part03-of-03.tar.gz": "sha256:9c9fcf4248edc0dc87ab09025782e79b094e7390dfd6b0fd6c5d5442724e800e",
-          "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.partcount": "sha256:1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        "thenoise-0.21.0-rocm10.3.0": {
+          "qualification-report-thenoise-0.21.0-rocm10.3.0-linux.json": "sha256:e4d920dbfe9b0077c896f0086e4f2f46a5fe88d2f30db74bfdeac9e72a76f560",
+          "qualification-report-thenoise-0.21.0-rocm10.3.0-windows.json": "sha256:8952c7718f17e0d6db103bd09893288cacc48ab2d83a461f372a3af9ef5756f1",
+          "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:98aa206a034fea556bd8eb48efdef6a017fccdec46023880065ba6b1ef98014d",
+          "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:156a65430c83b598c6664a6f2e5c8645f47d2d4a8e95463110a1b2a6ee0b1c50",
+          "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.sha256": "sha256:939693fe27f0090ba59e7a5e337f1d5dc6997b70fc446cc57099733e2fdeccec",
+          "thenoise-0.21.0-rocm10.3.0-cuda-x64.part01-of-02.tar.gz": "sha256:d50f89e34432d733496bea8b75d5f3a918f0313f37eb0e81221803809facd27a",
+          "thenoise-0.21.0-rocm10.3.0-cuda-x64.part02-of-02.tar.gz": "sha256:0e63c52ca9a9bed345971a6f5fea4c9b02c7aa445c96b994f18d2c3448a44740",
+          "thenoise-0.21.0-rocm10.3.0-cuda-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-cuda-x64.sha256": "sha256:601d8247180a5eb7256b928a1c9c2c4f6b61e7bf285511f74d98c895c77b513a",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.part01-of-02.zip": "sha256:6fc7774f6d1b4cdd52ebbe8941f19a95c237584bc28b6d18c2fc66f2e5b73017",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.part02-of-02.zip": "sha256:b8e385499ce02f0cb4603a95a4daceadf1c637abea99126328d7ef9a88f580b9",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.part01-of-02.tar.gz": "sha256:46d9da57dca1b7921f536b75ad59a70ed04c77c7ada588feb9d222306b39dcba",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.part02-of-02.tar.gz": "sha256:df6e5ae1d82cde00b87d3dcf11f2777a0a43f93a1d9cc1b35bd829a0bbc8e240",
+          "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.part01-of-02.zip": "sha256:ec900178de2d93c864b9322486a434275463ff384eb8f29b41a815dfff6ab354",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.part02-of-02.zip": "sha256:3af9e20e530179d21d8c4846a8ba2d95dcd8efb1931682d0a6fd93b3c462f71d",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.part01-of-02.tar.gz": "sha256:95dd14d2a25dc3aad4bb6e931b520149de8beda17c7b4b3e0582fca7facde656",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.part02-of-02.tar.gz": "sha256:dd62511a55c670dfbcd9d1ddc9bfaafd2c3ff6ffa4dbd9a0a2a04fe4274f0434",
+          "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-gfx1150-win-x64.zip": "sha256:ef74a4dd519defc53688ef163d99dd6e5ac3d0e1f40da26ce5385799f21eb511",
+          "thenoise-0.21.0-rocm10.3.0-gfx1150-x64.tar.gz": "sha256:89e090d5c4f83e26980e388654c23c938bde9a585cfc2ed55524efc6caee9d8a",
+          "thenoise-0.21.0-rocm10.3.0-gfx1151-win-x64.zip": "sha256:56cbab5f19816031809037ea9760e8449f9f791bbda9e0f4684fc26357833c96",
+          "thenoise-0.21.0-rocm10.3.0-gfx1151-x64.tar.gz": "sha256:15fb4fc13ff68511f8450ef9a62228230bd721a91f2ccedc90429506c4195dc2",
+          "thenoise-0.21.0-rocm10.3.0-gfx1152-win-x64.zip": "sha256:5e563b05fb554529675b8f7d585c5cbcaaeb5d435dd74663d99e0e460f9a2f4e",
+          "thenoise-0.21.0-rocm10.3.0-gfx1152-x64.tar.gz": "sha256:5b61112d8c0ef7093349f07bac03bd756ec105ef94c2af9f77bf2ca40434b6b3",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.part01-of-02.zip": "sha256:c0528673c3ec156f039bc01235759f345c5b523243aaf9a4fdee580328975198",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.part02-of-02.zip": "sha256:02bccd2ba6e092bb3965982181fdfa3db905963c4549236a029fbe1959e76231",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part01-of-03.tar.gz": "sha256:e5b689496224863e8e0872bb42de8c41b362b3df00ef292d45faf97af5f4be22",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part02-of-03.tar.gz": "sha256:a24288d3506841760735a693083db50e3e7d1241507534a9b0a1a2271cfa941e",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part03-of-03.tar.gz": "sha256:adb8ed2bdbe064744f6b873c618311385231aeedd64c124f179e1d603fab6da4",
+          "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.partcount": "sha256:1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
         }
       },
       "lemonade-sdk/ryzenai-server": {
@@ -91,8 +93,8 @@
         }
       },
       "gufo-org/gufo": {
-        "v0.40.0": {
-          "gufo-v0.40.0-windows-x86_64.zip": "sha256:0bd8fb79a800366dbce4d7bce344d02d9eacaa06fe29e2a97b9c742e4aab523e"
+        "v0.44.0": {
+          "gufo-v0.44.0-windows-x86_64.zip": "sha256:36ee1a76cc6a70cbde8e1ea41032901c100d9664d5b5d91f253a23b87e8a4d3f"
         }
       }
     },
@@ -159,20 +161,20 @@
           }
         },
         "ROCm/FastFlowLM": {
-          "v1.0.16": {
-            "HRX_fastflowlm_1.0.16_debian13_amd64.deb": "sha256:bea0fae1ee1808dfabf9d071cbaa26b98890d6be16849c5c050e44450a614fa8",
-            "HRX_fastflowlm_1.0.16_linux.tar.gz": "sha256:17061033c2173a9132e0e0c1a5660adfd1aca8eacb50a1a6777aa99530cfce42",
-            "HRX_fastflowlm_1.0.16_ubuntu24.04_amd64.deb": "sha256:429232351319b5fc3427e2b06d392a67ecf7ccd6000cb93e34d8147556e2df4c",
-            "HRX_fastflowlm_1.0.16_ubuntu25.10_amd64.deb": "sha256:24b3e18049e11150c297073036aebc512df7ed11b2ad4f6aaa6bcbaa92952645",
-            "HRX_fastflowlm_1.0.16_ubuntu26.04_amd64.deb": "sha256:a68317e935682716a9a49aa96c2b44889477291aa9359b041524cce5128aa8e3",
-            "HRX_fastflowlm_1.0.16_windows_amd64.zip": "sha256:225bf630b011017241f7993be3cfa2a979eb051f5367df76d3e91a800531d0a6",
-            "fastflowlm_1.0.16_debian13_amd64.deb": "sha256:5d8bed616329b96e45bfdcc0209211f3c14ab51a08857015819532f241a0e372",
-            "fastflowlm_1.0.16_linux.tar.gz": "sha256:84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9",
-            "fastflowlm_1.0.16_ubuntu24.04_amd64.deb": "sha256:67f9b4620b887e7eba874d4e55f2a049f2856e00fb47ff600505a52ba3e76a1f",
-            "fastflowlm_1.0.16_ubuntu25.10_amd64.deb": "sha256:d72fc8a434367ddb640c341ce33b0e53f148adc5b7214dc753fcb803ff2ebe3a",
-            "fastflowlm_1.0.16_ubuntu26.04_amd64.deb": "sha256:f7ff27de404271e2a0959f6bbe017d7a599b0e06f92505b8ad802d7464a0bbcb",
-            "fastflowlm_1.0.16_windows_amd64.zip": "sha256:a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338",
-            "flm-setup.msi": "sha256:38e5a45fe260151bfcadf078d30ae2b4bdb9ec636afc1e4f5c00c1bdea966040"
+          "v1.0.17": {
+            "HRX_fastflowlm_1.0.17_debian13_amd64.deb": "sha256:e302778aea7a3af75d1dd4e1b00ae73e9604bc2f6fd562fe8964db554e3120e9",
+            "HRX_fastflowlm_1.0.17_linux.tar.gz": "sha256:eb2ed50d93d9d0ac1f0900d7e6e9cc07e9e4d1daa5578a4f90bedd3cb2f17dd6",
+            "HRX_fastflowlm_1.0.17_ubuntu24.04_amd64.deb": "sha256:aabdede3e5954a70cd56a9b775daa769aeae5bdcddcbabcbfdc80d14b802572e",
+            "HRX_fastflowlm_1.0.17_ubuntu25.10_amd64.deb": "sha256:ee272eb90cb6479543949446e4ab3eed140240f0f34ea0413f837b155c8a053a",
+            "HRX_fastflowlm_1.0.17_ubuntu26.04_amd64.deb": "sha256:7256e85a290e6f4dc2b9699dd1d931d666ce46f6bf6fcc2bd6002a955466dd7d",
+            "HRX_fastflowlm_1.0.17_windows_amd64.zip": "sha256:12bcf077bfe7840d4df9c6bdadbffbcf53f6b54450586afaa0d9e9273451f4dd",
+            "fastflowlm_1.0.17_debian13_amd64.deb": "sha256:5617c59a1eb50c8514490e55c5317ccf37bd1900d954430150a7a6f077047f39",
+            "fastflowlm_1.0.17_linux.tar.gz": "sha256:476fb9b4c6ad3c24f318424fb8769ba1fac0da155e4239d31928c1c013b27045",
+            "fastflowlm_1.0.17_ubuntu24.04_amd64.deb": "sha256:a31c0063a43cdc62d3044a486b79558c79da27071bc5bc0ea802a22d9f74904b",
+            "fastflowlm_1.0.17_ubuntu25.10_amd64.deb": "sha256:dfb8c07ae7674e9527d92ab47e0f69d831a370b7cfb5d16d3cd7cf210f39a5c1",
+            "fastflowlm_1.0.17_ubuntu26.04_amd64.deb": "sha256:5d81e139324703ca36fb748ecd1a6b2b36be9f30d201a885b4774f7dd90d5e59",
+            "fastflowlm_1.0.17_windows_amd64.zip": "sha256:1cfa27b8663189ec5f3e51fef097b007dc8401fed9a3e6db4c1a86eb9b6f7ec5",
+            "flm-setup.msi": "sha256:837c535b699010a62235e3e8edc10d9505c22e325bd6966f59ef90f08ee446a9"
           }
         },
         "ROCm/ggml-staging-automation": {
@@ -424,40 +426,42 @@
           }
         },
         "lemonade-sdk/thenoise": {
-          "thenoise-0.20.1-rocm10.3.0": {
-            "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:b96a0cc55f4f208af23241529701782ea923a38040d98bdabca21167c14311fe",
-            "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:7139f21623092e18b3e40d9b8f7e3d305ecce342d6dde8725d32dcad4496adf0",
-            "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-cuda-win-x64.sha256": "sha256:601bb3e0d6dee4d04912175afb902f3a91185576926e68a519a1317f3ad3b9d2",
-            "thenoise-0.20.1-rocm10.3.0-cuda-x64.part01-of-02.tar.gz": "sha256:6e86e6d376d001117f706a9a10180a8994c612fe61f6ed986e61883c3e76071b",
-            "thenoise-0.20.1-rocm10.3.0-cuda-x64.part02-of-02.tar.gz": "sha256:0ed49acaf1e6f82fbf91dd763a411ee7296cfb674d981fb2bd1319c7d9753467",
-            "thenoise-0.20.1-rocm10.3.0-cuda-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-cuda-x64.sha256": "sha256:008fb92a6449568fa40fcf09444df79a01744acb6fac7bcb5f0b6bac4c202132",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.part01-of-02.zip": "sha256:acd200d6de62e4b2fe6e7f0eaf18754ee4890b7b712cced3613d0d49028454ba",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.part02-of-02.zip": "sha256:10b5e3866ce748290aae68e380aae111717fb1ea44b97db4638e817a88e420f7",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.part01-of-02.tar.gz": "sha256:9d92ae834e328c3f912a9c65b5b4b56ad7562fb88f83e694cf31a407893384b3",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.part02-of-02.tar.gz": "sha256:72aeb9919a679c89c409a35b2a582fdd4885bce4bc99cfde9510271f697545be",
-            "thenoise-0.20.1-rocm10.3.0-gfx103X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.part01-of-02.zip": "sha256:c5d6cc73374a71582cacddb946e87309331df8e1453aea61b3c229251d177cfd",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.part02-of-02.zip": "sha256:94587ab90bc77b867b5a17e4b7b9ab6e0addcfeafa3b6e11ed9dde13c3f82ff2",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.part01-of-02.tar.gz": "sha256:8e17781d6539e73037bf668d4e9ce2b8aa9893d9caf6e79027c6ddb5247bbdbd",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.part02-of-02.tar.gz": "sha256:ca75939dc7ba3c33e7490643aa8e595b2865c101215750ab2ead34d4b7fd551d",
-            "thenoise-0.20.1-rocm10.3.0-gfx110X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-gfx1150-win-x64.zip": "sha256:209b8f3dd6006c3096b103e4df9daaf271474e9e1a5e7b8252dce84a601faf48",
-            "thenoise-0.20.1-rocm10.3.0-gfx1150-x64.tar.gz": "sha256:66396aef148ccf972b12393e4eae86cd5eb3f042442e0e9ea115a65b58b45c3f",
-            "thenoise-0.20.1-rocm10.3.0-gfx1151-win-x64.zip": "sha256:76c6d1acd04f23529099d5ab21d7b1108702dc4a31de15a4627ceef8769e9e75",
-            "thenoise-0.20.1-rocm10.3.0-gfx1151-x64.tar.gz": "sha256:896f5b526e64e392de12b92c259a1040be50be8a90cc810b66bb3ea097c249f2",
-            "thenoise-0.20.1-rocm10.3.0-gfx1152-win-x64.zip": "sha256:cfd54dc81a653d2191029fdd43f20662cae40491cd791d296b14cbfb8df52a1e",
-            "thenoise-0.20.1-rocm10.3.0-gfx1152-x64.tar.gz": "sha256:e9914119c893b1983bf2006c872ef9477aa7e25d6cd9ca6582e6fe164e641a7c",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.part01-of-02.zip": "sha256:fbdd12c850c7543beb7abc6a7603a313478c1a02998d3a65cfa210d45278329e",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.part02-of-02.zip": "sha256:0a2631db2b456457401436849163f2d8ee6d87cc66f18fc934c1bb1b2e87c56a",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part01-of-03.tar.gz": "sha256:2b0bb98b4efb45e52170e8a6179b0462f93ef6c025aeefc1a03df5a1c446938b",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part02-of-03.tar.gz": "sha256:b345a32ecce4f769edd47cac13d13887b54e727d7b980dc3a63ac9d531eeb71a",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.part03-of-03.tar.gz": "sha256:9c9fcf4248edc0dc87ab09025782e79b094e7390dfd6b0fd6c5d5442724e800e",
-            "thenoise-0.20.1-rocm10.3.0-gfx120X-x64.partcount": "sha256:1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+          "thenoise-0.21.0-rocm10.3.0": {
+            "qualification-report-thenoise-0.21.0-rocm10.3.0-linux.json": "sha256:e4d920dbfe9b0077c896f0086e4f2f46a5fe88d2f30db74bfdeac9e72a76f560",
+            "qualification-report-thenoise-0.21.0-rocm10.3.0-windows.json": "sha256:8952c7718f17e0d6db103bd09893288cacc48ab2d83a461f372a3af9ef5756f1",
+            "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:98aa206a034fea556bd8eb48efdef6a017fccdec46023880065ba6b1ef98014d",
+            "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:156a65430c83b598c6664a6f2e5c8645f47d2d4a8e95463110a1b2a6ee0b1c50",
+            "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.sha256": "sha256:939693fe27f0090ba59e7a5e337f1d5dc6997b70fc446cc57099733e2fdeccec",
+            "thenoise-0.21.0-rocm10.3.0-cuda-x64.part01-of-02.tar.gz": "sha256:d50f89e34432d733496bea8b75d5f3a918f0313f37eb0e81221803809facd27a",
+            "thenoise-0.21.0-rocm10.3.0-cuda-x64.part02-of-02.tar.gz": "sha256:0e63c52ca9a9bed345971a6f5fea4c9b02c7aa445c96b994f18d2c3448a44740",
+            "thenoise-0.21.0-rocm10.3.0-cuda-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-cuda-x64.sha256": "sha256:601d8247180a5eb7256b928a1c9c2c4f6b61e7bf285511f74d98c895c77b513a",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.part01-of-02.zip": "sha256:6fc7774f6d1b4cdd52ebbe8941f19a95c237584bc28b6d18c2fc66f2e5b73017",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.part02-of-02.zip": "sha256:b8e385499ce02f0cb4603a95a4daceadf1c637abea99126328d7ef9a88f580b9",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.part01-of-02.tar.gz": "sha256:46d9da57dca1b7921f536b75ad59a70ed04c77c7ada588feb9d222306b39dcba",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.part02-of-02.tar.gz": "sha256:df6e5ae1d82cde00b87d3dcf11f2777a0a43f93a1d9cc1b35bd829a0bbc8e240",
+            "thenoise-0.21.0-rocm10.3.0-gfx103X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.part01-of-02.zip": "sha256:ec900178de2d93c864b9322486a434275463ff384eb8f29b41a815dfff6ab354",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.part02-of-02.zip": "sha256:3af9e20e530179d21d8c4846a8ba2d95dcd8efb1931682d0a6fd93b3c462f71d",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.part01-of-02.tar.gz": "sha256:95dd14d2a25dc3aad4bb6e931b520149de8beda17c7b4b3e0582fca7facde656",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.part02-of-02.tar.gz": "sha256:dd62511a55c670dfbcd9d1ddc9bfaafd2c3ff6ffa4dbd9a0a2a04fe4274f0434",
+            "thenoise-0.21.0-rocm10.3.0-gfx110X-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-gfx1150-win-x64.zip": "sha256:ef74a4dd519defc53688ef163d99dd6e5ac3d0e1f40da26ce5385799f21eb511",
+            "thenoise-0.21.0-rocm10.3.0-gfx1150-x64.tar.gz": "sha256:89e090d5c4f83e26980e388654c23c938bde9a585cfc2ed55524efc6caee9d8a",
+            "thenoise-0.21.0-rocm10.3.0-gfx1151-win-x64.zip": "sha256:56cbab5f19816031809037ea9760e8449f9f791bbda9e0f4684fc26357833c96",
+            "thenoise-0.21.0-rocm10.3.0-gfx1151-x64.tar.gz": "sha256:15fb4fc13ff68511f8450ef9a62228230bd721a91f2ccedc90429506c4195dc2",
+            "thenoise-0.21.0-rocm10.3.0-gfx1152-win-x64.zip": "sha256:5e563b05fb554529675b8f7d585c5cbcaaeb5d435dd74663d99e0e460f9a2f4e",
+            "thenoise-0.21.0-rocm10.3.0-gfx1152-x64.tar.gz": "sha256:5b61112d8c0ef7093349f07bac03bd756ec105ef94c2af9f77bf2ca40434b6b3",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.part01-of-02.zip": "sha256:c0528673c3ec156f039bc01235759f345c5b523243aaf9a4fdee580328975198",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.part02-of-02.zip": "sha256:02bccd2ba6e092bb3965982181fdfa3db905963c4549236a029fbe1959e76231",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part01-of-03.tar.gz": "sha256:e5b689496224863e8e0872bb42de8c41b362b3df00ef292d45faf97af5f4be22",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part02-of-03.tar.gz": "sha256:a24288d3506841760735a693083db50e3e7d1241507534a9b0a1a2271cfa941e",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.part03-of-03.tar.gz": "sha256:adb8ed2bdbe064744f6b873c618311385231aeedd64c124f179e1d603fab6da4",
+            "thenoise-0.21.0-rocm10.3.0-gfx120X-x64.partcount": "sha256:1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
           }
         },
         "lemonade-sdk/whisper.cpp-rocm": {
@@ -558,7 +562,7 @@
     "metal": "b13548",
     "cpu": "b13548",
     "nathanw": "vulkan-radv-performance@sha256:4cb3f2ecd8340b8a5928d3917969d256ea55e4a7346cd25deb2b470126c9ae0e",
-    "halobox": "rocm-10.0-strix-llama@sha256:ef4519cd4d51a7f3c1e284434df0f9b5bbac009a03cfb82b33d69c60b42ff454"
+    "halobox": "rocm-10.0-strix-llama@sha256:14b4b54669e4296223c233cc3f8a77a12e0ca4f133ea125a1091f67d2eb886e0"
   },
   "llamacpp-hrx": {
     "hrx": "hrx-b129"
@@ -581,13 +585,13 @@
     "rocm": "rocm-10.0-rocmfpx@sha256:4df326e907a469f4acc6091fa7fb68fb275c2d5a7136bacd8e47e7339a5c49f7"
   },
   "halogen": {
-    "rocm": "0.22.4@sha256:c91a93e828ea74f319bb2cab0906e50f9dc757508bb3fb88c2efaf67fc766090"
+    "rocm": "0.23.10@sha256:f2e63e9137cd09f85fe84c5e7ec4f45963816c14bb8ecddb5d02856dd121c719"
   },
   "gufo": {
-    "rocm": "0.40.0@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec"
+    "rocm": "0.44.0@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1"
   },
   "ds4": {
-    "rocm": "rocm-10.0@sha256:686650eed951f80d861905642b3d1d4347b44c0369aa2de5d1db1033bb72813f"
+    "rocm": "rocm-10.0@sha256:e395685296f6f1597ec6c8cbbd3eb201fde5d82a2afd3099d1fda3939e32b662"
   },
   "therock": {
     "version": "10.2.0",
@@ -656,7 +660,7 @@
     "npu": "v1.9.0"
   },
   "flm": {
-    "npu": "v1.0.16"
+    "npu": "v1.0.17"
   },
   "strata": {
     "cuda": "v0.2.13",
@@ -673,10 +677,14 @@
     "rocm-stable": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261204.rocm102-py314-x64",
     "rocm-nightly": "vllm-portable-rocm-device-all-0.34.1.dev0_g62d4bc3c7.d20261212.rocm104-py314-x64"
   },
+  "sglang": {
+    "comment": "Experimental SGLang on ROCm. The pin names the SGLang release; the locked wheel set for each GPU target, with URLs and SHA-256 hashes, is in resources/sglang_rocm_profiles.json, and the installed version is <pin>-<target>-<profile digest>.",
+    "rocm": "sglang-1.0.0"
+  },
   "thenoise": {
     "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz on Linux and <tag>-gfxNNNN-win-x64.zip on Windows; CUDA uses <tag>-cuda-x64.tar.gz on Linux and <tag>-cuda-win-x64.zip on Windows.",
-    "rocm": "thenoise-0.20.1-rocm10.3.0",
-    "cuda": "thenoise-0.20.1-rocm10.3.0"
+    "rocm": "thenoise-0.21.0-rocm10.3.0",
+    "cuda": "thenoise-0.21.0-rocm10.3.0"
   },
   "rocm_asset_families": {
     "comment": "Maps a concrete ROCm ISA (as detected on the device) to the family target name the GitHub release repos publish assets under. ISAs not listed here (e.g. gfx908, gfx90a, which ship as individual assets) are used verbatim. Add a new GPU's ISA here when its release asset is published under a family name.",

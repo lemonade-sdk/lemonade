@@ -3156,6 +3156,84 @@ namespace lemon::backends {
         return {{"HIP_VISIBLE_DEVICES", "0"}};
     }
 
+    namespace {
+        std::vector<std::pair<int, std::vector<std::string>>> rocm_gpu_ids(
+                const std::vector<BackendUtils::RocmGpu>& gpus) {
+            std::vector<std::pair<int, std::vector<std::string>>> ids;
+            for (const auto& gpu : gpus) {
+                if (gpu.hip_index >= 0) ids.push_back({gpu.hip_index, {gpu.uuid, gpu.pci_bus_id}});
+            }
+            return ids;
+        }
+    }  // namespace
+
+    std::vector<BackendUtils::RocmGpu> BackendUtils::available_rocm_gpus(const json& system_info) {
+        std::vector<RocmGpu> gpus;
+        const auto devices = system_info.find("devices");
+        if (devices == system_info.end() || !devices->is_object()) return gpus;
+        const auto amd = devices->find("amd_gpu");
+        if (amd == devices->end() || !amd->is_array()) return gpus;
+        for (const auto& gpu : *amd) {
+            if (!gpu.is_object() || !gpu.value("available", false)) continue;
+            RocmGpu entry;
+            entry.hip_index = gpu.value("hip_index", -1);
+            entry.family = gpu.value("family", "");
+            entry.uuid = gpu.value("uuid", "");
+            entry.pci_bus_id = gpu.value("pci_bus_id", "");
+            gpus.push_back(entry);
+        }
+        return gpus;
+    }
+
+    BackendUtils::RocmGpuSelection BackendUtils::select_rocm_gpu(
+            const std::string& selection,
+            const std::vector<RocmGpu>& gpus) {
+        std::vector<std::pair<int, std::string>> hip_gpus;
+        for (const auto& gpu : gpus) {
+            if (gpu.hip_index >= 0) hip_gpus.emplace_back(gpu.hip_index, gpu.uuid);
+        }
+        const int index = parse_gpu_device_index(
+            canonical_gpu_selection(selection, "rocm", rocm_gpu_ids(gpus)), "rocm");
+        RocmGpuSelection chosen;
+        chosen.selection = "rocm" + std::to_string(index);
+        chosen.env = rocm_device_env_for_selection(chosen.selection, hip_gpus,
+                                                   static_cast<int>(gpus.size()));
+        for (const auto& gpu : gpus) {
+            if (gpu.hip_index == index || (gpu.hip_index < 0 && gpus.size() == 1)) {
+                chosen.gpu = gpu;
+                return chosen;
+            }
+        }
+        throw std::invalid_argument("Selected GPU " + selection + " is not available");
+    }
+
+    std::vector<std::string> BackendUtils::inherited_rocm_visibility(
+            const std::vector<std::pair<std::string, std::string>>& env) {
+        const auto sets = [&env](const std::string& name) {
+            return std::any_of(env.begin(), env.end(),
+                               [&name](const auto& entry) { return entry.first == name; });
+        };
+        std::vector<std::string> names;
+        for (const char* name : {"ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
+                                 "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"}) {
+            const char* value = std::getenv(name);
+            if (value == nullptr || *value == '\0' || sets(name)) continue;
+            // HIP reads CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset.
+            if (std::string(name) == "CUDA_VISIBLE_DEVICES" && sets("HIP_VISIBLE_DEVICES")) continue;
+            names.push_back(name);
+        }
+        return names;
+    }
+
+    void BackendUtils::warn_inherited_rocm_visibility(
+            const std::string& log_tag,
+            const std::vector<std::pair<std::string, std::string>>& env) {
+        for (const auto& name : inherited_rocm_visibility(env)) {
+            LOG(WARNING, log_tag) << name << "=" << std::getenv(name.c_str())
+                                  << " is set and may hide the selected GPU" << std::endl;
+        }
+    }
+
     std::vector<std::pair<std::string, std::string>> BackendUtils::parse_ggml_device_list(
             const std::string& output) {
         std::vector<std::pair<std::string, std::string>> devices;
@@ -3220,21 +3298,23 @@ namespace lemon::backends {
         const bool rocm = backend == "rocm" || backend.rfind("rocm-", 0) == 0;
         if (!cuda && !rocm) return selection;
 
-        std::vector<std::pair<int, std::vector<std::string>>> gpus;
         const json system_info = SystemInfoCache::get_system_info_with_cache();
-        const char* list = cuda ? "nvidia_gpu" : "amd_gpu";
-        if (system_info.contains("devices") && system_info["devices"].contains(list) &&
-            system_info["devices"][list].is_array()) {
+        if (rocm) {
+            return canonical_gpu_selection(selection, "rocm", rocm_gpu_ids(available_rocm_gpus(system_info)));
+        }
+        std::vector<std::pair<int, std::vector<std::string>>> gpus;
+        if (system_info.contains("devices") && system_info["devices"].contains("nvidia_gpu") &&
+            system_info["devices"]["nvidia_gpu"].is_array()) {
             int ordinal = 0;
-            for (const auto& gpu : system_info["devices"][list]) {
+            for (const auto& gpu : system_info["devices"]["nvidia_gpu"]) {
                 const int position = ordinal++;
                 if (!gpu.value("available", false)) continue;
-                const int index = cuda ? gpu.value("index", position) : gpu.value("hip_index", -1);
+                const int index = gpu.value("index", position);
                 if (index < 0) continue;
                 gpus.push_back({index, {gpu.value("uuid", ""), gpu.value("pci_bus_id", "")}});
             }
         }
-        return canonical_gpu_selection(selection, cuda ? "cuda" : "rocm", gpus);
+        return canonical_gpu_selection(selection, "cuda", gpus);
     }
 
     void BackendUtils::apply_accelerator_device_env_vars(
@@ -3279,28 +3359,13 @@ namespace lemon::backends {
         }
         if (backend == "rocm" || backend == "rocm-stable") {
             if (!automatic) {
-                const json system_info = SystemInfoCache::get_system_info_with_cache();
-                int available_count = 0;
-                std::vector<std::pair<int, std::string>> hip_gpus;
-                if (system_info.contains("devices") && system_info["devices"].contains("amd_gpu") &&
-                    system_info["devices"]["amd_gpu"].is_array()) {
-                    for (const auto& gpu : system_info["devices"]["amd_gpu"]) {
-                        if (!gpu.value("available", false)) continue;
-                        ++available_count;
-                        if (gpu.value("hip_index", -1) >= 0) {
-                            hip_gpus.emplace_back(gpu["hip_index"].get<int>(), gpu.value("uuid", ""));
-                        }
-                    }
-                }
-                for (const auto& [name, value] : rocm_device_env_for_selection(selection, hip_gpus, available_count)) {
+                const RocmGpuSelection chosen = select_rocm_gpu(
+                    selection, available_rocm_gpus(SystemInfoCache::get_system_info_with_cache()));
+                for (const auto& [name, value] : chosen.env) {
                     env_vars.emplace_back(name, value);
                     LOG(INFO, log_tag) << "Selecting " << selection << " via " << name << "=" << value << std::endl;
                 }
-                // GPU_DEVICE_ORDINAL filters below these masks and would renumber them.
-                if (const char* ordinal = std::getenv("GPU_DEVICE_ORDINAL"); ordinal && *ordinal) {
-                    LOG(WARNING, log_tag) << "GPU_DEVICE_ORDINAL=" << ordinal
-                                          << " is set and may hide the selected GPU" << std::endl;
-                }
+                warn_inherited_rocm_visibility(log_tag, chosen.env);
             }
             return;
         }

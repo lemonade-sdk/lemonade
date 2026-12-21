@@ -117,6 +117,7 @@ function recipeDisplayLabel(recipe: string): string {
     case 'llamacpp': return 'llama.cpp';
     case 'strata': return 'Strata';
     case 'vllm': return 'vLLM';
+    case 'sglang': return 'SGLang';
     case 'flm': return 'FastFlowLM';
     case 'ryzenai-llm': return 'RyzenAI';
     case 'sd-cpp': return 'Stable Diffusion';

@@ -518,6 +518,15 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--openmoss-device DEVICES` | GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically | `""` |
 | `--openmoss BACKEND` | OpenMOSS TTS backend to use | Auto-detected |
+
+#### SGLang ROCm (`sglang` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--sglang BACKEND` | SGLang backend to use | Auto-detected |
+| `--sglang-args ARGS` | Custom arguments to pass to sglang.launch_server | `""` |
+| `--sglang-device DEVICES` | GPU to use: ROCm0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 <!-- END GENERATED: cli-recipe-options -->
 **Notes:**
 - Unspecified options will use the backend's default values
