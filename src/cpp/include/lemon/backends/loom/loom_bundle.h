@@ -90,6 +90,7 @@ struct DeviceCandidate {
     std::string arch;
     std::string gpu_name;
     double vram_gb = 0.0;
+    std::string hal_assignment;
 };
 
 using CandidateList = std::vector<DeviceCandidate>;
@@ -97,12 +98,27 @@ using CandidateList = std::vector<DeviceCandidate>;
 struct TargetSelection {
     std::string target;
     std::string rejected;
+    std::string hal_assignment;
+    std::string rejected_candidate;
+};
+
+struct GpuAssignmentPlan {
+    std::string assignment;
+    std::string error;
 };
 
 std::string device_target(const std::string& arch, const std::string& gpu_name,
                           double vram_gb = 0.0);
 
 TargetSelection select_bundle_target(const CandidateList& candidates, const json& info);
+
+bool runtime_supports_gpu_assignment(const std::string& runtime_version);
+
+GpuAssignmentPlan resolve_gpu_assignment(std::size_t candidate_count,
+                                         const TargetSelection& selection,
+                                         const std::string& custom_args,
+                                         bool runtime_supports_assignment,
+                                         bool external_device_env = false);
 
 // False when info.json gates its targets and `target` is missing or marked
 // unsupported (a bundle too large for the R9700's 32 GB) or not a target. A
@@ -136,9 +152,11 @@ QuickStart resolve_quick_start(const json& card, const json& info, const std::st
 bool records_quick_start(const json& info, const std::string& target);
 
 // --parameter_mode=preload: reads the weights into host memory first, which
-// avoids ROCm/hrx-system#3332 (the default parameter mode fails under the stock
-// 8 MiB RLIMIT_MEMLOCK on Linux).
+// avoids ROCm/hrx-system#3332 on Loom SDK < 0.3.0 (the default parameter mode
+// fails under the stock 8 MiB RLIMIT_MEMLOCK on Linux). Retired in 0.3.0 by
+// ROCm/hrx-system#3416.
 inline constexpr const char* kPreloadFlag = "--parameter_mode=preload";
+bool runtime_supports_preload(const std::string& runtime_version);
 
 // Fixed pools reject a memory limit and prewarm. A custom limit may be smaller
 // than the recorded prewarm, so either override replaces all three pool settings.
@@ -184,6 +202,12 @@ RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
                                      bool has_external_hrx_override,
                                      const std::string& system_version,
                                      const SdkRelease& release);
+
+std::string effective_runtime_version(RuntimeChoice choice,
+                                      const std::string& system_version,
+                                      bool has_external_hrx_override,
+                                      const std::string& external_hrx_version,
+                                      const SdkRelease& release);
 
 // So a bundle found by search registers like the curated rows Lemonade ships.
 std::vector<std::string> suggested_labels(const json& info, const std::string& name);

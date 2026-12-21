@@ -217,10 +217,15 @@ void check_launch_contract() {
           loom::build_server_argv("/run", 1, "", {"--pool_backing=fixed", loom::kPreloadFlag}, "") ==
               std::vector<std::string>({"--model=/run/model.json", "--listen=127.0.0.1:1", device,
                                         "--pool_backing=fixed", "--parameter_mode=preload"}));
-    check("A custom device and memory size follow the defaults, so they win",
-          loom::build_server_argv("/run", 1, "", {}, "--device=amdgpu://1 --memory_bytes=16gib", "completion_spin_ns=123") ==
-              std::vector<std::string>({"--model=/run/model.json", "--listen=127.0.0.1:1", device + "?completion_spin_ns=123",
-                                        "--device=amdgpu://1", "--memory_bytes=16gib"}));
+    check("A custom --device replaces the default device flag instead of duplicating it",
+          loom::build_server_argv("/run", 1, "", {}, "--device=amdgpu://1 --memory_bytes=16gib",
+                                  "completion_spin_ns=123") ==
+                  std::vector<std::string>({"--model=/run/model.json", "--listen=127.0.0.1:1",
+                                            "--device=amdgpu://1", "--memory_bytes=16gib"}) &&
+              loom::build_server_argv("/run", 1, "", {}, "--device amdgpu://1",
+                                      "completion_spin_ns=123") ==
+                  std::vector<std::string>({"--model=/run/model.json", "--listen=127.0.0.1:1",
+                                            "--device", "amdgpu://1"}));
 
     for (const std::string custom : {"--listen=0.0.0.0:80", "--model=other.json",
                                      "--devices=d.json", "--preset=x",
@@ -366,6 +371,106 @@ void check_device_targets() {
     const auto no_info = loom::select_bundle_target(r9700_only, json());
     check("A bundle without info.json uses generic defaults",
           no_info.target.empty() && no_info.rejected.empty());
+
+    const loom::CandidateList mixed_identities = {
+        {"gfx1150", "110500", 0.0, "linux_device:226:128"},
+        {"gfx1201", "120001", 32.0, "linux_device:226:129"},
+    };
+    const json reject_igpu_support_dgpu =
+        json::parse(R"({"devices":{"gfx1150":{"state":"unsupported"},"radeon-r9700":{}}})");
+    const auto bound_dgpu = loom::select_bundle_target(mixed_identities, reject_igpu_support_dgpu);
+    check("Mixed selection carries matched GPU assignment and records rejected sibling",
+          bound_dgpu.target == loom::kRadeonR9700Target && bound_dgpu.rejected.empty() &&
+              bound_dgpu.hal_assignment == "linux_device:226:129" &&
+              bound_dgpu.rejected_candidate == "gfx1150");
+
+    const loom::CandidateList mixed_sh_identities = {
+        {"gfx1151", "110501", 0.0, "windows_adapter:0000000000010001:0"},
+        {"gfx1201", "120001", 32.0, "windows_adapter:0000000000010002:0"},
+    };
+    const auto bound_igpu = loom::select_bundle_target(mixed_sh_identities, info);
+    check("Accepted first GPU still detects a rejected second GPU",
+          bound_igpu.target == loom::kStrixHaloTarget && bound_igpu.rejected.empty() &&
+              bound_igpu.hal_assignment == "windows_adapter:0000000000010001:0" &&
+              bound_igpu.rejected_candidate == loom::kRadeonR9700Target);
+
+    check("HAL_AMD_GPU_ASSIGNMENT requires Loom SDK >= 0.2.0 or development",
+          !loom::runtime_supports_gpu_assignment("0.1.0") &&
+              !loom::runtime_supports_gpu_assignment("v0.1.0") &&
+              !loom::runtime_supports_gpu_assignment("detected") &&
+              !loom::runtime_supports_gpu_assignment("unknown") &&
+              !loom::runtime_supports_gpu_assignment("") &&
+              loom::runtime_supports_gpu_assignment("0.2.0") &&
+              loom::runtime_supports_gpu_assignment("v0.2.0rc1") &&
+              loom::runtime_supports_gpu_assignment("v0.3.0") &&
+              loom::runtime_supports_gpu_assignment("development"));
+
+    check("--parameter_mode=preload is only used on Loom SDK < 0.3.0",
+          loom::runtime_supports_preload("0.1.0") &&
+              loom::runtime_supports_preload("v0.1.0") &&
+              loom::runtime_supports_preload("0.2.0") &&
+              loom::runtime_supports_preload("v0.2.1") &&
+              !loom::runtime_supports_preload("0.3.0") &&
+              !loom::runtime_supports_preload("v0.3.0") &&
+              !loom::runtime_supports_preload("v0.3.0-rc1") &&
+              !loom::runtime_supports_preload("0.4.0") &&
+              !loom::runtime_supports_preload("development") &&
+              !loom::runtime_supports_preload("detected") &&
+              !loom::runtime_supports_preload("unknown") &&
+              !loom::runtime_supports_preload(""));
+
+    const auto default_qs = loom::default_quick_start(json::parse(R"({"presets":{"chat":{}}})"));
+    check("Default quick start strips --parameter_mode=preload on Loom SDK >= 0.3.0",
+          loom::serve_args(default_qs, loom::runtime_supports_preload("0.3.0"), "").empty() &&
+              loom::serve_args(default_qs, loom::runtime_supports_preload("development"), "")
+                  .empty() &&
+              loom::serve_args(default_qs, loom::runtime_supports_preload("0.2.0"), "") ==
+                  std::vector<std::string>({loom::kPreloadFlag}));
+
+    const auto single_plan = loom::resolve_gpu_assignment(1, bound_dgpu, "", true);
+    check("Single-GPU hosts do not set HAL_AMD_GPU_ASSIGNMENT",
+          single_plan.assignment.empty() && single_plan.error.empty());
+
+    const auto multi_bound = loom::resolve_gpu_assignment(2, bound_dgpu, "", true);
+    check("Mixed-GPU hosts bind loom-serve to the accepted GPU on SDK >= 0.2.0",
+          multi_bound.assignment == "linux_device:226:129" && multi_bound.error.empty());
+
+    const auto multi_win_bound = loom::resolve_gpu_assignment(2, bound_igpu, "", true);
+    check("Windows mixed-GPU hosts bind via windows_adapter LUID",
+          multi_win_bound.assignment == "windows_adapter:0000000000010001:0" &&
+              multi_win_bound.error.empty());
+
+    const auto multi_old_sdk = loom::resolve_gpu_assignment(2, bound_dgpu, "", false);
+    check("Mixed-GPU host with rejected sibling refuses launch when runtime cannot bind",
+          multi_old_sdk.assignment.empty() && !multi_old_sdk.error.empty());
+
+    const auto multi_no_id = loom::resolve_gpu_assignment(2, mixed_rejected_igpu, "", true);
+    check("Mixed-GPU host with rejected sibling refuses launch when native identity is unavailable",
+          multi_no_id.assignment.empty() && !multi_no_id.error.empty());
+
+    const auto multi_custom_device =
+        loom::resolve_gpu_assignment(2, bound_dgpu, "--device=amdgpu://1", false);
+    const auto multi_custom_device_space =
+        loom::resolve_gpu_assignment(2, bound_dgpu, "--device amdgpu://1", true);
+    check("Explicit --device in loom_args bypasses HAL_AMD_GPU_ASSIGNMENT",
+          multi_custom_device.assignment.empty() && multi_custom_device.error.empty() &&
+              multi_custom_device_space.assignment.empty() &&
+              multi_custom_device_space.error.empty());
+
+    const auto multi_external_env = loom::resolve_gpu_assignment(2, bound_dgpu, "", true, true);
+    check("External HAL device env vars bypass Lemonade HAL_AMD_GPU_ASSIGNMENT",
+          multi_external_env.assignment.empty() && multi_external_env.error.empty());
+
+    const auto multi_both_supported = loom::select_bundle_target(
+        mixed_sh_identities, json::parse(R"({"devices":{"strix-halo":{},"radeon-r9700":{}}})"));
+    const auto both_supported_plan =
+        loom::resolve_gpu_assignment(2, multi_both_supported, "", true);
+    const auto both_supported_old =
+        loom::resolve_gpu_assignment(2, multi_both_supported, "", false);
+    check("Two supported GPUs bind when supported and fall through without error on SDK 0.1.0",
+          both_supported_plan.assignment == "windows_adapter:0000000000010001:0" &&
+              both_supported_plan.error.empty() && both_supported_old.assignment.empty() &&
+              both_supported_old.error.empty());
 }
 
 void check_request_contract() {
@@ -805,6 +910,32 @@ void check_system_backend() {
     check("HRX backend always selects managed HRX runtime",
           loom::resolve_runtime_choice("hrx", false, false, "v0.2.0", v020) ==
               loom::RuntimeChoice::ManagedHrx);
+
+    const loom::SdkRelease v010{"0.1.0", "v0.1.0"};
+    check("Effective runtime version uses system version when system runtime is chosen",
+          loom::effective_runtime_version(loom::RuntimeChoice::System, "v0.1.0", false, "", v020) ==
+                  "v0.1.0" &&
+              loom::effective_runtime_version(loom::RuntimeChoice::System, "v0.2.0", true, "v0.1.0",
+                                              v010) == "v0.2.0");
+    check("Effective runtime version uses external hrx_bin version over bundle release pin",
+          loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "", true, "v0.2.0",
+                                          v010) == "v0.2.0" &&
+              loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "", true,
+                                              "development", v010) == "development" &&
+              loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "", true, "v0.1.0",
+                                              v020) == "v0.1.0" &&
+              loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "", true, "unknown",
+                                              v020) == "unknown");
+    check("Effective runtime version uses bundle release version for managed HRX without override",
+          loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "v0.1.0", false, "",
+                                          v020) == "0.2.0" &&
+              loom::effective_runtime_version(loom::RuntimeChoice::ManagedHrx, "v0.2.0", false, "",
+                                              v010) == "0.1.0");
+    check("External hrx_bin version controls GPU assignment capability regardless of bundle pin",
+          loom::runtime_supports_gpu_assignment(loom::effective_runtime_version(
+              loom::RuntimeChoice::ManagedHrx, "", true, "v0.2.0", v010)) &&
+              !loom::runtime_supports_gpu_assignment(loom::effective_runtime_version(
+                  loom::RuntimeChoice::ManagedHrx, "", true, "v0.1.0", v020)));
 
     lemon::BackendManager backend_manager;
     check("loom:system omits release_url from BackendManager",

@@ -379,22 +379,66 @@ TargetSelection select_bundle_target(const CandidateList& candidates, const json
         return {};
     }
 
+    TargetSelection result;
     for (const auto& candidate : candidates) {
         const std::string target =
             device_target(candidate.arch, candidate.gpu_name, candidate.vram_gb);
-        if (!target.empty() && bundle_supports_target(info, target)) {
-            return {target, ""};
+        if (target.empty()) continue;
+        if (result.target.empty() && bundle_supports_target(info, target)) {
+            result.target = target;
+            result.hal_assignment = candidate.hal_assignment;
+        } else if (result.rejected_candidate.empty() &&
+                   target_explicitly_rejected(info, target)) {
+            result.rejected_candidate = target;
         }
     }
 
-    // Without a supported match, preserve any explicit rejection because
-    // loom-serve receives `--device=amdgpu://` without a device exclusion.
-    for (const auto& candidate : candidates) {
-        const std::string target =
-            device_target(candidate.arch, candidate.gpu_name, candidate.vram_gb);
-        if (!target.empty() && target_explicitly_rejected(info, target)) {
-            return {"", target};
+    if (result.target.empty()) {
+        result.rejected = result.rejected_candidate;
+    }
+    return result;
+}
+
+bool runtime_supports_gpu_assignment(const std::string& runtime_version) {
+    if (runtime_version == "development") return true;
+    const utils::Version parsed = utils::Version::parse(runtime_version);
+    static const utils::Version kMinVersion = utils::Version::parse("0.2.0");
+    return !parsed.empty() && parsed >= kMinVersion;
+}
+
+bool runtime_supports_preload(const std::string& runtime_version) {
+    const utils::Version parsed = utils::Version::parse(runtime_version);
+    static const utils::Version kRemovedIn = utils::Version::parse("0.3.0");
+    return !parsed.empty() && parsed < kRemovedIn;
+}
+
+GpuAssignmentPlan resolve_gpu_assignment(std::size_t candidate_count,
+                                         const TargetSelection& selection,
+                                         const std::string& custom_args,
+                                         bool runtime_supports_assignment,
+                                         bool external_device_env) {
+    if (candidate_count <= 1 || external_device_env || selection.target.empty()) {
+        return {};
+    }
+    if (!custom_args.empty()) {
+        const auto custom_args_map =
+            utils::build_custom_args_map(utils::parse_custom_args(custom_args));
+        if (custom_args_map.count("--device") > 0) {
+            return {};
         }
+    }
+    if (runtime_supports_assignment && !selection.hal_assignment.empty()) {
+        return {selection.hal_assignment, ""};
+    }
+    if (!selection.rejected_candidate.empty()) {
+        const std::string reason =
+            !runtime_supports_assignment
+                ? "the selected Loom runtime does not support HAL_AMD_GPU_ASSIGNMENT"
+                : "Lemonade could not determine the native AMD HAL identity for " +
+                      selection.target;
+        return {"", "this host also has an unsupported AMD GPU (" + selection.rejected_candidate +
+                        ") and " + reason +
+                        "; pass --device=... in loom_args to select a GPU explicitly"};
     }
     return {};
 }
@@ -507,23 +551,28 @@ std::vector<std::string> build_server_argv(const std::string& model_dir, int por
                                            const std::vector<std::string>& serve_args,
                                            const std::string& custom_args,
                                            const std::string& device_query) {
-    std::vector<std::string> argv = {
-        "--model=" + model_dir + "/" + kCardFile,
-        "--listen=127.0.0.1:" + std::to_string(port),
-        "--device=amdgpu://" + (device_query.empty() ? "" : "?" + device_query),
-    };
-    if (!preset.empty()) argv.push_back("--preset=" + preset);
-    argv.insert(argv.end(), serve_args.begin(), serve_args.end());
-
+    std::vector<std::string> parsed_custom_args;
+    bool has_custom_device = false;
     if (!custom_args.empty()) {
         const std::string error =
             utils::validate_custom_args(custom_args, reserved_custom_arg_flags());
         if (!error.empty()) {
             throw std::invalid_argument("Invalid custom loom-serve arguments:\n" + error);
         }
-        const auto parsed = utils::parse_custom_args(custom_args);
-        argv.insert(argv.end(), parsed.begin(), parsed.end());
+        parsed_custom_args = utils::parse_custom_args(custom_args);
+        has_custom_device = utils::build_custom_args_map(parsed_custom_args).count("--device") > 0;
     }
+
+    std::vector<std::string> argv = {
+        "--model=" + model_dir + "/" + kCardFile,
+        "--listen=127.0.0.1:" + std::to_string(port),
+    };
+    if (!has_custom_device) {
+        argv.push_back("--device=amdgpu://" + (device_query.empty() ? "" : "?" + device_query));
+    }
+    if (!preset.empty()) argv.push_back("--preset=" + preset);
+    argv.insert(argv.end(), serve_args.begin(), serve_args.end());
+    argv.insert(argv.end(), parsed_custom_args.begin(), parsed_custom_args.end());
     return argv;
 }
 
@@ -656,6 +705,20 @@ RuntimeChoice resolve_runtime_choice(const std::string& requested_backend,
     return system_version_matches_release(system_version, release)
         ? RuntimeChoice::System
         : RuntimeChoice::ManagedHrx;
+}
+
+std::string effective_runtime_version(RuntimeChoice choice,
+                                      const std::string& system_version,
+                                      bool has_external_hrx_override,
+                                      const std::string& external_hrx_version,
+                                      const SdkRelease& release) {
+    if (choice == RuntimeChoice::System) {
+        return system_version;
+    }
+    if (has_external_hrx_override) {
+        return external_hrx_version;
+    }
+    return release.version;
 }
 
 std::vector<std::string> suggested_labels(const json& info, const std::string& name) {

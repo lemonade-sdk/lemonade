@@ -28,10 +28,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -302,22 +305,36 @@ void mark_quick_start_refresh_checked(const fs::path& dir, const std::string& ta
 
 loom::CandidateList detect_amd_gpus();
 
+bool has_external_loom_device_env() {
+    return std::getenv("HAL_AMD_GPU_ASSIGNMENT") != nullptr ||
+           std::getenv("HAL_VISIBLE_AMDGPU_DEVICES") != nullptr;
+}
+
+struct FetchPreflight {
+    loom::CandidateList candidates;
+    std::string custom_args;
+    std::function<bool(const fs::path& config_path, const json& info)> runtime_supports_assignment;
+};
+
 class BundlePlans final : public models::RegistryPlanProvider {
 public:
-    explicit BundlePlans(bool for_load) : for_load_(for_load) {}
+    explicit BundlePlans(bool for_load, std::optional<FetchPreflight> preflight = std::nullopt)
+        : for_load_(for_load), preflight_(std::move(preflight)) {}
 
     bool managed_only() const override { return for_load_; }
 
     models::DownloadPlan metadata(const models::RegistryPlanContext& ctx) const override {
         const auto& listing = ctx.listing;
         models::DownloadPlan plan{ctx.snapshot, {}};
-        for (const std::string name : {loom::kCardFile, loom::kLockFile, loom::kInfoFile}) {
-            if (name == loom::kInfoFile && !for_load_) continue;
+        for (const std::string name :
+             {loom::kCardFile, loom::kLockFile, loom::kInfoFile, loom::kConfigFile}) {
+            const bool optional = (name == loom::kInfoFile || name == loom::kConfigFile);
+            if (optional && !for_load_) continue;
             const auto it = std::find_if(listing.files.begin(), listing.files.end(),
                 [&](const RegistryFile& file) { return !file.directory && file.path == name; });
             if (it != listing.files.end()) {
                 plan.files.push_back(bundle_download(ctx, *it));
-            } else if (name != loom::kInfoFile) {
+            } else if (!optional) {
                 throw std::runtime_error(listing.repo_id + " is not a Loom bundle: it has no " + name);
             }
         }
@@ -327,13 +344,27 @@ public:
     models::DownloadPlan payload(const models::RegistryPlanContext& ctx) override {
         const auto& listing = ctx.listing;
         const auto dir = utils::path_from_utf8(ctx.snapshot);
-        if (for_load_ && fs::exists(dir / loom::kInfoFile)) {
+        if (preflight_ && fs::exists(dir / loom::kInfoFile)) {
             const json info = read_info_file(dir);
             const loom::TargetSelection selection =
-                loom::select_bundle_target(detect_amd_gpus(), info);
+                loom::select_bundle_target(preflight_->candidates, info);
             if (!selection.rejected.empty()) {
                 throw std::runtime_error(listing.repo_id + " is not supported on this GPU (" +
                                          selection.rejected + ")");
+            }
+            if (preflight_->candidates.size() > 1 && !selection.target.empty() &&
+                !selection.rejected_candidate.empty()) {
+                const fs::path config_path =
+                    fs::exists(dir / loom::kConfigFile) ? (dir / loom::kConfigFile) : fs::path();
+                const bool runtime_supports_assignment =
+                    preflight_->runtime_supports_assignment &&
+                    preflight_->runtime_supports_assignment(config_path, info);
+                const loom::GpuAssignmentPlan gpu_assignment = loom::resolve_gpu_assignment(
+                    preflight_->candidates.size(), selection, preflight_->custom_args,
+                    runtime_supports_assignment, has_external_loom_device_env());
+                if (!gpu_assignment.error.empty()) {
+                    throw std::runtime_error(listing.repo_id + ": " + gpu_assignment.error);
+                }
             }
         }
         const auto card = read_json_file(dir / loom::kCardFile);
@@ -341,7 +372,11 @@ public:
         models::DownloadPlan plan{ctx.snapshot, {}};
         for (const auto& file : listing.files) {
             if (file.directory || file.path == ".gitattributes" || file.path == loom::kCardFile ||
-                file.path == loom::kLockFile || (for_load_ && file.path == loom::kInfoFile)) continue;
+                file.path == loom::kLockFile ||
+                (for_load_ &&
+                 (file.path == loom::kInfoFile || file.path == loom::kConfigFile))) {
+                continue;
+            }
             if (!loom::is_contained_relative_path(file.path)) {
                 throw std::runtime_error("Loom bundle file escapes its folder: " + file.path);
             }
@@ -415,6 +450,7 @@ private:
     }
 
     bool for_load_;
+    std::optional<FetchPreflight> preflight_;
     loom::BundlePlan bundle_;
 };
 
@@ -434,7 +470,8 @@ loom::CandidateList detect_amd_gpus() {
                 arch = identify_rocm_arch_from_name(gpu.name);
             } catch (const std::exception&) {
             }
-            candidates.push_back({std::move(arch), gpu.name, gpu.vram_gb});
+            candidates.push_back(
+                {std::move(arch), gpu.name, gpu.vram_gb, gpu.amd_hal_identity});
         }
     } catch (...) {
     }
@@ -483,7 +520,7 @@ std::string diagnose_startup_failure(const ServerCommand& command) {
                 lines.push_back(line);
                 return true;
             },
-            "", kProbeSeconds);
+            "", kProbeSeconds, /*capture_stderr=*/true, command.env);
     } catch (const std::exception& error) {
         LOG(WARNING, "Loom") << "Could not re-run loom-serve to diagnose its startup failure: "
                              << error.what() << std::endl;
@@ -574,15 +611,15 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const loom::CandidateList candidates = require_amd_gpus();
     device_type_ = DEVICE_GPU;
 
-    bool has_external_hrx_override = false;
-    if (!explicit_backend && loom_backend == "system") {
-        try {
-            has_external_hrx_override = is_runnable_external_binary(
-                BackendUtils::find_external_backend_binary("loom", kBackend));
-        } catch (const std::exception&) {
-            has_external_hrx_override = false;
-        }
+    std::string external_hrx_program;
+    try {
+        external_hrx_program = BackendUtils::find_external_backend_binary("loom", kBackend);
+    } catch (const std::exception&) {
+        external_hrx_program.clear();
     }
+    const bool has_external_hrx_override =
+        !explicit_backend && loom_backend == "system" &&
+        is_runnable_external_binary(external_hrx_program);
 
     std::string system_program;
     if (loom_backend == "system") {
@@ -600,10 +637,83 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         throw std::runtime_error("Loom has no '" + loom_backend + "' backend");
     }
 
+    std::optional<std::string> cached_system_version;
+    const auto probe_system_version = [&]() -> const std::string& {
+        if (!cached_system_version.has_value()) {
+            cached_system_version =
+                system_program.empty() ? std::string() : system_loom_version(system_program);
+        }
+        return *cached_system_version;
+    };
+
+    std::optional<std::string> cached_external_hrx_version;
+    const auto probe_external_hrx_version = [&]() -> const std::string& {
+        if (!cached_external_hrx_version.has_value()) {
+            cached_external_hrx_version = external_hrx_program.empty()
+                ? std::string()
+                : system_loom_version(external_hrx_program);
+        }
+        return *cached_external_hrx_version;
+    };
+
+    struct ResolvedRuntime {
+        loom::RuntimeChoice choice = loom::RuntimeChoice::ManagedHrx;
+        loom::SdkRelease release;
+        bool has_release = false;
+        std::string system_version;
+        std::string runtime_version;
+    };
+
+    const auto resolve_runtime = [&](const fs::path& config_path, const json& info_json) {
+        const auto read_optional_config = [&]() {
+            return !config_path.empty() && fs::exists(config_path) ? read_json_file(config_path)
+                                                                   : json();
+        };
+        ResolvedRuntime resolved;
+        if (loom_backend == "system" && explicit_backend) {
+            resolved.choice = loom::RuntimeChoice::System;
+            resolved.system_version = probe_system_version();
+            resolved.runtime_version = resolved.system_version;
+            try {
+                resolved.release = loom::sdk_release(read_optional_config(), info_json);
+                resolved.has_release = true;
+            } catch (const std::exception&) {
+            }
+            return resolved;
+        }
+
+        resolved.release = loom::sdk_release(read_optional_config(), info_json);
+        resolved.has_release = true;
+        if (loom_backend == "system" && !system_program.empty()) {
+            resolved.system_version = probe_system_version();
+        }
+        const loom::RuntimeChoice choice = loom::resolve_runtime_choice(
+            loom_backend, explicit_backend, has_external_hrx_override, resolved.system_version,
+            resolved.release);
+        resolved.choice = (choice == loom::RuntimeChoice::System && !system_program.empty())
+            ? loom::RuntimeChoice::System
+            : loom::RuntimeChoice::ManagedHrx;
+        const bool uses_external_hrx =
+            resolved.choice == loom::RuntimeChoice::ManagedHrx && !external_hrx_program.empty();
+        resolved.runtime_version = loom::effective_runtime_version(
+            resolved.choice, resolved.system_version, uses_external_hrx,
+            uses_external_hrx ? probe_external_hrx_version() : std::string(), resolved.release);
+        return resolved;
+    };
+
     const utils::CancelToken cancel{load_cancel_flag()};
+    const std::string loom_args = options.get_option("loom_args").get<std::string>();
     const auto fetch = [&] {
         require_huggingface(model_manager_->download_source_for(model_info));
-        BundlePlans plans(/*for_load=*/true);
+        FetchPreflight preflight;
+        preflight.candidates = candidates;
+        preflight.custom_args = loom_args;
+        preflight.runtime_supports_assignment = [&](const fs::path& config_path,
+                                                    const json& info_json) {
+            return loom::runtime_supports_gpu_assignment(
+                resolve_runtime(config_path, info_json).runtime_version);
+        };
+        BundlePlans plans(/*for_load=*/true, std::move(preflight));
         model_manager_->fetch_for_load(model_info, plans, cancel);
     };
     const bool fetched = !bundle_complete(checkpoint);
@@ -655,55 +765,51 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         mark_quick_start_refresh_checked(dir, selection.target);
     }
 
-    constexpr bool kPreload = true;
-    const std::string loom_args = options.get_option("loom_args").get<std::string>();
     const loom::QuickStart quick_start =
         loom::resolve_quick_start(card, info, selection.target);
-    const std::vector<std::string> serve_args = loom::serve_args(quick_start, kPreload, loom_args);
 
     port_ = choose_port();
     ServerCommand command;
-    const fs::path config = dir / loom::kConfigFile;
-    if (loom_backend == "system" && explicit_backend) {
-        try {
-            const auto release =
-                loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
-            const std::string system_version = system_loom_version(system_program);
-            if (!loom::system_version_matches_release(system_version, release)) {
-                LOG(WARNING, "Loom")
-                    << "System loom-serve version (" << system_version << ") does not match "
-                    << model_name << "'s required Loom SDK (" << release.tag
-                    << "); continuing because loom:system was explicitly selected" << std::endl;
-            }
-        } catch (const std::exception&) {
+    const ResolvedRuntime resolved = resolve_runtime(dir / loom::kConfigFile, info);
+    const std::vector<std::string> serve_args = loom::serve_args(
+        quick_start, loom::runtime_supports_preload(resolved.runtime_version), loom_args);
+    const loom::GpuAssignmentPlan gpu_assignment = loom::resolve_gpu_assignment(
+        candidates.size(), selection, loom_args,
+        loom::runtime_supports_gpu_assignment(resolved.runtime_version),
+        has_external_loom_device_env());
+    if (!gpu_assignment.error.empty()) {
+        throw std::runtime_error(model_name + ": " + gpu_assignment.error);
+    }
+    if (resolved.choice == loom::RuntimeChoice::System) {
+        if (explicit_backend && resolved.has_release &&
+            !loom::system_version_matches_release(resolved.runtime_version, resolved.release)) {
+            LOG(WARNING, "Loom")
+                << "System loom-serve version (" << resolved.runtime_version
+                << ") does not match " << model_name << "'s required Loom SDK ("
+                << resolved.release.tag
+                << "); continuing because loom:system was explicitly selected" << std::endl;
         }
         command.program = system_program;
         set_active_backend("system");
     } else {
-        const auto release = loom::sdk_release(fs::exists(config) ? read_json_file(config) : json(), info);
-        const std::string system_version =
-            (loom_backend == "system" && !system_program.empty())
-                ? system_loom_version(system_program)
-                : std::string();
-        const loom::RuntimeChoice runtime = loom::resolve_runtime_choice(
-            loom_backend, explicit_backend, has_external_hrx_override, system_version, release);
-        if (runtime == loom::RuntimeChoice::System && !system_program.empty()) {
-            command.program = system_program;
-            set_active_backend("system");
-        } else {
-            if (loom_backend == "system" && has_external_hrx_override) {
-                LOG(INFO, "Loom") << "Using explicit loom.hrx_bin override instead of auto-selected "
-                                     "loom:system backend"
-                                  << std::endl;
-            } else if (loom_backend == "system" && !system_program.empty()) {
-                LOG(INFO, "Loom") << "System loom-serve version (" << system_version
-                                  << ") does not match " << model_name << "'s required Loom SDK ("
-                                  << release.tag << "); falling back to managed loom:hrx backend"
-                                  << std::endl;
-            }
-            command.program = backend_manager_->ensure_loom_release(release, load_cancel_flag());
-            set_active_backend(kBackend);
+        if (loom_backend == "system" && has_external_hrx_override) {
+            LOG(INFO, "Loom") << "Using explicit loom.hrx_bin override instead of auto-selected "
+                                 "loom:system backend"
+                              << std::endl;
+        } else if (loom_backend == "system" && !system_program.empty()) {
+            LOG(INFO, "Loom") << "System loom-serve version (" << resolved.system_version
+                              << ") does not match " << model_name << "'s required Loom SDK ("
+                              << resolved.release.tag
+                              << "); falling back to managed loom:hrx backend" << std::endl;
         }
+        command.program =
+            backend_manager_->ensure_loom_release(resolved.release, load_cancel_flag());
+        set_active_backend(kBackend);
+    }
+    if (!gpu_assignment.assignment.empty()) {
+        command.env.push_back({"HAL_AMD_GPU_ASSIGNMENT", gpu_assignment.assignment});
+        LOG(INFO, "Loom") << "Binding loom-serve to " << selection.target << " via "
+                          << gpu_assignment.assignment << std::endl;
     }
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
