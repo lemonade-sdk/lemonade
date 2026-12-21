@@ -195,6 +195,8 @@ public:
                        const utils::CancelToken& cancel, bool allow_backend_args);
 
     // Download a model
+    void ensure_downloaded_for_load(const std::string& name, ModelInfo& info, bool do_not_upgrade = false,
+                                    const utils::CancelToken& cancel = utils::CancelToken());
     void download_registered_model(const ModelInfo& info,
                                 bool do_not_upgrade = false,
                                 DownloadProgressCallback progress_callback = nullptr,

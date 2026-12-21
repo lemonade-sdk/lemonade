@@ -244,6 +244,7 @@ set(LEMON_BACKENDS
     "onnxruntime|onnxruntime"
     "trellis|trellis"
     "openmoss|openmoss"
+    "sglang|sglang"
 )
 
 # ============================================================
@@ -1190,7 +1191,9 @@ set(LEMON_BACKEND_DESCRIPTOR_SOURCES
 set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_ops.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/openai_proxy_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/python_env.cpp)
 foreach(_backend_entry ${LEMON_BACKENDS})
     string(REPLACE "|" ";" _backend_parts "${_backend_entry}")
     list(GET _backend_parts 1 _backend_stem)
@@ -4232,6 +4235,22 @@ if(BUILD_TESTING AND EXISTS "${_VLLM_CDNA_TEST_SRC}")
     else()
         add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
     endif()
+endif()
+
+# sglang:rocm: profile validation, the locked-environment install state machine,
+# device/argument policy, and a launch/proxy/unload cycle against a fake child.
+set(_SGLANG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_sglang_backend.cpp")
+if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_executable(test_sglang_backend test/cpp/test_sglang_backend.cpp)
+    target_link_libraries(test_sglang_backend PRIVATE lemonade-server-core)
+    target_compile_definitions(test_sglang_backend PRIVATE
+        SGLANG_PROFILE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/fixtures/sglang_profiles.json"
+    )
+    add_dependencies(test_sglang_backend copy_resources)
+    add_cpp_ci_test(SGLangBackendTest CI ON
+        COMMAND test_sglang_backend ${Python3_EXECUTABLE}
+        TIMEOUT 300)
 endif()
 
 # llamacpp gfx950 (MI350) install gate: only the Linux + stable-channel asset is

@@ -173,6 +173,7 @@ const RECIPE_BADGES: Record<string, string> = {
   llamacpp: 'llama.cpp',
   strata: 'Strata',
   vllm: 'vLLM',
+  sglang: 'SGLang',
   moonshine: 'Moonshine',
   acestep: 'ACE-Step',
   thinksound: 'ThinkSound',
@@ -188,7 +189,7 @@ type CustomCheckpointExample = { key: string; label: string; checkpoint: string;
 
 type CustomRecipeSuggestion = { checkpoint: string; note: string; extraCheckpoints?: CustomCheckpointExample[] };
 
-const CUSTOM_LLM_RECIPE_ORDER = ['llamacpp', 'strata', 'flm', 'ryzenai-llm', 'vllm'];
+const CUSTOM_LLM_RECIPE_ORDER = ['llamacpp', 'strata', 'flm', 'ryzenai-llm', 'vllm', 'sglang'];
 
 const CUSTOM_RECIPE_SUGGESTIONS: Record<string, CustomRecipeSuggestion> = {
   strata: {
@@ -210,6 +211,10 @@ const CUSTOM_RECIPE_SUGGESTIONS: Record<string, CustomRecipeSuggestion> = {
   vllm: {
     checkpoint: 'Qwen/Qwen3-4B',
     note: 'Upstream Hugging Face transformer checkpoint; vLLM loads the repo directly.',
+  },
+  sglang: {
+    checkpoint: 'Qwen/Qwen3-0.6B',
+    note: 'Hugging Face text checkpoint; Lemonade downloads it and SGLang loads the local copy.',
   },
   flm: {
     checkpoint: 'qwen3-0.6b-FLM',
@@ -348,6 +353,7 @@ const CUSTOM_RECIPE_CAPABILITIES: Record<string, CustomModelCapability[]> = {
   strata: ['chat'],
   llamacpp: ['chat', 'omni', 'embedding', 'reranking'],
   vllm: ['chat', 'omni'],
+  sglang: ['chat'],
   flm: ['chat', 'omni'],
   'ryzenai-llm': ['chat', 'omni'],
   'sd-cpp': ['image'],
@@ -374,7 +380,9 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
       'audio-generation': ['audio-generation'],
       '3d': ['model3d'],
     };
-    return [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    const capabilities = [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
+    // SGLang starts with --disable-multimodal, so its chat mode takes no images.
+    return recipe === 'sglang' ? capabilities.filter(c => c !== 'omni') : capabilities;
   }
   const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
   if (explicit) return explicit;
