@@ -1,0 +1,172 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/vulkan": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "mmproj": "unsloth/Qwen3.6-35B-A3B-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Qwen3.6-35B-A3B-GGUF",
+      "results": [
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 3696.142712,
+                "mean": 3690.0523359999993,
+                "min": 3681.752121,
+                "p50": 3692.262175,
+                "p95": 3695.7546582999994
+              },
+              "failed_runs": 0,
+              "input_tokens": 3216,
+              "memory_peak_gb": 25.2,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 1065.0646539947377,
+                "mean": 1061.703914276746,
+                "method": "backend",
+                "min": 1059.8093661311818,
+                "p50": 1060.2377227043182,
+                "p95": 1064.5819608656957,
+                "samples": 3
+              },
+              "tps": {
+                "max": 29.10869185538802,
+                "mean": 29.069937092082068,
+                "method": "backend",
+                "min": 29.01742419961544,
+                "p50": 29.08369522124273,
+                "p95": 29.10619219197349,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 3034.508,
+                "mean": 3029.1083333333336,
+                "method": "backend_prefill",
+                "min": 3019.535,
+                "p50": 3033.282,
+                "p95": 3034.3854,
+                "samples": 3
+              },
+              "vram_peak_gb": 22.468334197998047
+            }
+          ]
+        },
+        {
+          "backend": "vulkan",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 23758.054758,
+                "mean": 23660.629155666666,
+                "min": 23604.853977,
+                "p50": 23618.978732,
+                "p95": 23744.147155399998
+              },
+              "failed_runs": 0,
+              "input_tokens": 24796,
+              "memory_peak_gb": 25.8,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 1084.5989831294032,
+                "mean": 1084.4863618266616,
+                "method": "backend",
+                "min": 1084.3642942750237,
+                "p50": 1084.4958080755575,
+                "p95": 1084.5886656240186,
+                "samples": 3
+              },
+              "tps": {
+                "max": 26.558568632932626,
+                "mean": 26.210807580722946,
+                "method": "backend",
+                "min": 25.986957282913167,
+                "p50": 26.08689682632305,
+                "p95": 26.511401452271667,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 22866.854,
+                "mean": 22864.28033333333,
+                "method": "backend_prefill",
+                "min": 22861.906,
+                "p50": 22864.081,
+                "p95": 22866.576699999998,
+                "samples": 3
+              },
+              "vram_peak_gb": 23.116687774658203
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-21T04:54:06Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "rothers and 1 sister. This means there are 4 girls in total in the family: Alice herself and her 1 sister.\n\nFrom the perspective of any one of Alice's brothers, his sisters are all the female siblings in the family. Since there are 4 girls (Alice + her sister), each brother has 4 sisters.\n\nAnswer: 4",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-21T04:54:06Z",
+  "fork_id": "llamacpp-upstream-vulkan",
+  "fork_label": "llama.cpp Vulkan (upstream reference)",
+  "fork_repo": "ggml-org/llama.cpp",
+  "fork_version": "b13559",
+  "rocm_version": null,
+  "fork_backend": "vulkan",
+  "experimental": false,
+  "run_id": "50712078378",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/50712078378",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s03-d07-156484712310"
+}

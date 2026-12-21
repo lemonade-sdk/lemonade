@@ -1,0 +1,174 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+        "mmproj": "unsloth/gemma-4-E4B-it-GGUF:mmproj-F16.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "Gemma-4-E4B-it-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 1571.780686,
+                "mean": 1570.8263903333334,
+                "min": 1570.02808,
+                "p50": 1570.670405,
+                "p95": 1571.6696579
+              },
+              "failed_runs": 0,
+              "input_tokens": 3125,
+              "memory_peak_gb": 10.6,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 2596.9428373407973,
+                "mean": 2595.679823482602,
+                "method": "backend",
+                "min": 2594.9998297680113,
+                "p50": 2595.096803338997,
+                "p95": 2596.758233940617,
+                "samples": 3
+              },
+              "tps": {
+                "max": 53.208023769984514,
+                "mean": 53.10279320868553,
+                "method": "backend",
+                "min": 53.03929094842626,
+                "p50": 53.06106490764582,
+                "p95": 53.19332788375064,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1204.239,
+                "mean": 1203.9236666666668,
+                "method": "backend_prefill",
+                "min": 1203.338,
+                "p50": 1204.194,
+                "p95": 1204.2345,
+                "samples": 3
+              },
+              "vram_peak_gb": 4.6472015380859375
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 10811.751832,
+                "mean": 10804.488229666666,
+                "min": 10791.321106,
+                "p50": 10810.391751,
+                "p95": 10811.6158239
+              },
+              "failed_runs": 0,
+              "input_tokens": 24041,
+              "memory_peak_gb": 11.2,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 2329.796724969246,
+                "mean": 2326.52323346372,
+                "method": "backend",
+                "min": 2324.6738001401322,
+                "p50": 2325.0991752817813,
+                "p95": 2329.3269700005,
+                "samples": 3
+              },
+              "tps": {
+                "max": 45.078388945830014,
+                "mean": 44.63394046272492,
+                "method": "backend",
+                "min": 44.345069995192056,
+                "p50": 44.47836244715269,
+                "p95": 45.01838629596229,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 10341.666,
+                "mean": 10333.455333333333,
+                "method": "backend_prefill",
+                "min": 10318.926,
+                "p50": 10339.774,
+                "p95": 10341.4768,
+                "samples": 3
+              },
+              "vram_peak_gb": 5.1107025146484375
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-21T03:00:57Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "reason-sisters",
+            "response": "Alice has 1 sister.\nAlice's brothers are male.\nThe total number of sisters in the family is 1 (Alice's sister).\nEach of Alice's brothers has the same sisters as Alice has sisters, which is 1.\n\nAnswer: 1",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [
+            "reason-batball"
+          ],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-21T03:00:57Z",
+  "fork_id": "llamacpp-rocm-stable",
+  "fork_label": "llama.cpp ROCm Stable (lemonade-sdk)",
+  "fork_repo": "lemonade-sdk/llama.cpp",
+  "fork_version": "b13546",
+  "rocm_version": "10.2.0",
+  "fork_backend": "rocm-stable",
+  "experimental": false,
+  "run_id": "50712078378",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/50712078378",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s03-d03-156484712261"
+}

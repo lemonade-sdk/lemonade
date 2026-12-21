@@ -1,0 +1,171 @@
+{
+  "hardware": {
+    "backends": {
+      "llamacpp/rocm": "b12973"
+    },
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpu": [
+      {
+        "integrated": true,
+        "name": "Radeon 8060S Graphics (gfx1151)",
+        "type": "amd",
+        "vram_gb": 0.5
+      }
+    ],
+    "lemonade_version": "2026.51.5",
+    "os": "linux",
+    "ram_gb": 124.94
+  },
+  "models": [
+    {
+      "checkpoints": {
+        "main": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF:NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_XL.gguf"
+      },
+      "config": {
+        "measurement_runs": 3,
+        "memory_tracking": true,
+        "warmup_runs": 1
+      },
+      "metrics_version": 2,
+      "model": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+      "results": [
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 4096,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 2147.080423,
+                "mean": 2142.7943739999996,
+                "min": 2137.103621,
+                "p50": 2144.199078,
+                "p95": 2146.7922885
+              },
+              "failed_runs": 0,
+              "input_tokens": 3174,
+              "memory_peak_gb": 28.1,
+              "name": "context-4k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 1671.1930338524528,
+                "mean": 1670.0009014165341,
+                "method": "backend",
+                "min": 1667.646553504186,
+                "p50": 1671.1631168929632,
+                "p95": 1671.1900421565038,
+                "samples": 3
+              },
+              "tps": {
+                "max": 84.68381736820524,
+                "mean": 82.99580959600647,
+                "method": "backend",
+                "min": 82.05110488290444,
+                "p50": 82.25250653690972,
+                "p95": 84.44068628507569,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 1903.281,
+                "mean": 1900.5996666666667,
+                "method": "backend_prefill",
+                "min": 1899.242,
+                "p50": 1899.276,
+                "p95": 1902.8805,
+                "samples": 3
+              },
+              "vram_peak_gb": 24.19641876220703
+            }
+          ]
+        },
+        {
+          "backend": "rocm",
+          "backend_args": "",
+          "ctx_size": 32768,
+          "recipe": "llamacpp",
+          "scenarios": [
+            {
+              "category": "long-context",
+              "duration_ms": {
+                "max": 15654.802225,
+                "mean": 15601.557827999999,
+                "min": 15532.894392,
+                "p50": 15616.976867,
+                "p95": 15651.019689199999
+              },
+              "failed_runs": 0,
+              "input_tokens": 24422,
+              "memory_peak_gb": 28.2,
+              "name": "context-32k",
+              "output_tokens": 20,
+              "pp_tps": {
+                "max": 1599.2913925026617,
+                "mean": 1592.4469628961724,
+                "method": "backend",
+                "min": 1586.8744907813848,
+                "p50": 1591.17500540447,
+                "p95": 1598.4797537928423,
+                "samples": 3
+              },
+              "tps": {
+                "max": 85.71686366507264,
+                "mean": 83.90446769334763,
+                "method": "backend",
+                "min": 82.52115147408836,
+                "p50": 83.47538794088186,
+                "p95": 85.49271609265357,
+                "samples": 3
+              },
+              "ttft_ms": {
+                "max": 15390.001,
+                "mean": 15336.306666666665,
+                "method": "backend_prefill",
+                "min": 15270.513,
+                "p50": 15348.406,
+                "p95": 15385.8415,
+                "samples": 3
+              },
+              "vram_peak_gb": 24.388042449951172
+            }
+          ]
+        }
+      ],
+      "timestamp": "2026-12-21T05:25:48Z",
+      "accuracy": {
+        "passed": 44,
+        "total": 45,
+        "score": 0.9778,
+        "questions_version": "7806a316d254",
+        "failures": [
+          {
+            "id": "turn-list",
+            "response": "milk",
+            "cut_off": false
+          }
+        ],
+        "errors": [],
+        "health": {
+          "nondeterministic": [],
+          "repeat_errors": [],
+          "empty_replies": 0,
+          "cut_off": 0
+        }
+      }
+    }
+  ],
+  "timestamp": "2026-12-21T05:25:48Z",
+  "fork_id": "halo-box-strix",
+  "fork_label": "llama.cpp Halo-box",
+  "fork_repo": "halo-box/strix-llama.cpp",
+  "fork_version": "b1094",
+  "rocm_version": "10.1.0a20260910",
+  "fork_backend": "halo-box-strix",
+  "experimental": true,
+  "run_id": "50712078378",
+  "run_url": "https://github.com/lemonade-sdk/lemonade/actions/runs/50712078378",
+  "commit": "a6eabf6ac27ee41b4dd94158013f409d4cabd852",
+  "lemonade_version": "v2026.51.5",
+  "runner": "ephemeral-devlab-x2-la03-s03-d07-156484712310"
+}
