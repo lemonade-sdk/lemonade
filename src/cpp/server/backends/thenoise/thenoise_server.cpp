@@ -140,9 +140,9 @@ int generate_random_seed() {
     return static_cast<int>(std::random_device{}() & 0x7fffffffU);
 }
 
-// Split a comma-separated LoRA spec string ("style:0.8,sub/detail:0.5") into an
-// array of trimmed entries. Empty input yields an empty array.
-json split_lora_specs(const std::string& specs) {
+// Split a comma-separated list ("style:0.8,sub/detail:0.5") into an array of
+// trimmed entries. Empty input yields an empty array.
+json split_comma_list(const std::string& specs) {
     json result = json::array();
     std::istringstream ss(specs);
     std::string item;
@@ -479,10 +479,29 @@ json TheNoiseServer::build_request(const std::string& kind, const json& request)
     // A request may pass an array or an "a:0.8,b" string; the recipe stores a string.
     if (supplied("lora_specs")) {
         body["lora_specs"] = request["lora_specs"].is_string()
-            ? split_lora_specs(request["lora_specs"].get<std::string>())
+            ? split_comma_list(request["lora_specs"].get<std::string>())
             : request["lora_specs"];
     } else if (auto specs = recipe_options_.string_option("lora_specs"); specs && !specs->empty()) {
-        body["lora_specs"] = split_lora_specs(*specs);
+        body["lora_specs"] = split_comma_list(*specs);
+    }
+
+    // The recipe string is comma-separated; "none" requests the empty list,
+    // which computes everything exactly. Omission or an empty string takes the
+    // model's default set. A request may also pass an array directly, where
+    // [] likewise disables every optimization.
+    const auto optimization_list = [](const std::string& value) {
+        return value == "none" ? json::array() : split_comma_list(value);
+    };
+    if (supplied("optimizations")) {
+        if (request["optimizations"].is_string()) {
+            if (!request["optimizations"].get_ref<const std::string&>().empty()) {
+                body["optimizations"] = optimization_list(request["optimizations"].get<std::string>());
+            }
+        } else {
+            body["optimizations"] = request["optimizations"];
+        }
+    } else if (auto stored = recipe_options_.string_option("optimizations"); stored && !stored->empty()) {
+        body["optimizations"] = optimization_list(*stored);
     }
 
     // Pass through every parameter this adapter does not map so native knobs
@@ -493,7 +512,7 @@ json TheNoiseServer::build_request(const std::string& kind, const json& request)
     std::set<std::string> handled{
         "prompt", "negative_prompt", "width", "height", "size",
         "steps", "cfg_scale", "seed", "sampler",
-        "sampling_method", "flow_shift", "lora_specs", "upscale",
+        "sampling_method", "flow_shift", "lora_specs", "optimizations", "upscale",
         "model", "ctx_size", "n",
     };
     for (const auto& opt : thenoise::descriptor.options) {

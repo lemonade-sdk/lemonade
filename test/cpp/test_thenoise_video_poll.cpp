@@ -177,6 +177,22 @@ void test_success() {
     check("explicit upscale forwarded", backend.body().value("upscale", false) == true);
     model.video_generations({{"prompt", "model answer"}, {"upscale", nullptr}});
     check("explicit null asks the model", !backend.body().contains("upscale"));
+
+    model.video_generations({{"prompt", "opt"}});
+    check("unstated optimizations ask the model", !backend.body().contains("optimizations"));
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "none"}});
+    check("\"none\" disables every optimization", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", json::array()}});
+    check("an empty array disables every optimization", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "int8_attention, kv_cache"}});
+    check("a comma string lists the permitted optimizations",
+          backend.body()["optimizations"] == json({"int8_attention", "kv_cache"}));
+    model.options({{"optimizations", "none"}});
+    model.video_generations({{"prompt", "opt"}});
+    check("stored optimizations are forwarded", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "kv_cache"}});
+    check("request optimizations override the stored ones",
+          backend.body()["optimizations"] == json({"kv_cache"}));
 }
 
 void test_references() {
