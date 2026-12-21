@@ -5,7 +5,7 @@ import { backendCompactLabel } from '../modelPresentation';
 import { useMonitorData } from '../hooks/useMonitorData';
 import { monitorMemoryTopology } from '../features/monitor/memoryTopology';
 import { percentDigits } from '../features/monitor/throughput';
-import { formatLastUsed, formatUptime, isEpochMs } from '../features/monitor/uptime';
+import { formatModelTimes } from '../features/monitor/uptime';
 import { evictionRuntimeSettingsFromConfig } from '../features/modelSettings/globalModelSettings';
 import { WorkspaceActionButton, WorkspaceList, WorkspaceListRow, WorkspacePaneHeader } from './WorkspacePanels';
 import { MonitorGpuVitals } from './MonitorGpuVitals';
@@ -183,12 +183,13 @@ const SmoothChart = React.memo<{
  */
 const ModelRow = React.memo<{ model: LoadedModel; now: number; onEject: (name: string) => void; ejecting: boolean }>(
   ({ model, now, onEject, ejecting }) => {
+    const times = formatModelTimes(model, now);
     const facts = [
       model.recipe && backendCompactLabel(model.recipe),
       model.device,
       model.pid != null && `PID ${model.pid}`,
-      model.loaded_at > 0 && isEpochMs(model.loaded_at) && formatUptime(model.loaded_at, now),
-      model.last_use > 0 && isEpochMs(model.last_use) && `used ${formatLastUsed(model.last_use, now)}`,
+      times.uptime,
+      times.lastUsed,
     ].filter(Boolean) as string[];
 
     return (

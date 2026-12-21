@@ -23,3 +23,13 @@ export function formatLastUsed(lastUseMs: number, nowMs = Date.now()): string {
   if (delta < 3600000) return `${Math.round(delta / 60000)}m ago`;
   return `${Math.round(delta / 3600000)}h ago`;
 }
+
+export function formatModelTimes(
+  model: { loaded_at: number; last_use: number },
+  nowMs = Date.now(),
+): { uptime: string | null; lastUsed: string | null } {
+  return {
+    uptime: model.loaded_at > 0 && isEpochMs(model.loaded_at) ? formatUptime(model.loaded_at, nowMs) : null,
+    lastUsed: model.last_use > 0 && isEpochMs(model.last_use) ? `used ${formatLastUsed(model.last_use, nowMs)}` : null,
+  };
+}
