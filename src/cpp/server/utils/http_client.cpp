@@ -147,7 +147,8 @@ static std::string bytes_to_hex(const unsigned char* bytes, size_t len) {
 
 static HashCheckResult digest_file_with_library(const fs::path& path,
                                                 const ExpectedHash& expected,
-                                                const std::string& git_blob_prefix) {
+                                                const std::string& git_blob_prefix,
+                                                const CancelToken& cancel) {
     HashCheckResult result;
 
     const EVP_MD* md =
@@ -183,6 +184,9 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     constexpr size_t buffer_size = 1024 * 1024;
     std::vector<unsigned char> buffer(buffer_size);
     for (;;) {
+        if (cancel.cancelled()) {
+            throw HttpClientCancellationException(CURLE_ABORTED_BY_CALLBACK, "Download cancelled");
+        }
         const size_t count = std::fread(buffer.data(), 1, buffer.size(), file.get());
         if (count > 0 && EVP_DigestUpdate(ctx.get(), buffer.data(), count) != 1) {
             result.error = "failed while hashing file with OpenSSL";
@@ -209,7 +213,8 @@ static HashCheckResult digest_file_with_library(const fs::path& path,
     return result;
 }
 
-static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected) {
+static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                           const CancelToken& cancel) {
     HashCheckResult result;
     if (!expected.present()) {
         result.ok = true;
@@ -227,7 +232,7 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
         git_blob_prefix = "blob " + std::to_string(size) + std::string(1, '\0');
     }
 
-    result = digest_file_with_library(path, expected, git_blob_prefix);
+    result = digest_file_with_library(path, expected, git_blob_prefix, cancel);
     if (!result.ok && result.error.empty()) {
         result.error = "hash mismatch: expected " + expected.algorithm + ":" + expected.value +
                        ", got " + expected.algorithm + ":" + result.actual;
@@ -235,8 +240,9 @@ static HashCheckResult calculate_file_hash(const fs::path& path, const ExpectedH
     return result;
 }
 
-static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected) {
-    auto result = calculate_file_hash(path, expected);
+static HashCheckResult verify_file_hash(const fs::path& path, const ExpectedHash& expected,
+                                        const CancelToken& cancel) {
+    auto result = calculate_file_hash(path, expected, cancel);
     if (!expected.present() || result.ok) {
         return result;
     }
@@ -1495,7 +1501,10 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 bool HttpClient::verify_file_digest(const std::string& path,
                                     const std::string& algorithm,
                                     const std::string& value,
-                                    std::string& error) {
+                                    std::string& error,
+                                    const CancelToken& cancel,
+                                    bool* mismatch) {
+    if (mismatch) *mismatch = false;
     DownloadOptions options;
     options.expected_hash_algorithm = algorithm;
     options.expected_hash = value;
@@ -1509,8 +1518,9 @@ bool HttpClient::verify_file_digest(const std::string& path,
         return false;
     }
 
-    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected);
+    const HashCheckResult result = verify_file_hash(path_from_utf8(path), expected, cancel);
     if (!result.ok) {
+        if (mismatch) *mismatch = !result.actual.empty();
         error = result.error.empty() ? "content does not match the expected hash" : result.error;
         return false;
     }
@@ -1523,7 +1533,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                                          const std::map<std::string, std::string>& headers,
                                          const DownloadOptions& options,
                                          HttpSecurityPolicy policy,
-                                         const CancelToken& cancel) {
+                                         const CancelToken& cancel) try {
     DownloadResult final_result;
     int retry_delay_ms = options.initial_retry_delay_ms;
     const ExpectedHash expected_hash = parse_expected_hash(options);
@@ -1555,7 +1565,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // If a verified final file exists next to a stale .partial file, trust the
     // verified final file and remove the stale partial.
     if (expected_hash.present() && fs::exists(output_path_fs) && fs::exists(partial_path_fs)) {
-        auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+        auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
         if (hash_result.ok) {
             std::error_code remove_partial_ec;
             fs::remove(partial_path_fs, remove_partial_ec);
@@ -1581,7 +1591,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     // matches; otherwise remove it and force a fresh download.
     if (fs::exists(output_path_fs) && !fs::exists(partial_path_fs)) {
         if (expected_hash.present()) {
-            auto hash_result = verify_file_hash(output_path_fs, expected_hash);
+            auto hash_result = verify_file_hash(output_path_fs, expected_hash, cancel);
             if (hash_result.ok) {
                 final_result.success = true;
                 final_result.bytes_downloaded = 0;
@@ -1690,7 +1700,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
         if (final_result.success) {
             if (expected_hash.present()) {
-                auto hash_result = verify_file_hash(partial_path_fs, expected_hash);
+                auto hash_result = verify_file_hash(partial_path_fs, expected_hash, cancel);
                 if (!hash_result.ok) {
                     final_result.success = false;
                     final_result.can_resume = false;
@@ -1792,6 +1802,16 @@ DownloadResult HttpClient::download_file(const std::string& url,
 
     final_result.error_message = oss.str();
     return final_result;
+} catch (const HttpClientCancellationException& error) {
+    DownloadResult result;
+    result.cancelled = true;
+    result.error_message = error.what();
+    if (options.resume_partial) {
+        std::error_code ec;
+        const auto size = fs::file_size(path_from_utf8(output_path + ".partial"), ec);
+        result.can_resume = !ec && size > 0;
+    }
+    return result;
 }
 
 bool HttpClient::is_reachable(const std::string& url,
