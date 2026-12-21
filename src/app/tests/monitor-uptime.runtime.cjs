@@ -17,7 +17,7 @@ assert.deepEqual(
 
 const exported = {};
 Function('exports', 'require', compiled.outputText)(exported, require);
-const { formatLastUsed, formatUptime } = exported;
+const { formatLastUsed, formatUptime, isEpochMs } = exported;
 
 const now = Date.UTC(2026, 11, 21, 13, 6, 0);
 assert.equal(formatUptime(now - 0, now), '0s uptime');
@@ -34,7 +34,13 @@ assert.equal(formatLastUsed(now - 5 * 60_000, now), '5m ago');
 assert.equal(formatLastUsed(now - 3 * 3600_000, now), '3h ago');
 
 const monitor = fs.readFileSync(path.resolve(__dirname, '../src/components/Monitor.tsx'), 'utf8');
-assert.match(monitor, /formatUptime\(model\.loaded_at, now\)/);
-assert.match(monitor, /used \$\{formatLastUsed\(model\.last_use, now\)\}/);
+assert.match(monitor, /isEpochMs\(model\.loaded_at\) && formatUptime\(model\.loaded_at, now\)/);
+assert.match(monitor, /isEpochMs\(model\.last_use\) && `used \$\{formatLastUsed\(model\.last_use, now\)\}`/);
+
+// Legacy servers report steady-clock milliseconds; they must be hidden, not
+// rendered as decades-old epoch timestamps.
+assert.equal(isEpochMs(501_728_587), false);
+assert.equal(isEpochMs(Date.UTC(2020, 0, 1) - 1), false);
+assert.equal(isEpochMs(Date.UTC(2026, 11, 21)), true);
 
 console.log('Monitor uptime regression checks passed.');

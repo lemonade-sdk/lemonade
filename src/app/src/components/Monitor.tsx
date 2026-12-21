@@ -5,7 +5,7 @@ import { backendCompactLabel } from '../modelPresentation';
 import { useMonitorData } from '../hooks/useMonitorData';
 import { monitorMemoryTopology } from '../features/monitor/memoryTopology';
 import { percentDigits } from '../features/monitor/throughput';
-import { formatLastUsed, formatUptime } from '../features/monitor/uptime';
+import { formatLastUsed, formatUptime, isEpochMs } from '../features/monitor/uptime';
 import { evictionRuntimeSettingsFromConfig } from '../features/modelSettings/globalModelSettings';
 import { WorkspaceActionButton, WorkspaceList, WorkspaceListRow, WorkspacePaneHeader } from './WorkspacePanels';
 import { MonitorGpuVitals } from './MonitorGpuVitals';
@@ -187,8 +187,8 @@ const ModelRow = React.memo<{ model: LoadedModel; now: number; onEject: (name: s
       model.recipe && backendCompactLabel(model.recipe),
       model.device,
       model.pid != null && `PID ${model.pid}`,
-      model.loaded_at > 0 && formatUptime(model.loaded_at, now),
-      model.last_use > 0 && `used ${formatLastUsed(model.last_use, now)}`,
+      model.loaded_at > 0 && isEpochMs(model.loaded_at) && formatUptime(model.loaded_at, now),
+      model.last_use > 0 && isEpochMs(model.last_use) && `used ${formatLastUsed(model.last_use, now)}`,
     ].filter(Boolean) as string[];
 
     return (

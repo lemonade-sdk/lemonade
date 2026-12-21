@@ -1,3 +1,12 @@
+// Servers before loaded_at/last_use switched to epoch milliseconds reported
+// steady-clock values (milliseconds since host boot), which are far below any
+// real epoch timestamp.
+const EPOCH_MS_FLOOR = Date.UTC(2020, 0, 1);
+
+export function isEpochMs(value: number): boolean {
+  return value >= EPOCH_MS_FLOOR;
+}
+
 export function formatUptime(loadedAtMs: number, nowMs = Date.now()): string {
   const totalSec = Math.max(0, Math.floor((nowMs - loadedAtMs) / 1000));
   if (totalSec < 60) return `${totalSec}s uptime`;
