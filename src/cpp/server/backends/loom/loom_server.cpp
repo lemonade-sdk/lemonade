@@ -153,10 +153,12 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
 
 // loom-serve reads every file relative to the card, so an origin file cached in
 // its own repository is linked beside it.
-bool place_origin_file(const loom::OriginFile& file, const fs::path& dir) {
+bool place_origin_file(const loom::OriginFile& file, const fs::path& dir,
+                       const utils::CancelToken& cancel) {
     const fs::path target = dir / utils::path_from_utf8(file.path);
     if (file_matches(target, file.size, "sha256", "")) return true;
-    const fs::path source = cached_origin_copy(file, true);
+    const fs::path source = cached_origin_copy(file, true, {}, cancel);
+    if (cancel.cancelled()) throw std::runtime_error("Load cancelled");
     if (source.empty()) return false;
 
     std::error_code ec;
@@ -347,10 +349,12 @@ public:
             const auto listed = std::find_if(plan.files.begin(), plan.files.end(),
                 [&](const models::DownloadFile& entry) { return entry.name == file.path; });
             if (listed != plan.files.end()) {
-                listed->size = file.size;
-                listed->expected_hash_algorithm = "sha256";
-                listed->expected_hash = file.sha256;
-                continue;
+                if (listed->expected_hash_algorithm == "sha256" &&
+                    listed->expected_hash == file.sha256) {
+                    listed->size = file.size;
+                    continue;
+                }
+                plan.files.erase(listed);
             }
             fs::path source;
             if (ctx.managed) {
@@ -574,10 +578,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         throw std::runtime_error("Loom has no '" + loom_backend + "' backend");
     }
 
+    const utils::CancelToken cancel{load_cancel_flag()};
     const auto fetch = [&] {
         require_huggingface(model_manager_->download_source_for(model_info));
         BundlePlans plans(/*for_load=*/true);
-        model_manager_->fetch_for_load(model_info, plans);
+        model_manager_->fetch_for_load(model_info, plans, cancel);
     };
     if (!bundle_complete(checkpoint)) fetch();
     fs::path dir = bundle_dir(checkpoint);
@@ -594,6 +599,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
                 fetch();
                 dir = bundle_dir(checkpoint);
             } catch (const std::exception& error) {
+                if (load_cancelled()) throw;
                 LOG(WARNING, "Loom") << "Cannot refresh " << checkpoint << ": " << error.what()
                                      << std::endl;
             }
@@ -603,7 +609,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     const json card = read_json_file(dir / loom::kCardFile);
     const loom::BundlePlan plan = loom::plan_bundle(card, read_json_file(dir / loom::kLockFile));
     for (const auto& file : plan.origin_files) {
-        if (!place_origin_file(file, dir)) {
+        if (!place_origin_file(file, dir, cancel)) {
             throw std::runtime_error(file.path + " is missing from the Loom bundle for " + model_name);
         }
     }

@@ -200,8 +200,9 @@ public:
                                 DownloadProgressCallback progress_callback = nullptr,
                                 const utils::CancelToken& cancel = utils::CancelToken());
 
-    void fetch_for_load(const ModelInfo& info, models::RegistryPlanProvider& provider) {
-        ingest_->fetch_model(info, false, nullptr, {}, &provider);
+    void fetch_for_load(const ModelInfo& info, models::RegistryPlanProvider& provider,
+                        const utils::CancelToken& cancel) {
+        ingest_->fetch_model(info, false, nullptr, cancel, &provider);
     }
 
     // Search a remote catalog. Throws std::runtime_error for a source that has

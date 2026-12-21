@@ -121,6 +121,7 @@ struct Remote {
     bool authenticated = false;
     std::map<std::string, std::string> snapshot_by_repo;
     std::map<std::string, std::vector<std::string>> files_by_repo;
+    std::map<std::string, std::string> sha256_by_path;
 };
 
 // Lists files at a scripted snapshot and serves it from a staged
@@ -152,6 +153,10 @@ class ScriptedRepository : public FetchableRepository {
             RegistryFile file;
             file.path = path;
             file.size = 0;
+            if (auto it = remote_->sha256_by_path.find(path); it != remote_->sha256_by_path.end()) {
+                file.hash_algorithm = "sha256";
+                file.hash = it->second;
+            }
             listing.files.push_back(file);
         }
         return listing;
@@ -419,6 +424,8 @@ void test_an_update_lands_beside_the_extra_copy() {
 void test_loom_bundle_update() {
     Fixture fx = make_fixture("loom_update");
     const std::string repo = "vendor/bundle";
+    fx.managed = fx.extra / repo_dir_name(repo) / "managed";
+    lemon::utils::set_models_dir(path_to_utf8(fx.managed));
     add_user_models(fx, {{"Moved-Loom", {{"checkpoint", repo}, {"recipe", "loom"}}}});
     lemon::RuntimeConfig config(json{{"extra_models_dir", path_to_utf8(fx.extra)},
                                      {"disable_model_filtering", true},
@@ -603,17 +610,32 @@ void test_loom_bundle_update() {
               read_file(managed / "snapshots/recovered/parameter/private.gguf") == "GGUFa",
           "same-size corrupt pinned and blob candidates fall back to the registry");
 
+    fx.remote.authenticated = false;
+    fx.remote.snapshot_by_repo[repo] = "nested";
+    check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "nested" &&
+              read_file(cache / "refs/main") == "new",
+          "an anonymous pull updates the managed cache nested inside the extra repository");
+
+    fx.remote.authenticated = true;
     fx.remote.snapshot_by_repo[repo] = "overlap";
     fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
+    fx.remote.sha256_by_path["parameter/private.gguf"] = private_lock["files"][0]["sha256"];
     fs::remove(fx.stage / "vendor-weights/private.gguf");
     write_file(remote / "parameter/private.gguf", "GGUFa");
     check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap",
           "a listed weight with a pinned origin has just one download target");
     fx.remote.snapshot_by_repo[repo] = "wrong-overlap";
-    write_file(remote / "parameter/private.gguf", "GGUFb");
+    private_lock["files"][0]["sha256"] =
+        "0fb10151d0bfb73ed6d1368186836d401ccef957ff82301d8d57dc6e5f094f08";
+    write_file(remote / "model.json.lock", private_lock.dump());
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFb");
     check(!repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap" &&
               !fs::exists(managed / "snapshots/wrong-overlap/parameter/private.gguf"),
-          "the listed transfer checks the origin digest before installing the file");
+          "a listed file cannot bypass the origin digest");
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFc");
+    check(repull_error(nullptr).empty() &&
+              read_file(managed / "snapshots/wrong-overlap/parameter/private.gguf") == "GGUFc",
+          "the pinned origin supplies a weight when the listed copy differs");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {
