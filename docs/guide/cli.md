@@ -481,7 +481,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
-| `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+| `--gufo-args ARGS` | Custom arguments to pass to gufo serve | `""` |
 | `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### ThinkSound (`thinksound` recipe)

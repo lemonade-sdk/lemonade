@@ -10,7 +10,7 @@
 namespace lemon {
 namespace backends {
 
-class GufoServer : public OpenAIProxyServer {
+class GufoServer : public OpenAIProxyServer, public IRerankingServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
@@ -21,6 +21,14 @@ public:
     void load(const std::string& model_name, const ModelInfo& model_info,
               const RecipeOptions& options, bool do_not_upgrade = false) override;
     void unload() override;
+
+    json reranking(const json& request) override;
+
+private:
+    void load_rerank(const std::string& model_name, const ModelInfo& model_info,
+                     const RecipeOptions& options);
+
+    bool reranker_ = false;
 };
 
 namespace gufo {
@@ -53,6 +61,14 @@ std::vector<std::string> build_server_argv(const std::string& model_name,
                                            const std::string& host,
                                            int port,
                                            const std::string& gufo_args);
+
+// `gufo serve rerank`'s arguments. The reranker reads a model directory, not a
+// single weights file, and has no context or speculative options.
+std::vector<std::string> build_rerank_argv(const std::string& model_name,
+                                          const std::string& model_dir,
+                                          const std::string& host,
+                                          int port,
+                                          const std::string& gufo_args);
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx);
 const BackendSpec* spec();

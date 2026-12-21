@@ -27,7 +27,8 @@ inline const std::set<std::string>& reserved_custom_arg_flags() {
 }
 
 // Gufo is an inference engine with model-specific gfx1151 kernels. It reads
-// ordinary GGUFs but runs only the few models it was written for, so they get
+// ordinary GGUFs for text models and the official safetensors checkpoint for
+// its reranker, and runs only the few models it was written for, so they get
 // their own recipe rather than a llamacpp backend.
 inline const BackendDescriptor descriptor = {
     /*recipe*/          "gufo",
@@ -45,7 +46,7 @@ inline const BackendDescriptor descriptor = {
     /*dynamic_models*/  false,
     /*options*/ {
         {"gufo_args", "--gufo-args", "", "ARGS",
-         "Custom arguments to pass to gufo serve llm", "Gufo Options"},
+         "Custom arguments to pass to gufo serve", "Gufo Options"},
         {"parallel_requests", "--parallel-requests", 0, "SIZE",
          "Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required",
          "Gufo Options"},
@@ -58,7 +59,7 @@ inline const BackendDescriptor descriptor = {
         {"rocm", {"Open-source engine with model-specific Strix Halo kernels, for a handful of top models.",
                   "Gufo (gufo-org)", "Gufo (gufo-org)", "MIT", "https://github.com/gufo-org/gufo"}},
     },
-    /*supported_modes*/ {"chat"},
+    /*supported_modes*/ {"chat", "reranking"},
     /*required_checkpoints*/ {"main"},
     /*optional_checkpoints*/ {"mmproj", "draft"},
     /*default_capabilities*/ {},
