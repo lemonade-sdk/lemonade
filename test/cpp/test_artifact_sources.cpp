@@ -584,6 +584,30 @@ static void test_a_missing_org_repo_still_binds_to_its_host() {
     std::filesystem::remove(temp_file());
 }
 
+static void test_a_relative_name_is_a_repository_even_when_it_exists_here() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+                         ("resolver_relative_" + std::to_string(
+                              std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "org");
+    std::ofstream(dir / "org" / "model.bin") << "bytes";
+    const fs::path previous = fs::current_path();
+    fs::current_path(dir);
+
+    ArtifactSourceResolver::Hooks hooks = base_hooks();
+    hooks.default_registry_id = [] { return std::string("huggingface"); };
+    const ArtifactSourceResolver resolver(hooks);
+    const std::unique_ptr<ArtifactSource> source =
+        resolver.source_for(model("whispercpp", "org/model.bin"), "main");
+    fs::current_path(previous);
+
+    check("a relative name that exists in lemond's working directory is still a repository",
+          source->kind() == ArtifactKind::Registry);
+    check("and lemond does not read it from there", source->resolve().empty());
+
+    fs::remove_all(dir);
+}
+
 int run() {
     test_a_cloud_entry_has_no_bytes();
     test_a_backend_that_owns_its_weights_delegates_both();
@@ -597,6 +621,7 @@ int run() {
     test_a_checkpoint_that_binds_to_nothing_is_reported();
     test_a_file_on_disk_outranks_the_repo_id_heuristic();
     test_a_missing_org_repo_still_binds_to_its_host();
+    test_a_relative_name_is_a_repository_even_when_it_exists_here();
 
     if (g_failures == 0) {
         std::printf("All artifact resolver tests passed.\n");
