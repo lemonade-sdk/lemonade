@@ -818,9 +818,8 @@ void ModelIngest::pull(const std::string& model_name,
                     defer_default_source = download_source.empty() && !is_model_collection_recipe(model_info.recipe) &&
                                            runtime_config && runtime_config->offline();
                     const bool automatic = deps_.automatic_model_source && deps_.automatic_model_source();
-                    // Auto's preference drifts with network weather; it must not orphan a
-                    // complete copy by re-fetching it from the other registry.
-                    const bool keep_downloaded = automatic && download_source.empty() &&
+                    const bool keep_downloaded = (automatic || (!is_model_collection_recipe(model_info.recipe) &&
+                        !model_info.extra<bool>("hf_load", false))) && download_source.empty() &&
                         !model_info.registry_source.empty() && model_info.downloaded &&
                         (is_model_collection_recipe(model_info.recipe) || artifacts().complete(model_info));
                     const std::string default_source = (automatic && !download_source.empty()) || keep_downloaded
@@ -1074,6 +1073,7 @@ void ModelIngest::fetch_model(const ModelInfo& info, bool do_not_upgrade,
         }
         LOG(INFO, "ModelManager") << "Model " << info.model_name
                                   << " uses files on this machine; nothing to download" << std::endl;
+        deps_.store->patch_download(*deps_.artifacts, info.model_name, true, &info);
         return;
     }
 
