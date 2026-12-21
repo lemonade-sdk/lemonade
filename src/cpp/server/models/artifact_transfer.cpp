@@ -363,15 +363,15 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
             error_msg << "Failed to download file: " << file.name << "\n";
             error_msg << "URL: " << file.url << "\n";
             error_msg << error.what();
-            if (fs::exists(output_path)) {
-                const std::uintmax_t partial_size = fs::file_size(output_path);
-                if (partial_size > 0) {
-                    error_msg << "\n\n[INFO] Partial download preserved at: " << output_path;
-                    error_msg << "\n[INFO] Partial size: " << std::fixed << std::setprecision(1)
-                              << (partial_size / (1024.0 * 1024.0)) << " MB";
-                    error_msg
-                        << "\n[INFO] Run the command again to resume from where it left off.";
-                }
+            const fs::path partial_path_fs = path_from_utf8(partial_path);
+            std::error_code size_ec;
+            const std::uintmax_t partial_size = fs::file_size(partial_path_fs, size_ec);
+            if (safe_exists(partial_path_fs) && !size_ec && partial_size > 0) {
+                error_msg << "\n\n[INFO] Partial download preserved at: " << partial_path;
+                error_msg << "\n[INFO] Partial size: " << std::fixed << std::setprecision(1)
+                          << (partial_size / (1024.0 * 1024.0)) << " MB";
+                error_msg
+                    << "\n[INFO] Run the command again to resume from where it left off.";
             }
             throw std::runtime_error(error_msg.str());
         }
@@ -403,8 +403,8 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         const std::string expected_path = target_dir + "/" + file.name;
         const std::string partial_path = expected_path + ".partial";
 
-        if (fs::exists(partial_path)) {
-            if (fs::exists(expected_path)) {
+        if (safe_exists(path_from_utf8(partial_path))) {
+            if (safe_exists(path_from_utf8(expected_path))) {
                 LOG(INFO, "ModelManager")
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;
                 std::error_code ec;
@@ -424,7 +424,7 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
             }
         }
 
-        if (!fs::exists(expected_path)) {
+        if (!safe_exists(path_from_utf8(expected_path))) {
             all_valid = false;
             LOG(ERROR, "ModelManager") << "Missing file: " << file.name << std::endl;
             continue;
@@ -433,8 +433,9 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         // Tree API sizes can differ from actual LFS object sizes in edge cases,
         // so a mismatch is noted rather than fatal.
         if (file.size > 0) {
-            const std::uintmax_t actual_size = fs::file_size(expected_path);
-            if (actual_size != file.size) {
+            std::error_code size_ec;
+            const std::uintmax_t actual_size = fs::file_size(expected_path, size_ec);
+            if (!size_ec && actual_size != file.size) {
                 LOG(WARNING, "ModelManager")
                     << "Size note for " << file.name << ": tree API reports " << file.size
                     << " bytes, actual " << actual_size << " bytes" << std::endl;
