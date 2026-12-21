@@ -2521,11 +2521,10 @@ json Router::get_slots() {
             );
         }
 
-        // Mark as busy and update access time
+        // Mark as busy
         if (!server->acquire_for_inference()) {
             return ErrorResponse::from_exception(ModelNotLoadedException("No models loaded"));
         }
-        server->update_access_time();
     } // Lock released here
 
     // Execute without holding lock (but busy flag prevents eviction)
