@@ -140,7 +140,8 @@ function normalizeLoadedModel(model: unknown): LoadedModel | null {
     backend_url: String(model.backend_url || ''),
     pid: Number(model.pid || 0),
     type: String(model.type || 'unknown').toLowerCase(),
-    last_use: Number(model.last_use || Date.now()),
+    last_use: Number(model.last_use || 0),
+    loaded_at: Number(model.loaded_at || 0),
     labels: Array.isArray(model.labels) ? model.labels.filter((value): value is string => typeof value === 'string') : undefined,
     capabilities: Array.isArray(model.capabilities) ? model.capabilities.filter((value): value is string => typeof value === 'string') : undefined,
     reasoning_effort_levels: Array.isArray(model.reasoning_effort_levels) ? model.reasoning_effort_levels.filter((value): value is string => typeof value === 'string') : undefined,
@@ -245,6 +246,7 @@ export interface LoadedModel {
   pid: number;
   type: string;
   last_use: number;
+  loaded_at: number;
   labels?: string[];
   capabilities?: string[];
   reasoning_effort_levels?: string[];

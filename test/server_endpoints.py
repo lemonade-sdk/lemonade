@@ -466,6 +466,37 @@ class EndpointTests(ServerTestBase):
             f"[OK] /health endpoint response: status={data['status']}, models_loaded={len(data['all_models_loaded'])}"
         )
 
+    def test_002_health_model_timestamps(self):
+        """Test loaded model timestamps are epoch-ms anchored near the current time."""
+        load_resp = requests.post(
+            f"{self.base_url}/load",
+            json={"model_name": ENDPOINT_TEST_MODEL},
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(load_resp.status_code, 200)
+
+        now_ms = int(time.time() * 1000)
+        loaded_model = self._get_loaded_model_info(ENDPOINT_TEST_MODEL)
+        self.assertIsNotNone(loaded_model, "Model should be loaded")
+        self.assertIn("last_use", loaded_model)
+        self.assertIn("loaded_at", loaded_model)
+        for field in ("loaded_at", "last_use"):
+            value = loaded_model[field]
+            self.assertIsInstance(value, int, f"{field} should be an integer")
+            self.assertGreater(
+                value, 1577836800000, f"{field} should be Unix epoch milliseconds"
+            )
+            self.assertLessEqual(
+                value, now_ms + 5000, f"{field} should not be in the future"
+            )
+        self.assertLessEqual(loaded_model["loaded_at"], loaded_model["last_use"])
+        self.assertLess(
+            now_ms - loaded_model["loaded_at"],
+            300000,
+            "loaded_at should reflect this model load, not host uptime",
+        )
+        print("[OK] Loaded model timestamps are epoch-ms anchored near now")
+
     def test_002_health_streaming_flags(self):
         """Test is_busy and is_streaming fields in /health response.
 

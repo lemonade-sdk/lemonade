@@ -1342,7 +1342,8 @@
             "device": "gpu",
             "is_busy": false,
             "is_streaming": false,
-            "last_use": 501728587,
+            "last_use": 1797847533920,
+            "loaded_at": 1797847533820,
             "launch_command": [
               "~/.cache/lemonade/bin/llamacpp/vulkan/llama-server",
               "-m",

@@ -5,6 +5,7 @@ import { backendCompactLabel } from '../modelPresentation';
 import { useMonitorData } from '../hooks/useMonitorData';
 import { monitorMemoryTopology } from '../features/monitor/memoryTopology';
 import { percentDigits } from '../features/monitor/throughput';
+import { formatLastUsed, formatUptime } from '../features/monitor/uptime';
 import { evictionRuntimeSettingsFromConfig } from '../features/modelSettings/globalModelSettings';
 import { WorkspaceActionButton, WorkspaceList, WorkspaceListRow, WorkspacePaneHeader } from './WorkspacePanels';
 import { MonitorGpuVitals } from './MonitorGpuVitals';
@@ -31,23 +32,6 @@ function elapsed(startMs: number): string {
   if (h > 0) return `${h}h ${m}m ${sec}s`;
   if (m > 0) return `${m}m ${sec}s`;
   return `${sec}s`;
-}
-
-function relativeTime(ms: number): string {
-  const YEAR_2020_MS = 1577836800000;
-  if (ms > YEAR_2020_MS) {
-    const delta = Date.now() - ms;
-    if (delta < 5000) return 'just now';
-    if (delta < 60000) return `${Math.round(delta / 1000)}s ago`;
-    if (delta < 3600000) return `${Math.round(delta / 60000)}m ago`;
-    return `${Math.round(delta / 3600000)}h ago`;
-  }
-  const totalSec = Math.floor(ms / 1000);
-  if (totalSec < 60) return `${totalSec}s uptime`;
-  const m = Math.floor(totalSec / 60);
-  if (m < 60) return `${m}m uptime`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${m % 60}m uptime`;
 }
 
 function typeIcon(type: string): string {
@@ -203,7 +187,8 @@ const ModelRow = React.memo<{ model: LoadedModel; onEject: (name: string) => voi
       model.recipe && backendCompactLabel(model.recipe),
       model.device,
       model.pid != null && `PID ${model.pid}`,
-      relativeTime(model.last_use),
+      model.loaded_at > 0 && formatUptime(model.loaded_at),
+      model.last_use > 0 && `used ${formatLastUsed(model.last_use)}`,
     ].filter(Boolean) as string[];
 
     return (
