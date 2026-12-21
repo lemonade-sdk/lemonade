@@ -476,6 +476,29 @@ void test_loom_bundle_update() {
     check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
           "the last verified revision remains usable");
 
+    fx.remote.snapshot_by_repo[repo] = "new";
+    write_file(remote / "model.json.lock", lock);
+    const auto repull_error = [&](lemon::DownloadProgressCallback progress) -> std::string {
+        try {
+            mm->download_registered_model(mm->get_model_info("user.Moved-Loom"), false, progress);
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+        return {};
+    };
+    const auto cancelled = repull_error([](const auto&) { return false; });
+    mm->invalidate_models_cache();
+    check(cancelled.find("cancelled") != std::string::npos &&
+              same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "cancelling a re-pull keeps the installed revision available");
+
+    fx.remote.snapshot_by_repo[repo] = "stale";
+    write_file(cache / "snapshots/stale/parameter/model.gguf", "GGUFb");
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom", &why) &&
+              why.find("parameter/model.gguf") != std::string::npos &&
+              read_file(cache / "refs/main") == "new",
+          "a same-size corrupt weight blocks activation in the extra cache");
+
     fx.remote.snapshot_by_repo[repo] = "private";
     make_hf_repo(fx.managed, "vendor/weights", "pinned", "private.gguf", "GGUFa");
     auto private_card = json::parse(card);
@@ -495,6 +518,13 @@ void test_loom_bundle_update() {
     check(read_file(managed / "snapshots/private/parameter/private.gguf") == "GGUFa" &&
               read_file(managed / "refs/main") == "private" && read_file(cache / "refs/main") == "new",
           "authenticated downloads stay in the managed cache");
+
+    write_file(managed / "snapshots/private/parameter/private.gguf", "GGUFb");
+    const auto mismatch = repull_error(nullptr);
+    mm->invalidate_models_cache();
+    check(mismatch.find("parameter/private.gguf") != std::string::npos &&
+              same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "a re-pull that detects corrupt managed weights falls back to the verified extra copy");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {

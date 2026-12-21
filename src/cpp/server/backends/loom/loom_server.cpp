@@ -377,11 +377,14 @@ public:
         if (!snapshot_ready(dir, false)) {
             throw std::runtime_error("Incomplete Loom bundle in " + snapshot);
         }
-        for (const auto& file : bundle_.locked_files) {
+        // A local transfer can skip an existing destination even when its source is valid.
+        const auto verify_file = [&](const auto& file) {
             if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", file.sha256)) {
                 throw std::runtime_error(file.path + " does not match the bundle's lock");
             }
-        }
+        };
+        for (const auto& file : bundle_.locked_files) verify_file(file);
+        for (const auto& file : bundle_.origin_files) verify_file(file);
     }
 
 private:

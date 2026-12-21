@@ -503,13 +503,25 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         manifest["files"].push_back(std::move(entry));
     }
 
-    const fs::path manifest_path =
-        path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
-    JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
+    const auto& snapshot = repo_snapshot_paths.at(main_repo_id);
+    const fs::path target = path_from_utf8(snapshot);
+    const fs::path manifest_path = target / ".download_manifest.json";
+    // A manifest hides a bundle from discovery. Cancelling a refresh must leave the
+    // installed revision usable, but a failed integrity check must still hide it.
+    std::error_code ec;
+    const bool refreshing = provider && !info.resolved_path().empty() &&
+                            fs::equivalent(path_from_utf8(info.resolved_path()), target, ec);
+    if (!refreshing) JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
     download_from_manifest(manifest, headers, progress_callback, cancel);
-    if (provider) provider->verify(repo_snapshot_paths.at(main_repo_id));
-    std::error_code manifest_ec;
-    fs::remove(manifest_path, manifest_ec);
+    if (provider) {
+        try {
+            provider->verify(snapshot);
+        } catch (...) {
+            if (refreshing) JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
+            throw;
+        }
+    }
+    if (!refreshing) fs::remove(manifest_path, ec);
 
     for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {
         const fs::path& cache_path = repo_cache_paths.at(repo_id);
