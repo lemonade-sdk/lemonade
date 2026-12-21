@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import api, { ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
+import api, { LemonadeRequestError, ModelInfo, LoadedModel, PullCallbacks, PullVariantsResult, HFModelResult, ModelRegistryProvider, searchHuggingFace, searchModelScope, friendlyErrorMessage } from '../api';
 import { copyTextToClipboard } from '../clipboard';
 import { capabilityFromModelInfo, modelCapabilityTags, modelSupportsChatImageInput } from '../modelCapabilities';
 import { Icon } from './Icon';
@@ -1117,6 +1117,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   // Errors are keyed by model so overlapping operations keep each other's
   // messages, and each auto-clear timer removes only the entry it created.
   const [loadErrors, setLoadErrors] = useState<ReadonlyMap<string, { message: string }>>(() => new Map());
+  useEffect(() => api.onServerChange(() => setLoadErrors(new Map())), []);
   const clearModelError = (name: string, entry?: { message: string }) => setLoadErrors(prev => {
     const current = prev.get(name);
     if (!current || (entry && current !== entry)) return prev;
@@ -1825,42 +1826,42 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
       showExternalModelDeleteNotice(model);
       return;
     }
-    if (modelIsCustom(model) && String((model as any).recipe || '').toLowerCase() === ROUTER_RECIPE) {
+    const custom = modelIsCustom(model);
+    if (custom && String((model as any).recipe || '').toLowerCase() === ROUTER_RECIPE) {
       setRouterDeleteError(null);
       setRouterDeleteCandidate(model);
       return;
     }
-    if (modelIsCustom(model)) {
-      const displayName = model.display_name || name;
-      const message = isCollectionModel(model)
-        ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
-        : `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`;
-      const confirmation = isCollectionModel(model) ? message : `${message}
+    const displayName = model.display_name || name;
+    const collection = custom && isCollectionModel(model);
+    const message = collection
+      ? `Delete Omni collection "${displayName}"? This removes only the collection definition. Component model files will not be removed.`
+      : custom
+        ? `Delete custom model "${displayName}"? This removes the model definition and downloaded model files, if present.`
+        : `Delete the downloaded files for "${displayName}"? If the model is loaded, it will be unloaded first.`;
+    const confirmation = collection ? message : `${message}
 
 ${t('Shared model files are kept while another registration references them.')}`;
-      if (!confirm(confirmation)) return;
-      try {
-        if (!api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
-        await api.deleteModel(name);
-        await refresh();
-        setSelectedDetailModelId(current => current === name ? null : current);
-      } catch (err) {
-        console.error('Custom model delete failed:', err);
-      }
-      return;
-    }
-    const confirmation = `Delete "${model.display_name || name}"? This removes the downloaded files. If the model is loaded, it will be unloaded first.`;
-    if (!confirm(`${confirmation}
-
-${t('Shared model files are kept while another registration references them.')}`)) return;
+    if (!confirm(confirmation)) return;
+    const server = api.baseUrl;
+    clearModelError(name);
     markBusy(name);
     try {
+      if (custom && !api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
       await api.deleteModel(name);
+      if (api.baseUrl !== server) return;
       await refresh();
-    } catch (err: any) {
-      console.error('Delete failed:', err);
+      if (custom && api.baseUrl === server) setSelectedDetailModelId(current => current === name ? null : current);
+    } catch (err) {
+      if (api.baseUrl !== server) return;
+      const failure = err as LemonadeRequestError;
+      const reason = failure?.serverMessage === undefined
+        ? friendlyErrorMessage(err)
+        : failure.serverMessage || t('Could not delete {name} (HTTP {status}). Check the server log.', { name, status: String(failure.status) });
+      showModelError(name, reason, null);
+    } finally {
+      clearBusy(name);
     }
-    clearBusy(name);
   };
 
   const handlePull = async (model: ModelInfo) => {

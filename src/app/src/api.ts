@@ -38,6 +38,7 @@ export interface LemonadeRequestError extends Error {
   url?: string;
   endpoint?: string;
   userMessage?: string;
+  serverMessage?: string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -1317,13 +1318,16 @@ class LemonadeAPI {
       err.status = resp.status;
       err.url = url;
       err.endpoint = endpoint;
-      err.userMessage = resp.status === 401
-        ? auth === 'admin'
+      if (resp.status === 401) {
+        err.userMessage = auth === 'admin'
           ? 'The server rejected the admin API key. Enter the matching admin key in the MCP panel.'
-          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.'
-        : resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed'
-          ? originNotAllowedMessage(this.baseUrl)
-          : `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.';
+      } else if (resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed') {
+        err.userMessage = originNotAllowedMessage(this.baseUrl);
+      } else {
+        err.serverMessage = serverMessage.trimStart().startsWith('<') ? '' : serverMessage.trim();
+        err.userMessage = `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+      }
       throw err;
     }
     return resp;
