@@ -55,6 +55,10 @@ void ConfigEffects::apply(const std::string& key, const json& value) {
         utils::HttpClient::set_legacy_global_timeout_seconds(config.legacy_global_timeout_seconds());
         utils::HttpClient::set_inference_io_idle_timeout_seconds(
             config.inference_io_idle_timeout_seconds());
+    } else if (key == "download_connections") {
+        const int connections = config.download_connections();
+        LOG(INFO, "Server") << "Download connections set to " << connections << std::endl;
+        utils::HttpClient::set_download_connections(connections);
     } else if (key == "allowed_origins") {
         LOG(INFO, "Server") << "Allowed origins updated: " << config.allowed_origins() << std::endl;
     } else if (key == "model_catalogs") {

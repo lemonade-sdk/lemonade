@@ -4309,6 +4309,13 @@ if(BUILD_TESTING AND EXISTS "${_GLOBAL_TIMEOUT_REMOVAL_TEST_SRC}")
     add_cpp_ci_test(ConfigGlobalTimeoutRemovalTest CI ON COMMAND test_config_global_timeout_removal)
 endif()
 
+set(_HTTP_DOWNLOAD_PARALLEL_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_http_download_parallel.cpp")
+if(BUILD_TESTING AND EXISTS "${_HTTP_DOWNLOAD_PARALLEL_TEST_SRC}")
+    add_executable(test_http_download_parallel test/cpp/test_http_download_parallel.cpp)
+    target_link_libraries(test_http_download_parallel PRIVATE lemonade-server-core)
+    add_cpp_ci_test(HttpDownloadParallelTest CI ON COMMAND test_http_download_parallel)
+endif()
+
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")
 if(BUILD_TESTING AND EXISTS "${_REQUEST_CANCELLATION_TEST_SRC}")
     add_executable(test_request_cancellation test/cpp/test_request_cancellation.cpp)
