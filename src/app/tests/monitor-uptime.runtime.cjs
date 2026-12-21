@@ -34,7 +34,7 @@ assert.equal(formatLastUsed(now - 5 * 60_000, now), '5m ago');
 assert.equal(formatLastUsed(now - 3 * 3600_000, now), '3h ago');
 
 const monitor = fs.readFileSync(path.resolve(__dirname, '../src/components/Monitor.tsx'), 'utf8');
-assert.match(monitor, /formatUptime\(model\.loaded_at\)/);
-assert.match(monitor, /used \$\{formatLastUsed\(model\.last_use\)\}/);
+assert.match(monitor, /formatUptime\(model\.loaded_at, now\)/);
+assert.match(monitor, /used \$\{formatLastUsed\(model\.last_use, now\)\}/);
 
 console.log('Monitor uptime regression checks passed.');

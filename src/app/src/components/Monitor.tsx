@@ -181,14 +181,14 @@ const SmoothChart = React.memo<{
  * showing what is resident, and a picker showing what you can switch to, are
  * looking at one list — so they use one row, eject included.
  */
-const ModelRow = React.memo<{ model: LoadedModel; onEject: (name: string) => void; ejecting: boolean }>(
-  ({ model, onEject, ejecting }) => {
+const ModelRow = React.memo<{ model: LoadedModel; now: number; onEject: (name: string) => void; ejecting: boolean }>(
+  ({ model, now, onEject, ejecting }) => {
     const facts = [
       model.recipe && backendCompactLabel(model.recipe),
       model.device,
       model.pid != null && `PID ${model.pid}`,
-      model.loaded_at > 0 && formatUptime(model.loaded_at),
-      model.last_use > 0 && `used ${formatLastUsed(model.last_use)}`,
+      model.loaded_at > 0 && formatUptime(model.loaded_at, now),
+      model.last_use > 0 && `used ${formatLastUsed(model.last_use, now)}`,
     ].filter(Boolean) as string[];
 
     return (
@@ -287,6 +287,12 @@ const Monitor: React.FC<MonitorProps> = ({ isActive }) => {
   }, [selectedGpuId, selectedIndex, sysStats?.gpus]);
   const activeGpuIndex = multiGpu && selectedIndex >= 0 && selectedIndex < 4 ? selectedIndex : 0;
   const activeGpu = multiGpu ? gpuDevices[activeGpuIndex] : null;
+
+  // Row facts like "5m uptime" are relative to the clock, but the health
+  // payload keeps its object identity while nothing changes, so memoized rows
+  // would freeze. One-second granularity re-renders each row at most once a
+  // second.
+  const now = Math.floor(Date.now() / 1000) * 1000;
 
   /* ── Render ──────────────────────────────────────────────── */
 
@@ -535,6 +541,7 @@ const Monitor: React.FC<MonitorProps> = ({ isActive }) => {
                   <ModelRow
                     key={m.model_name}
                     model={m}
+                    now={now}
                     onEject={handleEject}
                     ejecting={ejecting === m.model_name}
                   />
