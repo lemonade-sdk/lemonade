@@ -29,8 +29,10 @@ public:
 
     // Reseeds one provider: what it stopped listing disappears, other providers are
     // untouched. Returns how many rows it holds. A refresh that a later one for the same
-    // provider overtook publishes nothing.
-    std::size_t refresh(const std::string& provider);
+    // provider overtook publishes nothing. `rebound` receives the names that now stand
+    // for another upstream id, which a model loaded under the old one still forwards.
+    std::size_t refresh(const std::string& provider,
+                        std::vector<std::string>* rebound = nullptr);
 
     // Drops one provider's rows, leaving every other source alone. Returns how many went.
     std::size_t evict(const std::string& provider);

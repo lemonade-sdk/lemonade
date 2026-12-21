@@ -955,7 +955,12 @@ std::size_t ModelManager::refresh_cloud_models(const std::string& provider) {
     if (cloud_registry_ == nullptr) {
         return 0;
     }
-    return cloud_rows_.refresh(provider);
+    std::vector<std::string> rebound;
+    const std::size_t count = cloud_rows_.refresh(provider, &rebound);
+    for (const auto& model_name : rebound) {
+        change_notifier_.model_updated(model_name);
+    }
+    return count;
 }
 
 std::size_t ModelManager::evict_cloud_models(const std::string& provider) {

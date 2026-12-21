@@ -3389,6 +3389,69 @@ class EndpointTests(ServerTestBase):
             self._remove_cloud_provider(provider)
         print("[OK] A provider's listing overrules its declared models")
 
+    def test_012za_cloud_redeclared_id_reaches_a_loaded_model(self):
+        """`foo` and `<provider>/foo` register under one name. Replacing one
+        with the other changes the upstream id behind a model that may already
+        be loaded, and the next request has to carry the new id."""
+        provider = "rebound"
+        public_name = f"{provider}.foo"
+        seen_models = []
+
+        def chat_response(req):
+            seen_models.append(req.get("model"))
+            return {
+                "id": "cmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": req.get("model"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "pong"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+
+        def chat():
+            resp = requests.post(
+                f"{self.base_url}/chat/completions",
+                json={
+                    "model": public_name,
+                    "messages": [{"role": "user", "content": "ping"}],
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+
+        base_url, stop_provider = self._start_mock_cloud_provider(
+            [], chat_handler=chat_response, serve_models=False
+        )
+        self._remove_cloud_provider(provider)
+        try:
+            resp = self._install_declaring_provider(provider, base_url, models=["foo"])
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(self._registered_cloud_ids(provider), [public_name])
+            chat()
+            self.assertEqual(seen_models, ["foo"])
+
+            resp = self._install_declaring_provider(
+                provider, base_url, models=[f"{provider}/foo"]
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(self._registered_cloud_ids(provider), [public_name])
+            chat()
+            self.assertEqual(seen_models, ["foo", f"{provider}/foo"])
+        finally:
+            stop_provider()
+            self._remove_cloud_provider(provider)
+        print("[OK] A re-declared upstream id reaches an already loaded cloud model")
+
     def test_012w_cloud_startup_preserves_discovered_limits(self):
         """A cloud provider configured in config.json with an API key in env
         is discovered on startup during build_cache(), and its context and token
