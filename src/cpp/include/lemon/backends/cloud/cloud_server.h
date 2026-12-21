@@ -78,6 +78,14 @@ public:
                                    long timeout_seconds = utils::HttpClient::kNoTimeout,
                                    TelemetryCallback telemetry_callback = nullptr) override;
 
+    /// What a listing says beyond the models it returns. `key_rejected` is a
+    /// 401 only: a 403 is also how a gateway answers a route it does not
+    /// serve, or a key that may chat but not list.
+    struct ListingVerdict {
+        bool key_rejected = false;
+        std::vector<std::string> non_chat_ids;
+    };
+
     /// Fetch the list of models accessible to this API key from the
     /// provider's /v1/models endpoint. Returns ModelInfos with name,
     /// checkpoint, recipe, cloud_provider, type (inferred from id),
@@ -96,12 +104,13 @@ public:
         bool allow_insecure_http = false,
         const CloudProviderRegistry::AuthHeader& auth_header = {},
         const std::string& wire_format = "openai",
-        bool listing_optional = false);
+        bool listing_optional = false,
+        ListingVerdict* verdict = nullptr);
 
     /// One installed provider's listing: resolves its key and applies the
     /// credential and plaintext-endpoint policy first, so every caller of a
     /// listing enforces the same rules, then runs append_declared_models().
-    /// Empty when the provider is ruled out; never throws.
+    /// Empty when the provider is ruled out or rejects the key; never throws.
     static std::vector<ModelInfo> discover_provider_models(
         const CloudProviderRegistry& registry,
         const std::string& provider);
@@ -110,10 +119,12 @@ public:
     /// without a /models endpoint can offer. A listed model always wins: it
     /// carries the provider's own metadata, while a declared one has only what
     /// its id suggests. An id that validate_declared_models() would refuse is
-    /// skipped, as is one whose public name a listed model already holds.
+    /// skipped, as is one whose public name a listed model already holds or
+    /// that the provider itself lists as something other than a chat model.
     static void append_declared_models(const std::string& provider,
                                        const std::vector<std::string>& declared,
-                                       std::vector<ModelInfo>& models);
+                                       std::vector<ModelInfo>& models,
+                                       const std::vector<std::string>& non_chat_ids = {});
 
     /// The checks that need to know how an id becomes a model: an id the
     /// chat-only filter would drop from a listing, and two ids that clean up

@@ -81,7 +81,7 @@ ordered_json install_schema() {
             "auth_header_prefix": {"type": "string", "description": "The text before the key in that header."},
             "wire_format": {"enum": ["openai", "anthropic"], "description": "The API the provider speaks: `openai` or `anthropic`."},
             "models": {"type": "array", "items": {"type": "string"}, "description": "The provider's declared model ids; empty when none are declared."},
-            "models_discovered": {"type": "integer", "description": "Chat models registered with the resolved API key, listed and declared together; `0` when no key resolves."},
+            "models_discovered": {"type": "integer", "description": "Chat models registered with the resolved API key, listed and declared together; `0` when no key resolves or the provider answers its model listing with `401`."},
             "auth_state": {
                 "type": "object",
                 "description": "Which API keys are set for the provider.",
