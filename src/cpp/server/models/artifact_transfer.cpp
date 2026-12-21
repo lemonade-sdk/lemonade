@@ -538,8 +538,24 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
                             ec.message() + ")");
     }
 
-    if (fs::exists(path_from_utf8(output_path)) && !fs::exists(path_from_utf8(partial_path))) {
-        return 0;
+    if (fs::exists(path_from_utf8(output_path))) {
+        bool output_valid = true;
+        if (!file.expected_hash.empty()) {
+            std::string hash_error;
+            output_valid = HttpClient::verify_file_digest(output_path, file.expected_hash_algorithm,
+                                                          file.expected_hash, hash_error);
+        }
+        if (output_valid) {
+            std::error_code remove_ec;
+            fs::remove(path_from_utf8(partial_path), remove_ec);
+            return 0;
+        }
+        fs::remove(path_from_utf8(output_path), ec);
+        if (ec) {
+            throw TransferError("Could not remove invalid file before download: " + output_path +
+                                " (" + ec.message() + ")");
+        }
+        fs::remove(path_from_utf8(partial_path), ec);
     }
 
     std::ifstream source(path_from_utf8(source_path), std::ios::binary | std::ios::in);

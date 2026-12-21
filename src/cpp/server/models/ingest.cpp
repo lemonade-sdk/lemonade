@@ -534,15 +534,26 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     }
 
     if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
-    download_from_manifest(manifest, headers, progress_callback, cancel);
-    if (provider) {
-        try {
-            provider->verify(snapshot, cancel);
-        } catch (const ArtifactIntegrityError&) {
-            if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
-            throw;
+    try {
+        download_from_manifest(manifest, headers, progress_callback, cancel);
+        if (provider) {
+            try {
+                provider->verify(snapshot, cancel);
+            } catch (const ArtifactIntegrityError&) {
+                if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
+                throw;
+            }
+            if (cancel.cancelled()) throw TransferError("Download cancelled", true);
         }
-        if (cancel.cancelled()) throw TransferError("Download cancelled", true);
+    } catch (...) {
+        // A manifest left in the snapshot refs/main already points at would hide
+        // the active model from the catalog until the next pull finishes.
+        if (!refreshing &&
+            repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
+            std::error_code manifest_ec;
+            fs::remove(manifest_path, manifest_ec);
+        }
+        throw;
     }
 
     for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {

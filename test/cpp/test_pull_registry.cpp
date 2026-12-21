@@ -911,6 +911,160 @@ void test_search_is_a_source_answer() {
     check(threw, "search on a silent source throws instead of pretending");
 }
 
+
+const char* kInterruptedSha256 =
+    "ad7acc2eff398fb50bad67b56211a40a93616aa22c5e44367fed4158a23f8465";
+const char* kRepullSha256 =
+    "bf4c8915013561a662658cc7f8a91aba4cb37750acf690e8529ceda5f69cf5d9";
+
+nlohmann::json single_repo_definition(const std::string& repo_id) {
+    return {{"type", "llm"},
+            {"recipe", "llamacpp"},
+            {"checkpoints", {{"main", repo_id + ":model.gguf"}}}};
+}
+
+void add_repo_fixture(Fixture& fx, const std::string& repo_id, const std::string& snapshot,
+                      const std::map<std::string, std::string>& staged_files,
+                      const std::map<std::string, std::string>& digests) {
+    std::string flat = repo_id;
+    for (auto& c : flat) {
+        if (c == '/') c = '-';
+    }
+    std::vector<RegistryFile> files;
+    for (const auto& [name, bytes] : staged_files) {
+        stage(fx.stage / flat / name, bytes);
+        const auto digest = digests.find(name);
+        files.push_back(file(name, digest == digests.end() ? "" : digest->second));
+    }
+    fx.script[repo_id] = ScriptedRepo{snapshot, files};
+}
+
+void test_failed_first_pull_stays_uncommitted_until_retry() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_interrupted_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("interrupted")},
+        {"config.json", "{\"arch\":\"tiny\"}"},
+        {"tokenizer.model", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/interrupted", "snap-int-1", files,
+                     {{"model.gguf", kInterruptedSha256}});
+    const fs::path staged_tokenizer = fx.stage / "vendor-interrupted" / "tokenizer.model";
+    const fs::path saved_tokenizer =
+        lemon::test::make_scratch_dir("pull_interrupted_saved") / "tokenizer.model";
+    fs::copy_file(staged_tokenizer, saved_tokenizer);
+    fs::remove(staged_tokenizer);
+
+    ModelManager mm = fx.make_manager();
+    const auto definition = single_repo_definition("vendor/interrupted");
+    bool threw = false;
+    try {
+        mm.download_model("user.Pull-Interrupted", definition, false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a pull failing before activation throws");
+
+    const fs::path repo = repo_cache(mm, "vendor/interrupted");
+    const fs::path snapshot = repo / "snapshots" / "snap-int-1";
+    check(fs::exists(snapshot / "model.gguf"), "files fetched before the failure stay");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "an interrupted first pull leaves its manifest");
+    check(!fs::exists(repo / "refs" / "main"), "an interrupted first pull writes no active ref");
+
+    mm.invalidate_models_cache();
+    ModelInfo interrupted = mm.get_model_info("user.Pull-Interrupted");
+    check(!interrupted.downloaded, "an uncommitted snapshot is not reported downloaded");
+    check(interrupted.resolved_path("main").empty(),
+          "an uncommitted snapshot resolves no GGUF");
+
+    // Corrupt the complete copy on disk: the retry must verify it against the manifest
+    // hash rather than trust the name, and reuse the untouched sibling.
+    const fs::path downloaded_model = snapshot / "model.gguf";
+    stage(downloaded_model, "GGUF" + std::string(2059, 'z'));
+    const fs::path untouched_config = snapshot / "config.json";
+    const auto config_mtime = fs::last_write_time(untouched_config);
+
+    fs::copy_file(saved_tokenizer, staged_tokenizer);
+    mm.download_model("user.Pull-Interrupted", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+
+    check(read_file(downloaded_model) == staged_gguf("interrupted"),
+          "retry re-downloads a file that fails hash verification");
+    check(fs::last_write_time(untouched_config) == config_mtime,
+          "retry reuses a file whose hash already verifies");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "a successful retry removes the manifest");
+    check(read_file(repo / "refs" / "main") == "snap-int-1",
+          "a successful retry activates the snapshot");
+
+    mm.invalidate_models_cache();
+    ModelInfo done = mm.get_model_info("user.Pull-Interrupted");
+    check(done.downloaded, "a successful retry updates the downloaded status");
+    check(fs::path(done.resolved_path("main")).filename() == "model.gguf",
+          "a successful retry resolves the GGUF");
+}
+
+void test_failed_repull_keeps_active_snapshot_downloaded() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_repull_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("repull")},
+        {"config.json", "{\"arch\":\"tiny\"}"},
+        {"tokenizer.model", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/repull", "snap-repull-1", files,
+                     {{"model.gguf", kRepullSha256}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Repull-Active", single_repo_definition("vendor/repull"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Repull-Active").downloaded, "the first pull activates the model");
+
+    const fs::path repo = repo_cache(mm, "vendor/repull");
+    const fs::path snapshot = repo / "snapshots" / "snap-repull-1";
+    const fs::path active_model = snapshot / "model.gguf";
+    const auto model_mtime = fs::last_write_time(active_model);
+    const fs::path staged_tokenizer = fx.stage / "vendor-repull" / "tokenizer.model";
+    const fs::path saved_tokenizer =
+        lemon::test::make_scratch_dir("pull_repull_saved") / "tokenizer.model";
+    fs::copy_file(staged_tokenizer, saved_tokenizer);
+    fs::remove(staged_tokenizer);
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Repull-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a failing re-pull of the active snapshot throws");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "the failed re-pull clears its manifest from the active snapshot");
+
+    mm.invalidate_models_cache();
+    ModelInfo active = mm.get_model_info("user.Repull-Active");
+    check(active.downloaded,
+          "a failed re-pull does not hide the already active model from the catalog");
+    check(fs::path(active.resolved_path("main")).filename() == "model.gguf",
+          "the active snapshot still resolves its GGUF while the retry manifest sits there");
+    check(read_file(repo / "refs" / "main") == "snap-repull-1",
+          "the active ref stays on the committed snapshot");
+
+    fs::copy_file(saved_tokenizer, staged_tokenizer);
+    mm.download_model("user.Repull-Active", nlohmann::json::object(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(fs::last_write_time(active_model) == model_mtime,
+          "the successful re-pull writes no bytes for the active model");
+    check(!fs::exists(snapshot / ".download_manifest.json"),
+          "the successful re-pull cleans up its manifest");
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Repull-Active").downloaded,
+          "the active model stays downloaded after the retry completes");
+}
+
 }  // namespace
 
 int main() {
@@ -932,6 +1086,8 @@ int main() {
     test_pointer_collection_pull_requires_its_manifest(true);
     test_pointer_collection_pull_rejects_an_unavailable_manifest();
     test_search_is_a_source_answer();
+    test_failed_first_pull_stays_uncommitted_until_retry();
+    test_failed_repull_keeps_active_snapshot_downloaded();
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;
