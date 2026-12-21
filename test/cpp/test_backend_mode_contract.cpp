@@ -52,10 +52,12 @@ constexpr uint32_t kNonModeCapabilities = lemon::CAP_STREAMING_TRANSCRIPTION |
 // Serving one of these means a single fixed modality, which rules out chat.
 // Transcription is absent because a backend can serve it alongside chat. Defined
 // by subtraction so a newly added media capability is exclusive until someone
-// deliberately lists it as chat-compatible.
+// deliberately lists it as chat-compatible. Classification is chat-compatible
+// because llama.cpp serves it for SystemOne decision models next to chat GGUFs.
 constexpr uint32_t kChatCompatible = lemon::CAP_EMBEDDINGS | lemon::CAP_RERANKING |
                                      lemon::CAP_TRANSCRIPTION |
-                                     lemon::CAP_STREAMING_TRANSCRIPTION;
+                                     lemon::CAP_STREAMING_TRANSCRIPTION |
+                                     lemon::CAP_CLASSIFICATION;
 constexpr uint32_t kExclusiveModalities = lemon::CAP_ALL & ~kChatCompatible;
 
 std::string join(const std::vector<std::string>& items) {
@@ -126,10 +128,21 @@ void check_server_model_registry() {
         if (!illegal.empty()) {
             check(name + ": " + illegal, false);
         }
+        if (const auto* desc = lemon::backends::descriptor_for(recipe)) {
+            std::set<std::string> roles(desc->required_checkpoints.begin(), desc->required_checkpoints.end());
+            roles.insert(desc->optional_checkpoints.begin(), desc->optional_checkpoints.end());
+            const auto checkpoints = entry.value("checkpoints", nlohmann::json::object());
+            for (const auto& [role, checkpoint] : checkpoints.items()) {
+                if (!roles.count(role)) check(name + ": undeclared checkpoint role " + role, false);
+            }
+            if (entry.contains("mmproj") && !roles.count("mmproj")) {
+                check(name + ": undeclared legacy mmproj role", false);
+            }
+        }
     }
 
     if (failures == failures_before) {
-        check("server_models.json matches the deployment-mode/backend contract", true);
+        check("server_models.json matches the deployment-mode and checkpoint/backend contract", true);
     }
 }
 
@@ -155,6 +168,12 @@ int main() {
         check(recipe + ": declares at least one mode", !desc.supported_modes.empty());
         check(recipe + ": declares no duplicate modes",
               declared.size() == desc.supported_modes.size());
+
+        std::set<std::string> checkpoint_roles(desc.required_checkpoints.begin(), desc.required_checkpoints.end());
+        checkpoint_roles.insert(desc.optional_checkpoints.begin(), desc.optional_checkpoints.end());
+        check(recipe + ": declares distinct, non-empty checkpoint roles",
+              !checkpoint_roles.count("") &&
+              checkpoint_roles.size() == desc.required_checkpoints.size() + desc.optional_checkpoints.size());
 
         // Every declared mode must be a label find_deployment_mode() recognizes,
         // since these strings are compared against model labels verbatim.
@@ -224,9 +243,27 @@ int main() {
     };
 
     const std::vector<IngestCase> ingest = {
-        // A mode the backend cannot serve. llamacpp answers no /v1/classify, so
-        // an LLM-as-classifier must be registered as the chat model it is.
+        // A mode the backend serves only with a capability. llamacpp answers
+        // /v1/classify for SystemOne decision models only, so an LLM-as-classifier
+        // must be registered as the chat model it is.
         {"llamacpp + classification", "llamacpp", {"classification"}, false, {}, {}},
+        {"llamacpp + classification + systemone", "llamacpp",
+         {"classification", "systemone"}, true, {"classification", "systemone"},
+         ModelType::CLASSIFICATION},
+        // The converse: a decision model that deployed as chat would answer
+        // /v1/systemone from an LLM slot and evict the user's chat model.
+        {"llamacpp + systemone", "llamacpp", {"systemone"}, false, {}, {}},
+        {"llamacpp + chat + systemone", "llamacpp", {"chat", "systemone"}, false, {}, {}},
+        // A prompt-router encoder whose rule head lemond applies.
+        {"llamacpp + classification + zero-shot", "llamacpp",
+         {"classification", "zero-shot"}, true, {"classification", "zero-shot"},
+         ModelType::CLASSIFICATION},
+        {"llamacpp + zero-shot", "llamacpp", {"zero-shot"}, false, {}, {}},
+        // FLM serves d3 decision models (`flm serve --decision`) the same way.
+        {"flm + classification", "flm", {"classification"}, false, {}, {}},
+        {"flm + classification + systemone", "flm", {"classification", "systemone"}, true,
+         {"classification", "systemone"}, ModelType::CLASSIFICATION},
+        {"flm + systemone", "flm", {"systemone"}, false, {}, {}},
         // The mirror image: a fixed-modality backend cannot be talked into chat.
         {"sd-cpp + chat", "sd-cpp", {"chat"}, false, {}, {}},
         // Two modes the backend does serve are still two modes. llama-server is

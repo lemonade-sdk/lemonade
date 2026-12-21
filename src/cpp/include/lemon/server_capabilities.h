@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -84,6 +86,14 @@ public:
     virtual json classify(const json& request) = 0;
 };
 
+// System One API of llama-server decision models: a state plus typed
+// questions (choice, score, noul) -> one answer per question.
+class ISystemOneServer : public virtual ICapability {
+public:
+    virtual ~ISystemOneServer() = default;
+    virtual nlohmann::ordered_json systemone(const nlohmann::ordered_json& request) = 0;
+};
+
 class IImageServer : public virtual ICapability {
 public:
     virtual ~IImageServer() = default;
@@ -92,11 +102,28 @@ public:
     virtual json image_variations(const json& request) = 0;
 };
 
+// Video generation capability (text or image -> video). Separate from
+// IImageServer so a caller asking for an image can never resolve to a video
+// model: the two take different parameters and differ by orders of magnitude
+// in runtime.
+class IVideoServer : public virtual ICapability {
+public:
+    // Called with {"stage", "completed", "total"} each time the backend reports how far
+    // the clip has got; a count the backend cannot give is null.
+    using ProgressFn = std::function<void(const json& progress)>;
+
+    virtual ~IVideoServer() = default;
+    virtual json video_generations(const json& request,
+                                   std::atomic<bool>* cancel = nullptr,
+                                   const ProgressFn& progress = {}) = 0;
+};
+
 class IUpscaleServer : public virtual ICapability {
 public:
     virtual ~IUpscaleServer() = default;
     virtual std::string upscale_via_cli(const std::string& b64_image,
-                                const std::string& upscale_model_path) = 0;
+                                const std::string& upscale_model_path,
+                                double upscale_factor) = 0;
 };
 
 // Generative audio capability (text -> audio clip). Serves both music and
@@ -141,8 +168,8 @@ bool supports_capability(ICapability* server) {
 //
 // ICompletionServer is absent on purpose: WrappedServer inherits it and supplies
 // "unsupported capability" defaults for every backend, so it says nothing about
-// whether a backend actually chats. ISlotsServer/ITokenizerServer are absent
-// because they are plumbing, not deployment modes.
+// whether a backend actually chats. ISlotsServer/ITokenizerServer/ISystemOneServer
+// are absent because they are not deployment modes.
 enum CapabilityMask : uint32_t {
     CAP_EMBEDDINGS              = 1u << 0,
     CAP_RERANKING               = 1u << 1,

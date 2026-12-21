@@ -65,20 +65,20 @@
 
    **Secondary: Extra Models Directory (GGUF)**
 
-   Lemonade Server can discover GGUF models from a secondary directory using the `extra_models_dir` option, enabling compatibility with llama.cpp and LM Studio model caches. Suggested paths:
+   Lemonade Server can discover GGUF models from a secondary directory using the `extra_models_dir` option, so a library you already have works without downloading anything again. Suggested paths:
 
-   - **Windows:**
-       - LM Studio: `C:\Users\You\.lmstudio\models`
-       - llamacpp: `%LOCALAPPDATA%\llama.cpp` (e.g., `C:\Users\You\AppData\Local\llama.cpp`)
-   - **Linux:** `~/.cache/llama.cpp`
+   - **LM Studio:** `~/.lmstudio/models`, or `C:\Users\You\.lmstudio\models` on Windows
+   - **A Hugging Face cache:** `~/.cache/huggingface/hub`
 
    Set `extra_models_dir` (see [Server Configuration](./configuration/README.md)):
 
    ```bash
-   lemonade config set extra_models_dir="/home/you/.cache/llama.cpp"
+   lemonade config set extra_models_dir="/home/you/.lmstudio/models"
    ```
 
-   Any `.gguf` files found in this directory (including subdirectories) will automatically appear in Lemonade's model list in the `custom` category.
+   With the Linux `.deb`/`.rpm` packages, a folder under `/home` is hidden from the server by default; see [the note under Imported models](./configuration/custom-models.md#imported-models-extra_models_dir) for the drop-in that exposes it.
+
+   Any `.gguf` files in this directory, including its subdirectories, appear in Lemonade's model list in the `custom` category. For how they are named and how the folder layout selects the way they run, see [Imported models](./configuration/custom-models.md#imported-models-extra_models_dir).
 
    **FastFlowLM**
 
@@ -182,7 +182,7 @@
    Yes! Lemonade supports multiple execution modes:
 
    - **AMD Ryzen 7000/8000/200 series**: GPU acceleration via llama.cpp + Vulkan backend
-   - **AMD Ryzen AI MAX+ (Strix Halo) on Linux**: in addition to the above, the experimental `vllm:rocm` backend is supported on gfx1151; AMD Instinct MI300X (gfx942, CDNA3) support is **staged — manually validated, not auto-installable yet** — pending the official per-architecture release asset (see [vLLM configuration](configuration/vllm.md))
+   - **AMD Ryzen AI MAX+ (Strix Halo) on Linux**: in addition to the above, the experimental `vllm:rocm` backend is supported on gfx1151; the same bundle also installs on AMD Instinct MI300X (gfx942) and MI350 (gfx950) (see [vLLM configuration](configuration/vllm.md))
    - **Systems with Radeon GPUs**: Yes
    - **Any x86 CPU**: Yes
    - **Intel/NVIDIA systems**: CPU inference, with GPU support via the llama.cpp + Vulkan backend

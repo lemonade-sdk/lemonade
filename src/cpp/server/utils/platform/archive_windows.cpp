@@ -1,4 +1,5 @@
 #include <lemon/utils/archive_platform.h>
+#include <lemon/utils/long_path.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/aixlog.hpp>
 #include <cstdio>
@@ -53,7 +54,7 @@ public:
     bool extract_zip(const std::string& zip_path,
                     const std::string& dest_dir,
                     const std::string& backend_name) override {
-        fs::create_directories(dest_dir);
+        fs::create_directories(long_path(dest_dir));
         std::string output;
         int result;
 
@@ -100,13 +101,17 @@ public:
     bool extract_tarball(const std::string& tarball_path,
                          const std::string& dest_dir,
                          const std::string& backend_name) override {
-        fs::create_directories(dest_dir);
+        fs::create_directories(long_path(dest_dir));
         LOG(DEBUG, backend_name) << "Extracting tarball to " << dest_dir << std::endl;
 
         if (!is_native_tar_available()) {
             LOG(ERROR, backend_name) << "Error: 'tar' command not found. Windows 10 (17063+) required." << std::endl;
             return false;
         }
+
+        std::error_code size_ec;
+        const auto archive_bytes = fs::file_size(tarball_path, size_ec);
+        const int timeout_seconds = tarball_timeout_seconds(size_ec ? 0 : archive_bytes);
 
         std::string entries;
         int list_result = ProcessManager::run_process_with_output(
@@ -117,7 +122,7 @@ public:
                 return true;
             },
             "",
-            tarball_listing_timeout_seconds,
+            timeout_seconds,
             false
         );
 
@@ -139,7 +144,7 @@ public:
                 return true;
             },
             "",
-            300
+            timeout_seconds
         );
 
         if (result != 0) {

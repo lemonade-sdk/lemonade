@@ -43,16 +43,54 @@ static bool is_error_line(const std::string& line) {
     return lowered.find("error") != std::string::npos;
 }
 
-static void log_process_line(const std::string& line) {
+static ProcessLineLevel classify_generic_line(const std::string& line) {
     if (should_filter_line(line)) {
-        return;
+        return ProcessLineLevel::Drop;
+    }
+    return is_error_line(line) ? ProcessLineLevel::Error : ProcessLineLevel::Info;
+}
+
+static void log_process_line(const std::string& line, const ProcessLineClassifier& classify_line) {
+    switch (classify_line ? classify_line(line) : classify_generic_line(line)) {
+    case ProcessLineLevel::Drop:
+        break;
+    case ProcessLineLevel::Debug:
+        LOG(DEBUG, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Info:
+        LOG(INFO, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Warning:
+        LOG(WARNING, "Process") << line << std::endl;
+        break;
+    case ProcessLineLevel::Error:
+        LOG(ERROR, "Process") << line << std::endl;
+        break;
+    }
+}
+
+static void forward_output(int fd, ProcessLineClassifier classify_line) {
+    char buffer[4096];
+    std::string line_buffer;
+    ssize_t bytes_read;
+
+    while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
+        buffer[bytes_read] = '\0';
+        line_buffer += buffer;
+
+        size_t pos;
+        while ((pos = line_buffer.find('\n')) != std::string::npos) {
+            std::string line = line_buffer.substr(0, pos);
+            line_buffer = line_buffer.substr(pos + 1);
+            log_process_line(line, classify_line);
+        }
     }
 
-    if (is_error_line(line)) {
-        LOG(ERROR, "Process") << line << std::endl;
-    } else {
-        LOG(INFO, "Process") << line << std::endl;
+    if (!line_buffer.empty()) {
+        log_process_line(line_buffer, classify_line);
     }
+
+    close(fd);
 }
 
 #ifdef HAVE_LIBCAP
@@ -101,7 +139,8 @@ public:
         const std::string& working_dir,
         bool inherit_output,
         bool filter_health_logs,
-        const std::vector<std::pair<std::string, std::string>>& env_vars) override;
+        const std::vector<std::pair<std::string, std::string>>& env_vars,
+        const ProcessLineClassifier& classify_line) override;
 
     void terminate(ProcessHandle handle) override;
     bool is_running(ProcessHandle handle) override;
@@ -117,7 +156,8 @@ public:
         OutputLineCallback on_line,
         const std::string& working_dir,
         int timeout_seconds,
-        bool capture_stderr = true) override;
+        bool capture_stderr = true,
+        const std::vector<std::pair<std::string, std::string>>& env_vars = {}) override;
 
     int find_free_port(int start_port) override;
     int run_command(const std::string& command, std::string& output, int timeout_seconds) override;
@@ -210,7 +250,8 @@ ProcessHandle LinuxProcessPlatform::spawn(
     const std::string& working_dir,
     bool inherit_output,
     bool filter_health_logs,
-    const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    const std::vector<std::pair<std::string, std::string>>& env_vars,
+    const ProcessLineClassifier& classify_line) {
 
     ProcessHandle handle;
     handle.handle = nullptr;
@@ -221,7 +262,12 @@ ProcessHandle LinuxProcessPlatform::spawn(
 
     // Create pipes for filtering if requested
     if (inherit_output && filter_health_logs) {
-        if (pipe(stdout_pipe) < 0 || pipe(stderr_pipe) < 0) {
+        if (pipe(stdout_pipe) < 0) {
+            throw std::runtime_error("Failed to create pipes for output filtering");
+        }
+        if (pipe(stderr_pipe) < 0) {
+            close(stdout_pipe[0]);
+            close(stdout_pipe[1]);
             throw std::runtime_error("Failed to create pipes for output filtering");
         }
     }
@@ -238,8 +284,18 @@ ProcessHandle LinuxProcessPlatform::spawn(
         }
     }
 
-    pid_t pid = spawn_process(executable, args, working_dir, inherit_output,
-                              filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    pid_t pid;
+    try {
+        pid = spawn_process(executable, args, working_dir, inherit_output,
+                            filter_health_logs, env_vars, stdout_pipe, stderr_pipe);
+    } catch (...) {
+        for (int fd : {stdout_pipe[0], stdout_pipe[1], stderr_pipe[0], stderr_pipe[1]}) {
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+        throw;
+    }
 
     handle.pid = pid;
 
@@ -252,53 +308,24 @@ ProcessHandle LinuxProcessPlatform::spawn(
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
 
-        std::thread([fd = stdout_pipe[0]]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
-                }
+        int unread_fds[2] = {stdout_pipe[0], stderr_pipe[0]};
+        try {
+            std::thread(forward_output, stdout_pipe[0], classify_line).detach();
+            unread_fds[0] = -1;
+            std::thread(forward_output, stderr_pipe[0], classify_line).detach();
+        } catch (const std::exception& e) {
+            // A pipe nobody reads would block the child once it fills, so a
+            // reader that cannot start ends the child. Killing it closes the
+            // write ends, which lets an already started reader reach EOF.
+            ::kill(pid, SIGKILL);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            for (int fd : unread_fds) {
+                if (fd >= 0) close(fd);
             }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
-            }
-
-            close(fd);
-        }).detach();
-
-        std::thread([fd = stderr_pipe[0]]() {
-            char buffer[4096];
-            std::string line_buffer;
-            ssize_t bytes_read;
-
-            while ((bytes_read = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
-                buffer[bytes_read] = '\0';
-                line_buffer += buffer;
-
-                size_t pos;
-                while ((pos = line_buffer.find('\n')) != std::string::npos) {
-                    std::string line = line_buffer.substr(0, pos);
-                    line_buffer = line_buffer.substr(pos + 1);
-                    log_process_line(line);
-                }
-            }
-
-            if (!line_buffer.empty()) {
-                log_process_line(line_buffer);
-            }
-
-            close(fd);
-        }).detach();
+            const std::string error = "Failed to start output reader for '" + executable + "': " + e.what();
+            LOG(ERROR, "ProcessManager") << error << std::endl;
+            throw std::runtime_error(error);
+        }
     }
 
     return handle;
@@ -498,7 +525,8 @@ int LinuxProcessPlatform::run_with_output(
     OutputLineCallback on_line,
     const std::string& working_dir,
     int timeout_seconds,
-    bool capture_stderr) {
+    bool capture_stderr,
+    const std::vector<std::pair<std::string, std::string>>& env_vars) {
 
     int stdout_pipe[2];
 
@@ -529,6 +557,10 @@ int LinuxProcessPlatform::run_with_output(
             chdir(working_dir.c_str());
         }
 
+        for (const auto& env_pair : env_vars) {
+            setenv(env_pair.first.c_str(), env_pair.second.c_str(), 1);
+        }
+
 #ifdef HAVE_LIBCAP
         preserve_capabilities_for_exec();
 #endif
@@ -551,21 +583,62 @@ int LinuxProcessPlatform::run_with_output(
     char buffer[4096];
     ssize_t bytes_read;
     bool killed_by_callback = false;
+    bool child_reaped = false;
+    int status = 0;
 
     auto start_time = std::chrono::steady_clock::now();
+    const auto deadline = start_time + std::chrono::seconds(timeout_seconds);
 
     int flags = fcntl(stdout_pipe[0], F_GETFL, 0);
     fcntl(stdout_pipe[0], F_SETFL, flags | O_NONBLOCK);
 
-    while (true) {
-        if (timeout_seconds > 0) {
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - start_time).count();
-            if (elapsed > timeout_seconds) {
-                ::kill(pid, SIGKILL);
-                killed_by_callback = true;
+    auto dispatch_lines = [&](bool can_kill_child) -> bool {
+        size_t pos;
+        while (true) {
+            size_t newline_pos = line_buffer.find('\n');
+            size_t cr_pos = line_buffer.find('\r');
+
+            if (newline_pos == std::string::npos && cr_pos == std::string::npos) {
                 break;
             }
+
+            if (newline_pos == std::string::npos) {
+                pos = cr_pos;
+            } else if (cr_pos == std::string::npos) {
+                pos = newline_pos;
+            } else {
+                pos = std::min(newline_pos, cr_pos);
+            }
+
+            std::string line = line_buffer.substr(0, pos);
+
+            size_t skip = 1;
+            if (pos + 1 < line_buffer.size() &&
+                line_buffer[pos] == '\r' && line_buffer[pos + 1] == '\n') {
+                skip = 2;
+            }
+            line_buffer = line_buffer.substr(pos + skip);
+
+            if (line.empty()) {
+                continue;
+            }
+
+            if (on_line && !on_line(line)) {
+                if (can_kill_child) {
+                    ::kill(pid, SIGKILL);
+                }
+                killed_by_callback = true;
+                return false;
+            }
+        }
+        return true;
+    };
+
+    while (true) {
+        if (timeout_seconds > 0 && std::chrono::steady_clock::now() >= deadline) {
+            ::kill(pid, SIGKILL);
+            killed_by_callback = true;
+            break;
         }
 
         bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1);
@@ -574,55 +647,39 @@ int LinuxProcessPlatform::run_with_output(
             buffer[bytes_read] = '\0';
             line_buffer += buffer;
 
-            size_t pos;
-            while (true) {
-                size_t newline_pos = line_buffer.find('\n');
-                size_t cr_pos = line_buffer.find('\r');
-
-                if (newline_pos == std::string::npos && cr_pos == std::string::npos) {
-                    break;
-                }
-
-                if (newline_pos == std::string::npos) {
-                    pos = cr_pos;
-                } else if (cr_pos == std::string::npos) {
-                    pos = newline_pos;
-                } else {
-                    pos = std::min(newline_pos, cr_pos);
-                }
-
-                std::string line = line_buffer.substr(0, pos);
-
-                size_t skip = 1;
-                if (pos + 1 < line_buffer.size() &&
-                    line_buffer[pos] == '\r' && line_buffer[pos + 1] == '\n') {
-                    skip = 2;
-                }
-                line_buffer = line_buffer.substr(pos + skip);
-
-                if (line.empty()) {
-                    continue;
-                }
-
-                if (on_line && !on_line(line)) {
-                    ::kill(pid, SIGKILL);
-                    killed_by_callback = true;
-                    break;
-                }
+            if (!dispatch_lines(/*can_kill_child=*/true)) {
+                break;
             }
-
-            if (killed_by_callback) break;
         } else if (bytes_read == 0) {
             break;
         } else {
+            if (errno == EINTR) {
+                continue;
+            }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                int status = 0;
                 pid_t result = waitpid(pid, &status, WNOHANG);
                 if (result > 0) {
-                    fcntl(stdout_pipe[0], F_SETFL, flags);
-                    while ((bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-                        buffer[bytes_read] = '\0';
-                        line_buffer += buffer;
+                    child_reaped = true;
+                    // Keep draining in non-blocking mode so a descendant holding
+                    // the write end open cannot block past the deadline.
+                    while (true) {
+                        if (timeout_seconds > 0 && std::chrono::steady_clock::now() >= deadline) {
+                            killed_by_callback = true;
+                            break;
+                        }
+                        bytes_read = read(stdout_pipe[0], buffer, sizeof(buffer) - 1);
+                        if (bytes_read > 0) {
+                            buffer[bytes_read] = '\0';
+                            line_buffer += buffer;
+                            if (!dispatch_lines(/*can_kill_child=*/false)) {
+                                break;
+                            }
+                            continue;
+                        }
+                        if (bytes_read < 0 && errno == EINTR) {
+                            continue;
+                        }
+                        break;
                     }
                     break;
                 }
@@ -640,8 +697,31 @@ int LinuxProcessPlatform::run_with_output(
 
     close(stdout_pipe[0]);
 
-    int status = 0;
-    waitpid(pid, &status, 0);
+    if (!child_reaped) {
+        if (timeout_seconds > 0 && !killed_by_callback) {
+            while (true) {
+                pid_t result = waitpid(pid, &status, WNOHANG);
+                if (result > 0) {
+                    child_reaped = true;
+                    break;
+                }
+                if (result < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    ::kill(pid, SIGKILL);
+                    killed_by_callback = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        if (!child_reaped) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+    }
 
     if (killed_by_callback) {
         return -1;

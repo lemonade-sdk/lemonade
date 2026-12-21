@@ -16,6 +16,10 @@ inputs:
     description: 'Whether to download the artifact (set to false if already downloaded)'
     required: false
     default: 'true'
+  start-server:
+    description: "Whether to start lemond after installing"
+    required: false
+    default: 'true'
   port:
     description: "Port to start lemond on. Use 'auto' to pick a free port (needed on shared self-hosted runners where the default port may be taken)."
     required: false
@@ -58,19 +62,82 @@ runs:
 
         # This action extracts the .deb instead of installing it system-wide.
         # Install the package's declared runtime dependencies first, otherwise
-        # newly linked shared libraries such as mbedcrypto are missing when the
+        # newly linked shared libraries are missing when the
         # extracted binaries are executed below.
         DEB_DEPENDS=$(dpkg-deb -f "$DEB_FILE" Depends 2>/dev/null || true)
         if [ -n "$DEB_DEPENDS" ] && command -v apt-get >/dev/null 2>&1; then
             echo "Installing .deb runtime dependencies: $DEB_DEPENDS"
-            if [ "$(id -u)" -eq 0 ]; then
-                apt-get update
-                apt-get satisfy -y "$DEB_DEPENDS"
-            elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
-                sudo apt-get update
-                sudo apt-get satisfy -y "$DEB_DEPENDS"
-            else
+            SUDO=""
+            if [ "$(id -u)" -ne 0 ]; then
+                if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+                    SUDO="sudo"
+                else
+                    SUDO="none"
+                fi
+            fi
+            if [ "$SUDO" = "none" ]; then
                 echo "No root/passwordless sudo available; assuming runtime dependencies are already installed."
+            else
+                # Some runtime deps exist only in the lemonade PPA. When the build
+                # shipped them next to the .deb, installing those copies means
+                # this step does not have to reach Launchpad.
+                BUNDLED_DEBS=()
+                DEP_NAMES=$(tr ',|' '\n\n' <<<"$DEB_DEPENDS" | sed -E 's/^[[:space:]]+//; s/[[:space:](:].*$//')
+                for f in ./ppa-debs/*.deb; do
+                    [ -e "$f" ] || continue
+                    pkg=$(dpkg-deb -f "$f" Package 2>/dev/null || true)
+                    arch=$(dpkg-deb -f "$f" Architecture 2>/dev/null || true)
+                    version=$(dpkg-deb -f "$f" Version 2>/dev/null || true)
+                    if [ -z "$pkg" ] || ! grep -qxF -- "$pkg" <<<"$DEP_NAMES"; then
+                        continue
+                    fi
+                    if [ "$arch" != "all" ] && [ "$arch" != "$(dpkg --print-architecture)" ]; then
+                        continue
+                    fi
+                    if [ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null)" = "installed" ] \
+                        && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)" ge "$version"; then
+                        continue
+                    fi
+                    BUNDLED_DEBS+=("$f")
+                done
+                if [ "${#BUNDLED_DEBS[@]}" -gt 0 ]; then
+                    echo "Installing bundled runtime packages: ${BUNDLED_DEBS[*]}"
+                    # When a repo also lists the same version, apt reads these files as its
+                    # _apt sandbox user, which cannot reach the workspace on hosted runners.
+                    BUNDLE_DIR="$(mktemp -d /tmp/lemonade-ppa-debs.XXXXXX)"
+                    trap 'rm -rf "$BUNDLE_DIR"' EXIT
+                    cp "${BUNDLED_DEBS[@]}" "$BUNDLE_DIR/"
+                    chmod 755 "$BUNDLE_DIR"
+                    chmod 644 "$BUNDLE_DIR"/*.deb
+                    BUNDLED_DEBS=("$BUNDLE_DIR"/*.deb)
+                fi
+                # Launchpad serves 503s for hours at a time, but only on some requests, so retry.
+                # Each attempt overwrites APT_LOG, so the checks below see only the final attempt's output.
+                # apt-get update exits 100 when a source's Release or index files fail with an HTTP
+                # error (e.g. a Launchpad 503). The bundle may still cover that source, so only the
+                # install and satisfy results decide the outcome.
+                APT_LOG="$(mktemp)"
+                if ! bash "$GITHUB_WORKSPACE/.github/scripts/retry.sh" bash -c \
+                    '{ $1 apt-get update || echo "apt-get update failed; continuing with the package lists apt has."; { [ "$#" -le 3 ] || $1 apt-get install -y "${@:4}" || echo "Bundled packages did not install; relying on the apt sources."; } && $1 apt-get satisfy -y "$2"; } >"$3" 2>&1; rc=$?; cat "$3"; exit $rc' \
+                    _ "$SUDO" "$DEB_DEPENDS" "$APT_LOG" "${BUNDLED_DEBS[@]}"; then
+                    # A source whose index failed to download is missing from
+                    # apt-cache policy too, so check for Launchpad errors first.
+                    if grep -Eq '(^Err:|Failed to fetch).*ppa\.launchpad(content)?\.net/lemonade-team/bleeding-edge/' "$APT_LOG"; then
+                        echo "::error title=Lemonade PPA unreachable::ppa.launchpadcontent.net kept failing (see the Err / Failed to fetch lines above). This is a Launchpad outage, not a runner problem; re-run the job later."
+                    # On Ubuntu some runtime deps (e.g. libcpp-httplib0.26 on
+                    # 24.04) exist only in the lemonade PPA, so a runner
+                    # provisioned without it fails here on every job.
+                    # apt-cache policy lists only enabled sources, so disabled
+                    # entries don't count. apt prints "not installable" for a
+                    # dependency it cannot get from any enabled source or from
+                    # the bundle; any other failure has another cause.
+                    elif grep -qF -- "but it is not installable" "$APT_LOG" \
+                        && ( . /etc/os-release 2>/dev/null && [ "${ID:-}" = "ubuntu" ] ) \
+                        && ! grep -qs "lemonade-team/bleeding-edge/ubuntu" <<<"$(apt-cache policy 2>/dev/null)"; then
+                        echo "::error title=Runner is missing the lemonade PPA::apt could not find some of this .deb's runtime dependencies (see the \"not installable\" lines above), and this runner's apt sources do not include ppa:lemonade-team/bleeding-edge, which provides some of them on Ubuntu. Run: sudo add-apt-repository -y ppa:lemonade-team/bleeding-edge && sudo apt-get update"
+                    fi
+                    exit 1
+                fi
             fi
         fi
 
@@ -114,6 +181,7 @@ runs:
         echo "Binaries verified successfully!"
 
     - name: Start server and wait for ready
+      if: inputs.start-server == 'true'
       shell: bash
       run: |
         # The .deb extract doesn't install a systemd service, so start manually.

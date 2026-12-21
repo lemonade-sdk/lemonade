@@ -13,14 +13,15 @@ not supported by the current wrapped server.
 Usage:
     python server_llm.py --wrapped-server llamacpp --backend vulkan
     python server_llm.py --wrapped-server llamacpp --backend rocm
-    python server_llm.py --wrapped-server ryzenai --backend cpu
-    python server_llm.py --wrapped-server ryzenai --backend hybrid
     python server_llm.py --wrapped-server ryzenai --backend npu
     python server_llm.py --wrapped-server flm
+    python server_llm.py --wrapped-server loom --backend hrx
 """
 
 import asyncio
+import glob
 import os
+import sys
 import time
 import requests
 import numpy as np
@@ -29,16 +30,20 @@ import threading
 
 from utils.server_base import (
     ServerTestBase,
+    _auth_headers,
     run_server_tests,
     load_model,
+    pull_model_with_retry,
     OpenAI,
     AsyncOpenAI,
     httpx,
 )
 from utils.capabilities import (
     skip_if_unsupported,
+    get_extra_body,
     get_test_model,
     get_capabilities,
+    get_current_config,
     supports,
 )
 from utils.test_models import (
@@ -56,6 +61,18 @@ from utils.test_models import (
 )
 
 
+def _linux_gpu_memory_measurable():
+    """On Linux, memory_used_bytes is null when the backend opens a GPU whose
+    driver is neither amdgpu nor NVIDIA (e.g. Intel i915/xe). True elsewhere."""
+    if not sys.platform.startswith("linux"):
+        return True
+    drivers = {
+        os.path.basename(os.path.realpath(path))
+        for path in glob.glob("/sys/class/drm/*/device/driver")
+    }
+    return drivers <= {"amdgpu", "nvidia"}
+
+
 class LLMTests(ServerTestBase):
     """
     Tests for LLM inference, embeddings, and reranking.
@@ -69,8 +86,27 @@ class LLMTests(ServerTestBase):
 
     @classmethod
     def setUpClass(cls):
-        """Verify server and apply multi-model config."""
+        """Verify server, apply multi-model config, and pre-pull the test models."""
         super().setUpClass()
+        for model in cls._required_models():
+            print(f"\n[SETUP] Ensuring {model} is pulled...")
+            pull_model_with_retry(model)
+            print(f"[SETUP] {model} is ready")
+
+    @staticmethod
+    def _required_models():
+        models = [get_test_model("llm")]
+        if supports("tool_calls") or supports("tool_calls_streaming"):
+            models.append(get_test_model("tool_calling"))
+        if supports("embeddings"):
+            models.append(get_test_model("embedding"))
+        if supports("reranking"):
+            models.append(get_test_model("reranking"))
+        if supports("multi_model"):
+            models += [MULTI_MODEL_SECONDARY, MULTI_MODEL_TERTIARY]
+        if supports("host_exclusive"):
+            models.append(MULTI_MODEL_SECONDARY)
+        return list(dict.fromkeys(models))
 
     @skip_if_unsupported("static_max_context_window")
     def test_000_model_info_includes_max_context_window(self):
@@ -125,6 +161,7 @@ class LLMTests(ServerTestBase):
             messages=self.messages,
             max_completion_tokens=10,
             stream=False,
+            extra_body=get_extra_body("chat"),
         )
 
         print(f"Response: {completion.choices[0].message.content}")
@@ -142,6 +179,20 @@ class LLMTests(ServerTestBase):
             completion.usage.total_tokens,
             completion.usage.prompt_tokens + completion.usage.completion_tokens,
         )
+
+        if get_current_config()[0] in {
+            "llamacpp",
+            "llamacpp-hrx",
+            "gufo",
+            "loom",
+            "vllm",
+        }:
+            context = getattr(completion, "x_lemonade_context", None)
+            self.assertIsInstance(context, dict)
+            self.assertEqual(
+                context["last_prompt_tokens"], completion.usage.prompt_tokens
+            )
+            self.assertIsNone(getattr(completion, "__verbose", None))
 
     @skip_if_unsupported("chat_completions")
     def test_001b_chat_completions_concurrent_requests(self):
@@ -179,6 +230,7 @@ class LLMTests(ServerTestBase):
                     ],
                     "max_tokens": 8,
                     "stream": False,
+                    **get_extra_body("chat"),
                 },
                 headers=headers,
                 timeout=TIMEOUT_MODEL_OPERATION,
@@ -231,11 +283,27 @@ class LLMTests(ServerTestBase):
             messages=self.messages,
             stream=True,
             max_completion_tokens=10,
+            extra_body=get_extra_body("chat"),
         )
 
         complete_response = ""
         chunk_count = 0
+        expect_context = get_current_config()[0] in {"llamacpp", "gufo", "loom", "vllm"}
+        final_context = None
         for chunk in stream:
+            context = getattr(chunk, "x_lemonade_context", None)
+            if expect_context:
+                self.assertIsNone(getattr(chunk, "__verbose", None))
+                if chunk.choices and chunk.choices[0].finish_reason is not None:
+                    self.assertIsInstance(context, dict)
+                    self.assertGreater(context["last_prompt_tokens"], 0)
+                    final_context = context
+                else:
+                    self.assertIsNone(context)
+                if chunk.usage is not None and final_context is not None:
+                    self.assertEqual(
+                        final_context["last_prompt_tokens"], chunk.usage.prompt_tokens
+                    )
             if (
                 chunk.choices
                 and chunk.choices[0].delta
@@ -244,6 +312,9 @@ class LLMTests(ServerTestBase):
                 complete_response += chunk.choices[0].delta.content
                 print(chunk.choices[0].delta.content, end="")
                 chunk_count += 1
+
+        if expect_context:
+            self.assertIsNotNone(final_context)
 
         print()  # newline after streaming output
         self.assertGreater(
@@ -264,6 +335,7 @@ class LLMTests(ServerTestBase):
                 messages=self.messages,
                 stream=True,
                 max_completion_tokens=10,
+                extra_body=get_extra_body("chat"),
             )
 
             complete_response = ""
@@ -379,6 +451,7 @@ class LLMTests(ServerTestBase):
             stream=False,
             temperature=0.0,
             max_output_tokens=10,
+            extra_body=get_extra_body("responses"),
         )
 
         print(f"Response: {response.output[0].content[0].text}")
@@ -406,6 +479,7 @@ class LLMTests(ServerTestBase):
             stream=True,
             temperature=0.0,
             max_output_tokens=10,
+            extra_body=get_extra_body("responses"),
         )
 
         complete_response = ""
@@ -422,18 +496,26 @@ class LLMTests(ServerTestBase):
             elif event.type == "response.output_text.delta":
                 complete_response += event.delta
                 print(event.delta, end="")
-            elif event.type == "response.completed":
+            # A response cut off by max_output_tokens ends as incomplete.
+            elif event.type in ("response.completed", "response.incomplete"):
                 self.assertEqual(
-                    event.response.output[0].content[0].text,
+                    event.response.output_text,
                     complete_response,
                     "Complete response should match streamed response",
                 )
+                if event.type == "response.incomplete":
+                    # ds4-server names the reason max_tokens instead of OpenAI's
+                    # max_output_tokens.
+                    self.assertIn(
+                        event.response.incomplete_details.reason,
+                        ("max_output_tokens", "max_tokens"),
+                    )
 
             event_count += 1
             last_event_type = event.type
 
         print()
-        self.assertEqual(last_event_type, "response.completed")
+        self.assertIn(last_event_type, ("response.completed", "response.incomplete"))
         self.assertGreater(len(complete_response), 0)
 
     # =========================================================================
@@ -473,6 +555,7 @@ class LLMTests(ServerTestBase):
             messages=messages,
             stop=["2."],  # Stop before the second item
             max_completion_tokens=50,
+            extra_body=get_extra_body("chat"),
         )
 
         response = completion.choices[0].message.content
@@ -525,11 +608,17 @@ class LLMTests(ServerTestBase):
                 }
             ],
             tools=[SAMPLE_TOOL],
-            max_completion_tokens=50,
+            temperature=0.0,
+            max_completion_tokens=100,
+            extra_body=get_extra_body("chat"),
         )
 
-        tool_calls = getattr(completion.choices[0].message, "tool_calls", None)
-        self.assertIsNotNone(tool_calls, "Response should have tool_calls")
+        message = completion.choices[0].message
+        tool_calls = getattr(message, "tool_calls", None)
+        self.assertIsNotNone(
+            tool_calls,
+            f"Response should have tool_calls; content was {message.content!r}",
+        )
         self.assertEqual(len(tool_calls), 1)
 
     @skip_if_unsupported("tool_calls_streaming")
@@ -549,7 +638,9 @@ class LLMTests(ServerTestBase):
                 }
             ],
             tools=[SAMPLE_TOOL],
-            max_completion_tokens=50,
+            temperature=0.0,
+            max_completion_tokens=100,
+            extra_body=get_extra_body("chat"),
             stream=True,
         )
 
@@ -567,7 +658,6 @@ class LLMTests(ServerTestBase):
 
         self.assertGreater(tool_call_count, 0, "Should receive tool call chunks")
 
-    # =========================================================================
     # GENERATION PARAMETERS TESTS
     # =========================================================================
 
@@ -683,9 +773,10 @@ class LLMTests(ServerTestBase):
 
         error = response.json().get("error")
         self.assertIsInstance(error, dict, response.text)
-        self.assertEqual(error.get("type"), "invalid_request")
+        self.assertEqual(error.get("type"), "invalid_request_error")
+        self.assertEqual(error.get("code"), "missing_argument")
         self.assertIn(
-            "no model specified",
+            "missing required argument 'model'",
             error.get("message", "").lower(),
         )
 
@@ -933,6 +1024,72 @@ class LLMTests(ServerTestBase):
         model_names = {m["model_name"] for m in health_data["all_models_loaded"]}
         self.assertIn(model1, model_names)
         self.assertIn(model2, model_names)
+
+    @skip_if_unsupported("memory_used_bytes")
+    def test_019c_memory_used_exceeds_model_size(self):
+        """A loaded model's memory_used_bytes exceeds its size on disk."""
+        wrapped_server, backend, _ = get_current_config()
+        headers = _auth_headers()
+        system_info = requests.get(
+            f"{self.base_url}/system-info", headers=headers, timeout=TIMEOUT_DEFAULT
+        ).json()
+        backends = system_info["recipes"][wrapped_server]["backends"]
+        if backends.get(backend, {}).get("format") == "container":
+            self.skipTest("memory_used_bytes is not measured for container backends")
+
+        model = self.get_test_model("llm")
+        response = requests.post(
+            f"{self.base_url}/load",
+            json={"model_name": model},
+            headers=headers,
+            timeout=TIMEOUT_MODEL_OPERATION,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        info = requests.get(
+            f"{self.base_url}/models/{model}", headers=headers, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(info.status_code, 200, info.text)
+        model_bytes = info.json()["size"] * 2**30
+
+        health = requests.get(
+            f"{self.base_url}/health", headers=headers, timeout=TIMEOUT_DEFAULT
+        )
+        self.assertEqual(health.status_code, 200, health.text)
+        loaded = next(
+            m for m in health.json()["all_models_loaded"] if m["model_name"] == model
+        )
+        used = loaded["memory_used_bytes"]
+        if used is None and not _linux_gpu_memory_measurable():
+            self.skipTest("memory_used_bytes is not measured on this GPU driver")
+        self.assertIsInstance(used, int, loaded)
+        self.assertGreater(used, model_bytes, loaded)
+
+    @skip_if_unsupported("host_exclusive")
+    def test_019b_host_exclusive(self):
+        """A host-exclusive model is never loaded beside another local model."""
+        model = self.get_test_model("llm")
+        for first, second in (
+            (model, MULTI_MODEL_SECONDARY),
+            (MULTI_MODEL_SECONDARY, model),
+        ):
+            requests.post(f"{self.base_url}/unload", json={}, timeout=TIMEOUT_DEFAULT)
+            for name in (first, second):
+                response = requests.post(
+                    f"{self.base_url}/load",
+                    json={"model_name": name},
+                    timeout=TIMEOUT_MODEL_OPERATION,
+                )
+                self.assertEqual(response.status_code, 200)
+
+            health_response = requests.get(
+                f"{self.base_url}/health", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(health_response.status_code, 200)
+            loaded = [
+                m["model_name"] for m in health_response.json()["all_models_loaded"]
+            ]
+            self.assertEqual(loaded, [second])
 
     @skip_if_unsupported("multi_model")
     def test_020_multi_model_unload_specific(self):

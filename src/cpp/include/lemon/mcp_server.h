@@ -6,11 +6,10 @@
 #include <variant>
 #include <vector>
 
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 
 #include "mcp_tool.h"
-#include "model_manager.h"
+#include "lemon/model_manager_types.h"
 #include "router.h"
 
 namespace lemon {
@@ -18,20 +17,20 @@ namespace lemon {
 using json = nlohmann::json;
 
 // MCP gateway: JSON-RPC 2.0 over HTTP (Streamable HTTP transport, spec 2025-06-18).
-//
-// /mcp is an INTENTIONAL EXCEPTION to the quad-prefix invariant:
-// the MCP spec mandates a single endpoint URL.
-class McpServer : public std::enable_shared_from_this<McpServer> {
+class McpServer {
 public:
     using EnsureLoadedFn = std::function<void(const std::string&)>;
+    using ServerToolFn = std::function<json(const std::string&, const json&)>;
 
-    McpServer(Router* router, ModelManager* model_manager, EnsureLoadedFn ensure_loaded);
+    McpServer(Router* router, ModelManager* model_manager,
+              EnsureLoadedFn ensure_loaded, ServerToolFn server_tool);
     ~McpServer();
 
-    // Must be called on a shared_ptr instance — handlers capture shared_from_this().
-    void register_routes(httplib::Server& server);
-
+    // Returns the JSON-RPC reply, or an empty string when every message was a
+    // notification.
     std::string handle_request_body(const std::string& body);
+
+    static json internal_error_response(const std::string& message);
 
 private:
     json dispatch_message(const json& message);
@@ -79,6 +78,7 @@ private:
     Router* router_;
     ModelManager* model_manager_;
     EnsureLoadedFn ensure_loaded_;
+    ServerToolFn server_tool_;
     std::vector<McpTool> tools_;
 };
 

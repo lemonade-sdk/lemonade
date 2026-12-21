@@ -40,7 +40,7 @@ public:
                                    const std::string& request_body,
                                    httplib::DataSink& sink,
                                    bool sse = true,
-                                   long timeout_seconds = 0,
+                                   long timeout_seconds = utils::HttpClient::kNoTimeout,
                                    TelemetryCallback telemetry_callback = nullptr) override;
 
     std::map<std::string, nlohmann::json> get_additional_telemetry() override;
@@ -50,6 +50,7 @@ public:
 private:
     std::filesystem::path rocm_shim_dir_;
 
+    json with_served_model_name(const json& request) const;
     json prepare_openai_request(const json& request);
     json fit_openai_max_tokens_to_context(const json& request);
     int64_t count_openai_prompt_tokens(const json& request);

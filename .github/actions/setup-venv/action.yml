@@ -14,6 +14,10 @@ inputs:
     description: 'Optional requirements file to install'
     required: false
     default: ''
+  constraints-file:
+    description: 'Optional pip constraints file applied when installing the requirements file and install-package'
+    required: false
+    default: ''
   install-package:
     description: 'Optional package specification to install (e.g., ".[dev]" or "package-name")'
     required: false
@@ -36,7 +40,7 @@ runs:
   steps:
     # For GitHub-hosted runners, use actions/setup-python
     - name: Setup Python (GitHub-hosted)
-      if: ${{ !contains(runner.name, 'stx') && !contains(runner.name, 'rai') && !contains(runner.name, 'selfhost') }}
+      if: ${{ runner.environment != 'self-hosted' }}
       uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python-version }}
@@ -44,14 +48,14 @@ runs:
     # For self-hosted runners, use our custom setup
     - name: Setup Python (self-hosted)
       id: setup-python-selfhosted
-      if: ${{ contains(runner.name, 'stx') || contains(runner.name, 'rai') || contains(runner.name, 'selfhost') }}
+      if: ${{ runner.environment == 'self-hosted' }}
       uses: ./.github/actions/setup-python
       with:
         python-version: ${{ inputs.python-version }}
 
     # Set the Python path for use in subsequent steps
     - name: Set Python path (self-hosted Windows)
-      if: ${{ (contains(runner.name, 'stx') || contains(runner.name, 'rai') || contains(runner.name, 'selfhost')) && runner.os == 'Windows' }}
+      if: ${{ runner.environment == 'self-hosted' && runner.os == 'Windows' }}
       shell: powershell
       run: |
         $PYTHON_DIR = "$env:GITHUB_WORKSPACE\.python-${{ inputs.python-version }}"
@@ -60,7 +64,7 @@ runs:
         "SETUP_PYTHON_PATH=$PYTHON_EXE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
     - name: Set Python path (self-hosted Linux/macOS)
-      if: ${{ (contains(runner.name, 'stx') || contains(runner.name, 'rai') || contains(runner.name, 'selfhost')) && runner.os != 'Windows' }}
+      if: ${{ runner.environment == 'self-hosted' && runner.os != 'Windows' }}
       shell: bash
       run: |
         # Use the python that setup-python found/installed
@@ -70,7 +74,7 @@ runs:
 
     # Set Python path for GitHub-hosted runners (Windows)
     - name: Set Python path (GitHub-hosted Windows)
-      if: ${{ !contains(runner.name, 'stx') && !contains(runner.name, 'rai') && !contains(runner.name, 'selfhost') && runner.os == 'Windows' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os == 'Windows' }}
       shell: powershell
       run: |
         # On GitHub-hosted runners, actions/setup-python puts python in PATH
@@ -80,7 +84,7 @@ runs:
 
     # Set Python path for GitHub-hosted runners (Linux/macOS)
     - name: Set Python path (GitHub-hosted Linux/macOS)
-      if: ${{ !contains(runner.name, 'stx') && !contains(runner.name, 'rai') && !contains(runner.name, 'selfhost') && runner.os != 'Windows' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os != 'Windows' }}
       shell: bash
       run: |
         # On GitHub-hosted runners, actions/setup-python puts python in PATH
@@ -185,26 +189,42 @@ runs:
     - name: Install requirements file (Windows)
       if: inputs.requirements-file != '' && runner.os == 'Windows'
       shell: powershell
+      env:
+        REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
         $PIP = "$VENV_PATH\Scripts\pip.exe"
 
-        Write-Host "Installing requirements from ${{ inputs.requirements-file }}..."
-        & $PIP install -r "${{ inputs.requirements-file }}"
+        Write-Host "Installing requirements from ${env:REQUIREMENTS_FILE}..."
+        if ($env:CONSTRAINTS_FILE) {
+          & $PIP install -r "$env:REQUIREMENTS_FILE" -c "$env:CONSTRAINTS_FILE"
+        } else {
+          & $PIP install -r "$env:REQUIREMENTS_FILE"
+        }
 
     - name: Install requirements file (Linux/macOS)
       if: inputs.requirements-file != '' && runner.os != 'Windows'
       shell: bash
+      env:
+        REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
         PIP="$VENV_PATH/bin/pip"
 
-        echo "Installing requirements from ${{ inputs.requirements-file }}..."
-        "$PIP" install -r "${{ inputs.requirements-file }}"
+        echo "Installing requirements from $REQUIREMENTS_FILE..."
+        if [ -n "$CONSTRAINTS_FILE" ]; then
+          "$PIP" install -r "$REQUIREMENTS_FILE" -c "$CONSTRAINTS_FILE"
+        else
+          "$PIP" install -r "$REQUIREMENTS_FILE"
+        fi
 
     - name: Install package (Windows)
       if: inputs.install-package != '' && runner.os == 'Windows'
       shell: powershell
+      env:
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
         $PIP = "$VENV_PATH\Scripts\pip.exe"
@@ -216,11 +236,17 @@ runs:
 
         Write-Host "Installing package: ${{ inputs.install-package }}..."
         $cmd = "$PIP install ${{ inputs.install-package }} $EXTRA_INDEX"
+        if ($env:CONSTRAINTS_FILE) {
+          # Single quotes defer expansion, so Invoke-Expression never parses the path itself.
+          $cmd += ' -c "$env:CONSTRAINTS_FILE"'
+        }
         Invoke-Expression $cmd
 
     - name: Install package (Linux/macOS)
       if: inputs.install-package != '' && runner.os != 'Windows'
       shell: bash
+      env:
+        CONSTRAINTS_FILE: ${{ inputs.constraints-file }}
       run: |
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
         PIP="$VENV_PATH/bin/pip"
@@ -231,4 +257,4 @@ runs:
         fi
 
         echo "Installing package: ${{ inputs.install-package }}..."
-        "$PIP" install ${{ inputs.install-package }} $EXTRA_INDEX
+        "$PIP" install ${{ inputs.install-package }} $EXTRA_INDEX ${CONSTRAINTS_FILE:+-c "$CONSTRAINTS_FILE"}

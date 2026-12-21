@@ -63,6 +63,7 @@ jobs:
     # Label a PR `ci:distros` to opt it back in.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-matrix.outputs.package_matrix) }}
     container:
       image: ghcr.io/lemonade-sdk/lemonade/build-environment:${{ matrix.distro }}${{ matrix.release }}
@@ -93,7 +94,7 @@ jobs:
 
       - name: Catch missing build-deps
         run: |
-          apt-get update && apt-get build-dep . -y
+          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get build-dep . -y'
 
       - name: Build binary package
         id: build_binary
@@ -131,10 +132,9 @@ jobs:
 
   package-arm64:
     name: Build (ARM64)
-    # Uses official ubuntu:${{ matrix.release }} images from Docker Hub instead of
-    # the custom build-environment images, because the latter do not yet carry
-    # linux/arm64 manifests. build-container.yml will publish multi-arch images
-    # post-merge; once that happens this can revert to the custom build-environment.
+    # Runs in the build-environment image, which build-container.yml publishes
+    # for linux/arm64 too, so the toolchain and build dependencies are not
+    # fetched from the Ubuntu ports mirror and the PPA on every run.
     needs: prepare-matrix
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -142,32 +142,20 @@ jobs:
     # Label a PR `ci:distros` to opt it back in.
     if: github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-matrix.outputs.package_matrix) }}
+    # A hang should fail this job well before the merge queue's check timeout.
+    # The limit leaves room for one apt step to use its whole retry window
+    # (.github/scripts/retry.sh).
+    timeout-minutes: 45
     container:
-      image: ubuntu:${{ matrix.release }}
+      image: ghcr.io/lemonade-sdk/lemonade/build-environment:${{ matrix.distro }}${{ matrix.release }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install checkout prerequisites
-        run: |
-          set -e
-          # The Ubuntu ports mirror occasionally serves a package index that
-          # is briefly out of sync with its pool (esp. on arm64 runners),
-          # causing 404s on individual .deb files. Retry a few times.
-          success=false
-          for i in 1 2 3; do
-            if apt-get update && \
-                apt-get install -y git ca-certificates software-properties-common; then
-              success=true
-              break
-            fi
-            echo "apt-get failed (attempt $i/3), retrying..."
-            sleep 10
-          done
-          $success
-
-      - name: Add PPA for build dependencies
-        if: matrix.ppa != ''
-        run: add-apt-repository -y ${{ matrix.ppa }}
-
       - name: Checkout code
         uses: actions/checkout@v5
         with:
@@ -177,33 +165,6 @@ jobs:
 
       - name: Configure git safe directory
         run: git config --global --add safe.directory $(pwd)
-
-      - name: Install build dependencies
-        run: |
-          set -e
-          # The Ubuntu ports mirror occasionally serves a package index that
-          # is briefly out of sync with its pool (esp. on arm64 runners),
-          # causing 404s on individual .deb files. Retry a few times.
-          success=false
-          for i in 1 2 3; do
-            if apt-get update && \
-                apt-get install -y \
-                  build-essential \
-                  curl \
-                  debhelper \
-                  devscripts \
-                  dpkg-dev \
-                  git \
-                  python3-pip \
-                  python3-venv \
-                  unzip; then
-              success=true
-              break
-            fi
-            echo "apt-get failed (attempt $i/3), retrying..."
-            sleep 10
-          done
-          $success
 
       - name: Prepare Debian build
         id: get_version
@@ -276,9 +237,27 @@ jobs:
         shell: bash
         run: |
           set -e
-          add-apt-repository -y ppa:lemonade-team/stable
-          apt-get update
-          apt-get install -y lemonade-server
+          bash .github/scripts/retry.sh timeout 300 add-apt-repository -y ppa:lemonade-team/stable
+          # Ubuntu ships its own lemonade-server and apt-get update exits 0 when
+          # an index fails to download, so the version is pinned to the newest
+          # one the PPA offers instead of taking apt's candidate. No PPA version
+          # listed means its index is missing, which the retry covers.
+          latest_stable() {
+            apt-cache madison lemonade-server \
+              | awk -F' *[|] *' '$3 ~ /lemonade-team\/stable/ { print $2 }' \
+              | {
+                  best=""
+                  while read -r v; do
+                    if [ -z "$best" ] || dpkg --compare-versions "$v" gt "$best"; then best="$v"; fi
+                  done
+                  [ -n "$best" ] && echo "$best"
+                }
+          }
+          install_stable() {
+            apt-get update && stable="$(latest_stable)" && apt-get install -y "lemonade-server=${stable}"
+          }
+          export -f latest_stable install_stable
+          bash .github/scripts/retry.sh bash -c install_stable
           echo "Installed stable version: $(dpkg-query -W -f='${Version}' lemonade-server)"
 
       - name: Start stable lemond
@@ -303,8 +282,11 @@ jobs:
           $ok
 
           echo "=== baseline downloaded models ==="
-          lemonade list --downloaded
-          lemonade list --downloaded | grep 'Tiny-Test-Model-GGUF' | grep -q 'Yes'
+          # Capture before matching: under `set -o pipefail`, `grep -q` exiting
+          # at the first match SIGPIPEs `lemonade` and fails the pipeline.
+          downloaded="$(lemonade list --downloaded)"
+          echo "$downloaded"
+          grep 'Tiny-Test-Model-GGUF' <<<"$downloaded" | grep 'Yes' >/dev/null
           echo "Baseline model present."
 
       - name: Stop stable lemond
@@ -344,14 +326,16 @@ jobs:
           curl -sf "http://127.0.0.1:${LEMONADE_PORT:-13305}/api/v1/health"; echo
 
           echo "=== config after upgrade ==="
-          lemonade config
-          if ! lemonade config | grep -qiE 'log_level.*debug'; then
+          config="$(lemonade config)"
+          echo "$config"
+          if ! grep -qiE 'log_level.*debug' <<<"$config"; then
             echo "FAIL: log_level=debug did not survive the upgrade"; exit 1
           fi
 
           echo "=== downloaded models after upgrade ==="
-          lemonade list --downloaded
-          if ! lemonade list --downloaded | grep 'Tiny-Test-Model-GGUF' | grep -q 'Yes'; then
+          downloaded="$(lemonade list --downloaded)"
+          echo "$downloaded"
+          if ! grep 'Tiny-Test-Model-GGUF' <<<"$downloaded" | grep 'Yes' >/dev/null; then
             echo "FAIL: Tiny-Test-Model-GGUF was lost during the upgrade"; exit 1
           fi
           echo "PASS: config and model survived the upgrade."

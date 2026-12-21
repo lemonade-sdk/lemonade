@@ -11,6 +11,8 @@ runtime configuration via POST /internal/set.
 
 import unittest
 import contextlib
+import json
+import re
 import socket
 import time
 import sys
@@ -100,7 +102,7 @@ def parse_args(additional_args=None, modality=None):
     parser.add_argument(
         "--backend",
         type=str,
-        help="Backend for the wrapped server (vulkan, rocm, cpu, hybrid, npu, etc.)",
+        help="Backend for the wrapped server (vulkan, rocm, cpu, npu, etc.)",
     )
 
     # Use parse_known_args to ignore unittest arguments
@@ -286,10 +288,15 @@ def _pull_model_streaming(model_name, port):
     Large models (10+ GB) exceed any fixed read timeout on the synchronous
     /pull; the progress events keep the connection alive so the timeout only
     applies between events, not to the whole download.
+
+    do_not_upgrade reuses a model that is already downloaded, as the CLI does by
+    default. Without it an FLM model is pulled with `flm pull --force`, which
+    re-downloads every file from Hugging Face on each call.
     """
     with requests.post(
         f"http://localhost:{port}/api/v1/pull",
-        json={"model_name": model_name, "stream": True},
+        json={"model_name": model_name, "stream": True, "do_not_upgrade": True},
+        headers=_auth_headers(),
         stream=True,
         timeout=TIMEOUT_MODEL_OPERATION,
     ) as response:
@@ -305,25 +312,133 @@ def _pull_model_streaming(model_name, port):
                 event = line[len("event:") :].strip()
             elif line.startswith("data:") and event == "error":
                 body = line[len("data:") :].strip()[:1000]
-                status = 400 if "unknown_model" in body else 500
+                # Match on the error code, not the message: the message embeds
+                # the repo id, which could contain any of these words.
+                try:
+                    code = json.loads(body).get("code")
+                except (ValueError, TypeError, AttributeError):
+                    code = None
+                if code == "unknown_model":
+                    status = 400
+                elif code == "registry_unavailable":
+                    status = 503
+                else:
+                    status = 500
                 return status, body
             elif line.startswith("data:") and event == "complete":
                 return 200, ""
         return 500, "SSE stream ended without a 'complete' event"
 
 
-def pull_model_with_retry(model_name, attempts=3, port=PORT):
+def _retry_after_seconds(body):
+    """Server-suggested delay from a registry_unavailable error body."""
+    try:
+        return max(1, int(json.loads(body).get("retry_after", 0)))
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+# Hugging Face meters its API in fixed 300s windows, so waiting out one window
+# plus a margin outlasts a throttle. Every retry path in the process draws on
+# the same allowance, so a registry that stays down still fails in bounded time.
+REGISTRY_THROTTLE_BUDGET_SECONDS = 330
+
+# lemond's own retry_after for a throttled registry, for the surfaces that
+# report the throttle without one.
+REGISTRY_THROTTLE_RETRY_SECONDS = 30
+
+_registry_throttle_waited = 0
+
+_REGISTRY_THROTTLE_MESSAGE = re.compile(
+    r"Hugging Face API returned status (?:429|5\d\d) for "
+)
+
+
+def registry_throttle_budget_left():
+    """Seconds of the shared registry-throttle allowance not yet reserved."""
+    return max(0, REGISTRY_THROTTLE_BUDGET_SECONDS - _registry_throttle_waited)
+
+
+def take_registry_throttle_delay(seconds):
+    """Reserve up to `seconds` of the shared allowance; 0 once it is spent."""
+    global _registry_throttle_waited
+    delay = max(0, min(seconds, registry_throttle_budget_left()))
+    _registry_throttle_waited += delay
+    return delay
+
+
+def is_registry_throttle_message(text):
+    """True for lemond's error text when the registry throttles or is down.
+
+    The Ollama-compatible /api/pull stream and the CLI carry only this text,
+    not the registry_unavailable code.
+    """
+    return bool(text) and bool(_REGISTRY_THROTTLE_MESSAGE.search(text))
+
+
+def _registry_unavailable_retry_after(response):
+    """Suggested delay when a /pull response is a throttled-registry 503, else None."""
+    if response.status_code != 503:
+        return None
+    try:
+        if response.json().get("code") != "registry_unavailable":
+            return None
+    except (ValueError, AttributeError):
+        return None
+    try:
+        return max(1, int(response.headers.get("Retry-After", "")))
+    except ValueError:
+        return REGISTRY_THROTTLE_RETRY_SECONDS
+
+
+def post_pull_with_registry_retry(
+    url, payload, headers=None, timeout=TIMEOUT_MODEL_OPERATION
+):
+    """Non-streaming POST /pull that waits out a throttled registry.
+
+    Only a 503 whose body carries code "registry_unavailable" is retried. Any
+    other response, a generic 500 included, is returned from the first attempt
+    so the caller's assertions see it unchanged.
+    """
+    while True:
+        response = requests.post(url, json=payload, headers=headers, timeout=timeout)
+        retry_after = _registry_unavailable_retry_after(response)
+        if retry_after is None:
+            return response
+        delay = take_registry_throttle_delay(retry_after)
+        if delay <= 0:
+            return response
+        print(
+            f"Registry unavailable for POST {url}. Retrying in {delay}s; "
+            f"{registry_throttle_budget_left()}s of retry budget left."
+        )
+        time.sleep(delay)
+
+
+def pull_model_with_retry(model_name, attempts=3, port=PORT, rate_limit_budget=None):
     """Pull a model with bounded retry for transient setup failures.
 
     Test setup should tolerate one-off transient pull failures, but persistent
     failures and permanent client errors should still fail with useful details.
+
+    A throttled registry (503) gets its own, longer budget: the exponential
+    backoff below tops out around 6s, which is far shorter than a rate-limit
+    window. That budget is the process-wide one unless rate_limit_budget gives
+    this call its own.
     """
     last_status = None
     last_body = ""
     last_error = None
+    next_delay = 0
 
-    for attempt in range(1, attempts + 1):
-        if attempt > 1:
+    attempt = 0
+    while attempt < attempts:
+        attempt += 1
+        if next_delay:
+            print(f"Waiting {next_delay}s before retrying /pull for {model_name}...")
+            time.sleep(next_delay)
+            next_delay = 0
+        elif attempt > 1:
             time.sleep(min(30, 2 ** (attempt - 1)))
 
         try:
@@ -343,6 +458,27 @@ def pull_model_with_retry(model_name, attempts=3, port=PORT):
 
         last_status = status
         last_body = body
+
+        if status == 503:
+            # This is the whole 503 allowance: falling through to the generic
+            # backoff below would stack extra waits on top of it.
+            retry_after = _retry_after_seconds(body) or 10
+            if rate_limit_budget is None:
+                delay = take_registry_throttle_delay(retry_after)
+                budget_left = registry_throttle_budget_left()
+            else:
+                delay = max(0, min(retry_after, rate_limit_budget))
+                rate_limit_budget -= delay
+                budget_left = rate_limit_budget
+            if delay <= 0:
+                break
+            next_delay = delay
+            attempts += 1
+            print(
+                f"Registry unavailable for {model_name} (attempt {attempt}). "
+                f"{budget_left}s of retry budget left."
+            )
+            continue
 
         if _is_transient_pull_status(status) and attempt < attempts:
             print(
@@ -383,7 +519,7 @@ def _build_runtime_config(additional_server_args=None):
     # Map --wrapped-server + --backend to the correct recipe option key
     if wrapped_server == "llamacpp" and backend:
         config["llamacpp"] = {"backend": backend}
-    elif wrapped_server == "sd-cpp" and backend:
+    elif wrapped_server in ("sd-cpp", "sdcpp") and backend:
         config["sdcpp"] = {"backend": backend}
     elif wrapped_server == "thenoise" and backend:
         config["thenoise"] = {"backend": backend}
@@ -397,6 +533,8 @@ def _build_runtime_config(additional_server_args=None):
         config["trellis"] = {"backend": backend}
     elif wrapped_server == "openmoss" and backend:
         config["openmoss"] = {"backend": backend}
+    elif wrapped_server == "strata" and backend:
+        config["strata"] = {"backend": backend}
 
     # Parse additional_server_args for known flags
     additional = list(_config.get("additional_server_args", []))
@@ -445,6 +583,37 @@ _THEROCK_RECIPES = (
     "trellis",
     "openmoss",
 )
+
+
+def ensure_optional_backend(recipe, backend=None):
+    """Make models visible before a suite pulls or registers them."""
+    if not recipe or _config["offline"]:
+        return
+
+    base_url = f"http://localhost:{PORT}/api/v1"
+    headers = _auth_headers()
+    response = requests.get(
+        f"{base_url}/system-info", headers=headers, timeout=TIMEOUT_DEFAULT
+    )
+    response.raise_for_status()
+    info = response.json()["recipes"].get(recipe, {})
+    if not backend or backend == "auto":
+        backend = info.get("default_backend")
+    target = info.get("backends", {}).get(backend, {})
+    if target.get("tier") != "experimental":
+        return
+    if target.get("state") != "installable":
+        return
+
+    response = requests.post(
+        f"{base_url}/install",
+        json={"recipe": recipe, "backend": backend, "stream": False},
+        headers=headers,
+        timeout=TIMEOUT_ROCM_INSTALL,
+    )
+    response.raise_for_status()
+    if response.json().get("status") != "success":
+        raise RuntimeError(f"Cannot install {recipe}:{backend}: {response.text[:1000]}")
 
 
 def ensure_rocm_runtime():
@@ -534,7 +703,12 @@ class ServerTestBase(unittest.TestCase):
 
         # Pre-warm the ROCm (TheRock) runtime so its cold-cache download does not
         # blow the per-request inference timeout inside the first test.
-        ensure_rocm_runtime()
+        recipe = _config["wrapped_server"]
+        backend = _config["backend"]
+        if backend == "rocm" and recipe in _THEROCK_RECIPES:
+            ensure_rocm_runtime()
+        else:
+            ensure_optional_backend(recipe, backend)
 
         # Build and apply runtime config from CLI args + class-level args
         runtime_config = _build_runtime_config(cls.additional_server_args)
@@ -679,6 +853,11 @@ __all__ = [
     "load_model",
     "unload_model",
     "pull_model_with_retry",
+    "post_pull_with_registry_retry",
+    "take_registry_throttle_delay",
+    "registry_throttle_budget_left",
+    "is_registry_throttle_message",
+    "REGISTRY_THROTTLE_RETRY_SECONDS",
     "run_server_tests",
     "OpenAI",
     "AsyncOpenAI",

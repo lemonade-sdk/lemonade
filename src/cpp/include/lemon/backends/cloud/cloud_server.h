@@ -3,7 +3,7 @@
 #include "lemon/backends/backend_registry.h"
 
 #include "lemon/cloud_provider_registry.h"
-#include "lemon/model_manager.h"
+#include "lemon/model_manager_types.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/wrapped_server.h"
 #include <map>
@@ -32,9 +32,9 @@ namespace backends {
  * Provider selection: recipe="cloud" + the per-model "cloud_provider" field.
  * The Router constructs CloudServer for cloud recipes, with the provider name
  * fixed by the model's registration. Discovery is server-driven now: at cache
- * build time, ModelManager calls discover_models for every installed provider
- * with a resolvable key, and again whenever a new key is supplied or a
- * provider is installed.
+ * build time ModelManager enumerates one listing catalog per installed
+ * provider, and again whenever a new key is supplied or a provider is
+ * installed.
  *
  * Scope: chat-only (chat/completions and completions on OpenAI v1). Other
  * modalities — embeddings, audio, reranking, image — are intentionally not
@@ -75,7 +75,7 @@ public:
                                    const std::string& request_body,
                                    httplib::DataSink& sink,
                                    bool sse = true,
-                                   long timeout_seconds = 0,
+                                   long timeout_seconds = utils::HttpClient::kNoTimeout,
                                    TelemetryCallback telemetry_callback = nullptr) override;
 
     /// Fetch the list of models accessible to this API key from the
@@ -94,6 +94,14 @@ public:
         bool allow_insecure_http = false,
         const CloudProviderRegistry::AuthHeader& auth_header = {},
         const std::string& wire_format = "openai");
+
+    /// One installed provider's listing: resolves its key and applies the
+    /// credential and plaintext-endpoint policy first, so every caller of a
+    /// listing enforces the same rules. Empty when the provider is ruled out or
+    /// the upstream failed; never throws.
+    static std::vector<ModelInfo> discover_provider_models(
+        const CloudProviderRegistry& registry,
+        const std::string& provider);
 
     /// Strict gateways reject any call that omits this, discovery included, so
     /// relay and discovery must send the same value.
@@ -121,7 +129,42 @@ public:
 
     /// Parse context window and completion token limits from a provider's model
     /// JSON entry. Returns {max_context_window, max_output_tokens}.
-    static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m);
+    /// `include_input_budget`=false skips the max_input_tokens budget tier;
+    /// see build_discovered_model() for how the two sources combine.
+    static std::pair<int64_t, int64_t> parse_cloud_limits(const nlohmann::json& m,
+                                                          bool include_input_budget = true);
+
+    /// Parse the reasoning effort tiers a provider reports for a model,
+    /// normalised to lowercase ("none", "minimal", "low", "medium", "high",
+    /// "xhigh", "max", "ultra"). Reads OpenRouter-style reasoning.supported_efforts
+    /// and supported_efforts, plus LiteLLM-style reasoning_effort_levels and
+    /// supports_<tier>_reasoning_effort flags. Empty when the provider reports none.
+    static std::vector<std::string> parse_cloud_reasoning_efforts(const nlohmann::json& m);
+
+    /// Parse input/output modalities from a provider's model JSON entry.
+    /// Reads architecture.input_modalities/output_modalities (OpenRouter),
+    /// modalities.input/output, and top-level input_modalities/output_modalities.
+    /// Returns {input, output}; each is empty when the provider doesn't report it.
+    static std::pair<std::vector<std::string>, std::vector<std::string>> parse_cloud_modalities(const nlohmann::json& m);
+
+    /// Whether the provider reports the model accepts a "temperature" parameter
+    /// (supported_parameters / supported_openai_params containing "temperature").
+    static bool parse_cloud_temperature(const nlohmann::json& m);
+
+    /// Parse a /v1/model/info response into a map from model_name to the
+    /// model_info object. Accepts the OpenAI-style envelope {"data": [...]}
+    /// and a bare top-level array. Returns an empty map on any shape mismatch.
+    static std::map<std::string, nlohmann::json> parse_model_info_index(const nlohmann::json& body);
+
+    /// Build one discovered model from a /v1/models listing entry, optionally
+    /// enriched from the provider's /v1/model/info entry for the same model.
+    static ModelInfo build_discovered_model(const std::string& provider,
+                                            const nlohmann::json& listing,
+                                            const nlohmann::json* model_info);
+
+    /// Parse a provider's model pricing as USD per 1M tokens. Returns {input, output};
+    /// a component is -1 when the provider does not report it in USD.
+    static std::pair<double, double> parse_cloud_cost(const nlohmann::json& m);
 
 private:
     struct ResolvedCreds {
@@ -139,7 +182,8 @@ private:
     ResolvedCreds resolve_creds() const;
 
     json post_with_auth(const std::string& path, const json& request,
-                        const ResolvedCreds& creds, long timeout_seconds = 0);
+                        const ResolvedCreds& creds,
+                        long timeout_seconds = utils::HttpClient::kNoTimeout);
     json rewrite_model_field(const json& request) const;
     // When true, the endpoints implemented here are unreachable for this
     // provider — it is served from /v1/messages instead.

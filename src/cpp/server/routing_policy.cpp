@@ -1,12 +1,19 @@
 #include "lemon/routing_policy.h"
+#include "lemon/classification_labels.h"
 #include "lemon/error_types.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <iomanip>
+#include <locale>
 #include <mutex>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -19,6 +26,113 @@ Score failed_score() {
     Score score;
     score.ok = false;
     return score;
+}
+
+// Best-effort cost lookups (CostServices::cost_of is caller-injected) must
+// never spam logs when one candidate persistently fails — emit at most one
+// WARNING per candidate per process. Shared by attach_estimated_cost() and
+// the "cost" classifier, both of which treat a throwing cost_of the same way:
+// log once, then treat the candidate as having no cost data.
+void log_cost_of_failure_once(const std::string& candidate, const char* detail) {
+    static std::mutex logged_mu;
+    static std::set<std::string> logged_candidates;
+    bool should_log = false;
+    {
+        std::lock_guard<std::mutex> lock(logged_mu);
+        should_log = logged_candidates.insert(candidate).second;
+    }
+    if (!should_log) {
+        return;
+    }
+    LOG(WARNING, "Routing") << "CostServices::cost_of threw for candidate '"
+                            << candidate << "': " << detail
+                            << " (further throws for this candidate suppressed)"
+                            << std::endl;
+}
+
+constexpr size_t kMaxErrorChars = 256;
+
+Score failed_score(std::string reason) {
+    Score score = failed_score();
+    if (reason.size() > kMaxErrorChars) {
+        size_t cut = kMaxErrorChars - 3;
+        while (cut > 0 && (static_cast<unsigned char>(reason[cut]) & 0xC0) == 0x80) --cut;
+        reason.resize(cut);
+        reason += "...";
+    }
+    score.error = std::move(reason);
+    return score;
+}
+
+constexpr long long kLogIntervalSeconds = 60;
+
+bool rate_limited(std::atomic<unsigned long long>& counter,
+                  std::atomic<long long>& last_log_s, unsigned long long& n) {
+    n = ++counter;
+    const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    const long long previous = last_log_s.load(std::memory_order_relaxed);
+    if (n != 1 && now - previous < kLogIntervalSeconds) return false;
+    last_log_s.store(now, std::memory_order_relaxed);
+    return true;
+}
+
+void log_classifier_failure(const std::string& type, const std::string& id,
+                            const std::string& model, const std::string& reason,
+                            std::atomic<unsigned long long>& counter,
+                            std::atomic<long long>& last_log_s) {
+    unsigned long long n = 0;
+    if (!rate_limited(counter, last_log_s, n)) return;
+    LOG(WARNING, "Routing") << "classifier '" << id << "' (" << type << ", model '" << model
+                            << "') failed: " << reason
+                            << (n == 1 ? std::string() : " [" + std::to_string(n) + " failures]")
+                            << std::endl;
+}
+
+void log_truncated_score_used(const std::string& type, const std::string& id,
+                              const std::string& model,
+                              std::atomic<unsigned long long>& counter,
+                              std::atomic<long long>& last_log_s) {
+    unsigned long long n = 0;
+    if (!rate_limited(counter, last_log_s, n)) return;
+    LOG(WARNING, "Routing") << "classifier '" << id << "' (" << type << ", model '" << model
+                            << "') scored an input the backend had cut to fit its token "
+                               "window; set on_truncation=fail to treat that as a failure"
+                            << (n == 1 ? std::string() : " [" + std::to_string(n) + " times]")
+                            << std::endl;
+}
+
+// Under `fail` the cut IS the evaluation failure, so the entry carries `error`
+// and no score, and the classifier's `on_error` then applies. So is a backend
+// that does not say whether it cut: its silence would let a cut input through.
+void apply_on_truncation(Score& score, OnTruncation on_truncation,
+                         const std::string& type, const std::string& id,
+                         const std::string& model,
+                         std::atomic<unsigned long long>& truncated_scores,
+                         std::atomic<long long>& last_truncation_log_s) {
+    if (!score.ok) return;
+    if (on_truncation == OnTruncation::Fail && !score.truncated.has_value()) {
+        static constexpr const char* kUnreported =
+            "the backend does not report whether it cut the input, so on_truncation=fail "
+            "cannot trust the scores (ort-server reports it from 0.4.0)";
+        log_classifier_failure(type, id, model, kUnreported, truncated_scores,
+                               last_truncation_log_s);
+        score = failed_score(kUnreported);
+        return;
+    }
+    if (!score.truncated.value_or(false)) return;
+    static constexpr const char* kTruncated =
+        "the backend cut the input text to fit its token window, so the scores "
+        "cover only part of the request";
+    if (on_truncation == OnTruncation::Fail) {
+        log_classifier_failure(type, id, model, kTruncated, truncated_scores,
+                               last_truncation_log_s);
+        score = failed_score(kTruncated);
+        score.truncated = true;
+    } else {
+        log_truncated_score_used(type, id, model, truncated_scores, last_truncation_log_s);
+    }
 }
 
 // Trim leading/trailing ASCII whitespace. Used by the llm router to normalize a
@@ -172,6 +286,10 @@ public:
             if (score.ok && !score.rationale.empty() && rationale_applies) {
                 entry.rationale = score.rationale;
             }
+            if (!score.ok && !score.error.empty()) {
+                entry.error = score.error;
+            }
+            entry.truncated = score.truncated;
             ctx.trace.push_back(std::move(entry));
         }
         return result;
@@ -182,7 +300,14 @@ private:
         auto [it, inserted] = ctx.memo.try_emplace(classifier_->id());
         if (inserted) {
             try {
-                it->second = classifier_->evaluate(ClassifierContext{ctx.request, ctx.services});
+                it->second = classifier_->evaluate(
+                    ClassifierContext{ctx.request, ctx.services, ctx.cost_services});
+            } catch (const RouterResidencyConflictException&) {
+                // Deliberately not converted to on_error: a residency conflict
+                // says the classifier model cannot run on this hardware
+                // alongside what is resident, which is a deterministic 409 for
+                // the caller rather than a score the band can reason about.
+                throw;
             } catch (const std::exception& e) {
                 // Classifier implementations should return Score{ok=false}
                 // rather than throw. Keep this catch as a permanent safety
@@ -192,12 +317,12 @@ private:
                 LOG(WARNING, "Routing") << "Classifier '" << classifier_->id()
                                         << "' threw during evaluation: " << e.what()
                                         << std::endl;
-                it->second = failed_score();
+                it->second = failed_score(e.what());
             } catch (...) {
                 LOG(WARNING, "Routing") << "Classifier '" << classifier_->id()
                                         << "' threw an unknown exception during evaluation"
                                         << std::endl;
-                it->second = failed_score();
+                it->second = failed_score("unknown exception");
             }
         }
         return it->second;
@@ -231,9 +356,11 @@ class ModelClassifier final : public Classifier {
 public:
     ModelClassifier(std::string id, std::string type, std::string model, OnError on_error,
                     std::vector<std::string> labels,
-                    std::optional<std::string> default_label)
+                    std::optional<std::string> default_label,
+                    OnTruncation on_truncation)
         : Classifier(std::move(id), std::move(type), on_error, std::move(model),
-                     std::move(labels), std::move(default_label)) {
+                     std::move(labels), std::move(default_label)),
+          on_truncation_(on_truncation) {
         if (model_name_.empty()) {
             throw std::invalid_argument("classifier requires model");
         }
@@ -242,17 +369,221 @@ public:
     Score evaluate(const ClassifierContext& ctx) const override {
         Score score;
         if (!ctx.services.run_classifier) {
-            return failed_score();
+            return failed_score("no classification service is configured");
         }
 
         try {
-            score.labels = ctx.services.run_classifier(model_name_, ctx.request.input);
+            ClassifierScores answer = ctx.services.run_classifier(model_name_, ctx.request.input);
+            score.labels = std::move(answer.scores);
+            score.truncated = answer.truncated;
             score.ok = true;
+        } catch (const RouterResidencyConflictException&) {
+            throw;
+        } catch (const std::exception& e) {
+            log_classifier_failure(type(), id(), model_name_, e.what(), failures_,
+                                   last_failure_log_s_);
+            score = failed_score(e.what());
         } catch (...) {
-            score = failed_score();
+            log_classifier_failure(type(), id(), model_name_, "unknown exception", failures_,
+                                   last_failure_log_s_);
+            score = failed_score("unknown exception");
         }
+        apply_on_truncation(score, on_truncation_, type(), id(),
+                            model_name_, truncated_scores_, last_truncation_log_s_);
         return score;
     }
+
+private:
+    const OnTruncation on_truncation_;
+    mutable std::atomic<unsigned long long> failures_{0};
+    mutable std::atomic<long long> last_failure_log_s_{0};
+    mutable std::atomic<unsigned long long> truncated_scores_{0};
+    mutable std::atomic<long long> last_truncation_log_s_{0};
+};
+
+// A backend that ignores the request's labels answers with its own head's label
+// set. Accepting that would score every declared label 0.0, a confident miss
+// that skips on_error instead of triggering it.
+bool scores_exactly_declared(const Score& score, const std::vector<std::string>& labels) {
+    const std::set<std::string> declared(labels.begin(), labels.end());
+    if (score.labels.size() != declared.size()) return false;
+    for (const auto& entry : score.labels) {
+        if (!declared.count(entry.first)) return false;
+    }
+    return true;
+}
+
+class ZeroShotClassifier final : public Classifier {
+public:
+    ZeroShotClassifier(std::string id, std::string type, std::string model, OnError on_error,
+                       std::vector<std::string> labels,
+                       std::optional<std::string> default_label,
+                       OnTruncation on_truncation)
+        : Classifier(std::move(id), std::move(type), on_error, std::move(model),
+                     std::move(labels), std::move(default_label)),
+          on_truncation_(on_truncation) {
+        if (model_name_.empty()) {
+            throw std::invalid_argument("zero_shot classifier requires model");
+        }
+        if (this->labels().empty()) {
+            throw std::invalid_argument(
+                "zero_shot classifier requires at least one label; the model has no "
+                "label set of its own to fall back on");
+        }
+    }
+
+    Score evaluate(const ClassifierContext& ctx) const override {
+        Score score;
+        if (!ctx.services.run_zero_shot_classifier) {
+            return failed_score("no zero-shot classification service is configured");
+        }
+
+        try {
+            ClassifierScores answer =
+                ctx.services.run_zero_shot_classifier(model_name_, ctx.request.input, labels());
+            score.labels = std::move(answer.scores);
+            score.truncated = answer.truncated;
+            score.ok = true;
+        } catch (const RouterResidencyConflictException&) {
+            throw;
+        } catch (const std::exception& e) {
+            log_classifier_failure(type(), id(), model_name_, e.what(), failures_,
+                                   last_failure_log_s_);
+            score = failed_score(e.what());
+        } catch (...) {
+            log_classifier_failure(type(), id(), model_name_, "unknown exception", failures_,
+                                   last_failure_log_s_);
+            score = failed_score("unknown exception");
+        }
+        if (score.ok && !scores_exactly_declared(score, labels())) {
+            static constexpr const char* kMismatch =
+                "the backend scored a different label set than the request sent, so it "
+                "ignored the per-request labels";
+            log_classifier_failure(type(), id(), model_name_, kMismatch, failures_,
+                                   last_failure_log_s_);
+            const std::optional<bool> cut = score.truncated;
+            score = failed_score(kMismatch);
+            score.truncated = cut;
+        }
+        apply_on_truncation(score, on_truncation_, type(), id(),
+                            model_name_, truncated_scores_, last_truncation_log_s_);
+        return score;
+    }
+
+private:
+    const OnTruncation on_truncation_;
+    mutable std::atomic<unsigned long long> failures_{0};
+    mutable std::atomic<long long> last_failure_log_s_{0};
+    mutable std::atomic<unsigned long long> truncated_scores_{0};
+    mutable std::atomic<long long> last_truncation_log_s_{0};
+};
+
+// One SystemOne question (choice / noul / score) asked of a llama.cpp or FLM
+// decision model. The declared labels are the question's options: a choice's criteria
+// keys, "true"/"false" for noul, a score's level descriptions.
+class SystemOneClassifier final : public Classifier {
+public:
+    SystemOneClassifier(std::string id, std::string type, std::string model, OnError on_error,
+                        std::vector<std::string> labels,
+                        std::optional<std::string> default_label,
+                        nlohmann::ordered_json question, OnTruncation on_truncation)
+        : Classifier(std::move(id), std::move(type), on_error, std::move(model),
+                     std::move(labels), std::move(default_label)),
+          question_(std::move(question)),
+          on_truncation_(on_truncation) {
+        if (model_name_.empty()) {
+            throw std::invalid_argument("systemone classifier requires model");
+        }
+    }
+
+    Score evaluate(const ClassifierContext& ctx) const override {
+        if (!ctx.services.run_systemone) {
+            return failed_score("no SystemOne service is configured");
+        }
+
+        Score score;
+        try {
+            const json answer =
+                ctx.services.run_systemone(model_name_, ctx.request.input, question_);
+            score.labels = answer_scores(answer);
+            if (answer.contains("truncated") && answer["truncated"].is_boolean()) {
+                score.truncated = answer["truncated"].get<bool>();
+            }
+            score.ok = true;
+        } catch (const RouterResidencyConflictException&) {
+            throw;
+        } catch (const std::exception& e) {
+            log_classifier_failure(type(), id(), model_name_, e.what(), failures_,
+                                   last_failure_log_s_);
+            return failed_score(e.what());
+        } catch (...) {
+            log_classifier_failure(type(), id(), model_name_, "unknown exception", failures_,
+                                   last_failure_log_s_);
+            return failed_score("unknown exception");
+        }
+        if (!scores_exactly_declared(score, labels())) {
+            static constexpr const char* kMismatch =
+                "the answer covers a different option set than the question asked";
+            log_classifier_failure(type(), id(), model_name_, kMismatch, failures_,
+                                   last_failure_log_s_);
+            const std::optional<bool> cut = score.truncated;
+            score = failed_score(kMismatch);
+            score.truncated = cut;
+            return score;
+        }
+        apply_on_truncation(score, on_truncation_, type(), id(),
+                            model_name_, truncated_scores_, last_truncation_log_s_);
+        return score;
+    }
+
+private:
+    mutable std::atomic<unsigned long long> failures_{0};
+    mutable std::atomic<long long> last_failure_log_s_{0};
+    mutable std::atomic<unsigned long long> truncated_scores_{0};
+    mutable std::atomic<long long> last_truncation_log_s_{0};
+
+    static double probability(const json& value) {
+        if (!value.is_number()) {
+            throw std::runtime_error("systemone answer holds a non-numeric probability");
+        }
+        const double p = value.get<double>();
+        if (!std::isfinite(p) || p < 0.0 || p > 1.0) {
+            throw std::runtime_error("systemone answer probability is outside [0, 1]");
+        }
+        return p;
+    }
+
+    std::map<std::string, double> answer_scores(const json& answer) const {
+        const std::string type = question_.at("type").get<std::string>();
+        std::map<std::string, double> scores;
+        if (type == "noul") {
+            const double p = probability(answer.at("noul"));
+            scores["true"] = p;
+            scores["false"] = 1.0 - p;
+            return scores;
+        }
+        const json& probabilities = answer.at("probabilities");
+        if (!probabilities.is_object()) {
+            throw std::runtime_error("systemone answer has no probabilities object");
+        }
+        for (const auto& [key, value] : probabilities.items()) {
+            if (type == "score") {
+                // Levels come back by index; the labels are their descriptions.
+                if (key.empty() || key.find_first_not_of("0123456789") != std::string::npos) {
+                    throw std::runtime_error("systemone answer key '" + key +
+                                             "' is not a level index");
+                }
+                const size_t level = static_cast<size_t>(std::stoul(key));
+                scores[labels().at(level)] = probability(value);
+            } else {
+                scores[key] = probability(value);
+            }
+        }
+        return scores;
+    }
+
+    nlohmann::ordered_json question_;
+    const OnTruncation on_truncation_;
 };
 
 // The `llm` router / L0(a) on-ramp. Runs a small chat model with the author's
@@ -295,8 +626,6 @@ public:
             reply = ctx.services.chat(model_name_, effective_prompt(),
                                       build_context_payload(ctx.request));
         } catch (const RouterResidencyConflictException&) {
-            // A hardware coexistence conflict is not a classifier-quality
-            // failure and must reach the HTTP layer as a deterministic 409.
             throw;
         } catch (...) {
             return failed_score();
@@ -451,6 +780,125 @@ private:
     bool expose_request_features_;
 };
 
+// Ranking metric for the "cost" classifier: sum of the two per-million
+// prices, or 0.0 for cost_tier: "free" — checked first, so a free candidate
+// wins regardless of (or absent) per-million fields. A non-free candidate
+// must resolve BOTH per-million fields to score (partial resolution is "no
+// data"); a model's two prices are set or unset together in practice. A
+// negative, NaN, infinite, overflowing (input+output), or implausibly tiny
+// positive price (cloud pricing is caller-reported, so a near-zero value
+// must not always win) is likewise "no data" rather than spuriously
+// cheapest — exact 0.0 is unaffected; use cost_tier: "free" for an
+// explicit free price instead of relying on a bare 0.
+std::optional<double> compute_cost_score(const CostInfo& info) {
+    if (info.cost_tier && *info.cost_tier == "free") {
+        return 0.0;
+    }
+    if (!info.cost_input_per_million || !info.cost_output_per_million) {
+        return std::nullopt;
+    }
+    constexpr double kMinPlausiblePricePerMillion = 1e-6;
+    const double input = *info.cost_input_per_million;
+    const double output = *info.cost_output_per_million;
+    const double sum = input + output;
+    if (!std::isfinite(input) || input < 0.0 || !std::isfinite(output) || output < 0.0 ||
+        !std::isfinite(sum)) {
+        return std::nullopt;
+    }
+    if ((input > 0.0 && input < kMinPlausiblePricePerMillion) ||
+        (output > 0.0 && output < kMinPlausiblePricePerMillion)) {
+        return std::nullopt;
+    }
+    return sum;
+}
+
+// Locale-independent, fixed-precision rendering of a per-million cost figure
+// for the classifier's trace rationale. std::to_string(double) emits a fixed
+// 6 decimals and follows the global locale (e.g. "0,300000" under a
+// comma-decimal locale), neither of which is desired in a machine-oriented
+// trace field.
+std::string format_cost(double value) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(4) << value;
+    return oss.str();
+}
+
+// The deterministic cost classifier backing `router.type: "cost_select"`
+// (see routing_policy_parser.cpp for how it's desugared alongside `llm`).
+// Scores each candidate via CostServices::cost_of and reports the cheapest
+// (argmin) as the sole winning label. Re-ranks on every evaluate() call, but
+// cheaply: cost_of is backed by a cache that only misses on a genuine
+// registry change, not per request.
+//
+// A candidate with no usable cost data is excluded from ranking rather than
+// failing the classifier; if none has cost data the classifier reports an
+// empty Score so the engine falls open to default_model. Only a wholly unset
+// cost_services.cost_of is a classifier-level failure.
+class CostClassifier final : public Classifier {
+public:
+    CostClassifier(std::string id, std::string type, OnError on_error,
+                   std::vector<std::string> labels,
+                   std::optional<std::string> default_label)
+        : Classifier(std::move(id), std::move(type), on_error,
+                     /*model_name=*/std::string(), std::move(labels),
+                     std::move(default_label)) {
+        if (this->labels().empty()) {
+            throw std::invalid_argument("cost classifier requires at least one label (candidate)");
+        }
+    }
+
+    Score evaluate(const ClassifierContext& ctx) const override {
+        if (!ctx.cost_services.cost_of) {
+            return failed_score();
+        }
+
+        const auto& candidates = labels();
+        std::size_t best_index = 0;
+        std::optional<double> best_score;
+        bool best_is_free_tier = false;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            CostInfo info;
+            std::optional<double> score;
+            try {
+                info = ctx.cost_services.cost_of(candidates[i]);
+                score = compute_cost_score(info);
+            } catch (const std::exception& e) {
+                log_cost_of_failure_once(candidates[i], e.what());
+                continue;
+            } catch (...) {
+                log_cost_of_failure_once(candidates[i], "unknown exception");
+                continue;
+            }
+            if (!score.has_value()) {
+                continue;
+            }
+            if (!best_score.has_value() || *score < *best_score) {
+                best_score = score;
+                best_index = i;
+                best_is_free_tier = info.cost_tier && *info.cost_tier == "free";
+            }
+        }
+
+        Score result;
+        result.ok = true;
+        if (best_score.has_value()) {
+            result.labels[candidates[best_index]] = 1.0;
+            result.rationale = best_is_free_tier
+                ? "cheapest: cost_tier=free among " +
+                  std::to_string(candidates.size()) + " candidates"
+                : "cheapest by input+output per-M sum ($" +
+                  format_cost(*best_score) + ") among " +
+                  std::to_string(candidates.size()) + " candidates";
+        } else {
+            result.rationale = "no cost data available for any candidate; "
+                                "falling open to default_model";
+        }
+
+        return result;
+    }
+};
+
 class SemanticSimilarityClassifier final : public Classifier {
 public:
     // A named concept and its reference phrases. The concept name is the label
@@ -492,6 +940,8 @@ public:
         const ReferenceEmbeddings* references = nullptr;
         try {
             references = &reference_embeddings(ctx.services);
+        } catch (const RouterResidencyConflictException&) {
+            throw;
         } catch (...) {
             return failed_score();
         }
@@ -499,6 +949,8 @@ public:
         Embedding input_embedding;
         try {
             input_embedding = ctx.services.embed(model_name_, ctx.request.input);
+        } catch (const RouterResidencyConflictException&) {
+            throw;
         } catch (...) {
             return failed_score();
         }
@@ -571,8 +1023,142 @@ std::vector<std::string> parse_labels(const json& config, const std::string& id)
             }
             labels.push_back(item.get<std::string>());
         }
+        const std::string reason = validate_label_list(labels);
+        if (!reason.empty()) {
+            throw std::invalid_argument("classifier '" + id + "' " + reason);
+        }
     }
     return labels;
+}
+
+struct SystemOneQuestion {
+    std::vector<std::string> labels;
+    nlohmann::ordered_json question;
+};
+
+// Validates the TypeSafe question shape at registration, so a malformed question
+// fails once instead of sending every request to on_error.
+SystemOneQuestion parse_systemone_question(const json& config, const std::string& id) {
+    auto invalid = [&id](const std::string& message) {
+        return std::invalid_argument("systemone classifier '" + id + "' " + message);
+    };
+    auto blank = [](const std::string& s) {
+        return s.find_first_not_of(" \t\r\n") == std::string::npos;
+    };
+    auto check_description = [&invalid](const std::string& option, const json& description) {
+        if (!description.is_null() && !description.is_string() && !description.is_object() &&
+            !description.is_array()) {
+            throw invalid("option '" + option +
+                          "' description must be text, an object, an array or null");
+        }
+    };
+
+    if (!config.contains("question") || !config["question"].is_object()) {
+        throw invalid("requires a question object");
+    }
+    const json& question = config["question"];
+    for (const auto& [key, value] : question.items()) {
+        (void)value;
+        if (key != "type" && key != "instructions" && key != "criteria") {
+            throw invalid("question has unknown key '" + key + "'");
+        }
+    }
+    const json instructions = question.contains("instructions") ? question["instructions"] : json();
+    const bool text_instructions =
+        instructions.is_string() && !blank(instructions.get<std::string>());
+    const bool structured_instructions =
+        (instructions.is_object() || instructions.is_array()) && !instructions.empty();
+    if (!text_instructions && !structured_instructions) {
+        throw invalid("question instructions must be non-blank text, or a non-empty object or "
+                      "array");
+    }
+    const std::string type = question.value("type", "");
+    const json criteria = question.contains("criteria") ? question["criteria"] : json();
+
+    std::vector<std::string> labels;
+    nlohmann::ordered_json wire = {
+        {"type", type},
+        {"instructions", nlohmann::ordered_json(question["instructions"])},
+    };
+    if (type == "choice") {
+        nlohmann::ordered_json options = nlohmann::ordered_json::object();
+        auto add_option = [&](const std::string& option, const json& description) {
+            if (blank(option)) {
+                throw invalid("choice options must not be empty");
+            }
+            if (options.contains(option)) {
+                throw invalid("choice option '" + option + "' is listed twice");
+            }
+            check_description(option, description);
+            options[option] = nlohmann::ordered_json(description);
+            labels.push_back(option);
+        };
+        if (criteria.is_object()) {
+            // A stored policy sorts object keys, and the option order changes
+            // the scores, so only an array keeps what the author wrote.
+            throw invalid("choice criteria must be an array of option names and one-key "
+                          "{option: description} objects, such as [\"billing\", {\"shipping\": "
+                          "\"where an order is\"}]; an object would reach the model in "
+                          "alphabetical order");
+        }
+        if (criteria.is_array() && !criteria.empty()) {
+            for (const auto& entry : criteria) {
+                if (entry.is_string()) {
+                    add_option(entry.get<std::string>(), nullptr);
+                } else if (entry.is_object() && entry.size() == 1) {
+                    add_option(entry.begin().key(), entry.begin().value());
+                } else {
+                    throw invalid("choice criteria array entries must be an option name or a "
+                                  "one-key object {option: description}");
+                }
+            }
+        } else {
+            throw invalid("choice question requires criteria: a non-empty array of option "
+                          "names and one-key {option: description} objects");
+        }
+        if (labels.size() < 2) {
+            throw invalid("choice question needs at least 2 options; one option always scores 1.0");
+        }
+        wire["criteria"] = std::move(options);
+    } else if (type == "noul") {
+        if (!criteria.is_null()) {
+            if (!criteria.is_object()) {
+                throw invalid("noul criteria must be an object");
+            }
+            for (const auto& [key, description] : criteria.items()) {
+                if (key != "true" && key != "false") {
+                    throw invalid("noul criteria accepts only 'true' and 'false'");
+                }
+                check_description(key, description);
+            }
+        }
+        labels = {"true", "false"};
+        if (!criteria.is_null()) {
+            wire["criteria"] = nlohmann::ordered_json(criteria);
+        }
+    } else if (type == "score") {
+        if (!criteria.is_array() || criteria.size() < 2 || criteria.size() > 10) {
+            throw invalid("score question requires 2 to 10 criteria levels");
+        }
+        std::set<std::string> seen;
+        for (const auto& level : criteria) {
+            if (!level.is_string() || blank(level.get<std::string>())) {
+                throw invalid("score levels must be non-empty strings; they become the labels");
+            }
+            if (!seen.insert(level.get<std::string>()).second) {
+                throw invalid("score levels must be distinct");
+            }
+            labels.push_back(level.get<std::string>());
+        }
+        wire["criteria"] = nlohmann::ordered_json(criteria);
+    } else {
+        throw invalid("question type must be one of: choice, noul, score");
+    }
+    const std::string reason = validate_label_list(labels);
+    if (!reason.empty()) {
+        throw invalid(reason);
+    }
+    return {std::move(labels), std::move(wire)};
 }
 
 std::optional<std::string> parse_default_label(const json& config,
@@ -746,6 +1332,62 @@ std::set<std::string> decode_metadata_tokens(const std::string& value) {
         start = comma + 1;
     }
     return tokens;
+}
+
+// Parse a metadata value as a number for the gte/lte comparators. Grammar is
+// checked by hand rather than delegated to strtod/stod — optional sign,
+// digits, an optional '.' with more digits, an optional exponent, nothing
+// else — deliberately rejecting what strtod would otherwise silently accept
+// (a hex float like "0x10", or "inf"/"nan" text). The conversion itself goes
+// through an istringstream imbued with the classic (C) locale rather than
+// stod, which is LC_NUMERIC-sensitive: under a comma-decimal locale, stod
+// reads "." as a stray character and would silently truncate "3.5" to 3.0
+// instead of parsing the full value. Leading/trailing whitespace both use
+// is_ascii_ws, so the two ends are symmetric. A blank or non-conforming
+// value is "no number here", not a parse error — a malformed value fails
+// the comparator instead of throwing out of Condition::evaluate().
+std::optional<double> parse_metadata_number(const std::string& s) {
+    std::size_t a = 0;
+    std::size_t b = s.size();
+    while (a < b && is_ascii_ws(s[a])) ++a;
+    while (b > a && is_ascii_ws(s[b - 1])) --b;
+    if (a == b) {
+        return std::nullopt;
+    }
+
+    std::size_t i = a;
+    if (s[i] == '+' || s[i] == '-') ++i;
+    std::size_t digits_before = 0;
+    while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++digits_before; }
+    std::size_t digits_after = 0;
+    if (i < b && s[i] == '.') {
+        ++i;
+        while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++digits_after; }
+    }
+    if (digits_before == 0 && digits_after == 0) {
+        return std::nullopt;  // just a sign and/or a dot, no actual digits
+    }
+    if (i < b && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < b && (s[i] == '+' || s[i] == '-')) ++i;
+        std::size_t exponent_digits = 0;
+        while (i < b && s[i] >= '0' && s[i] <= '9') { ++i; ++exponent_digits; }
+        if (exponent_digits == 0) {
+            return std::nullopt;  // "e" with no exponent digits
+        }
+    }
+    if (i != b) {
+        return std::nullopt;  // trailing junk, e.g. hex's "x" or stray letters
+    }
+
+    std::istringstream iss(s.substr(a, b - a));
+    iss.imbue(std::locale::classic());
+    double value = 0.0;
+    iss >> value;
+    if (iss.fail() || !iss.eof() || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    return value;
 }
 
 // keywords_any / keywords_all — case-insensitive substring over the input text.
@@ -936,6 +1578,28 @@ private:
     Source source_;
 };
 
+// min_turns / max_turns — inclusive bound on conversation depth
+// (params.turn_count: user-role turns in messages/input, harness-agnostic).
+class TurnCountCondition final : public Condition {
+public:
+    enum class Bound { Min, Max };
+
+    TurnCountCondition(std::size_t threshold, Bound bound)
+        : threshold_(threshold), bound_(bound) {}
+
+    bool evaluate(EvalContext& ctx) const override {
+        const std::size_t n = ctx.request.params.turn_count;
+        const bool result =
+            bound_ == Bound::Min ? (n >= threshold_) : (n <= threshold_);
+        trace_leaf(ctx, bound_ == Bound::Min ? "min_turns" : "max_turns", result);
+        return result;
+    }
+
+private:
+    std::size_t threshold_;
+    Bound bound_;
+};
+
 // has_tools / has_images — boolean request feature equals the authored value.
 class BoolFeatureCondition final : public Condition {
 public:
@@ -959,14 +1623,19 @@ private:
 
 // metadata — match a caller-supplied metadata key via exactly one comparator.
 // Frozen v1: case-sensitive; a missing/empty value matches only exists:false.
+// gte/lte read the value as a caller-precomputed number (e.g. a harness's own
+// tool_error_streak count) — a missing or non-numeric value never matches,
+// same "absent counts as no match" posture as equals/any.
 class MetadataCondition final : public Condition {
 public:
-    enum class Comparator { Equals, Any, Exists };
+    enum class Comparator { Equals, Any, Exists, Gte, Lte };
 
     MetadataCondition(std::string key, Comparator cmp, std::string equals_value,
-                      std::set<std::string> any_tokens, bool exists_expected)
+                      std::set<std::string> any_tokens, bool exists_expected,
+                      double threshold = 0.0)
         : key_(std::move(key)), cmp_(cmp), equals_value_(std::move(equals_value)),
-          any_tokens_(std::move(any_tokens)), exists_expected_(exists_expected) {}
+          any_tokens_(std::move(any_tokens)), exists_expected_(exists_expected),
+          threshold_(threshold) {}
 
     bool evaluate(EvalContext& ctx) const override {
         auto it = ctx.request.metadata.find(key_);
@@ -989,6 +1658,16 @@ public:
                     }
                 }
                 break;
+            case Comparator::Gte:
+            case Comparator::Lte:
+                if (present) {
+                    std::optional<double> value = parse_metadata_number(it->second);
+                    if (value.has_value()) {
+                        result = cmp_ == Comparator::Gte ? (*value >= threshold_)
+                                                          : (*value <= threshold_);
+                    }
+                }
+                break;
         }
         trace_leaf(ctx, "metadata", result);
         return result;
@@ -1000,6 +1679,7 @@ private:
     std::string equals_value_;
     std::set<std::string> any_tokens_;
     bool exists_expected_;
+    double threshold_;
 };
 
 // -- factory-side validation helpers ----------------------------------------
@@ -1021,14 +1701,25 @@ ConditionPtr build_keywords(const json& arr, bool require_all, const char* op) {
     return std::make_shared<KeywordsCondition>(std::move(keywords), require_all);
 }
 
-ConditionPtr build_chars(const json& value, CharsCondition::Bound bound,
-                         CharsCondition::Source source, const char* op) {
-    if (!value.is_number_integer() || value.get<long long>() < 0) {
+// Parsed JSON stores non-negative integers as unsigned, and one above LLONG_MAX
+// would wrap negative as long long, so bounds are read as unsigned.
+std::size_t non_negative_bound(const json& value, const char* op) {
+    const bool non_negative = value.is_number_unsigned() ||
+                              (value.is_number_integer() && value.get<long long>() >= 0);
+    if (!non_negative) {
         throw std::invalid_argument(std::string(op) +
                                     " requires a non-negative integer");
     }
-    return std::make_shared<CharsCondition>(
-        static_cast<std::size_t>(value.get<long long>()), bound, source);
+    return static_cast<std::size_t>(value.get<std::uint64_t>());
+}
+
+ConditionPtr build_chars(const json& value, CharsCondition::Bound bound,
+                         CharsCondition::Source source, const char* op) {
+    return std::make_shared<CharsCondition>(non_negative_bound(value, op), bound, source);
+}
+
+ConditionPtr build_turns(const json& value, TurnCountCondition::Bound bound, const char* op) {
+    return std::make_shared<TurnCountCondition>(non_negative_bound(value, op), bound);
 }
 
 ConditionPtr build_bool_feature(const json& value, BoolFeatureCondition::Feature feature,
@@ -1051,10 +1742,12 @@ ConditionPtr build_metadata(const json& spec) {
 
     const int comparators = static_cast<int>(spec.contains("equals")) +
                             static_cast<int>(spec.contains("any")) +
-                            static_cast<int>(spec.contains("exists"));
+                            static_cast<int>(spec.contains("exists")) +
+                            static_cast<int>(spec.contains("gte")) +
+                            static_cast<int>(spec.contains("lte"));
     if (comparators != 1) {
         throw std::invalid_argument(
-            "metadata requires exactly one comparator (equals/any/exists)");
+            "metadata requires exactly one comparator (equals/any/exists/gte/lte)");
     }
 
     if (spec.contains("equals")) {
@@ -1082,6 +1775,22 @@ ConditionPtr build_metadata(const json& spec) {
         return std::make_shared<MetadataCondition>(
             key, MetadataCondition::Comparator::Any, std::string{}, std::move(tokens),
             false);
+    }
+    if (spec.contains("gte") || spec.contains("lte")) {
+        const bool is_gte = spec.contains("gte");
+        const json& value = spec[is_gte ? "gte" : "lte"];
+        if (!value.is_number()) {
+            throw std::invalid_argument(
+                std::string("metadata '") + (is_gte ? "gte" : "lte") + "' must be a number");
+        }
+        if (!std::isfinite(value.get<double>())) {
+            throw std::invalid_argument(
+                std::string("metadata '") + (is_gte ? "gte" : "lte") +
+                "' must be a finite number");
+        }
+        return std::make_shared<MetadataCondition>(
+            key, is_gte ? MetadataCondition::Comparator::Gte : MetadataCondition::Comparator::Lte,
+            std::string{}, std::set<std::string>{}, false, value.get<double>());
     }
     if (!spec["exists"].is_boolean()) {
         throw std::invalid_argument("metadata 'exists' must be a boolean");
@@ -1133,12 +1842,61 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
 
     OnError on_error = parse_on_error(config.value("on_error", "match_false"));
 
+    if (type != "systemone" && config.contains("question")) {
+        throw std::invalid_argument("classifier '" + id + "' does not accept question; "
+                                    "only the systemone type asks one");
+    }
+
+    if (config.contains("on_truncation") && type != "zero_shot" && type != "classifier" &&
+        type != "systemone") {
+        throw std::invalid_argument(
+            "classifier '" + id + "' of type '" + type +
+            "' does not accept on_truncation; only the model-backed types "
+            "('classifier', 'zero_shot' and 'systemone') read a token window they can overflow");
+    }
+    const OnTruncation on_truncation =
+        parse_on_truncation(config.value("on_truncation", "score"));
+
     if (type == "classifier") {
         std::vector<std::string> labels = parse_labels(config, id);
         std::optional<std::string> default_label = parse_default_label(config, labels, id);
         return std::make_shared<ModelClassifier>(
             id, type, config.value("model", ""), on_error,
-            std::move(labels), std::move(default_label));
+            std::move(labels), std::move(default_label), on_truncation);
+    }
+
+    if (type == "zero_shot") {
+        if (config.contains("prompt")) {
+            throw std::invalid_argument(
+                "zero_shot classifier '" + id +
+                "' does not accept prompt; the backend builds the label block itself");
+        }
+        if (config.contains("reference_phrases")) {
+            throw std::invalid_argument(
+                "zero_shot classifier '" + id + "' does not accept reference_phrases");
+        }
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<ZeroShotClassifier>(
+            id, type, config.value("model", ""), on_error,
+            std::move(labels), std::move(default_label), on_truncation);
+    }
+
+    if (type == "systemone") {
+        for (const char* key : {"prompt", "labels", "reference_phrases"}) {
+            if (config.contains(key)) {
+                throw std::invalid_argument(
+                    "systemone classifier '" + id + "' does not accept " + key +
+                    "; its labels are the options of its question");
+            }
+        }
+        SystemOneQuestion question = parse_systemone_question(config, id);
+        std::optional<std::string> default_label =
+            parse_default_label(config, question.labels, id);
+        return std::make_shared<SystemOneClassifier>(
+            id, type, config.value("model", ""), on_error,
+            std::move(question.labels), std::move(default_label),
+            std::move(question.question), on_truncation);
     }
 
     if (type == "semantic_similarity") {
@@ -1167,6 +1925,13 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
             id, type, config.value("model", ""), config.value("prompt", ""),
             on_error, std::move(labels), std::move(default_label),
             expose_request_features);
+    }
+
+    if (type == "cost") {
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<CostClassifier>(
+            id, type, on_error, std::move(labels), std::move(default_label));
     }
 
     if (type == "pii_detection" || type == "prompt_safety" ||
@@ -1340,6 +2105,12 @@ NamedLeafFactories make_deterministic_leaf_factories() {
         return build_chars(leaf.at("max_total_chars"), CharsCondition::Bound::Max,
                            CharsCondition::Source::Total, "max_total_chars");
     };
+    factories["min_turns"] = [](const json& leaf) -> ConditionPtr {
+        return build_turns(leaf.at("min_turns"), TurnCountCondition::Bound::Min, "min_turns");
+    };
+    factories["max_turns"] = [](const json& leaf) -> ConditionPtr {
+        return build_turns(leaf.at("max_turns"), TurnCountCondition::Bound::Max, "max_turns");
+    };
     factories["has_tools"] = [](const json& leaf) -> ConditionPtr {
         return build_bool_feature(leaf.at("has_tools"), BoolFeatureCondition::Feature::Tools,
                                   "has_tools");
@@ -1356,23 +2127,6 @@ NamedLeafFactories make_deterministic_leaf_factories() {
 }
 
 namespace {
-
-void log_cost_of_failure_once(const std::string& candidate, const char* detail) {
-    static std::mutex logged_mu;
-    static std::set<std::string> logged_candidates;
-    bool should_log = false;
-    {
-        std::lock_guard<std::mutex> lock(logged_mu);
-        should_log = logged_candidates.insert(candidate).second;
-    }
-    if (!should_log) {
-        return;
-    }
-    LOG(WARNING, "Routing") << "CostServices::cost_of threw for candidate '"
-                            << candidate << "': " << detail
-                            << " (further throws for this candidate suppressed)"
-                            << std::endl;
-}
 
 // Best-effort: cost_of is caller-injected and must never make route() throw,
 // so any exception here is logged and swallowed rather than propagated. Also
@@ -1419,13 +2173,27 @@ RoutingPolicyEngine::RoutingPolicyEngine(RoutePolicy policy, ClassifierServices 
 }
 
 Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) const {
-    EvalContext eval{ctx, services_, want_trace, {}, {}, {}};
+    // Any request reaching the engine is at least one turn. build_route_context
+    // floors that, but route() is also callable with a context built by hand,
+    // and a zero left there would make min_turns: 1 fail and max_turns: 1 match.
+    // The floor cannot live on the field's default: build_route_context counts
+    // user turns by incrementing it, so a non-zero default would overcount by
+    // one on every request. Copy only when the floor actually applies.
+    RouteContext floored;
+    const RouteContext* request = &ctx;
+    if (ctx.params.turn_count == 0) {
+        floored = ctx;
+        floored.params.turn_count = 1;
+        request = &floored;
+    }
 
-    // First-match-wins over the compiled rules. A classifier-level failure is
-    // already absorbed upstream by ClassifierBandCondition (Score::ok + the
-    // band's on_error), so this catch is only a last-resort guard: any
-    // unexpected throw fails the whole request open to default_model rather than
-    // escaping route().
+    EvalContext eval{*request, services_, want_trace, {}, {}, {}, cost_services_};
+
+    // First-match-wins over the compiled rules. A classifier-level quality
+    // failure is already absorbed upstream by ClassifierBandCondition
+    // (Score::ok + the band's on_error), so this catch is only a last-resort
+    // guard: any unexpected throw fails the whole request open to default_model
+    // rather than escaping route().
     try {
         for (std::size_t i = 0; i < compiled_rules_.size(); ++i) {
             if (compiled_rules_[i]->evaluate(eval)) {
@@ -1434,6 +2202,8 @@ Decision RoutingPolicyEngine::route(const RouteContext& ctx, bool want_trace) co
                 return decision;
             }
         }
+    } catch (const RouterResidencyConflictException&) {
+        throw;
     } catch (const std::exception& e) {
         LOG(WARNING, "Routing") << "Routing policy evaluation threw; failing open to '"
                                 << policy_.default_model << "': " << e.what() << std::endl;

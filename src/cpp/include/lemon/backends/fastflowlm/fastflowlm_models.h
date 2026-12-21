@@ -4,8 +4,9 @@
 #include <filesystem>
 #include <string>
 #include <vector>
-#include "lemon/model_manager.h"  // ModelInfo, DownloadProgressCallback
-#include "lemon/model_registry.h"
+#include "lemon/models/download_progress.h"
+#include "lemon/models/model_info.h"
+#include "lemon/models/registry_types.h"
 
 namespace lemon {
 
@@ -40,6 +41,9 @@ std::string find_flm_in_path();
 // Locate the flm executable: config override, PATH, then install dir ("" if not found).
 std::string find_flm_executable();
 
+bool flm_build_matches(const std::filesystem::path& install_dir, const std::string& asset);
+bool flm_runtime_matches();
+
 // Run `flm validate` and report readiness; error_message on failure.
 bool run_flm_validate(const std::string& flm_path, std::string& error_message);
 
@@ -48,11 +52,11 @@ std::string flm_version();
 
 std::vector<std::string> flm_pull_arguments(const std::string& checkpoint,
                                             bool do_not_upgrade,
-                                            RemoteRegistrySource source);
+                                            RegistryId source);
 
 void flm_download(const std::string& checkpoint, bool do_not_upgrade,
                   DownloadProgressCallback progress_callback,
-                  RemoteRegistrySource source = RemoteRegistrySource::HuggingFace);
+                  RegistryId source = models::huggingface_descriptor().id);
 
 // Remove an installed FLM model by checkpoint via `flm remove`; throws on failure.
 void flm_remove(const std::string& checkpoint);
