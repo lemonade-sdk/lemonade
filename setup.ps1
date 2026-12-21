@@ -335,8 +335,8 @@ Write-Host "==========================================" -ForegroundColor Green
 Write-Host ""
 
 Write-Info "Next steps:"
-Write-Host "  Build the project: cmake --build --preset windows"
-Write-Host "  Build the Tauri desktop app: cmake --build --preset windows --target tauri-app"
+Write-Host "  Build the project: cmake --build --preset $cmakePreset"
+Write-Host "  Build the Tauri desktop app: cmake --build --preset $cmakePreset --target tauri-app"
 Write-Host "    (first build downloads ~80 Rust crates and may take several minutes)"
 Write-Host "  Hot-reload the desktop UI during development: cd src/app; npm run dev"
 Write-Host ""
