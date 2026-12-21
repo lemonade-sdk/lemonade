@@ -1,5 +1,7 @@
 from copy import deepcopy
+import os
 import runpy
+import tempfile
 from pathlib import Path
 
 runner = runpy.run_path(
@@ -11,6 +13,7 @@ runner = runpy.run_path(
 annotate_pp = runner["annotate_pp"]
 check_regression = runner["check_regression"]
 check_regression_detail = runner["check_regression_detail"]
+find_previous_results = runner["find_previous_results"]
 prefill_tps_mean = runner["prefill_tps_mean"]
 update_leaderboard = runner["update_leaderboard"]
 
@@ -155,6 +158,36 @@ def main():
     )
     assert {a["metric"] for a in alerts} == {"tps"}, alerts
     assert unavailable == [], unavailable
+
+    contaminated = result(
+        2,
+        {"method": "backend", "mean": 333366.0, "max": 1000000.0},
+        ttft,
+        output_tokens=2,
+    )
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), contaminated, "fork", "model"
+    )
+    assert alerts == [], alerts
+    assert [(u["metric"], u["reason"]) for u in unavailable] == [
+        ("tps", "no comparable baseline measurement")
+    ], unavailable
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), contaminated, "fork", "model", [previous]
+    )
+    assert {a["metric"] for a in alerts} == {"tps"}, alerts
+    assert unavailable == [], unavailable
+
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dir = Path(tmp) / "fork" / "model"
+        model_dir.mkdir(parents=True)
+        older = model_dir / "run-1.json"
+        newer = model_dir / "run-2.json"
+        older.write_text("{}")
+        newer.write_text("{}")
+        os.utime(older, (1, 1))
+        os.utime(newer, (2, 2))
+        assert find_previous_results(Path(tmp), "fork", "model", limit=1) == [newer]
 
     lb = {}
     fork = {"fork_id": "fork", "label": "F", "repo": "r"}

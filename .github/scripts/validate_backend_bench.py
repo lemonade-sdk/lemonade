@@ -47,6 +47,9 @@ THRESHOLDS = {
     "tps_critical": -0.15,
     "ttft_warn": +0.10,
 }
+# Pre-fix bench runs divided a one-token reply by the clamped 1 us decode
+# interval, producing exactly this TPS value.
+LEGACY_CLAMPED_TPS = 1_000_000.0
 
 
 # ---------------------------------------------------------------------------
@@ -554,7 +557,7 @@ def find_previous_results(
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
-    return runs[1 : 1 + limit]
+    return runs[:limit]
 
 
 def find_previous_result(results_dir: Path, fork_id: str, model: str) -> Path | None:
@@ -651,9 +654,17 @@ def check_regression_detail(
             return True
         # Pre-fix runs derived a one-token TPS estimate from a clamped decode
         # duration and labeled it "backend"; never compare against it.
+        # output_tokens only holds the first run's count, so an aggregate
+        # whose stats reach the clamped value is contaminated as well.
         output_tokens = previous_scenario.get("output_tokens")
         if type(output_tokens) is int and 0 < output_tokens <= 1:
             return False
+        tps = previous_scenario.get("tps")
+        if isinstance(tps, dict):
+            for stat in ("min", "max", "mean", "p50", "p95"):
+                value = tps.get(stat)
+                if type(value) in (int, float) and value >= LEGACY_CLAMPED_TPS:
+                    return False
         return True
 
     prev_layers = [by_backend_scenario(p) for p in (previous, *older)]
