@@ -5,6 +5,8 @@
     "github": {
       "lemonade-sdk/thenoise": {
         "thenoise-0.21.0-rocm10.3.0": {
+          "qualification-report-thenoise-0.21.0-rocm10.3.0-linux.json": "sha256:e4d920dbfe9b0077c896f0086e4f2f46a5fe88d2f30db74bfdeac9e72a76f560",
+          "qualification-report-thenoise-0.21.0-rocm10.3.0-windows.json": "sha256:8952c7718f17e0d6db103bd09893288cacc48ab2d83a461f372a3af9ef5756f1",
           "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:98aa206a034fea556bd8eb48efdef6a017fccdec46023880065ba6b1ef98014d",
           "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:156a65430c83b598c6664a6f2e5c8645f47d2d4a8e95463110a1b2a6ee0b1c50",
           "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
@@ -425,6 +427,8 @@
         },
         "lemonade-sdk/thenoise": {
           "thenoise-0.21.0-rocm10.3.0": {
+            "qualification-report-thenoise-0.21.0-rocm10.3.0-linux.json": "sha256:e4d920dbfe9b0077c896f0086e4f2f46a5fe88d2f30db74bfdeac9e72a76f560",
+            "qualification-report-thenoise-0.21.0-rocm10.3.0-windows.json": "sha256:8952c7718f17e0d6db103bd09893288cacc48ab2d83a461f372a3af9ef5756f1",
             "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part01-of-02.zip": "sha256:98aa206a034fea556bd8eb48efdef6a017fccdec46023880065ba6b1ef98014d",
             "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.part02-of-02.zip": "sha256:156a65430c83b598c6664a6f2e5c8645f47d2d4a8e95463110a1b2a6ee0b1c50",
             "thenoise-0.21.0-rocm10.3.0-cuda-win-x64.partcount": "sha256:53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
