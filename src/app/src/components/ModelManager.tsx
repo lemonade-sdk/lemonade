@@ -1107,9 +1107,11 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   const connectionStatus = serverModelState.status;
   const modelsLoading = serverModelState.refreshing && !fullModelStateReady && fastLocalModels.length === 0;
   const [busyModels, setBusyModels] = useState<ReadonlySet<string>>(() => new Set());
-  const markBusy = (name: string) => setBusyModels(prev => new Set(prev).add(name));
+  const connection = api.connectionId;
+  const isCurrentConnection = () => api.connectionId === connection;
+  const markBusy = (name: string) => setBusyModels(prev => isCurrentConnection() ? new Set(prev).add(name) : prev);
   const clearBusy = (name: string) => setBusyModels(prev => {
-    if (!prev.has(name)) return prev;
+    if (!isCurrentConnection() || !prev.has(name)) return prev;
     const next = new Set(prev);
     next.delete(name);
     return next;
@@ -1117,7 +1119,10 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
   // Errors are keyed by model so overlapping operations keep each other's
   // messages, and each auto-clear timer removes only the entry it created.
   const [loadErrors, setLoadErrors] = useState<ReadonlyMap<string, { message: string }>>(() => new Map());
-  useEffect(() => api.onServerChange(() => setLoadErrors(new Map())), []);
+  useEffect(() => api.onServerChange(() => {
+    setBusyModels(new Set());
+    setLoadErrors(new Map());
+  }), []);
   const clearModelError = (name: string, entry?: { message: string }) => setLoadErrors(prev => {
     const current = prev.get(name);
     if (!current || (entry && current !== entry)) return prev;
@@ -1126,6 +1131,7 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
     return next;
   });
   const showModelError = (name: string, message: string, autoClearMs: number | null = 6000) => {
+    if (!isCurrentConnection()) return;
     const entry = { message };
     setLoadErrors(prev => new Map(prev).set(name, entry));
     if (autoClearMs !== null) window.setTimeout(() => clearModelError(name, entry), autoClearMs);
@@ -1843,17 +1849,15 @@ const ModelManager: React.FC<ModelManagerProps> = ({ onModelSelect, openModelReq
 
 ${t('Shared model files are kept while another registration references them.')}`;
     if (!confirm(confirmation)) return;
-    const server = api.baseUrl;
     clearModelError(name);
     markBusy(name);
     try {
       if (custom && !api.isConnected) throw new Error('Connect to the Lemonade server before deleting a custom model.');
       await api.deleteModel(name);
-      if (api.baseUrl !== server) return;
+      if (!isCurrentConnection()) return;
       await refresh();
-      if (custom && api.baseUrl === server) setSelectedDetailModelId(current => current === name ? null : current);
+      if (custom && isCurrentConnection()) setSelectedDetailModelId(current => current === name ? null : current);
     } catch (err) {
-      if (api.baseUrl !== server) return;
       const failure = err as LemonadeRequestError;
       const reason = failure?.serverMessage === undefined
         ? friendlyErrorMessage(err)
@@ -3419,6 +3423,7 @@ ${t('Shared model files are kept while another registration references them.')}`
       ) : (
         <Suspense fallback={<div className="view-loading" role="status"><span className="spinner" aria-hidden="true" /></div>}>
         <ModelDetailPanel
+          key={connection}
           model={selectedDetailModel}
           models={allModels}
           engineVariants={selectedDetailModelId ? variantGroups.get(selectedDetailModelId) : undefined}
