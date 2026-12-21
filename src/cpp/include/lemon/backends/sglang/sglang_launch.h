@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,7 +40,9 @@ struct LaunchInputs {
     std::string model_path;
     std::string served_model_name;
     int port = 0;
-    int ctx_size = 0;
+    // The longest request; 0 leaves it to SGLang.
+    int64_t ctx_size = 0;
+    bool ctx_size_auto = false;
     std::string target;
     std::string user_args;
     // The model drafts with its own MTP head unless user_args choose an algorithm.
@@ -49,11 +53,37 @@ struct LaunchInputs {
 // (Gated DeltaNet in Qwen3.5 and Qwen4) with full attention.
 bool has_linear_attention(const std::filesystem::path& model_dir);
 
+// The context length SGLang derives from the checkpoint's config.json, or 0.
+int64_t context_window(const std::filesystem::path& model_dir);
+
+struct AutoContextInputs {
+    std::filesystem::path model_dir;
+    std::string user_args;
+    bool mtp = false;
+    double weights_gib = 0.0;
+    // 0 or less: unknown.
+    double gpu_free_gib = 0.0;
+    double ram_free_gib = 0.0;
+};
+
+// The context whose KV cache fits beside the weights, at most the model's
+// window, or 0 when the checkpoint states no window. Without the memory or the
+// layout to tell, it is the window, and SGLang serves what it can hold.
+int64_t auto_context_size(const AutoContextInputs& inputs);
+
+// The Jinja chat template a checkpoint ships outside the files transformers
+// reads, when those carry none: Qwen4 keeps it in tokenizer-compat/.
+std::optional<std::filesystem::path> fallback_chat_template(
+    const std::filesystem::path& model_dir);
+
 struct LaunchPlan {
     std::string program;
     std::vector<std::string> args;
     EnvVars env;
     std::filesystem::path working_dir;
+    // Chat answers must keep special tokens: the reasoning parser looks for an
+    // end marker that the tokenizer declares special.
+    bool keep_special_tokens = false;
 };
 
 // Environment of every SGLang Python process in `env_dir`: the GPU selection,

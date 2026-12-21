@@ -92,6 +92,21 @@ public:
         return std::nullopt;
     }
 
+    // Auto-tune reads a model's KV cost from its GGUF. A backend with another
+    // checkpoint format resolves an automatic context itself, from the GiB free
+    // to the GPU and in RAM (0 or less: unknown). Default: nullopt, auto-tune
+    // decides.
+    virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
+                                                       const RecipeOptions& options,
+                                                       double gpu_free_gib,
+                                                       double ram_free_gib) const {
+        (void)info;
+        (void)options;
+        (void)gpu_free_gib;
+        (void)ram_free_gib;
+        return std::nullopt;
+    }
+
     // Add the checkpoints a registry row implies but does not name, before its
     // paths resolve and before it downloads. Default: none.
     virtual void add_implied_checkpoints(ModelInfo& info) const {

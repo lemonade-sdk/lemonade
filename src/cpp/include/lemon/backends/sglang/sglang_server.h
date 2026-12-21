@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -45,6 +46,8 @@ private:
     PreparedLaunch prepare_launch(const std::string& model_name,
                                   const ModelInfo& model_info,
                                   const RecipeOptions& options);
+
+    std::atomic<bool> keep_special_tokens_{false};
 };
 
 namespace sglang {

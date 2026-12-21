@@ -250,6 +250,15 @@ public:
 
     RecipeOptions get_model_recipe_options(const std::string& model_name) const;
 
+    struct RunningAutoContext {
+        int64_t tokens = 0;
+        bool kept = false;  // a load with the requested options keeps the process
+    };
+    // The context size a running model got from an automatic ctx_size, or
+    // nullopt when it is not running or was given a fixed one.
+    std::optional<RunningAutoContext> running_auto_context(
+        const std::string& model_name, const RecipeOptions& requested_options) const;
+
     ModelType get_model_type(const std::string& model_name = "") const;
 
     std::string get_backend_address() const;
