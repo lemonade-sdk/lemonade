@@ -344,6 +344,12 @@ int main() {
           path() == "/jobs/edit" && body().at("image") == json::array({"first", "second"}) &&
           !body().contains("image_files") && !body().contains("upscale"));
 
+    model.image_edits({{"prompt", "edit"}, {"image", "aW1hZ2U="}});
+    check("a native image string reaches the backend", body().value("image", "") == "aW1hZ2U=");
+    model.image_edits({{"prompt", "edit"}, {"image", json::array({"one", "two"})}});
+    check("a native image array reaches the backend",
+          body()["image"] == json::array({"one", "two"}));
+
     mode = 25;
     const auto wide = model.image_generations({{"prompt", "test"}, {"output_format", "webp"}});
     const auto wide_data = wide.value("data", json::array());

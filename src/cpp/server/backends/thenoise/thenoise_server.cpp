@@ -15,6 +15,7 @@
 #include "lemon/utils/path_utils.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -404,14 +405,26 @@ json TheNoiseServer::build_request(const std::string& kind, const json& request)
 
     // Any negative seed requests random noise. Draw a concrete seed locally so
     // the forwarded request, its log line and the backend's job record all name
-    // the seed that actually ran. Branch on the number kind rather than
-    // comparing: nlohmann's mixed signed/unsigned comparison wraps values past
-    // INT64_MAX, and those are unsigned, hence not negative.
-    if (supplied("seed") && request["seed"].is_number_integer()) {
+    // the seed that actually ran. The JSON "integer" schema accepts integral
+    // floats, so normalize them; a float outside the int contract is forwarded
+    // for the native schema to refuse, never dropped here. Branch on the number
+    // kind: nlohmann's mixed signed/unsigned comparison wraps past INT64_MAX.
+    if (supplied("seed") && request["seed"].is_number()) {
         const json& seed = request["seed"];
-        body["seed"] = (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)
-            ? json(generate_random_seed())
-            : seed;
+        if (seed.is_number_float()) {
+            const double value = seed.get<double>();
+            if (value < 0.0) {
+                body["seed"] = json(generate_random_seed());
+            } else if (std::floor(value) == value && value < 9223372036854775808.0) {
+                body["seed"] = json(static_cast<int64_t>(value));
+            } else {
+                body["seed"] = seed;
+            }
+        } else if (!seed.is_number_unsigned() && seed.get<int64_t>() < 0) {
+            body["seed"] = json(generate_random_seed());
+        } else {
+            body["seed"] = seed;
+        }
     }
 
     // Video names its solver sampling_method, TheNoise names it sampler; both
@@ -582,6 +595,11 @@ json TheNoiseServer::image_edits(const json& request) {
             body["image"] = references.size() == 1 ? references[0] : references;
         } else if (request.contains("image_data") && !request["image_data"].is_null()) {
             body["image"] = request["image_data"];
+        } else if (request.contains("image") && !request["image"].is_null()) {
+            // The native representation (a base64 string or an array of them),
+            // for JSON callers that did not go through the multipart upload
+            // fields. TheNoise refuses any representation it cannot decode.
+            body["image"] = request["image"];
         }
 
         LOG(DEBUG, "TheNoise") << "Forwarding image edit to thenoise: " << body.dump(2) << std::endl;

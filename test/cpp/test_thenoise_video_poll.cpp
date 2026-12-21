@@ -197,6 +197,19 @@ void test_success() {
     check("a seed above INT64_MAX is forwarded unchanged, not read as negative",
           backend.body()["seed"].is_number_unsigned() &&
               backend.body()["seed"].get<uint64_t>() == 9223372036854775808ULL);
+    model.video_generations({{"prompt", "integral float"}, {"seed", 42.0}});
+    check("an integer-valued float seed is normalized to an integer",
+          backend.body()["seed"].is_number_integer() &&
+              !backend.body()["seed"].is_number_float() &&
+              backend.body()["seed"].get<int>() == 42);
+    model.video_generations({{"prompt", "fractional"}, {"seed", 42.5}});
+    check("a fractional seed is forwarded for the native schema to refuse",
+          backend.body()["seed"].is_number_float());
+    model.video_generations({{"prompt", "negative float"}, {"seed", -1.0}});
+    check("a negative float seed requests random noise",
+          backend.body()["seed"].is_number_integer() &&
+              !backend.body()["seed"].is_number_float() &&
+              backend.body()["seed"].get<int>() >= 0);
 }
 
 void test_references() {
