@@ -16,6 +16,7 @@
 #include <lemon/models/artifact_transfer.h>
 #include <lemon/models/artifact_layout.h>
 #include <lemon/models/change_notifier.h>
+#include <lemon/models/download_markers.h>
 #include <lemon/models/fetchable_repository.h>
 #include <lemon/models/json_catalog.h>
 #include <lemon/models/registry_descriptors.h>
@@ -27,11 +28,12 @@
 #include <lemon/system_info.h>
 #include <lemon/utils/aixlog.hpp>
 #include <lemon/utils/backend_args.h>
-#include <lemon/utils/json_utils.h>
+#include <lemon/utils/json_file.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <set>
@@ -368,6 +370,10 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             listing.revision.id.empty() ? listing.download_revision : listing.revision.id;
         const auto snapshot = hf_hub_layout().directory({path_to_utf8(repo_cache), snapshot_id, ""});
         if (snapshot.empty()) throw std::runtime_error("Invalid revision for " + repo_id);
+        if (provider && (!path_inside(path_from_utf8(snapshot), repo_cache) ||
+                         fs::is_symlink(path_from_utf8(snapshot)))) {
+            throw std::runtime_error("Unsafe repository revision directory: " + snapshot);
+        }
         ensure_create_directories(path_from_utf8(snapshot));
 
         repo_cache_paths[repo_id] = repo_cache;
@@ -377,20 +383,44 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         repo_download_paths[repo_id] = snapshot;
     }
 
+    const auto& snapshot = repo_snapshot_paths.at(main_repo_id);
+    const fs::path target = path_from_utf8(snapshot);
+    const fs::path manifest_path = target / kDownloadManifest;
+    std::error_code ec;
+    const bool refreshing = provider && !info.resolved_path().empty() &&
+                            fs::equivalent(path_from_utf8(info.resolved_path()), target, ec);
     if (provider) {
         const auto& repository = *repositories.at(main_repo_id);
         const RegistryPlanContext context{
-            repository, listings.at(main_repo_id), repo_snapshot_paths.at(main_repo_id),
+            repository, listings.at(main_repo_id), snapshot,
             info.resolved_path(),
-            repo_cache_paths.at(main_repo_id) == cache_root / repository.cache_dir_name(main_repo_id)};
-        const auto metadata = provider->metadata(context);
-        ArtifactTransfer::with_default_transfers().execute(metadata, headers, nullptr, cancel);
-        for (const auto& file : metadata.files) seen.emplace(main_repo_id, file.name);
-        const auto payload = provider->payload(context);
-        for (const auto& file : payload.files) {
-            if (!seen.insert({main_repo_id, file.name}).second) {
+            repo_cache_paths.at(main_repo_id) == cache_root / repository.cache_dir_name(main_repo_id),
+            cancel};
+        const auto reserve_target = [&](const DownloadFile& file) {
+            auto root = file.name.substr(0, file.name.find_first_of("/\\"));
+            std::transform(root.begin(), root.end(), root.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (root == kDownloadManifest || !seen.emplace(main_repo_id, file.name).second) {
                 throw std::runtime_error("Duplicate download target: " + file.name);
             }
+        };
+        const auto metadata = provider->metadata(context);
+        for (const auto& file : metadata.files) reserve_target(file);
+        // A card and lock alone can make a revision discoverable when weights are cached.
+        if (!refreshing) {
+            const auto status = fs::symlink_status(manifest_path);
+            if (fs::exists(status) &&
+                (!fs::is_regular_file(status) || fs::hard_link_count(manifest_path) > 1)) {
+                throw std::runtime_error("Unsafe download manifest: " + path_to_utf8(manifest_path));
+            }
+            if (!fs::exists(status)) {
+                save_json_atomic(path_to_utf8(manifest_path), {{"model_name", info.model_name}});
+            }
+        }
+        ArtifactTransfer::with_default_transfers().execute(metadata, headers, nullptr, cancel);
+        const auto payload = provider->payload(context);
+        for (const auto& file : payload.files) {
+            reserve_target(file);
             selected.push_back({main_repo_id, file});
         }
     }
@@ -503,25 +533,18 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         manifest["files"].push_back(std::move(entry));
     }
 
-    const auto& snapshot = repo_snapshot_paths.at(main_repo_id);
-    const fs::path target = path_from_utf8(snapshot);
-    const fs::path manifest_path = target / ".download_manifest.json";
-    // A manifest hides a bundle from discovery. Cancelling a refresh must leave the
-    // installed revision usable, but a failed integrity check must still hide it.
-    std::error_code ec;
-    const bool refreshing = provider && !info.resolved_path().empty() &&
-                            fs::equivalent(path_from_utf8(info.resolved_path()), target, ec);
-    if (!refreshing) JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
+    if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
     download_from_manifest(manifest, headers, progress_callback, cancel);
     if (provider) {
         try {
-            provider->verify(snapshot);
-        } catch (...) {
-            if (refreshing) JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
+            provider->verify(snapshot, cancel);
+        } catch (const ArtifactIntegrityError&) {
+            if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
             throw;
         }
+        if (cancel.cancelled()) throw TransferError("Download cancelled", true);
     }
-    if (!refreshing) fs::remove(manifest_path, ec);
+    if (!refreshing) fs::remove(manifest_path);
 
     for (const auto& [repo_id, snapshot_id] : repo_snapshot_ids) {
         const fs::path& cache_path = repo_cache_paths.at(repo_id);

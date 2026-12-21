@@ -584,7 +584,7 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
     if (!file.expected_hash.empty()) {
         std::string hash_error;
         if (!HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
-                                            file.expected_hash, hash_error)) {
+                                            file.expected_hash, hash_error, cancel)) {
             std::error_code remove_ec;
             fs::remove(path_from_utf8(partial_path), remove_ec);
             throw TransferError("Content verification failed for " + file.name + ": " +

@@ -245,6 +245,9 @@ int main() {
     const std::string base_a = "http://127.0.0.1:" + std::to_string(port_a);
     const std::string base_b = "http://127.0.0.1:" + std::to_string(port_b);
 
+    a.Get("/pinned", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(kWholeBody, "application/octet-stream");
+    });
     a.Get("/plain", [](const httplib::Request& req, httplib::Response& res) {
         record(g_plain, req);
         res.set_content("plain bytes", "application/octet-stream");
@@ -329,6 +332,28 @@ int main() {
     b.wait_until_ready();
 
     const std::map<std::string, std::string> credentials{{"Authorization", "Bearer minted-by-a"}};
+
+    {
+        const auto dir = make_temp_dir("pinned");
+        const auto target = dir / "model.bin";
+        const std::string corrupt(2 * 1024 * 1024, 'x');
+        write_file(target, corrupt);
+        const DownloadFile file{"model.bin", base_a + "/pinned", kWholeBody.size(),
+                                "sha256", kWholeSha256, {}};
+        const auto path = lemon::utils::path_to_utf8(dir);
+        HttpFileTransfer transfer(HttpSecurityPolicy::AllowInsecureHttp);
+        int checks = 0;
+        bool cancelled = false;
+        try {
+            transfer.transfer(file, path, {}, nullptr, {nullptr, [&] { return ++checks == 2; }});
+        } catch (const lemon::models::TransferError& error) {
+            cancelled = error.cancelled;
+        }
+        check("cancelling a digest read preserves the destination", cancelled && read_file(target) == corrupt);
+        transfer.transfer(file, path, {}, nullptr, {});
+        check("the registry repairs a corrupt pinned file", read_file(target) == kWholeBody);
+        fs::remove_all(dir);
+    }
 
     // --- credentials and hops --------------------------------------------
     {

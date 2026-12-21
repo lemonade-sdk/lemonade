@@ -4,6 +4,7 @@
 #include <lemon/models/registry_id.h>
 #include <lemon/utils/cancel_token.h>
 
+#include <stdexcept>
 #include <string>
 
 namespace lemon {
@@ -22,6 +23,12 @@ struct RegistryPlanContext {
     std::string snapshot;
     std::string previous;
     bool managed;
+    const utils::CancelToken& cancel;
+};
+
+class ArtifactIntegrityError : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
 };
 
 // Some repositories describe additional files in a manifest that must be fetched first.
@@ -32,7 +39,7 @@ class RegistryPlanProvider {
     virtual bool managed_only() const = 0;
     virtual DownloadPlan metadata(const RegistryPlanContext&) const = 0;
     virtual DownloadPlan payload(const RegistryPlanContext&) = 0;
-    virtual void verify(const std::string& snapshot) const = 0;
+    virtual void verify(const std::string& snapshot, const utils::CancelToken& cancel) const = 0;
 };
 
 class ArtifactFetchService {

@@ -421,6 +421,7 @@ void test_loom_bundle_update() {
     const std::string repo = "vendor/bundle";
     add_user_models(fx, {{"Moved-Loom", {{"checkpoint", repo}, {"recipe", "loom"}}}});
     lemon::RuntimeConfig config(json{{"extra_models_dir", path_to_utf8(fx.extra)},
+                                     {"disable_model_filtering", true},
                                      {"offline", false},
                                      {"no_fetch_executables", true}});
     struct RestoreConfig {
@@ -478,9 +479,10 @@ void test_loom_bundle_update() {
 
     fx.remote.snapshot_by_repo[repo] = "new";
     write_file(remote / "model.json.lock", lock);
-    const auto repull_error = [&](lemon::DownloadProgressCallback progress) -> std::string {
+    const auto repull_error = [&](lemon::DownloadProgressCallback progress,
+                                  const lemon::utils::CancelToken& cancel = {}) -> std::string {
         try {
-            mm->download_registered_model(mm->get_model_info("user.Moved-Loom"), false, progress);
+            mm->download_registered_model(mm->get_model_info("user.Moved-Loom"), false, progress, cancel);
         } catch (const std::runtime_error& error) {
             return error.what();
         }
@@ -491,6 +493,53 @@ void test_loom_bundle_update() {
     check(cancelled.find("cancelled") != std::string::npos &&
               same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
           "cancelling a re-pull keeps the installed revision available");
+
+    const auto snapshots = cache / "snapshots";
+    const auto marker = ".download_manifest.json";
+    const auto unavailable = repull_error([&](const auto& progress) {
+        if (progress.file_index == progress.total_files && progress.percent == 100) {
+            fs::rename(next / "model.json", next / "temporary");
+        }
+        return true;
+    });
+    fs::rename(next / "temporary", next / "model.json");
+    check(!unavailable.empty() && !fs::exists(next / marker),
+          "a transient metadata read failure does not hide an installed bundle");
+
+    fx.remote.snapshot_by_repo[repo] = "reserved";
+    fx.remote.files_by_repo[repo].push_back(marker);
+    write_file(remote / marker, "payload");
+    check(repull_error(nullptr).find(marker) != std::string::npos &&
+              read_file(cache / "refs/main") == "new", "bundle files cannot claim the download manifest");
+    fx.remote.files_by_repo[repo].pop_back();
+
+    std::error_code ec;
+    const auto outside = fx.root / "outside";
+    fs::create_directories(outside);
+    fs::create_directory_symlink(outside, snapshots / "linked", ec);
+    if (!ec) {
+        fx.remote.snapshot_by_repo[repo] = "linked";
+        check(!repull_error(nullptr).empty() && fs::is_empty(outside),
+              "a linked revision cannot redirect metadata writes");
+    }
+    fx.remote.snapshot_by_repo[repo] = "linked-marker";
+    write_file(outside / "keep", "original");
+    fs::create_directories(snapshots / "linked-marker");
+    fs::create_hard_link(outside / "keep", snapshots / "linked-marker" / marker, ec);
+    if (!ec) {
+        check(!repull_error(nullptr).empty() && read_file(outside / "keep") == "original",
+              "a linked download manifest is refused without writing through it");
+    }
+
+    fx.remote.snapshot_by_repo[repo] = "cancelled";
+    bool transferred = false;
+    const auto interrupted = repull_error([&](const auto& progress) {
+        transferred = progress.file_index == progress.total_files && progress.percent == 100;
+        return true;
+    }, {nullptr, [&] { return transferred; }});
+    check(interrupted.find("cancelled") != std::string::npos &&
+              read_file(cache / "refs/main") == "new" && fs::exists(snapshots / "cancelled" / marker),
+          "cancellation after transfer prevents activation");
 
     fx.remote.snapshot_by_repo[repo] = "stale";
     write_file(cache / "snapshots/stale/parameter/model.gguf", "GGUFb");
@@ -514,13 +563,23 @@ void test_loom_bundle_update() {
           "an anonymous update cannot copy private weights into the shared cache");
 
     fx.remote.authenticated = true;
+    fx.remote.snapshot_by_repo[repo] = "unfinished";
+    fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
+    check(!repull_error(nullptr).empty() && fs::exists(managed / "snapshots/unfinished" / marker),
+          "an interrupted metadata-only bundle is hidden even with cached origins");
+    fx.remote.files_by_repo[repo].pop_back();
+    fx.remote.snapshot_by_repo[repo] = "private";
     check_synced(*mm, "Moved-Loom", "an authenticated pull can reuse the managed weights");
     check(read_file(managed / "snapshots/private/parameter/private.gguf") == "GGUFa" &&
               read_file(managed / "refs/main") == "private" && read_file(cache / "refs/main") == "new",
           "authenticated downloads stay in the managed cache");
 
-    write_file(managed / "snapshots/private/parameter/private.gguf", "GGUFb");
+    const auto installed = managed / "snapshots/private";
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFa");
+    write_file(installed / "parameter/private.gguf", "GGUFb");
     const auto mismatch = repull_error(nullptr);
+    check(read_file(installed / marker).find("vendor-weights/private.gguf") != std::string::npos,
+          "an existing managed weight goes through the registry's digest-checking transfer");
     mm->invalidate_models_cache();
     check(mismatch.find("parameter/private.gguf") != std::string::npos &&
               same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),

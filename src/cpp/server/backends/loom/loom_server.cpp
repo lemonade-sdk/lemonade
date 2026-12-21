@@ -108,12 +108,12 @@ json read_json_file(const fs::path& path) {
 }
 
 bool file_matches(const fs::path& path, std::uint64_t size, const std::string& algorithm,
-                  const std::string& hash) {
+                  const std::string& hash, const utils::CancelToken& cancel = {}) {
     std::error_code ec;
     if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) != size || ec) return false;
     std::string error;
     return hash.empty() ||
-           utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error);
+           utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash, error, cancel);
 }
 
 // An origin file in its own repository's cache, where `hf`, loom-fetch and the
@@ -121,7 +121,7 @@ bool file_matches(const fs::path& path, std::uint64_t size, const std::string& a
 // their bytes, so size is enough; an active snapshot holds another revision's
 // file under the same name, so `verify` hashes that one before it is used.
 fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
-                            const fs::path& previous_bundle = {}) {
+                            const fs::path& previous_bundle = {}, const utils::CancelToken& cancel = {}) {
     struct Candidate {
         fs::path path;
         bool needs_digest;  // Hashed when the caller materializes the file.
@@ -155,7 +155,7 @@ fs::path cached_origin_copy(const loom::OriginFile& file, bool verify,
         const fs::path resolved = fs::canonical(candidate.path, ec);
         if (ec) continue;
         const bool hash = verify && candidate.needs_digest;
-        if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "")) return resolved;
+        if (file_matches(resolved, file.size, "sha256", hash ? file.sha256 : "", cancel)) return resolved;
     }
     return {};
 }
@@ -355,12 +355,16 @@ public:
         for (const auto& file : bundle_.origin_files) {
             fs::path source;
             if (ctx.managed) {
-                source = cached_origin_copy(file, true, previous);
+                // The registry transfer verifies and repairs an existing destination.
+                // A local copy skips it, even when the pinned source is valid.
+                if (!fs::exists(dir / utils::path_from_utf8(file.path))) {
+                    source = cached_origin_copy(file, true, previous, ctx.cancel);
+                }
             } else if (!previous.empty()) {
                 // A shared cache must never acquire weights from a private repository.
                 const auto local = previous / utils::path_from_utf8(file.path);
                 if (utils::path_inside(local, previous) &&
-                    file_matches(local, file.size, "sha256", file.sha256)) {
+                    file_matches(local, file.size, "sha256", file.sha256, ctx.cancel)) {
                     source = local;
                 }
             }
@@ -372,19 +376,26 @@ public:
         return plan;
     }
 
-    void verify(const std::string& snapshot) const override {
+    void verify(const std::string& snapshot, const utils::CancelToken& cancel) const override {
         const auto dir = utils::path_from_utf8(snapshot);
-        if (!snapshot_ready(dir, false)) {
-            throw std::runtime_error("Incomplete Loom bundle in " + snapshot);
-        }
-        // A local transfer can skip an existing destination even when its source is valid.
         const auto verify_file = [&](const auto& file) {
-            if (!file_matches(dir / utils::path_from_utf8(file.path), file.size, "sha256", file.sha256)) {
-                throw std::runtime_error(file.path + " does not match the bundle's lock");
+            const auto path = dir / utils::path_from_utf8(file.path);
+            if (fs::file_size(path) != file.size) {
+                throw models::ArtifactIntegrityError(file.path + " does not match the bundle's lock");
+            }
+            std::string error;
+            bool mismatch = false;
+            if (!utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), "sha256",
+                                                       file.sha256, error, cancel, &mismatch)) {
+                if (!mismatch) throw std::runtime_error(file.path + ": " + error);
+                throw models::ArtifactIntegrityError(file.path + " does not match the bundle's lock");
             }
         };
         for (const auto& file : bundle_.locked_files) verify_file(file);
         for (const auto& file : bundle_.origin_files) verify_file(file);
+        if (!snapshot_ready(dir, false)) {
+            throw std::runtime_error("Incomplete Loom bundle in " + snapshot);
+        }
     }
 
 private:
