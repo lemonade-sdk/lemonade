@@ -41,6 +41,10 @@ void expect(bool condition, const std::string& label) {
 }  // namespace
 
 int main() {
+#ifdef __linux__
+    unsetenv("ROCR_VISIBLE_DEVICES");
+#endif
+
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx942"),
            "vllm:rocm supports gfx942 (Instinct MI300X)");
     expect(SystemInfo::backend_supports_arch("vllm", "rocm", "gfx950"),
