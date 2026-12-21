@@ -557,7 +557,7 @@
     "cuda": "b13546",
     "metal": "b13548",
     "cpu": "b13548",
-    "nathanw": "vulkan-radv-performance@sha256:989d5f98a3f0a7ae736e115b16ef4a6430a3ad545069a3bed57e96e79c716b68",
+    "nathanw": "vulkan-radv-performance@sha256:4cb3f2ecd8340b8a5928d3917969d256ea55e4a7346cd25deb2b470126c9ae0e",
     "halobox": "rocm-10.0-strix-llama@sha256:14b4b54669e4296223c233cc3f8a77a12e0ca4f133ea125a1091f67d2eb886e0"
   },
   "llamacpp-hrx": {
