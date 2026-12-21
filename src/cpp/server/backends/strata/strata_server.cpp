@@ -85,6 +85,12 @@ json release_assets(const std::string& version) {
     static std::map<std::string, json> cache;
     std::lock_guard<std::mutex> lock(mutex);
     if (const auto it = cache.find(version); it != cache.end()) return it->second;
+    if (const auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+        throw NetworkException(
+            cfg->offline()
+                ? "Cannot fetch Strata release metadata in offline mode"
+                : "Fetching executable artifacts is disabled for strata");
+    }
     const auto fetch = [&](const std::string& filename) {
         const std::string url = "https://github.com/Niko1221/Strata/releases/download/" + version + "/" + filename;
         try {
@@ -251,6 +257,54 @@ public:
     }
 };
 
+std::string engine_variant(const std::string& target, const std::string& backend,
+                           const std::string& arch) {
+    if (target == "macos-arm64" && backend == "metal") {
+        return "metal";
+    } else if (target == "linux-aarch64" && backend == "cuda") {
+        return "cuda-cuda13";
+    } else if (target != "windows-x86_64" && target != "linux-x86_64") {
+        throw std::invalid_argument("Unsupported Strata platform/backend: " + target + "/" + backend);
+    } else if (backend == "cuda") {
+        return arch == "sm_120" || arch == "sm_121" ? "cuda-cuda13" : "cuda-cuda12";
+    } else if (backend == "sycl" && target == "linux-x86_64") {
+        return "sycl";
+    } else if (backend == "rocm") {
+        if (arch == "gfx1030" || arch == "gfx1031") {
+            return target == "windows-x86_64" ? "hip-rdna2" : "hip-rx6000";
+        } else if (arch == "gfx1200" || arch == "gfx1201") {
+            return "hip-rx9070";
+        } else if (arch == "gfx1100" || arch == "gfx1101" || arch == "gfx1102") {
+            return target == "windows-x86_64" ? "hip-rdna3" : "hip-rx7900";
+        } else if (arch == "gfx1151") {
+            return target == "windows-x86_64" ? "hip-rdna3" : "hip-halo";
+        } else {
+            throw std::invalid_argument("Unsupported Strata AMD GPU: " + arch);
+        }
+    } else {
+        throw std::invalid_argument("Unsupported Strata backend: " + backend);
+    }
+}
+
+std::string resolve_backend_arch(const std::string& backend) {
+    if (backend == "cuda") {
+        return SystemInfo::get_cuda_arch();
+    }
+    if (backend == "rocm") {
+        std::string arch = SystemInfo::get_rocm_arch();
+        if (arch == "gfx110X" || arch == "gfx120X") {
+            auto devices = SystemInfoCache::get_system_info_with_cache().at("devices").at("amd_gpu");
+            for (auto& gpu : devices) {
+                gpu["family"] = StrataOps().device_family(
+                    gpu.value("family", ""), gpu.value("name", ""));
+            }
+            arch = SystemInfo::select_rocm_arch(devices);
+        }
+        return arch;
+    }
+    return "";
+}
+
 }  // namespace
 
 namespace strata {
@@ -303,32 +357,16 @@ double streaming_memory_pool_gb(const json& devices, const std::vector<std::stri
 
 std::string engine_asset(const std::string& target, const std::string& backend,
                          const std::string& arch, const json& assets) {
-    std::string variant;
-    if (target == "macos-arm64" && backend == "metal") {
-        variant = "metal";
-    } else if (target == "linux-aarch64" && backend == "cuda") {
-        variant = "cuda-cuda13";
-    } else if (target != "windows-x86_64" && target != "linux-x86_64") {
-        throw std::invalid_argument("Unsupported Strata platform/backend: " + target + "/" + backend);
-    } else if (backend == "cuda") {
-        variant = arch == "sm_120" || arch == "sm_121" ? "cuda-cuda13" : "cuda-cuda12";
-    } else if (backend == "sycl" && target == "linux-x86_64") {
-        variant = "sycl";
-    } else if (backend == "rocm") {
-        if (arch == "gfx1030" || arch == "gfx1031") {
-            variant = target == "windows-x86_64" ? "hip-rdna2" : "hip-rx6000";
-        } else if (arch == "gfx1200" || arch == "gfx1201") variant = "hip-rx9070";
-        else if (arch == "gfx1100" || arch == "gfx1101" || arch == "gfx1102") {
-            variant = target == "windows-x86_64" ? "hip-rdna3" : "hip-rx7900";
-        } else if (arch == "gfx1151") {
-            variant = target == "windows-x86_64" ? "hip-rdna3" : "hip-halo";
-        } else {
-            throw std::invalid_argument("Unsupported Strata AMD GPU: " + arch);
-        }
-    } else {
-        throw std::invalid_argument("Unsupported Strata backend: " + backend);
-    }
+    const std::string variant = engine_variant(target, backend, arch);
     return select_asset(assets, "strata-engine-", "-" + target + "-" + variant + ".tar.gz");
+}
+
+std::string resolve_engine_asset(const std::string& backend, const std::string& version,
+                                 const std::string& /*asset_pattern*/) {
+    if (!platform_supports_backend(backend)) {
+        throw std::invalid_argument("Strata " + backend + " is not supported on this platform");
+    }
+    return engine_asset(platform(), backend, resolve_backend_arch(backend), release_assets(version));
 }
 
 std::vector<BackendAsset> additional_assets(const std::string&, const std::string& version) {
@@ -394,6 +432,7 @@ std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
 const BackendSpec* spec() {
     static const BackendSpec spec = [] {
         BackendSpec result(descriptor.recipe, descriptor.binary, StrataServer::get_install_params);
+        result.resolve_asset_fn = resolve_engine_asset;
         result.additional_assets_fn = additional_assets;
         result.asset_hash_fn = asset_hash;
         return result;
@@ -411,25 +450,14 @@ StrataServer::StrataServer(const std::string& log_level, ModelManager* model_man
 
 StrataServer::~StrataServer() { unload(); }
 
-InstallParams StrataServer::get_install_params(const std::string& backend, const std::string& version) {
+InstallParams StrataServer::get_install_params(const std::string& backend,
+                                               const std::string& /*version*/) {
     if (!platform_supports_backend(backend)) {
         throw std::invalid_argument("Strata " + backend + " is not supported on this platform");
     }
-    std::string arch;
-    if (backend == "cuda") {
-        arch = SystemInfo::get_cuda_arch();
-    } else if (backend == "rocm") {
-        arch = SystemInfo::get_rocm_arch();
-        if (arch == "gfx110X" || arch == "gfx120X") {
-            auto devices = SystemInfoCache::get_system_info_with_cache().at("devices").at("amd_gpu");
-            for (auto& gpu : devices) {
-                gpu["family"] = strata::ops()->device_family(
-                    gpu.value("family", ""), gpu.value("name", ""));
-            }
-            arch = SystemInfo::select_rocm_arch(devices);
-        }
-    }
-    return {"Niko1221/Strata", strata::engine_asset(platform(), backend, arch, release_assets(version)), ""};
+    const std::string target = platform();
+    const std::string variant = engine_variant(target, backend, resolve_backend_arch(backend));
+    return {"Niko1221/Strata", "strata-engine-*-" + target + "-" + variant + ".tar.gz", ""};
 }
 
 void StrataServer::load(const std::string& model_name, const ModelInfo& model_info,

@@ -97,6 +97,14 @@ public:
             }
 
             auto params = ctx_.backend_manager->get_install_params(recipe, backend);
+            auto* spec = backends::try_get_spec_for_recipe(recipe);
+            if (params.url.empty() && spec && spec->resolve_asset_fn &&
+                params.filename.find('*') != std::string::npos) {
+                const std::string resolved_backend =
+                    ctx_.backend_manager->canonical_backend_name(recipe, backend);
+                params.filename = spec->resolve_asset_fn(
+                    resolved_backend, params.version, params.filename);
+            }
 
             // Clear the override as soon as resolution is done so it cannot leak to
             // any later work on this thread.
@@ -109,10 +117,7 @@ public:
                       source, endpoint ? endpoint : "", params.repo, params.version, params.filename)
                 : params.url;
 
-            bool supports_split_archive = false;
-            if (auto* spec = backends::try_get_spec_for_recipe(recipe)) {
-                supports_split_archive = spec->supports_split_archive && params.url.empty();
-            }
+            bool supports_split_archive = spec && spec->supports_split_archive && params.url.empty();
 
             bool supported = requested_arch.empty()
                 ? true
