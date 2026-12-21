@@ -381,9 +381,8 @@ function recipeCapabilities(recipe: string, backendNames: string[], supportedMod
       '3d': ['model3d'],
     };
     const capabilities = [...new Set(supportedModes.flatMap(mode => byMode[String(mode).toLowerCase()] || []))];
-    // A chat mode does not say whether the recipe takes images.
-    const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
-    return explicit && !explicit.includes('omni') ? capabilities.filter(c => c !== 'omni') : capabilities;
+    // SGLang starts with --disable-multimodal, so its chat mode takes no images.
+    return recipe === 'sglang' ? capabilities.filter(c => c !== 'omni') : capabilities;
   }
   const explicit = CUSTOM_RECIPE_CAPABILITIES[recipe];
   if (explicit) return explicit;

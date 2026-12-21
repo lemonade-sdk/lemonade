@@ -87,7 +87,8 @@ struct UvPin {
 };
 
 UvPin parse_uv_pin(const nlohmann::json& pin);
-// The pin in resources/uv.json.
+// The pin in resources/uv.json. It names the Linux x86_64 build, the only
+// host python_env backends run on; elsewhere this throws.
 UvPin shipped_uv_pin();
 
 struct SharedTools {

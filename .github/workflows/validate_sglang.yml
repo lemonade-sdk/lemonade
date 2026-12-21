@@ -15,6 +15,8 @@ on:
     paths:
       - 'src/cpp/server/backends/sglang/**'
       - 'src/cpp/include/lemon/backends/sglang/**'
+      - 'src/cpp/server/backends/openai_proxy_server.cpp'
+      - 'src/cpp/include/lemon/backends/openai_proxy_server.h'
       - 'src/cpp/server/backends/python_env.cpp'
       - 'src/cpp/include/lemon/backends/python_env.h'
       - 'src/cpp/resources/sglang_rocm_profiles.json'

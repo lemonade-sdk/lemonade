@@ -309,6 +309,10 @@ UvPin parse_uv_pin(const json& j) {
     if (!starts_with(pin.url, "https://") || !is_safe_url(pin.url)) {
         throw std::invalid_argument("uv url must be https");
     }
+    static const std::regex file_re(R"(^[A-Za-z0-9][A-Za-z0-9._-]*$)");
+    if (!std::regex_match(pin.url.substr(pin.url.rfind('/') + 1), file_re)) {
+        throw std::invalid_argument("uv url must end in the archive's file name");
+    }
     if (!is_sha256_hex(pin.sha256)) throw std::invalid_argument("uv sha256 must be lowercase hex");
     if (!j.contains("size") || !j["size"].is_number_integer() || j["size"].get<int64_t>() <= 0) {
         throw std::invalid_argument("uv size must be a positive integer");
@@ -318,8 +322,12 @@ UvPin parse_uv_pin(const json& j) {
 }
 
 UvPin shipped_uv_pin() {
+#if defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
     const json resource = JsonUtils::load_from_file(get_resource_path("resources/uv.json"));
     return parse_uv_pin(resource.value("uv", json::object()));
+#else
+    throw std::runtime_error("resources/uv.json pins uv for Linux x86_64 only");
+#endif
 }
 
 SharedTools shared_tools() {
@@ -455,9 +463,9 @@ fs::path ensure_uv(const SharedTools& tools, const UvPin& pin, InstallProgress& 
     auto lock = lock_tools(tools, progress, step_index, label);
     if (uv_reports_version(uv, pin.version)) return uv;
 
-    const fs::path downloads = path_from_utf8(get_downloaded_bin_dir()) / ".downloads";
-    fs::create_directories(downloads);
-    const fs::path archive = downloads / ("uv-" + pin.version + "-x86_64-unknown-linux-gnu.tar.gz");
+    const fs::path archive = path_from_utf8(get_downloaded_bin_dir()) / ".downloads" /
+                             ("uv-" + pin.version) / pin.url.substr(pin.url.rfind('/') + 1);
+    fs::create_directories(archive.parent_path());
     std::error_code ec;
     std::string digest_error;
     const bool cached = fs::is_regular_file(archive, ec) && fs::file_size(archive, ec) == pin.size &&
@@ -485,7 +493,7 @@ fs::path ensure_uv(const SharedTools& tools, const UvPin& pin, InstallProgress& 
 
     const fs::path staging = tools.root / (".uv-" + pin.version + "-staging");
     fs::remove_all(staging, ec);
-    if (!BackendUtils::extract_tarball(path_to_utf8(archive), path_to_utf8(staging), tag)) {
+    if (!BackendUtils::extract_archive(path_to_utf8(archive), path_to_utf8(staging), tag)) {
         fs::remove_all(staging, ec);
         throw std::runtime_error("Could not extract " + label);
     }

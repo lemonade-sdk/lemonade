@@ -5,9 +5,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <iterator>
-#include <map>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -35,6 +32,7 @@
 #include "lemon/system_info.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
+#include "lemon/utils/linux_processes.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/process_manager.h"
 #include <lemon/utils/aixlog.hpp>
@@ -99,9 +97,11 @@ void require_supported_host() {
 }
 
 sglang::DeviceChoice device_for(const std::string& requested) {
-    return sglang::choose_device(
-        requested, sglang::amd_gpus_from_system_info(SystemInfoCache::get_system_info_with_cache()),
-        sglang::inherited_gpu_visibility());
+    sglang::DeviceChoice device = sglang::choose_device(
+        requested, BackendUtils::available_rocm_gpus(SystemInfoCache::get_system_info_with_cache()),
+        BackendUtils::inherited_rocm_visibility());
+    if (!device.env.empty()) BackendUtils::warn_inherited_rocm_visibility(kTag, device.env);
+    return device;
 }
 
 std::string host_target() {
@@ -118,89 +118,6 @@ std::string registry_repo_id(const std::string& checkpoint) {
     const auto separator = checkpoint.find(':');
     return separator == std::string::npos ? checkpoint : checkpoint.substr(0, separator);
 }
-
-#ifdef __linux__
-struct ProcStat {
-    char state = '?';
-    int ppid = 0;
-    unsigned long long start_time = 0;
-};
-
-using ProcessId = std::pair<int, unsigned long long>;
-
-std::optional<ProcStat> read_proc_stat(int pid) {
-    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
-    std::string line;
-    if (!std::getline(file, line)) return std::nullopt;
-    const size_t comm_end = line.rfind(')');
-    if (comm_end == std::string::npos || comm_end + 2 >= line.size()) return std::nullopt;
-    std::istringstream fields(line.substr(comm_end + 2));
-    std::string state;
-    ProcStat stat;
-    fields >> state >> stat.ppid;
-    std::string skipped;
-    for (int field = 5; field < 22; ++field) fields >> skipped;
-    fields >> stat.start_time;
-    if (!fields || state.empty()) return std::nullopt;
-    stat.state = state[0];
-    return stat;
-}
-
-bool still_running(const ProcessId& process) {
-    const auto stat = read_proc_stat(process.first);
-    return stat && stat->start_time == process.second && stat->state != 'Z';
-}
-
-void for_each_pid(const std::function<void(int)>& visit) {
-    std::error_code ec;
-    for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (!name.empty() && std::all_of(name.begin(), name.end(), ::isdigit)) {
-            visit(std::stoi(name));
-        }
-    }
-}
-
-// Every process below `root`, each with its start time so a recycled PID is
-// never signalled.
-std::vector<ProcessId> process_descendants(int root) {
-    std::multimap<int, ProcessId> children;
-    for_each_pid([&](int pid) {
-        if (auto stat = read_proc_stat(pid)) children.insert({stat->ppid, {pid, stat->start_time}});
-    });
-    std::vector<ProcessId> found;
-    std::vector<int> pending = {root};
-    while (!pending.empty()) {
-        const int parent = pending.back();
-        pending.pop_back();
-        auto range = children.equal_range(parent);
-        for (auto it = range.first; it != range.second; ++it) {
-            found.push_back(it->second);
-            pending.push_back(it->second.first);
-        }
-    }
-    return found;
-}
-
-// Every process whose environment holds `entry` (NAME=value). Processes keep
-// it after their parent dies, unlike their place in the process tree.
-std::vector<ProcessId> processes_with_env_entry(const std::string& entry) {
-    const std::string needle = entry + '\0';
-    std::vector<ProcessId> found;
-    for_each_pid([&](int pid) {
-        std::ifstream file("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
-        if (!file) return;
-        const std::string environ_block((std::istreambuf_iterator<char>(file)),
-                                        std::istreambuf_iterator<char>());
-        if (environ_block.compare(0, needle.size(), needle) != 0 &&
-            environ_block.find('\0' + needle) == std::string::npos) {
-            return;
-        }
-        if (auto stat = read_proc_stat(pid)) found.push_back({pid, stat->start_time});
-    });
-    return found;
-}
-#endif
 
 constexpr const char* kInstanceVar = "LEMONADE_SGLANG_INSTANCE";
 
@@ -242,21 +159,22 @@ public:
 
     void stop() override {
 #ifdef __linux__
+        namespace procs = linux_processes;
         const int pid = handle().pid;
-        auto leftovers = pid > 0 ? process_descendants(pid) : std::vector<ProcessId>{};
+        auto leftovers = pid > 0 ? procs::descendants(pid) : std::vector<procs::ProcessId>{};
         ServerProcess::stop();
         if (!instance_entry_.empty()) {
-            const auto tagged = processes_with_env_entry(instance_entry_);
+            const auto tagged = procs::with_env_entry(instance_entry_);
             leftovers.insert(leftovers.end(), tagged.begin(), tagged.end());
         }
         for (const auto& process : leftovers) {
-            if (still_running(process)) {
-                LOG(WARNING, kTag) << "Killing leftover SGLang process " << process.first << std::endl;
-                ::kill(process.first, SIGKILL);
+            if (procs::is_running(process)) {
+                LOG(WARNING, kTag) << "Killing leftover SGLang process " << process.pid << std::endl;
+                ::kill(process.pid, SIGKILL);
             }
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (std::any_of(leftovers.begin(), leftovers.end(), still_running) &&
+        while (std::any_of(leftovers.begin(), leftovers.end(), procs::is_running) &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
@@ -304,8 +222,9 @@ void SGLangServer::install(const std::string& backend, bool force,
     require_supported_host();
     const sglang::DeviceChoice device = device_for("");
     if (device.target == "gfx1151" && needs_gfx1151_cwsr_fix()) {
-        throw std::runtime_error("sglang:rocm needs a Linux kernel with the gfx1151 CWSR fix; see "
-                                 "https://lemonade-server.ai/gfx1151_linux.html");
+        throw std::runtime_error(
+            std::string("sglang:rocm needs a Linux kernel with the gfx1151 CWSR fix; see ") +
+            kGfx1151CwsrGuideUrl);
     }
     const python_env::Layout layout = layout_for(backend);
     const std::string pin = BackendUtils::get_backend_version(sglang::descriptor.recipe, backend);
@@ -403,7 +322,7 @@ void SGLangServer::uninstall(const std::string& backend) {
 
 SGLangServer::SGLangServer(const std::string& log_level, ModelManager* model_manager,
                            BackendManager* backend_manager)
-    : WrappedServer("sglang-server", log_level, model_manager, backend_manager) {}
+    : OpenAIProxyServer("sglang-server", log_level, model_manager, backend_manager) {}
 
 SGLangServer::~SGLangServer() {
     unload();
@@ -437,13 +356,13 @@ void SGLangServer::load(const std::string& model_name,
                                              : " on " + prepared.gpu)
                     << std::endl;
     try {
-        launch(prepared.plan, model_name, prepared.port, kStartupTimeoutSeconds);
+        launch(prepared.plan, prepared.port, kStartupTimeoutSeconds);
     } catch (const std::runtime_error& e) {
         if (load_cancelled()) throw;
         std::string error = e.what();
         if (needs_gfx1151_cwsr_fix()) {
-            error += ". Your kernel may be missing the gfx1151 CWSR fix; see "
-                     "https://lemonade-server.ai/gfx1151_linux.html";
+            error += std::string(". Your kernel may be missing the gfx1151 CWSR fix; see ") +
+                     kGfx1151CwsrGuideUrl;
         }
         throw std::runtime_error(error);
     }
@@ -520,8 +439,7 @@ SGLangServer::PreparedLaunch SGLangServer::prepare_launch(const std::string& mod
     return prepared;
 }
 
-void SGLangServer::launch(const sglang::LaunchPlan& plan, const std::string& served_model_name,
-                          int port, long timeout_seconds) {
+void SGLangServer::launch(const sglang::LaunchPlan& plan, int port, long timeout_seconds) {
     ServerCommand command;
     command.program = plan.program;
     command.args = plan.args;
@@ -529,61 +447,19 @@ void SGLangServer::launch(const sglang::LaunchPlan& plan, const std::string& ser
     command.port = port;
     command.ready_endpoint = "/health";
 
-    served_model_name_ = served_model_name;
     const bool inherit_output = log_level_ == "info" || is_debug();
     start_server(std::make_unique<SGLangProcess>(ProcessOutput{inherit_output, true}, plan.working_dir),
                  command, timeout_seconds);
     chat_context_capacity_ = chat_context::model_capacity(read_context_metadata("/v1/models"),
-                                                          served_model_name, "max_model_len");
+                                                          get_model_name(), "max_model_len");
 }
 
 void SGLangServer::unload() {
     stop_server();
 }
 
-json SGLangServer::with_served_model_name(const json& request) const {
-    json modified = request;
-    modified["model"] = served_model_name_;
-    return modified;
-}
-
-json SGLangServer::chat_completion(const json& request) {
-    return forward_request("/v1/chat/completions",
-                           JsonUtils::with_legacy_max_tokens_alias(with_served_model_name(request)));
-}
-
-json SGLangServer::completion(const json& request) {
-    return forward_request("/v1/completions",
-                           JsonUtils::with_legacy_max_tokens_alias(with_served_model_name(request)));
-}
-
-json SGLangServer::responses(const json& request) {
-    return forward_request("/v1/responses", with_served_model_name(request));
-}
-
-void SGLangServer::forward_streaming_request(const std::string& endpoint,
-                                             const std::string& request_body,
-                                             httplib::DataSink& sink,
-                                             bool sse,
-                                             long timeout_seconds,
-                                             TelemetryCallback telemetry_callback) {
-    std::string body = request_body;
-    try {
-        json request = with_served_model_name(json::parse(request_body));
-        if (sse && (endpoint == "/v1/chat/completions" || endpoint == "/v1/completions")) {
-            request = JsonUtils::with_legacy_max_tokens_alias(request);
-            json& stream_options = request["stream_options"];
-            if (!stream_options.is_object()) {
-                stream_options = json::object();
-            }
-            stream_options["include_usage"] = true;
-        }
-        body = request.dump();
-    } catch (const json::exception&) {
-        // SGLang reports the malformed body itself.
-    }
-    WrappedServer::forward_streaming_request(endpoint, body, sink, sse, timeout_seconds,
-                                             std::move(telemetry_callback));
+json SGLangServer::prepare_completion_request(const json& request) {
+    return JsonUtils::with_legacy_max_tokens_alias(request);
 }
 
 }  // namespace backends
@@ -628,8 +504,7 @@ public:
         (void)default_install_command;
         static const std::string kGuide = "https://lemonade-server.ai/docs/guide/configuration/sglang/";
         if (!install_error.empty() && needs_gfx1151_cwsr_fix()) {
-            return UnavailableState{"action_required", install_error,
-                                    "https://lemonade-server.ai/gfx1151_linux.html", false};
+            return UnavailableState{"action_required", install_error, kGfx1151CwsrGuideUrl, false};
         }
         json resource;
         try {

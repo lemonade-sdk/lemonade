@@ -1192,6 +1192,7 @@ set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_ops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/openai_proxy_server.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/python_env.cpp)
 foreach(_backend_entry ${LEMON_BACKENDS})
     string(REPLACE "|" ";" _backend_parts "${_backend_entry}")
@@ -4239,7 +4240,8 @@ endif()
 # sglang:rocm: profile validation, the locked-environment install state machine,
 # device/argument policy, and a launch/proxy/unload cycle against a fake child.
 set(_SGLANG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_sglang_backend.cpp")
-if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     add_executable(test_sglang_backend test/cpp/test_sglang_backend.cpp)
     target_link_libraries(test_sglang_backend PRIVATE lemonade-server-core)
     target_compile_definitions(test_sglang_backend PRIVATE

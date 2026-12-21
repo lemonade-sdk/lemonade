@@ -307,6 +307,12 @@ void test_shipped_resource() {
     const UvPin uv = shipped_uv_pin();
     expect(uv.url.find("/" + uv.version + "/") != std::string::npos && uv.size > 0,
            "the shipped uv pin is complete");
+    expect_throws(
+        [&] {
+            parse_uv_pin({{"version", "1.0.0"}, {"url", "https://example.com/uv/"},
+                          {"sha256", std::string(64, 'a')}, {"size", 1}});
+        },
+        "file name", "a uv url must name the archive it downloads");
     for (const auto& target : supported_targets()) {
         const auto choice = choose_profile(resource, target, "");
         const json& entry = resource["targets"][target];
@@ -534,8 +540,8 @@ void test_file_locks() {
 // ---------------------------------------------------------------------------
 // Device selection
 
-AmdGpu gpu(int index, const std::string& family, const std::string& uuid = "") {
-    AmdGpu g;
+BackendUtils::RocmGpu gpu(int index, const std::string& family, const std::string& uuid = "") {
+    BackendUtils::RocmGpu g;
     g.hip_index = index;
     g.family = family;
     g.uuid = uuid;
@@ -544,7 +550,7 @@ AmdGpu gpu(int index, const std::string& family, const std::string& uuid = "") {
 }
 
 void test_device_selection() {
-    const std::vector<AmdGpu> halo_and_dgpu = {gpu(0, "gfx1100", "GPU-aaaa"),
+    const std::vector<BackendUtils::RocmGpu> halo_and_dgpu = {gpu(0, "gfx1100", "GPU-aaaa"),
                                               gpu(1, "gfx1151", "GPU-bbbb")};
     auto choice = choose_device("", halo_and_dgpu, {});
     expect(choice.target == "gfx1151" && choice.selection == "rocm1",
@@ -573,8 +579,9 @@ void test_device_selection() {
     choice = choose_device("auto", halo_and_dgpu, {"HIP_VISIBLE_DEVICES"});
     expect(choice.env.empty() && choice.selection.empty() && choice.target == "gfx1151",
            "auto keeps visibility set for Lemonade");
-    expect_throws([&] { choose_device("ROCm1", halo_and_dgpu, {"ROCR_VISIBLE_DEVICES"}); },
-                  "ROCR_VISIBLE_DEVICES", "an explicit GPU under inherited visibility is refused");
+    choice = choose_device("ROCm1", halo_and_dgpu, {"ROCR_VISIBLE_DEVICES"});
+    expect(choice.selection == "rocm1" && has_env(choice.env, "ROCR_VISIBLE_DEVICES", "GPU-bbbb"),
+           "an explicit GPU overrides inherited visibility");
 
     choice = choose_device("", {gpu(0, "gfx1151", "GPU-aaaa")}, {});
     expect(choice.env.empty() && choice.selection == "rocm0",
@@ -1088,6 +1095,15 @@ void test_load_failures() {
     lemon::utils::set_cache_dir(previous_cache);
 }
 
+// The router names a server before it loads, and SGLang serves that name.
+class NamedSGLangServer : public SGLangServer {
+public:
+    NamedSGLangServer() : SGLangServer("error", nullptr, nullptr) {
+        set_model_metadata("user.Fake-SGLang", "", lemon::ModelType::LLM, lemon::DEVICE_GPU,
+                           lemon::RecipeOptions());
+    }
+};
+
 std::optional<std::string> getenv_value(const char* name) {
     const char* value = std::getenv(name);
     return value ? std::optional<std::string>(value) : std::nullopt;
@@ -1096,10 +1112,10 @@ std::optional<std::string> getenv_value(const char* name) {
 void test_fake_child(const std::string& python) {
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
         const auto parent_aiter = getenv_value("SGLANG_USE_AITER");
-        server.launch(env.plan(port, "ok"), "user.Fake-SGLang", port, 60);
+        server.launch(env.plan(port, "ok"), port, 60);
         expect(server.get_backend_port() == port, "the server listens on its chosen port");
         expect(server.chat_context_capacity() == 4096, "the context limit comes from /v1/models");
 
@@ -1155,9 +1171,9 @@ void test_fake_child(const std::string& python) {
 
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
-        server.launch(env.plan(port, "ok"), "user.Fake-SGLang", port, 60);
+        server.launch(env.plan(port, "ok"), port, 60);
         const int root = env.launch_record()["pid"].get<int>();
         const int grandchild = env.grandchild();
         ::kill(root, SIGKILL);
@@ -1174,9 +1190,9 @@ void test_fake_child(const std::string& python) {
 
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
-        server.launch(env.plan(port, "long_stream"), "user.Fake-SGLang", port, 60);
+        server.launch(env.plan(port, "long_stream"), port, 60);
         CollectingSink stream;
         stream.fail_after = 2;
         const auto started = std::chrono::steady_clock::now();
@@ -1197,9 +1213,9 @@ void test_fake_child(const std::string& python) {
 
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
-        expect_throws([&] { server.launch(env.plan(port, "exit"), "user.Fake-SGLang", port, 30); },
+        expect_throws([&] { server.launch(env.plan(port, "exit"), port, 30); },
                       "failed to start", "a server that exits at startup fails the load");
         const int root = env.launch_record()["pid"].get<int>();
         expect(!process_alive(root), "a failed start leaves no process");
@@ -1207,9 +1223,9 @@ void test_fake_child(const std::string& python) {
 
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
-        expect_throws([&] { server.launch(env.plan(port, "never_ready"), "user.Fake-SGLang", port, 3); },
+        expect_throws([&] { server.launch(env.plan(port, "never_ready"), port, 3); },
                       "failed to start", "a server that never gets ready fails the load");
         const int root = env.launch_record()["pid"].get<int>();
         const int grandchild = env.grandchild();
@@ -1221,10 +1237,10 @@ void test_fake_child(const std::string& python) {
 
     {
         FakeEnv env(python);
-        SGLangServer server("error", nullptr, nullptr);
+        NamedSGLangServer server;
         const int port = free_port();
         const auto replacing = FileLock::try_acquire(env.env_dir / kInUseLock, true);
-        expect_no_eviction([&] { server.launch(env.plan(port, "ok"), "user.Fake-SGLang", port, 30); },
+        expect_no_eviction([&] { server.launch(env.plan(port, "ok"), port, 30); },
                            "an environment being replaced fails the load without unloading other models");
         expect(!fs::exists(env.state / "launch.json"), "nothing starts from an environment being replaced");
     }

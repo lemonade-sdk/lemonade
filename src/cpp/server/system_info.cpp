@@ -1679,7 +1679,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
                 // Special action for ROCm backends that need the gfx1151 CWSR fix.
                 if (is_rocm_backend
                     && !install_error.empty() && needs_gfx1151_cwsr_fix()) {
-                    backend["action"] = "Visit https://lemonade-server.ai/gfx1151_linux.html";
+                    backend["action"] = std::string("Visit ") + kGfx1151CwsrGuideUrl;
                 } else {
                     backend["action"] = default_install_command;
                 }

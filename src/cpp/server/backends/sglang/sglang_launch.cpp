@@ -21,10 +21,6 @@ namespace sglang {
 
 namespace {
 
-const char* const kVisibilityVars[] = {
-    "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL",
-};
-
 // Long options of sglang.launch_server that Lemonade sets itself or that would
 // leave one local GPU, the loopback bind or the local snapshot.
 const char* const kManagedFlags[] = {
@@ -130,57 +126,27 @@ bool has_linear_attention(const fs::path& model_dir) {
     return declares(config) || (text != config.end() && text->is_object() && declares(*text));
 }
 
-std::vector<AmdGpu> amd_gpus_from_system_info(const nlohmann::json& system_info) {
-    std::vector<AmdGpu> gpus;
-    if (!system_info.contains("devices") || !system_info["devices"].is_object()) {
-        return gpus;
-    }
-    const auto& devices = system_info["devices"];
-    if (!devices.contains("amd_gpu") || !devices["amd_gpu"].is_array()) {
-        return gpus;
-    }
-    for (const auto& gpu : devices["amd_gpu"]) {
-        if (!gpu.is_object() || !gpu.value("available", false)) {
-            continue;
-        }
-        AmdGpu entry;
-        entry.hip_index = gpu.value("hip_index", -1);
-        entry.family = gpu.value("family", "");
-        entry.uuid = gpu.value("uuid", "");
-        entry.pci_bus_id = gpu.value("pci_bus_id", "");
-        gpus.push_back(entry);
-    }
-    return gpus;
-}
-
-std::vector<std::string> inherited_gpu_visibility() {
-    std::vector<std::string> names;
-    for (const char* name : kVisibilityVars) {
-        const char* value = std::getenv(name);
-        if (value != nullptr && value[0] != '\0') {
-            names.push_back(name);
-        }
-    }
-    return names;
-}
-
 DeviceChoice choose_device(const std::string& requested,
-                           const std::vector<AmdGpu>& gpus,
+                           const std::vector<BackendUtils::RocmGpu>& gpus,
                            const std::vector<std::string>& inherited_visibility) {
-    const bool automatic = requested.empty() || requested == "auto";
     if (requested.find_first_of(",; ") != std::string::npos) {
         throw std::invalid_argument(
             "SGLang runs on one GPU; set sglang_device to a single GPU such as ROCm0");
     }
 
-    std::vector<std::pair<int, std::string>> hip_gpus;
-    std::vector<std::pair<int, std::vector<std::string>>> gpu_ids;
-    const AmdGpu* first_supported = nullptr;
-    for (const auto& gpu : gpus) {
-        if (gpu.hip_index >= 0) {
-            hip_gpus.emplace_back(gpu.hip_index, gpu.uuid);
-            gpu_ids.push_back({gpu.hip_index, {gpu.uuid, gpu.pci_bus_id}});
+    if (!requested.empty() && requested != "auto") {
+        const auto chosen = BackendUtils::select_rocm_gpu(requested, gpus);
+        if (!is_supported_target(chosen.gpu.family)) {
+            throw std::invalid_argument(
+                "Selected GPU " + requested + " is " +
+                (chosen.gpu.family.empty() ? std::string("an unknown AMD GPU") : chosen.gpu.family) +
+                "; SGLang ROCm supports " + supported_targets_text());
         }
+        return {chosen.gpu.family, chosen.selection, chosen.env};
+    }
+
+    const BackendUtils::RocmGpu* first_supported = nullptr;
+    for (const auto& gpu : gpus) {
         if (is_supported_target(gpu.family) &&
             (first_supported == nullptr ||
              (gpu.hip_index >= 0 &&
@@ -188,65 +154,26 @@ DeviceChoice choose_device(const std::string& requested,
             first_supported = &gpu;
         }
     }
-
     if (first_supported == nullptr) {
         throw std::invalid_argument("SGLang ROCm needs an available AMD GPU of type " +
                                     supported_targets_text());
     }
-
     if (!inherited_visibility.empty()) {
-        if (!automatic) {
-            throw std::invalid_argument(
-                inherited_visibility.front() +
-                " is set in Lemonade's environment, so GPU numbers from system-info do not "
-                "apply. Leave sglang_device empty to use the visible GPU, or unset " +
-                inherited_visibility.front() + " to choose one");
-        }
         return {first_supported->family, "", {}};
     }
-
-    std::string selection;
-    if (automatic) {
-        if (first_supported->hip_index < 0 && gpus.size() > 1) {
-            throw std::invalid_argument(
-                "Cannot select a GPU for SGLang: this host has several AMD GPUs and their HIP "
-                "device order is unknown. Set HIP_VISIBLE_DEVICES for Lemonade");
-        }
-        selection = "rocm" + std::to_string(std::max(first_supported->hip_index, 0));
-    } else {
-        selection = BackendUtils::canonical_gpu_selection(requested, "rocm", gpu_ids);
-    }
-
-    const int index = BackendUtils::parse_gpu_device_index(selection, "rocm");
-    selection = "rocm" + std::to_string(index);
-    const AmdGpu* chosen = nullptr;
-    for (const auto& gpu : gpus) {
-        if (gpu.hip_index == index || (gpu.hip_index < 0 && gpus.size() == 1 && index == 0)) {
-            chosen = &gpu;
-            break;
-        }
-    }
-    if (chosen == nullptr) {
-        throw std::invalid_argument("Selected GPU " + requested + " is not available");
-    }
-    if (!is_supported_target(chosen->family)) {
+    if (first_supported->hip_index < 0 && gpus.size() > 1) {
         throw std::invalid_argument(
-            "Selected GPU " + requested + " is " +
-            (chosen->family.empty() ? std::string("an unknown AMD GPU") : chosen->family) +
-            "; SGLang ROCm supports " + supported_targets_text());
+            "Cannot select a GPU for SGLang: this host has several AMD GPUs and their HIP "
+            "device order is unknown. Set HIP_VISIBLE_DEVICES for Lemonade");
     }
-
-    DeviceChoice choice;
-    choice.target = chosen->family;
-    choice.selection = selection;
+    auto chosen = BackendUtils::select_rocm_gpu(
+        "rocm" + std::to_string(std::max(first_supported->hip_index, 0)), gpus);
     // With only HIP device 0, a second ROCr filter based on a reported
     // UUID can hide the sole iGPU. Keep explicit and multi-GPU routing intact.
-    if (automatic && gpus.size() == 1 && chosen->hip_index == 0) {
-        return choice;
+    if (gpus.size() == 1 && chosen.gpu.hip_index == 0) {
+        chosen.env.clear();
     }
-    choice.env = BackendUtils::rocm_device_env_for_selection(
-        selection, hip_gpus, static_cast<int>(gpus.size()));
-    return choice;
+    return {chosen.gpu.family, chosen.selection, chosen.env};
 }
 
 std::vector<std::string> parse_user_args(const std::string& user_args) {

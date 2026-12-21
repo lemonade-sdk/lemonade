@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "lemon/backends/backend_utils.h"
 #include "lemon/backends/python_env.h"
 
 namespace lemon {
@@ -15,20 +16,6 @@ namespace sglang {
 
 using EnvVars = python_env::EnvVars;
 
-struct AmdGpu {
-    int hip_index = -1;
-    std::string family;
-    std::string uuid;
-    std::string pci_bus_id;
-};
-
-// Available AMD GPUs from a /system-info payload.
-std::vector<AmdGpu> amd_gpus_from_system_info(const nlohmann::json& system_info);
-
-// Visibility variables set in lemond's own environment. A child inherits them,
-// and they renumber the GPUs system-info reports.
-std::vector<std::string> inherited_gpu_visibility();
-
 struct DeviceChoice {
     std::string target;     // GPU family the server runs on
     std::string selection;  // rocmN, or empty when inheriting process visibility
@@ -36,9 +23,10 @@ struct DeviceChoice {
 };
 
 // One supported GPU for `requested` (empty or "auto" selects automatically).
-// Throws std::invalid_argument with the reason when there is none.
+// Automatic selection keeps the GPUs `inherited_visibility` (variables set for
+// Lemonade) leaves visible. Throws std::invalid_argument when there is none.
 DeviceChoice choose_device(const std::string& requested,
-                           const std::vector<AmdGpu>& gpus,
+                           const std::vector<BackendUtils::RocmGpu>& gpus,
                            const std::vector<std::string>& inherited_visibility);
 
 // Throws std::invalid_argument for a flag Lemonade manages. argparse accepts
