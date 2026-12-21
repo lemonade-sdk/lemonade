@@ -1414,6 +1414,11 @@ int main() {
         r.check(!CloudServer::validate_declared_models("acme", {"gpt-5", "whisper-1"}).empty(),
                 "declared: an id that is not a chat model's is refused");
 
+        std::vector<lemon::ModelInfo> ruled_out;
+        CloudServer::append_declared_models("acme", {"foo", "bar"}, ruled_out, {"foo"});
+        r.check(ruled_out.size() == 1 && ruled_out[0].checkpoint() == "bar",
+                "declared: an id the provider lists as not a chat model is skipped");
+
         r.check(CloudServer::validate_declared_models("acme", {"foo", "bar"}).empty(),
                 "declared: distinct public names are no conflict");
         r.check(CloudServer::validate_declared_models("acme", {}).empty(),
@@ -1460,6 +1465,63 @@ int main() {
             registry.install("nolist", base_url, cleared);
             r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
                     "declared: clearing the list leaves a 404 listing with no models");
+
+            svr.stop();
+            server_thread.join();
+        }
+    }
+
+    // What the provider's own listing says overrules a declaration.
+    {
+        httplib::Server svr;
+        std::atomic<int> listing_status{200};
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        r.check(port > 0, "declared: bound a local port for the listing provider");
+        if (port > 0) {
+            svr.Get("/v1/models",
+                    [&listing_status](const httplib::Request&, httplib::Response& res) {
+                res.status = listing_status.load();
+                res.set_content(R"json({"data": [
+                    {"id": "vendor.model-a", "supports_chat": false},
+                    {"id": "vendor.model-c"}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+
+            CloudProviderRegistry registry;
+            CloudProviderRegistry::InstallOptions options;
+            options.allow_insecure_http = true;
+            options.models = std::vector<std::string>{"vendor.model-a", "vendor.model-b"};
+            registry.install("listing", base_url, options);
+            registry.set_runtime_key("listing", "test-key");
+
+            auto models = CloudServer::discover_provider_models(registry, "listing");
+            r.check(models.size() == 2 && models[0].checkpoint() == "vendor.model-c" &&
+                        models[1].checkpoint() == "vendor.model-b",
+                    "declared: an id the listing marks as not a chat model stays out");
+
+            listing_status = 401;
+            r.check(CloudServer::discover_provider_models(registry, "listing").empty(),
+                    "declared: a listing that rejects the key registers nothing");
+
+            // Not a verdict on the key: a gateway answers 403 for a route it does not serve.
+            listing_status = 403;
+            r.check(CloudServer::discover_provider_models(registry, "listing").size() == 2,
+                    "declared: a 403 listing still yields the declared models");
+
+            listing_status = 503;
+            r.check(CloudServer::discover_provider_models(registry, "listing").size() == 2,
+                    "declared: a failing listing still yields the declared models");
+
+            CloudServer::ListingVerdict verdict;
+            listing_status = 401;
+            CloudServer::discover_models("listing", "test-key", base_url,
+                                         /*allow_insecure_http=*/true, {}, "openai",
+                                         /*listing_optional=*/true, &verdict);
+            r.check(verdict.key_rejected && verdict.non_chat_ids.empty(),
+                    "verdict: a 401 is the provider rejecting the key");
 
             svr.stop();
             server_thread.join();

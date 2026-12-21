@@ -2332,7 +2332,12 @@ class EndpointTests(ServerTestBase):
             )
 
     def _start_mock_cloud_provider(
-        self, upstream_ids, chat_handler=None, sse_chunks=None, serve_models=True
+        self,
+        upstream_ids,
+        chat_handler=None,
+        sse_chunks=None,
+        serve_models=True,
+        models_status=None,
     ):
         """Spin up an in-process OpenAI-compatible mock provider.
 
@@ -2343,8 +2348,9 @@ class EndpointTests(ServerTestBase):
         terminates with `data: [DONE]\n\n`. Otherwise it falls back to
         the non-streaming chat_handler(body) -> dict shape. With
         `serve_models=False` GET /v1/models answers 404, as a provider with
-        no listing endpoint does. Returns (base_url, stop_fn). The base URL
-        ends with /v1.
+        no listing endpoint does; with `models_status` it answers that status
+        and nothing else, as a provider that rejects the key does. Returns
+        (base_url, stop_fn). The base URL ends with /v1.
         """
         import json as _json
         import threading
@@ -2352,7 +2358,11 @@ class EndpointTests(ServerTestBase):
 
         class _FakeProvider(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                if serve_models and self.path.rstrip("/").endswith("/models"):
+                is_listing = self.path.rstrip("/").endswith("/models")
+                if is_listing and models_status is not None:
+                    self.send_response(models_status)
+                    self.end_headers()
+                elif serve_models and is_listing:
                     data = []
                     for item in upstream_ids:
                         if isinstance(item, dict):
@@ -3298,6 +3308,86 @@ class EndpointTests(ServerTestBase):
             )
             self.assertEqual(ids, sorted(f"{provider}.{m}" for m in declared))
         print("[OK] Declared cloud models are registered on startup")
+
+    def _install_declaring_provider(self, provider, base_url, **extra):
+        body = {
+            "backend": "cloud",
+            "provider": provider,
+            "base_url": base_url,
+            "api_key": "k1",
+            "allow_insecure_http": True,
+        }
+        body.update(extra)
+        return requests.post(
+            f"{self.base_url}/install", json=body, timeout=TIMEOUT_DEFAULT
+        )
+
+    def _registered_cloud_ids(self, provider):
+        models = requests.get(f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT).json()
+        return [
+            m["id"]
+            for m in models.get("data", [])
+            if m["id"].startswith(f"{provider}.")
+        ]
+
+    def _remove_cloud_provider(self, provider):
+        requests.delete(
+            f"{self.base_url}/cloud/auth/{provider}", timeout=TIMEOUT_DEFAULT
+        )
+        requests.post(
+            f"{self.base_url}/uninstall",
+            json={"backend": "cloud", "provider": provider},
+            timeout=TIMEOUT_DEFAULT,
+        )
+
+    def test_012z_cloud_listing_overrules_declared_models(self):
+        """What a provider's own listing says wins over a declared id. A listing
+        that rejects the API key registers nothing, so `models_discovered` is 0
+        for a key the provider refused, with or without declared models. An id
+        the provider lists as something other than a chat model stays out."""
+        provider = "overruled"
+        declared = ["vendor.model-a", "vendor.model-b"]
+
+        rejecting_url, stop_rejecting = self._start_mock_cloud_provider(
+            [], models_status=401
+        )
+        listing_url, stop_listing = self._start_mock_cloud_provider(
+            [{"id": "vendor.model-a", "supports_chat": False}]
+        )
+        self._remove_cloud_provider(provider)
+        try:
+            resp = self._install_declaring_provider(
+                provider, rejecting_url, models=declared
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["models_discovered"], 0)
+            self.assertEqual(self._registered_cloud_ids(provider), [])
+
+            resp = requests.post(
+                f"{self.base_url}/cloud/auth",
+                json={
+                    "provider": provider,
+                    "api_key": "k2",
+                    "allow_insecure_http": True,
+                },
+                timeout=TIMEOUT_DEFAULT,
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models_discovered"], 0)
+
+            resp = self._install_declaring_provider(provider, listing_url)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["models_discovered"], 1)
+            self.assertEqual(
+                self._registered_cloud_ids(provider), [f"{provider}.vendor.model-b"]
+            )
+        finally:
+            stop_rejecting()
+            stop_listing()
+            self._remove_cloud_provider(provider)
+        print("[OK] A provider's listing overrules its declared models")
 
     def test_012w_cloud_startup_preserves_discovered_limits(self):
         """A cloud provider configured in config.json with an API key in env

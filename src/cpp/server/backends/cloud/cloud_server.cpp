@@ -1557,26 +1557,42 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
     }
 
     const std::vector<std::string> declared = registry.models_for(provider);
+    ListingVerdict verdict;
     std::vector<ModelInfo> models;
     try {
         models = discover_models(provider, api_key, base_url, insecure_allowed,
                                  registry.auth_header_for(provider),
                                  registry.wire_format_for(provider),
-                                 /*listing_optional=*/!declared.empty());
+                                 /*listing_optional=*/!declared.empty(),
+                                 declared.empty() ? nullptr : &verdict);
     } catch (const std::exception& e) {
         LOG(WARNING, "CloudServer") << "Cloud listing threw for '" << provider << "': "
                                     << e.what() << std::endl;
         models.clear();
     }
-    append_declared_models(provider, declared, models);
+    if (verdict.key_rejected) {
+        LOG(WARNING, "Cloud") << "Declared models of provider '" << provider
+                              << "' are not registered: the provider rejected the API key"
+                              << std::endl;
+        return models;
+    }
+    append_declared_models(provider, declared, models, verdict.non_chat_ids);
     return models;
 }
 
 void CloudServer::append_declared_models(const std::string& provider,
                                          const std::vector<std::string>& declared,
-                                         std::vector<ModelInfo>& models) {
+                                         std::vector<ModelInfo>& models,
+                                         const std::vector<std::string>& non_chat_ids) {
     size_t added = 0;
     for (const auto& upstream_id : declared) {
+        if (std::find(non_chat_ids.begin(), non_chat_ids.end(), upstream_id) !=
+            non_chat_ids.end()) {
+            LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
+                                  << provider << "' is not registered: the provider lists it "
+                                  << "as something other than a chat model" << std::endl;
+            continue;
+        }
         if (!is_chat_model(json{{"id", upstream_id}})) {
             LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
                                   << provider << "' is not registered: it does not look like "
@@ -1628,7 +1644,8 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
                                                      bool allow_insecure_http,
                                                      const CloudProviderRegistry::AuthHeader& auth_header,
                                                      const std::string& wire_format,
-                                                     bool listing_optional) {
+                                                     bool listing_optional,
+                                                     ListingVerdict* verdict) {
     std::vector<ModelInfo> models;
     if (api_key.empty()) {
         return models;
@@ -1666,6 +1683,9 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
         return models;
     }
     if (response.status_code != 200) {
+        if (verdict != nullptr) {
+            verdict->key_rejected = response.status_code == 401;
+        }
         LOG(WARNING, "Cloud") << "GET " << url << " returned HTTP "
                               << response.status_code
                               << " — no models discovered for provider '" << provider
@@ -1705,6 +1725,9 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
     for (const auto& m : *model_array) {
         if (is_chat_model(m)) {
             chat_models.push_back(&m);
+        } else if (verdict != nullptr && m.is_object() && m.contains("id") &&
+                   m["id"].is_string()) {
+            verdict->non_chat_ids.push_back(m["id"].get<std::string>());
         }
     }
 

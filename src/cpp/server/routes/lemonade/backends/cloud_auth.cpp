@@ -58,7 +58,7 @@ public:
                         "runtime_key_set": {"type": "boolean", "description": "Whether a key is held in `lemond`'s memory."}
                     }
                 },
-                "models_discovered": {"type": "integer", "description": "Chat models discovered with the key; `0` when discovery fails."},
+                "models_discovered": {"type": "integer", "description": "Chat models registered with the key, listed and declared together. `0` when the provider answers its model listing with `401`; any other listing failure leaves only the declared models."},
                 "warnings": {"type": "array", "items": {"type": "string"}, "description": "Present when the provider's base URL is `http://`."},
                 "warning": {"type": "string", "description": "The warnings joined into one string, for older clients."}
             }
