@@ -112,6 +112,10 @@
     "vulkan_bin": "builtin",
     "width": 512
   },
+  "sglang": {
+    "args": "",
+    "backend": "auto"
+  },
   "strata": {
     "args": "",
     "backend": "auto",

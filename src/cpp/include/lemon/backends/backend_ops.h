@@ -265,6 +265,14 @@ public:
         return std::nullopt;
     }
 
+    // The exact version an up-to-date install of `backend` reports, for a backend
+    // whose pin in backend_versions.json names only part of its build. Default:
+    // nullopt, the pin decides and "<pin>-<suffix>" matches it.
+    virtual std::optional<std::string> expected_install_version(const std::string& backend) const {
+        (void)backend;
+        return std::nullopt;
+    }
+
     // An extra host requirement of `backend`, as the failure and its fix, or
     // nullopt when met. Default: none.
     virtual std::optional<utils::SetupFailure> check_container_host(

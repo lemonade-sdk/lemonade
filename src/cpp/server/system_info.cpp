@@ -1679,7 +1679,7 @@ json SystemInfo::build_recipes_info(const json& devices) {
                 // Special action for ROCm backends that need the gfx1151 CWSR fix.
                 if (is_rocm_backend
                     && !install_error.empty() && needs_gfx1151_cwsr_fix()) {
-                    backend["action"] = "Visit https://lemonade-server.ai/gfx1151_linux.html";
+                    backend["action"] = std::string("Visit ") + kGfx1151CwsrGuideUrl;
                 } else {
                     backend["action"] = default_install_command;
                 }
@@ -1751,6 +1751,12 @@ json SystemInfo::build_recipes_info(const json& devices) {
             } else {
                 needs_update = has_expected
                     && (!version_known || !versions_match(installed_version, expected_version));
+            }
+
+            // A locked environment is named by its pin and a digest of its profile,
+            // so a new profile makes the install stale while the pin stays the same.
+            if (const auto exact = backends::ops_for(def.recipe)->expected_install_version(def.backend)) {
+                needs_update = !version_known || installed_version != *exact;
             }
 
             // A release tag alone does not identify a CUDA archive. A GPU change

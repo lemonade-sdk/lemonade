@@ -3104,6 +3104,30 @@
         ],
         "size": 62.47
     },
+    "Qwen4-35B-A3B-W4A16-SGLang": {
+        "checkpoint": "Nicolassuez/Qwen4-35B-A3B-W4A16-Dense",
+        "recipe": "sglang",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "mtp"
+        ],
+        "size": 43.2,
+        "recipe_options": {
+            "ctx_size": 32768,
+            "sglang_args": "--chat-template chatml --max-total-tokens 147456 --max-running-requests 4 --max-mamba-cache-size 64 --cuda-graph-max-bs-decode 4"
+        }
+    },
+    "Qwen3.5-0.8B-SGLang": {
+        "checkpoint": "Qwen/Qwen3.5-0.8B",
+        "recipe": "sglang",
+        "suggested": false,
+        "labels": [
+            "chat",
+            "reasoning"
+        ],
+        "size": 1.77
+    },
     "Bert-Phishing-ONNX": {
         "checkpoint": "lemonade-sdk/bert-finetuned-phishing-ONNX",
         "recipe": "onnxruntime",

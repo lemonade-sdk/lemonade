@@ -2,8 +2,8 @@
 
 #include "lemon/backends/backend_registry.h"
 
-#include "lemon/wrapped_server.h"
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backends/openai_proxy_server.h"
 #include <filesystem>
 #include <cstdint>
 #include <string>
@@ -13,7 +13,7 @@ namespace backends {
 
 std::map<std::string, nlohmann::json> parse_vllm_metrics_text(const std::string& body);
 
-class VLLMServer : public WrappedServer {
+class VLLMServer : public OpenAIProxyServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
@@ -31,11 +31,6 @@ public:
 
     void unload() override;
 
-    // ICompletionServer implementation
-    json chat_completion(const json& request) override;
-    json completion(const json& request) override;
-    json responses(const json& request) override;
-
     void forward_streaming_request(const std::string& endpoint,
                                    const std::string& request_body,
                                    httplib::DataSink& sink,
@@ -47,11 +42,13 @@ public:
     std::string get_additional_telemetry_url() const override;
     std::function<std::map<std::string, nlohmann::json>(const std::string&)> get_additional_telemetry_parser() const override;
 
+protected:
+    json prepare_completion_request(const json& request) override;
+    bool stream_usage() const override { return true; }
+
 private:
     std::filesystem::path rocm_shim_dir_;
 
-    json with_served_model_name(const json& request) const;
-    json prepare_openai_request(const json& request);
     json fit_openai_max_tokens_to_context(const json& request);
     int64_t count_openai_prompt_tokens(const json& request);
 

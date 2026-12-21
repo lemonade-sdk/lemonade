@@ -302,6 +302,7 @@ std::string identify_cuda_arch_from_name(const std::string& device_name);
 
 // Check if kernel has CWSR fix for Strix Halo
 bool needs_gfx1151_cwsr_fix();
+inline constexpr const char* kGfx1151CwsrGuideUrl = "https://lemonade-server.ai/gfx1151_linux.html";
 
 // HIP_VISIBLE_DEVICES for the first GPU `recipe:backend` supports, or "" when none
 // is present. A host-wide pick such as get_rocm_arch() prefers a discrete GPU the

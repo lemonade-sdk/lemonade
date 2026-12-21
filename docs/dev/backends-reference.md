@@ -24,6 +24,7 @@ the generator instead. Prose outside the markers is preserved. -->
 | `rocmfpx` | ROCm FPX | no | yes | rocm |
 | `ryzenai-llm` | Ryzen AI LLM | no | yes | npu |
 | `sd-cpp` | StableDiffusion.cpp | yes | no | cpu, cuda, metal, rocm, vulkan |
+| `sglang` | SGLang ROCm | yes | yes | rocm |
 | `strata` | Strata | yes | yes | cuda, metal, rocm, sycl |
 | `thenoise` | TheNoise | yes | no | cuda, rocm |
 | `thinksound` | ThinkSound | yes | no | cuda, rocm, vulkan |
@@ -75,6 +76,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `sd-cpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `sd-cpp` | cpu | core | native | linux, windows | cpu (x86_64) |
+| `sglang` | rocm | experimental | python | linux | amd_gpu (gfx1151) |
 | `strata` | cuda | experimental | python | linux, windows | nvidia_gpu (sm_120, sm_75, sm_86, sm_89) |
 | `strata` | rocm | experimental | python | linux, windows | amd_gpu (gfx1030, gfx1031, gfx1100, gfx1101, gfx1102, gfx1151, gfx1200, gfx1201) |
 | `strata` | sycl | experimental | python | linux | intel_gpu (arc) |
@@ -205,6 +207,15 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `video_frames` | — | SIZE | 33 | Number of video frames |
 | `fps` | — | SIZE | 16 | Video frames per second |
 | `soft_pixel_cap` | — | SIZE | 0 | Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default) |
+
+#### `sglang` — SGLang ROCm
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
+| `sglang_backend` | `--sglang` | BACKEND | "" | SGLang backend to use |
+| `sglang_args` | `--sglang-args` | ARGS | "" | Custom arguments to pass to sglang.launch_server |
+| `sglang_device` | `--sglang-device` | DEVICES | "" | GPU to use: ROCm0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically |
 
 #### `strata` — Strata
 

@@ -677,6 +677,10 @@
     "rocm-stable": "vllm-portable-rocm-device-all-0.32.1.dev0_g5df63a720.d20261204.rocm102-py314-x64",
     "rocm-nightly": "vllm-portable-rocm-device-all-0.34.1.dev0_g62d4bc3c7.d20261212.rocm104-py314-x64"
   },
+  "sglang": {
+    "comment": "Experimental SGLang on ROCm. The pin names the SGLang release; the locked wheel set for each GPU target, with URLs and SHA-256 hashes, is in resources/sglang_rocm_profiles.json, and the installed version is <pin>-<target>-<profile digest>.",
+    "rocm": "sglang-1.0.0"
+  },
   "thenoise": {
     "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz on Linux and <tag>-gfxNNNN-win-x64.zip on Windows; CUDA uses <tag>-cuda-x64.tar.gz on Linux and <tag>-cuda-win-x64.zip on Windows.",
     "rocm": "thenoise-0.21.0-rocm10.3.0",
