@@ -831,23 +831,24 @@ A request that continues earlier responses, through `previous_response_id`, `con
 
 ```json
 {
-  "id": "resp_Cxow6uUoxWRLPnhhXU7QEvXjMrKaBGYi",
+  "id": "resp_8VmjKGB3bniVxuaJjqiQKl4Tplru0leX",
   "object": "response",
-  "created_at": 1793827678,
-  "completed_at": 1793827678,
+  "created_at": 1797788934,
+  "completed_at": 1797788934,
   "model": "Llama-3.2-1B-Instruct-GGUF",
   "status": "completed",
+  "incomplete_details": null,
   "output": [
     {
       "content": [
         {
           "annotations": [],
           "logprobs": [],
-          "text": "As of the latest available data from the French National Institute for Statistics and Economic Studies (Institut National de la Statistique et des Études Économiques, INSEE), the population of Paris is approximately 2.1 million people within the city limits and over 12 million people in the metropolitan area, which includes the surrounding suburbs and regions.",
+          "text": "As of my cut-off knowledge date (01 March 2023), the estimated population of Paris, the capital city of France, is approximately 2.1 million. However, please note that population figures can change due to various factors like migration and urban development.\n\nHere's a rough breakdown:\n\n- As of 2020, the official population of Paris was around 1.76 million.\n- A 2021 report estimated that the Paris metropolitan area has a population of around 12.1 million.\n\nKeep in mind that these numbers might have changed slightly since my cut-off date. For the most up-to-date information, I recommend checking with a reliable source or a recent census report.",
           "type": "output_text"
         }
       ],
-      "id": "msg_zkaZoMfka6ivKETrMiMf7f8NzXFj7FCQ",
+      "id": "msg_d2cLhizl4rHvfAKzgrh8kkHZeD3VIvD2",
       "role": "assistant",
       "status": "completed",
       "type": "message"
@@ -855,8 +856,8 @@ A request that continues earlier responses, through `previous_response_id`, `con
   ],
   "usage": {
     "input_tokens": 42,
-    "output_tokens": 73,
-    "total_tokens": 115,
+    "output_tokens": 140,
+    "total_tokens": 182,
     "input_tokens_details": {"cached_tokens": 0}
   }
 }
@@ -894,14 +895,14 @@ A request that continues earlier responses, through `previous_response_id`, `con
 
 ```text
 event: response.created
-data: {"type": "response.created", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "status": "in_progress"}}
+data: {"type": "response.created", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.in_progress
-data: {"type": "response.in_progress", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "status": "in_progress"}}
+data: {"type": "response.in_progress", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "status": "in_progress"}}
 event: response.output_item.added
-data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
+data: {"type": "response.output_item.added", "item": {"content": [], "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "role": "assistant", "status": "in_progress", "type": "message"}, "output_index": 0}
 ...
 event: response.completed
-data: {"type": "response.completed", "response": {"id": "resp_6rGgQX8oQrdxXK2GVq5Bl3IyNNuJtlib", "object": "response", "created_at": 1795449099, "status": "completed", "model": "~\\.cache\\huggingface\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\snapshots\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_jitUQYoxxFtguuoteSOdYKfhBYzWNMB6", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "As of my knowledge cutoff in December 2023, the estimated population of Paris is approximately 2.1 million people within the city limits. However, the larger metropolitan area of Paris, also known as Île-de-France, has a population of over 12.2 million people, making it one of the most populous metropolitan areas in Europe."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 72, "total_tokens": 114, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 4.94, "prompt_per_token_ms": 4.94, "prompt_per_second": 202.42914979757083, "predicted_n": 72, "predicted_ms": 313.894, "predicted_per_token_ms": 4.421042253521127, "predicted_per_second": 226.1910071552817}}
+data: {"type": "response.completed", "response": {"id": "resp_lHAH55mMp7sGSCFZ6hpriFQdZXyC3Spz", "object": "response", "created_at": 1797788934, "completed_at": 1797788934, "status": "completed", "incomplete_details": null, "model": "~\\.cache\\huggingface\\hub/models--unsloth--Llama-3.2-1B-Instruct-GGUF\\snapshots\\b69aef112e9f895e6f98d7ae0949f72ff09aa401\\Llama-3.2-1B-Instruct-UD-Q4_K_XL.gguf", "output": [{"type": "message", "status": "completed", "id": "msg_iKWR5VTla9gRnuflbrwvHEgrKzbeKY1G", "content": [{"type": "output_text", "annotations": [], "logprobs": [], "text": "The population of Paris is approximately 2.1 million people within its city limits and about 12.2 million in the metropolitan area, which includes the surrounding areas and suburbs."}], "role": "assistant"}], "usage": {"input_tokens": 42, "output_tokens": 37, "total_tokens": 79, "input_tokens_details": {"cached_tokens": 41}}}, "timings": {"cache_n": 41, "prompt_n": 1, "prompt_ms": 5.341, "prompt_per_token_ms": 5.341, "prompt_per_second": 187.23085564501028, "predicted_n": 37, "predicted_ms": 156.349, "predicted_per_token_ms": 4.3430277777777775, "predicted_per_second": 230.2541109952734}}
 data: [DONE]
 ```
 
@@ -915,6 +916,7 @@ data: [DONE]
 - `completed_at` - Unix timestamp of when the response completed, when the backend reports it.
 - `model` - The model that generated the response.
 - `status` - State of the response, such as `completed`.
+- `incomplete_details` - Details about why the response is incomplete, or `null` for a completed response.
 - `output` - Output items; a message item carries its text in `content[].text`.
 - `usage` - Token counts for the request.
   - `input_tokens` - Tokens in the input.
