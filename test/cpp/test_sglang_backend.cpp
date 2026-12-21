@@ -506,6 +506,11 @@ void test_remove_store() {
     }
     remove_store(layout);
     expect(!fs::exists(layout.root), "an uninstall removes every environment once released");
+
+    fs::create_directories(layout.root);
+    write_text(layout.active_file(), "{}");
+    remove_store(layout);
+    expect(!fs::exists(layout.root), "an uninstall finishes after an earlier one removed the environments");
 }
 
 void test_file_locks() {

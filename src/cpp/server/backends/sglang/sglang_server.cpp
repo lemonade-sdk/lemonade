@@ -104,6 +104,14 @@ sglang::DeviceChoice device_for(const std::string& requested) {
     return device;
 }
 
+// The probe checks the environment on a GPU of its target, whatever visibility
+// lemond inherited: a load may select that GPU explicitly, and an install may
+// serve several loads.
+sglang::DeviceChoice probe_device() {
+    return sglang::choose_device(
+        "", BackendUtils::available_rocm_gpus(SystemInfoCache::get_system_info_with_cache()), {});
+}
+
 std::string host_target() {
     const std::string arch = SystemInfo::get_rocm_arch();
     const auto& targets = sglang::supported_targets();
@@ -220,7 +228,7 @@ void SGLangServer::install(const std::string& backend, bool force,
         throw std::runtime_error("SGLang backend '" + backend + "' is not supported. Supported: rocm");
     }
     require_supported_host();
-    const sglang::DeviceChoice device = device_for("");
+    const sglang::DeviceChoice device = probe_device();
     if (device.target == "gfx1151" && needs_gfx1151_cwsr_fix()) {
         throw std::runtime_error(
             std::string("sglang:rocm needs a Linux kernel with the gfx1151 CWSR fix; see ") +

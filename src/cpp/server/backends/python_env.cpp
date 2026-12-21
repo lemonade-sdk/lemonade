@@ -7,6 +7,7 @@
 #include <random>
 #include <regex>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 #include <openssl/evp.h>
@@ -758,7 +759,7 @@ void remove_store(const Layout& layout) {
         }
         held.push_back(std::move(lock));
     }
-    if (ec) {
+    if (ec && ec != std::errc::no_such_file_or_directory) {
         throw std::runtime_error("Cannot list " + path_to_utf8(layout.envs()) + ": " + ec.message());
     }
     fs::remove(layout.active_file(), ec);
