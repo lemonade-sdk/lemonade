@@ -152,21 +152,72 @@ private:
     mutable ReferenceEmbeddings reference_embeddings_;
 };
 
+std::vector<SemanticConcept> parse_reference_phrases(
+    const json& config, const std::string& id) {
+    if (!config.contains("reference_phrases")) {
+        throw std::invalid_argument(
+            "semantic_similarity classifier '" + id + "' requires reference_phrases");
+    }
+    const json& reference_phrases = config["reference_phrases"];
+    if (!reference_phrases.is_object() || reference_phrases.empty()) {
+        throw std::invalid_argument(
+            "semantic_similarity classifier '" + id +
+            "' reference_phrases must be a non-empty object mapping concept -> phrases");
+    }
+    std::vector<SemanticConcept> concepts;
+    for (auto it = reference_phrases.begin(); it != reference_phrases.end(); ++it) {
+        const std::string& label = it.key();
+        if (label.empty()) {
+            throw std::invalid_argument(
+                "semantic_similarity classifier '" + id + "' has an empty concept name");
+        }
+        const json& phrases = it.value();
+        if (!phrases.is_array() || phrases.empty()) {
+            throw std::invalid_argument(
+                "semantic_similarity classifier '" + id + "' concept '" + label +
+                "' must have a non-empty array of reference phrases");
+        }
+        std::vector<std::string> phrase_list;
+        phrase_list.reserve(phrases.size());
+        for (const auto& item : phrases) {
+            if (!item.is_string() || item.get<std::string>().empty()) {
+                throw std::invalid_argument(
+                    "semantic_similarity classifier '" + id + "' concept '" + label +
+                    "' reference phrases must be non-empty strings");
+            }
+            phrase_list.push_back(item.get<std::string>());
+        }
+        concepts.emplace_back(label, std::move(phrase_list));
+    }
+    return concepts;
+}
+
 } // namespace
 
 namespace routing_internal {
 
-ClassifierPtr make_semantic_similarity_classifier(std::string id,
-                                                  std::string type,
-                                                  std::string model,
-                                                  std::vector<SemanticConcept> concepts,
-                                                  OnError on_error,
-                                                  std::vector<std::string> labels,
-                                                  std::optional<std::string> default_label) {
-    return std::make_shared<SemanticSimilarityClassifier>(std::move(id), std::move(type),
-                                                          std::move(model), std::move(concepts),
-                                                          on_error, std::move(labels),
-                                                          std::move(default_label));
+ClassifierTypeDescriptor semantic_similarity_classifier_type() {
+    return {"semantic_similarity", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        if (config.contains("labels")) {
+            throw std::invalid_argument(
+                "semantic_similarity classifier '" + id +
+                "' does not accept labels; concept names are the reference_phrases keys");
+        }
+        std::vector<SemanticConcept> concepts =
+            parse_reference_phrases(config, id);
+        std::vector<std::string> labels;
+        labels.reserve(concepts.size());
+        for (const auto& concept : concepts) {
+            labels.push_back(concept.first);
+        }
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<SemanticSimilarityClassifier>(
+            id, type, config.value("model", ""), std::move(concepts), on_error,
+            std::move(labels), std::move(default_label));
+    }};
 }
 
 } // namespace routing_internal

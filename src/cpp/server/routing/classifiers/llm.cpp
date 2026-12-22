@@ -211,17 +211,19 @@ private:
 
 namespace routing_internal {
 
-ClassifierPtr make_llm_classifier(std::string id,
-                                  std::string type,
-                                  std::string model,
-                                  std::string prompt,
-                                  OnError on_error,
-                                  std::vector<std::string> labels,
-                                  std::optional<std::string> default_label,
-                                  bool expose_request_features) {
-    return std::make_shared<LlmClassifier>(std::move(id), std::move(type), std::move(model),
-                                           std::move(prompt), on_error, std::move(labels),
-                                           std::move(default_label), expose_request_features);
+ClassifierTypeDescriptor llm_classifier_type() {
+    return {"llm", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        const bool expose_request_features = common.expose_request_features;
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<LlmClassifier>(
+            id, type, config.value("model", ""), config.value("prompt", ""),
+            on_error, std::move(labels), std::move(default_label),
+            expose_request_features);
+    }};
 }
 
 } // namespace routing_internal

@@ -12,7 +12,7 @@ namespace lemon {
 
 using namespace routing_internal;
 
-namespace {
+namespace routing_internal {
 
 std::vector<std::string> parse_labels(const json& config, const std::string& id) {
     std::vector<std::string> labels;
@@ -34,136 +34,6 @@ std::vector<std::string> parse_labels(const json& config, const std::string& id)
     return labels;
 }
 
-struct SystemOneQuestion {
-    std::vector<std::string> labels;
-    nlohmann::ordered_json question;
-};
-
-// Validates the TypeSafe question shape at registration, so a malformed question
-// fails once instead of sending every request to on_error.
-SystemOneQuestion parse_systemone_question(const json& config, const std::string& id) {
-    auto invalid = [&id](const std::string& message) {
-        return std::invalid_argument("systemone classifier '" + id + "' " + message);
-    };
-    auto blank = [](const std::string& s) {
-        return s.find_first_not_of(" \t\r\n") == std::string::npos;
-    };
-    auto check_description = [&invalid](const std::string& option, const json& description) {
-        if (!description.is_null() && !description.is_string() && !description.is_object() &&
-            !description.is_array()) {
-            throw invalid("option '" + option +
-                          "' description must be text, an object, an array or null");
-        }
-    };
-
-    if (!config.contains("question") || !config["question"].is_object()) {
-        throw invalid("requires a question object");
-    }
-    const json& question = config["question"];
-    for (const auto& [key, value] : question.items()) {
-        (void)value;
-        if (key != "type" && key != "instructions" && key != "criteria") {
-            throw invalid("question has unknown key '" + key + "'");
-        }
-    }
-    const json instructions = question.contains("instructions") ? question["instructions"] : json();
-    const bool text_instructions =
-        instructions.is_string() && !blank(instructions.get<std::string>());
-    const bool structured_instructions =
-        (instructions.is_object() || instructions.is_array()) && !instructions.empty();
-    if (!text_instructions && !structured_instructions) {
-        throw invalid("question instructions must be non-blank text, or a non-empty object or "
-                      "array");
-    }
-    const std::string type = question.value("type", "");
-    const json criteria = question.contains("criteria") ? question["criteria"] : json();
-
-    std::vector<std::string> labels;
-    nlohmann::ordered_json wire = {
-        {"type", type},
-        {"instructions", nlohmann::ordered_json(question["instructions"])},
-    };
-    if (type == "choice") {
-        nlohmann::ordered_json options = nlohmann::ordered_json::object();
-        auto add_option = [&](const std::string& option, const json& description) {
-            if (blank(option)) {
-                throw invalid("choice options must not be empty");
-            }
-            if (options.contains(option)) {
-                throw invalid("choice option '" + option + "' is listed twice");
-            }
-            check_description(option, description);
-            options[option] = nlohmann::ordered_json(description);
-            labels.push_back(option);
-        };
-        if (criteria.is_object()) {
-            // A stored policy sorts object keys, and the option order changes
-            // the scores, so only an array keeps what the author wrote.
-            throw invalid("choice criteria must be an array of option names and one-key "
-                          "{option: description} objects, such as [\"billing\", {\"shipping\": "
-                          "\"where an order is\"}]; an object would reach the model in "
-                          "alphabetical order");
-        }
-        if (criteria.is_array() && !criteria.empty()) {
-            for (const auto& entry : criteria) {
-                if (entry.is_string()) {
-                    add_option(entry.get<std::string>(), nullptr);
-                } else if (entry.is_object() && entry.size() == 1) {
-                    add_option(entry.begin().key(), entry.begin().value());
-                } else {
-                    throw invalid("choice criteria array entries must be an option name or a "
-                                  "one-key object {option: description}");
-                }
-            }
-        } else {
-            throw invalid("choice question requires criteria: a non-empty array of option "
-                          "names and one-key {option: description} objects");
-        }
-        if (labels.size() < 2) {
-            throw invalid("choice question needs at least 2 options; one option always scores 1.0");
-        }
-        wire["criteria"] = std::move(options);
-    } else if (type == "noul") {
-        if (!criteria.is_null()) {
-            if (!criteria.is_object()) {
-                throw invalid("noul criteria must be an object");
-            }
-            for (const auto& [key, description] : criteria.items()) {
-                if (key != "true" && key != "false") {
-                    throw invalid("noul criteria accepts only 'true' and 'false'");
-                }
-                check_description(key, description);
-            }
-        }
-        labels = {"true", "false"};
-        if (!criteria.is_null()) {
-            wire["criteria"] = nlohmann::ordered_json(criteria);
-        }
-    } else if (type == "score") {
-        if (!criteria.is_array() || criteria.size() < 2 || criteria.size() > 10) {
-            throw invalid("score question requires 2 to 10 criteria levels");
-        }
-        std::set<std::string> seen;
-        for (const auto& level : criteria) {
-            if (!level.is_string() || blank(level.get<std::string>())) {
-                throw invalid("score levels must be non-empty strings; they become the labels");
-            }
-            if (!seen.insert(level.get<std::string>()).second) {
-                throw invalid("score levels must be distinct");
-            }
-            labels.push_back(level.get<std::string>());
-        }
-        wire["criteria"] = nlohmann::ordered_json(criteria);
-    } else {
-        throw invalid("question type must be one of: choice, noul, score");
-    }
-    const std::string reason = validate_label_list(labels);
-    if (!reason.empty()) {
-        throw invalid(reason);
-    }
-    return {std::move(labels), std::move(wire)};
-}
-
 std::optional<std::string> parse_default_label(const json& config,
                                                const std::vector<std::string>& labels,
                                                const std::string& id) {
@@ -183,47 +53,7 @@ std::optional<std::string> parse_default_label(const json& config,
     return default_label;
 }
 
-std::vector<SemanticConcept> parse_reference_phrases(
-    const json& config, const std::string& id) {
-    if (!config.contains("reference_phrases")) {
-        throw std::invalid_argument(
-            "semantic_similarity classifier '" + id + "' requires reference_phrases");
-    }
-    const json& reference_phrases = config["reference_phrases"];
-    if (!reference_phrases.is_object() || reference_phrases.empty()) {
-        throw std::invalid_argument(
-            "semantic_similarity classifier '" + id +
-            "' reference_phrases must be a non-empty object mapping concept -> phrases");
-    }
-    std::vector<SemanticConcept> concepts;
-    for (auto it = reference_phrases.begin(); it != reference_phrases.end(); ++it) {
-        const std::string& label = it.key();
-        if (label.empty()) {
-            throw std::invalid_argument(
-                "semantic_similarity classifier '" + id + "' has an empty concept name");
-        }
-        const json& phrases = it.value();
-        if (!phrases.is_array() || phrases.empty()) {
-            throw std::invalid_argument(
-                "semantic_similarity classifier '" + id + "' concept '" + label +
-                "' must have a non-empty array of reference phrases");
-        }
-        std::vector<std::string> phrase_list;
-        phrase_list.reserve(phrases.size());
-        for (const auto& item : phrases) {
-            if (!item.is_string() || item.get<std::string>().empty()) {
-                throw std::invalid_argument(
-                    "semantic_similarity classifier '" + id + "' concept '" + label +
-                    "' reference phrases must be non-empty strings");
-            }
-            phrase_list.push_back(item.get<std::string>());
-        }
-        concepts.emplace_back(label, std::move(phrase_list));
-    }
-    return concepts;
-}
-
-} // namespace
+} // namespace routing_internal
 
 ClassifierPtr make_classifier(const json& config, bool expose_request_features) {
     if (!config.is_object()) {
@@ -256,81 +86,10 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
     const OnTruncation on_truncation =
         parse_on_truncation(config.value("on_truncation", "score"));
 
-    if (type == "classifier") {
-        std::vector<std::string> labels = parse_labels(config, id);
-        std::optional<std::string> default_label = parse_default_label(config, labels, id);
-        return make_model_classifier(
-            id, type, config.value("model", ""), on_error,
-            std::move(labels), std::move(default_label), on_truncation);
-    }
-
-    if (type == "zero_shot") {
-        if (config.contains("prompt")) {
-            throw std::invalid_argument(
-                "zero_shot classifier '" + id +
-                "' does not accept prompt; the backend builds the label block itself");
-        }
-        if (config.contains("reference_phrases")) {
-            throw std::invalid_argument(
-                "zero_shot classifier '" + id + "' does not accept reference_phrases");
-        }
-        std::vector<std::string> labels = parse_labels(config, id);
-        std::optional<std::string> default_label = parse_default_label(config, labels, id);
-        return make_zero_shot_classifier(
-            id, type, config.value("model", ""), on_error,
-            std::move(labels), std::move(default_label), on_truncation);
-    }
-
-    if (type == "systemone") {
-        for (const char* key : {"prompt", "labels", "reference_phrases"}) {
-            if (config.contains(key)) {
-                throw std::invalid_argument(
-                    "systemone classifier '" + id + "' does not accept " + key +
-                    "; its labels are the options of its question");
-            }
-        }
-        SystemOneQuestion question = parse_systemone_question(config, id);
-        std::optional<std::string> default_label =
-            parse_default_label(config, question.labels, id);
-        return make_systemone_classifier(
-            id, type, config.value("model", ""), on_error,
-            std::move(question.labels), std::move(default_label),
-            std::move(question.question), on_truncation);
-    }
-
-    if (type == "semantic_similarity") {
-        if (config.contains("labels")) {
-            throw std::invalid_argument(
-                "semantic_similarity classifier '" + id +
-                "' does not accept labels; concept names are the reference_phrases keys");
-        }
-        std::vector<SemanticConcept> concepts =
-            parse_reference_phrases(config, id);
-        std::vector<std::string> labels;
-        labels.reserve(concepts.size());
-        for (const auto& concept : concepts) {
-            labels.push_back(concept.first);
-        }
-        std::optional<std::string> default_label = parse_default_label(config, labels, id);
-        return make_semantic_similarity_classifier(
-            id, type, config.value("model", ""), std::move(concepts), on_error,
-            std::move(labels), std::move(default_label));
-    }
-
-    if (type == "llm") {
-        std::vector<std::string> labels = parse_labels(config, id);
-        std::optional<std::string> default_label = parse_default_label(config, labels, id);
-        return make_llm_classifier(
-            id, type, config.value("model", ""), config.value("prompt", ""),
-            on_error, std::move(labels), std::move(default_label),
-            expose_request_features);
-    }
-
-    if (type == "cost") {
-        std::vector<std::string> labels = parse_labels(config, id);
-        std::optional<std::string> default_label = parse_default_label(config, labels, id);
-        return make_cost_classifier(
-            id, type, on_error, std::move(labels), std::move(default_label));
+    const ClassifierTypeDescriptor* descriptor = find_classifier_type(type);
+    if (descriptor) {
+        return descriptor->create(config, ClassifierCommon{id, type, on_error, on_truncation,
+                                                           expose_request_features});
     }
 
     if (type == "pii_detection" || type == "prompt_safety" ||

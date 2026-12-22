@@ -140,13 +140,16 @@ public:
 
 namespace routing_internal {
 
-ClassifierPtr make_cost_classifier(std::string id,
-                                   std::string type,
-                                   OnError on_error,
-                                   std::vector<std::string> labels,
-                                   std::optional<std::string> default_label) {
-    return std::make_shared<CostClassifier>(std::move(id), std::move(type), on_error,
-                                            std::move(labels), std::move(default_label));
+ClassifierTypeDescriptor cost_classifier_type() {
+    return {"cost", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<CostClassifier>(
+            id, type, on_error, std::move(labels), std::move(default_label));
+    }};
 }
 
 } // namespace routing_internal

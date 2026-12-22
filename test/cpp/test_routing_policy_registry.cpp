@@ -883,7 +883,73 @@ static void test_leaf_factory_classifier_and_deterministic_implicit_all() {
           condition->evaluate(ctx) && max_chars_calls == 1 && ctx.trace.size() == 2);
 }
 
+// Each refused classifier entry and the exact message it gets. A refactor of
+// make_classifier() must keep every message, because clients can match the text.
+static void test_classifier_refusal_messages_are_stable() {
+    const json cases = json::parse(R"json([
+        ["not an object", 5, "classifier entry must be an object"],
+        ["missing id", {"type": "zero_shot"}, "classifier is missing id"],
+        ["missing type", {"id": "c"}, "classifier 'c' is missing type"],
+        ["question on zero_shot", {"id": "c", "type": "zero_shot", "model": "m", "labels": ["a"], "question": {}}, "classifier 'c' does not accept question; only the systemone type asks one"],
+        ["on_truncation on llm", {"id": "c", "type": "llm", "model": "m", "prompt": "p", "labels": ["a"], "on_truncation": "fail"}, "classifier 'c' of type 'llm' does not accept on_truncation; only the model-backed types ('classifier', 'zero_shot' and 'systemone') read a token window they can overflow"],
+        ["on_truncation on cost", {"id": "c", "type": "cost", "labels": ["a"], "on_truncation": "fail"}, "classifier 'c' of type 'cost' does not accept on_truncation; only the model-backed types ('classifier', 'zero_shot' and 'systemone') read a token window they can overflow"],
+        ["on_truncation on semantic_similarity", {"id": "c", "type": "semantic_similarity", "model": "m", "reference_phrases": {"x": ["y"]}, "on_truncation": "score"}, "classifier 'c' of type 'semantic_similarity' does not accept on_truncation; only the model-backed types ('classifier', 'zero_shot' and 'systemone') read a token window they can overflow"],
+        ["bad on_truncation value", {"id": "c", "type": "zero_shot", "model": "m", "labels": ["a"], "on_truncation": "maybe"}, "on_truncation must be score or fail, got 'maybe'"],
+        ["classifier labels not an array", {"id": "c", "type": "classifier", "model": "m", "labels": "a"}, "classifier 'c' labels must be an array"],
+        ["classifier empty label", {"id": "c", "type": "classifier", "model": "m", "labels": [""]}, "classifier 'c' labels must be non-empty strings"],
+        ["classifier duplicate label", {"id": "c", "type": "classifier", "model": "m", "labels": ["a", "a"]}, "classifier 'c' duplicate label: 'a'"],
+        ["classifier default_label not declared", {"id": "c", "type": "classifier", "model": "m", "labels": ["a"], "default_label": "b"}, "classifier 'c' default_label is not declared in labels"],
+        ["classifier default_label without labels", {"id": "c", "type": "classifier", "model": "m", "default_label": "b"}, "classifier 'c' default_label requires labels"],
+        ["classifier no model", {"id": "c", "type": "classifier", "labels": ["a"]}, "classifier requires model"],
+        ["zero_shot prompt", {"id": "c", "type": "zero_shot", "model": "m", "labels": ["a"], "prompt": "p"}, "zero_shot classifier 'c' does not accept prompt; the backend builds the label block itself"],
+        ["zero_shot reference_phrases", {"id": "c", "type": "zero_shot", "model": "m", "labels": ["a"], "reference_phrases": {"x": ["y"]}}, "zero_shot classifier 'c' does not accept reference_phrases"],
+        ["zero_shot no labels", {"id": "c", "type": "zero_shot", "model": "m"}, "zero_shot classifier requires at least one label; the model has no label set of its own to fall back on"],
+        ["zero_shot no model", {"id": "c", "type": "zero_shot", "labels": ["a"]}, "zero_shot classifier requires model"],
+        ["systemone prompt", {"id": "c", "type": "systemone", "model": "m", "prompt": "p"}, "systemone classifier 'c' does not accept prompt; its labels are the options of its question"],
+        ["systemone labels", {"id": "c", "type": "systemone", "model": "m", "labels": ["a"]}, "systemone classifier 'c' does not accept labels; its labels are the options of its question"],
+        ["systemone reference_phrases", {"id": "c", "type": "systemone", "model": "m", "reference_phrases": {"x": ["y"]}}, "systemone classifier 'c' does not accept reference_phrases; its labels are the options of its question"],
+        ["systemone no question", {"id": "c", "type": "systemone", "model": "m"}, "systemone classifier 'c' requires a question object"],
+        ["systemone bad question type", {"id": "c", "type": "systemone", "model": "m", "question": {"type": "essay", "instructions": "q"}}, "systemone classifier 'c' question type must be one of: choice, noul, score"],
+        ["systemone choice with one option", {"id": "c", "type": "systemone", "model": "m", "question": {"type": "choice", "instructions": "q", "criteria": ["a"]}}, "systemone classifier 'c' choice question needs at least 2 options; one option always scores 1.0"],
+        ["systemone choice as object", {"id": "c", "type": "systemone", "model": "m", "question": {"type": "choice", "instructions": "q", "criteria": {"a": null, "b": null}}}, "systemone classifier 'c' choice criteria must be an array of option names and one-key {option: description} objects, such as [\"billing\", {\"shipping\": \"where an order is\"}]; an object would reach the model in alphabetical order"],
+        ["systemone default_label not an option", {"id": "c", "type": "systemone", "model": "m", "question": {"type": "choice", "instructions": "q", "criteria": ["a", "b"]}, "default_label": "z"}, "classifier 'c' default_label is not declared in labels"],
+        ["systemone no model", {"id": "c", "type": "systemone", "question": {"type": "noul", "instructions": "q"}}, "systemone classifier requires model"],
+        ["semantic_similarity labels", {"id": "c", "type": "semantic_similarity", "model": "m", "labels": ["a"], "reference_phrases": {"x": ["y"]}}, "semantic_similarity classifier 'c' does not accept labels; concept names are the reference_phrases keys"],
+        ["semantic_similarity no reference_phrases", {"id": "c", "type": "semantic_similarity", "model": "m"}, "semantic_similarity classifier 'c' requires reference_phrases"],
+        ["semantic_similarity empty reference_phrases", {"id": "c", "type": "semantic_similarity", "model": "m", "reference_phrases": {}}, "semantic_similarity classifier 'c' reference_phrases must be a non-empty object mapping concept -> phrases"],
+        ["semantic_similarity empty phrase list", {"id": "c", "type": "semantic_similarity", "model": "m", "reference_phrases": {"x": []}}, "semantic_similarity classifier 'c' concept 'x' must have a non-empty array of reference phrases"],
+        ["semantic_similarity empty phrase", {"id": "c", "type": "semantic_similarity", "model": "m", "reference_phrases": {"x": [""]}}, "semantic_similarity classifier 'c' concept 'x' reference phrases must be non-empty strings"],
+        ["semantic_similarity no model", {"id": "c", "type": "semantic_similarity", "reference_phrases": {"x": ["y"]}}, "semantic_similarity classifier requires model"],
+        ["llm no labels", {"id": "c", "type": "llm", "model": "m", "prompt": "p"}, "llm classifier requires at least one label (candidate)"],
+        ["llm no prompt", {"id": "c", "type": "llm", "model": "m", "labels": ["a"]}, "llm classifier requires prompt"],
+        ["llm no model", {"id": "c", "type": "llm", "prompt": "p", "labels": ["a"]}, "llm classifier requires model"],
+        ["cost no labels", {"id": "c", "type": "cost"}, "cost classifier requires at least one label (candidate)"],
+        ["cost default_label not declared", {"id": "c", "type": "cost", "labels": ["a"], "default_label": "b"}, "classifier 'c' default_label is not declared in labels"],
+        ["reserved type", {"id": "c", "type": "pii_detection", "model": "m"}, "classifier type not implemented yet: pii_detection"],
+        ["unknown type", {"id": "c", "type": "nope", "model": "m"}, "unknown classifier type: nope"]
+    ])json");
+    for (const auto& c : cases) {
+        const std::string name = c[0].get<std::string>();
+        const std::string expected = c[2].get<std::string>();
+        std::string actual = "<accepted>";
+        try {
+            lemon::make_classifier(c[1]);
+        } catch (const std::exception& e) {
+            actual = e.what();
+        }
+        if (expected.empty()) {
+            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
+            continue;
+        }
+        check(("refusal message: " + name).c_str(), actual == expected);
+        if (actual != expected) {
+            std::printf("    expected: %s\n    actual:   %s\n", expected.c_str(), actual.c_str());
+        }
+    }
+}
+
 int main() {
+    test_classifier_refusal_messages_are_stable();
     test_make_classifier();
     test_make_zero_shot_classifier();
     test_make_zero_shot_classifier_rejections();

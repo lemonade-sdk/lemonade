@@ -1046,6 +1046,7 @@ file(GLOB_RECURSE HTTP_SERVER_SOURCES CONFIGURE_DEPENDS
 set(LEMON_ROUTING_ENGINE_SOURCES
     src/cpp/server/routing/classifier_band.cpp
     src/cpp/server/routing/classifier_factory.cpp
+    src/cpp/server/routing/classifier_registry.cpp
     src/cpp/server/routing/classifier_support.cpp
     src/cpp/server/routing/classifiers/cost.cpp
     src/cpp/server/routing/classifiers/llm.cpp

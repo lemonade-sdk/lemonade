@@ -66,16 +66,18 @@ private:
 
 namespace routing_internal {
 
-ClassifierPtr make_model_classifier(std::string id,
-                                    std::string type,
-                                    std::string model,
-                                    OnError on_error,
-                                    std::vector<std::string> labels,
-                                    std::optional<std::string> default_label,
-                                    OnTruncation on_truncation) {
-    return std::make_shared<ModelClassifier>(std::move(id), std::move(type), std::move(model),
-                                             on_error, std::move(labels), std::move(default_label),
-                                             on_truncation);
+ClassifierTypeDescriptor model_classifier_type() {
+    return {"classifier", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        const OnTruncation on_truncation = common.on_truncation;
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<ModelClassifier>(
+            id, type, config.value("model", ""), on_error,
+            std::move(labels), std::move(default_label), on_truncation);
+    }};
 }
 
 } // namespace routing_internal

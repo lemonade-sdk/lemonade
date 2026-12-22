@@ -1,10 +1,12 @@
 #include "lemon/routing_policy.h"
+#include "lemon/classification_labels.h"
 #include "lemon/error_types.h"
 #include "../routing_internal.h"
 
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -14,6 +16,136 @@ namespace lemon {
 using namespace routing_internal;
 
 namespace {
+
+struct SystemOneQuestion {
+    std::vector<std::string> labels;
+    nlohmann::ordered_json question;
+};
+
+// Validates the TypeSafe question shape at registration, so a malformed question
+// fails once instead of sending every request to on_error.
+SystemOneQuestion parse_systemone_question(const json& config, const std::string& id) {
+    auto invalid = [&id](const std::string& message) {
+        return std::invalid_argument("systemone classifier '" + id + "' " + message);
+    };
+    auto blank = [](const std::string& s) {
+        return s.find_first_not_of(" \t\r\n") == std::string::npos;
+    };
+    auto check_description = [&invalid](const std::string& option, const json& description) {
+        if (!description.is_null() && !description.is_string() && !description.is_object() &&
+            !description.is_array()) {
+            throw invalid("option '" + option +
+                          "' description must be text, an object, an array or null");
+        }
+    };
+
+    if (!config.contains("question") || !config["question"].is_object()) {
+        throw invalid("requires a question object");
+    }
+    const json& question = config["question"];
+    for (const auto& [key, value] : question.items()) {
+        (void)value;
+        if (key != "type" && key != "instructions" && key != "criteria") {
+            throw invalid("question has unknown key '" + key + "'");
+        }
+    }
+    const json instructions = question.contains("instructions") ? question["instructions"] : json();
+    const bool text_instructions =
+        instructions.is_string() && !blank(instructions.get<std::string>());
+    const bool structured_instructions =
+        (instructions.is_object() || instructions.is_array()) && !instructions.empty();
+    if (!text_instructions && !structured_instructions) {
+        throw invalid("question instructions must be non-blank text, or a non-empty object or "
+                      "array");
+    }
+    const std::string type = question.value("type", "");
+    const json criteria = question.contains("criteria") ? question["criteria"] : json();
+
+    std::vector<std::string> labels;
+    nlohmann::ordered_json wire = {
+        {"type", type},
+        {"instructions", nlohmann::ordered_json(question["instructions"])},
+    };
+    if (type == "choice") {
+        nlohmann::ordered_json options = nlohmann::ordered_json::object();
+        auto add_option = [&](const std::string& option, const json& description) {
+            if (blank(option)) {
+                throw invalid("choice options must not be empty");
+            }
+            if (options.contains(option)) {
+                throw invalid("choice option '" + option + "' is listed twice");
+            }
+            check_description(option, description);
+            options[option] = nlohmann::ordered_json(description);
+            labels.push_back(option);
+        };
+        if (criteria.is_object()) {
+            // A stored policy sorts object keys, and the option order changes
+            // the scores, so only an array keeps what the author wrote.
+            throw invalid("choice criteria must be an array of option names and one-key "
+                          "{option: description} objects, such as [\"billing\", {\"shipping\": "
+                          "\"where an order is\"}]; an object would reach the model in "
+                          "alphabetical order");
+        }
+        if (criteria.is_array() && !criteria.empty()) {
+            for (const auto& entry : criteria) {
+                if (entry.is_string()) {
+                    add_option(entry.get<std::string>(), nullptr);
+                } else if (entry.is_object() && entry.size() == 1) {
+                    add_option(entry.begin().key(), entry.begin().value());
+                } else {
+                    throw invalid("choice criteria array entries must be an option name or a "
+                                  "one-key object {option: description}");
+                }
+            }
+        } else {
+            throw invalid("choice question requires criteria: a non-empty array of option "
+                          "names and one-key {option: description} objects");
+        }
+        if (labels.size() < 2) {
+            throw invalid("choice question needs at least 2 options; one option always scores 1.0");
+        }
+        wire["criteria"] = std::move(options);
+    } else if (type == "noul") {
+        if (!criteria.is_null()) {
+            if (!criteria.is_object()) {
+                throw invalid("noul criteria must be an object");
+            }
+            for (const auto& [key, description] : criteria.items()) {
+                if (key != "true" && key != "false") {
+                    throw invalid("noul criteria accepts only 'true' and 'false'");
+                }
+                check_description(key, description);
+            }
+        }
+        labels = {"true", "false"};
+        if (!criteria.is_null()) {
+            wire["criteria"] = nlohmann::ordered_json(criteria);
+        }
+    } else if (type == "score") {
+        if (!criteria.is_array() || criteria.size() < 2 || criteria.size() > 10) {
+            throw invalid("score question requires 2 to 10 criteria levels");
+        }
+        std::set<std::string> seen;
+        for (const auto& level : criteria) {
+            if (!level.is_string() || blank(level.get<std::string>())) {
+                throw invalid("score levels must be non-empty strings; they become the labels");
+            }
+            if (!seen.insert(level.get<std::string>()).second) {
+                throw invalid("score levels must be distinct");
+            }
+            labels.push_back(level.get<std::string>());
+        }
+        wire["criteria"] = nlohmann::ordered_json(criteria);
+    } else {
+        throw invalid("question type must be one of: choice, noul, score");
+    }
+    const std::string reason = validate_label_list(labels);
+    if (!reason.empty()) {
+        throw invalid(reason);
+    }
+    return {std::move(labels), std::move(wire)};
+}
 
 // One SystemOne question (choice / noul / score) asked of a llama.cpp or FLM
 // decision model. The declared labels are the question's options: a choice's criteria
@@ -127,18 +259,27 @@ private:
 
 namespace routing_internal {
 
-ClassifierPtr make_systemone_classifier(std::string id,
-                                        std::string type,
-                                        std::string model,
-                                        OnError on_error,
-                                        std::vector<std::string> labels,
-                                        std::optional<std::string> default_label,
-                                        nlohmann::ordered_json question,
-                                        OnTruncation on_truncation) {
-    return std::make_shared<SystemOneClassifier>(std::move(id), std::move(type), std::move(model),
-                                                 on_error, std::move(labels),
-                                                 std::move(default_label), std::move(question),
-                                                 on_truncation);
+ClassifierTypeDescriptor systemone_classifier_type() {
+    return {"systemone", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        const OnTruncation on_truncation = common.on_truncation;
+        for (const char* key : {"prompt", "labels", "reference_phrases"}) {
+            if (config.contains(key)) {
+                throw std::invalid_argument(
+                    "systemone classifier '" + id + "' does not accept " + key +
+                    "; its labels are the options of its question");
+            }
+        }
+        SystemOneQuestion question = parse_systemone_question(config, id);
+        std::optional<std::string> default_label =
+            parse_default_label(config, question.labels, id);
+        return std::make_shared<SystemOneClassifier>(
+            id, type, config.value("model", ""), on_error,
+            std::move(question.labels), std::move(default_label),
+            std::move(question.question), on_truncation);
+    }};
 }
 
 } // namespace routing_internal

@@ -3,6 +3,7 @@
 #include "lemon/routing_policy.h"
 
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -35,48 +36,37 @@ bool scores_exactly_declared(const Score& score, const std::vector<std::string>&
 
 using SemanticConcept = std::pair<std::string, std::vector<std::string>>;
 
-ClassifierPtr make_model_classifier(std::string id,
-                                    std::string type,
-                                    std::string model,
-                                    OnError on_error,
-                                    std::vector<std::string> labels,
-                                    std::optional<std::string> default_label,
-                                    OnTruncation on_truncation);
-ClassifierPtr make_zero_shot_classifier(std::string id,
-                                        std::string type,
-                                        std::string model,
-                                        OnError on_error,
-                                        std::vector<std::string> labels,
-                                        std::optional<std::string> default_label,
-                                        OnTruncation on_truncation);
-ClassifierPtr make_systemone_classifier(std::string id,
-                                        std::string type,
-                                        std::string model,
-                                        OnError on_error,
-                                        std::vector<std::string> labels,
-                                        std::optional<std::string> default_label,
-                                        nlohmann::ordered_json question,
-                                        OnTruncation on_truncation);
-ClassifierPtr make_llm_classifier(std::string id,
-                                  std::string type,
-                                  std::string model,
-                                  std::string prompt,
-                                  OnError on_error,
-                                  std::vector<std::string> labels,
-                                  std::optional<std::string> default_label,
-                                  bool expose_request_features);
-ClassifierPtr make_cost_classifier(std::string id,
-                                   std::string type,
-                                   OnError on_error,
-                                   std::vector<std::string> labels,
-                                   std::optional<std::string> default_label);
-ClassifierPtr make_semantic_similarity_classifier(std::string id,
-                                                  std::string type,
-                                                  std::string model,
-                                                  std::vector<SemanticConcept> concepts,
-                                                  OnError on_error,
-                                                  std::vector<std::string> labels,
-                                                  std::optional<std::string> default_label);
+// The fields make_classifier() reads for every type, before it knows the type.
+struct ClassifierCommon {
+    std::string id;
+    std::string type;
+    OnError on_error;
+    OnTruncation on_truncation;
+    bool expose_request_features;
+};
+
+// One classifier type. `create` checks the keys that only this type has and builds it.
+struct ClassifierTypeDescriptor {
+    std::string type;
+    std::function<ClassifierPtr(const json& config, const ClassifierCommon& common)> create;
+};
+
+// The registry is an explicit list (classifier_registry.cpp) rather than
+// self-registering objects, which a linker can drop from a static library.
+const std::vector<ClassifierTypeDescriptor>& classifier_types();
+const ClassifierTypeDescriptor* find_classifier_type(const std::string& type);
+
+ClassifierTypeDescriptor model_classifier_type();
+ClassifierTypeDescriptor zero_shot_classifier_type();
+ClassifierTypeDescriptor systemone_classifier_type();
+ClassifierTypeDescriptor semantic_similarity_classifier_type();
+ClassifierTypeDescriptor llm_classifier_type();
+ClassifierTypeDescriptor cost_classifier_type();
+
+std::vector<std::string> parse_labels(const json& config, const std::string& id);
+std::optional<std::string> parse_default_label(const json& config,
+                                               const std::vector<std::string>& labels,
+                                               const std::string& id);
 
 } // namespace routing_internal
 } // namespace lemon

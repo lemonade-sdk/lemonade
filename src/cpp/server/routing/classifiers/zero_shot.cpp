@@ -82,16 +82,27 @@ private:
 
 namespace routing_internal {
 
-ClassifierPtr make_zero_shot_classifier(std::string id,
-                                        std::string type,
-                                        std::string model,
-                                        OnError on_error,
-                                        std::vector<std::string> labels,
-                                        std::optional<std::string> default_label,
-                                        OnTruncation on_truncation) {
-    return std::make_shared<ZeroShotClassifier>(std::move(id), std::move(type), std::move(model),
-                                                on_error, std::move(labels),
-                                                std::move(default_label), on_truncation);
+ClassifierTypeDescriptor zero_shot_classifier_type() {
+    return {"zero_shot", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+        const std::string& id = common.id;
+        const std::string& type = common.type;
+        const OnError on_error = common.on_error;
+        const OnTruncation on_truncation = common.on_truncation;
+        if (config.contains("prompt")) {
+            throw std::invalid_argument(
+                "zero_shot classifier '" + id +
+                "' does not accept prompt; the backend builds the label block itself");
+        }
+        if (config.contains("reference_phrases")) {
+            throw std::invalid_argument(
+                "zero_shot classifier '" + id + "' does not accept reference_phrases");
+        }
+        std::vector<std::string> labels = parse_labels(config, id);
+        std::optional<std::string> default_label = parse_default_label(config, labels, id);
+        return std::make_shared<ZeroShotClassifier>(
+            id, type, config.value("model", ""), on_error,
+            std::move(labels), std::move(default_label), on_truncation);
+    }};
 }
 
 } // namespace routing_internal
