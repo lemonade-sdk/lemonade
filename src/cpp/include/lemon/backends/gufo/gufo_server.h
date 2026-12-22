@@ -10,7 +10,7 @@
 namespace lemon {
 namespace backends {
 
-class GufoServer : public OpenAIProxyServer {
+class GufoServer : public OpenAIProxyServer, public ISlotsServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
@@ -21,6 +21,9 @@ public:
     void load(const std::string& model_name, const ModelInfo& model_info,
               const RecipeOptions& options, bool do_not_upgrade = false) override;
     void unload() override;
+
+    json get_slots() override;
+    json slots_action(int slot_id, const std::string& action, const json& request_body) override;
 };
 
 namespace gufo {
