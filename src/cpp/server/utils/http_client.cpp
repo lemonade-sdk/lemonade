@@ -1805,7 +1805,15 @@ DownloadResult HttpClient::download_file(const std::string& url,
         if (attempt > 0) {
             LOG(INFO, "Download") << " Retry " << attempt << "/" << options.max_retries
                       << " after " << (retry_delay_ms / 1000.0) << "s..." << std::endl;
-            std::this_thread::sleep_for(std::chrono::milliseconds(retry_delay_ms));
+            for (int waited = 0; waited < retry_delay_ms; waited += 100) {
+                if (cancel.cancelled()) {
+                    final_result.cancelled = true;
+                    final_result.can_resume = true;
+                    final_result.error_message = "Download cancelled by user";
+                    return final_result;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds((std::min)(100, retry_delay_ms - waited)));
+            }
 
             // Exponential backoff (parentheses avoid Windows min/max macro)
             retry_delay_ms = (std::min)(retry_delay_ms * 2, options.max_retry_delay_ms);
