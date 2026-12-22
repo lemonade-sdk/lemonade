@@ -8,6 +8,7 @@
 
 #include "lemon/models/model_errors.h"
 #include "lemon/models/registry_types.h"
+#include "lemon/error_types.h"
 #include "lemon/server/api_route.h"
 
 namespace lemon {
@@ -212,6 +213,15 @@ json DownloadManager::start(const std::string& download_id, const std::string& d
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
             completed_cv_.notify_all();
+        } catch (const lemon::ConfigurationException& e) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            job->status = "error";
+            job->terminal_since = std::chrono::steady_clock::time_point{};
+            job->error = e.what();
+            job->progress["error"] = e.what();
+            job->configuration_error = true;
+            job->running = false;
+            completed_cv_.notify_all();
         } catch (const lemon::UnknownModelError& e) {
             std::lock_guard<std::mutex> lock(mutex_);
             LOG(ERROR, "DownloadManager") << "worker unknown-model error id=" << job->id
@@ -279,7 +289,10 @@ void DownloadManager::run_tracked(const std::string& id, const std::string& type
         }
     }
     if (job->status == "completed") return;
-    if (!job->error.empty()) throw std::runtime_error(job->error);
+    if (!job->error.empty()) {
+        if (job->configuration_error) throw lemon::ConfigurationException(job->error);
+        throw std::runtime_error(job->error);
+    }
     throw std::runtime_error("Backend installation " + job->status + ": " + id);
 }
 

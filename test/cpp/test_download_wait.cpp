@@ -1,4 +1,5 @@
 #include "lemon/server/download_manager.h"
+#include "lemon/error_types.h"
 
 #include <atomic>
 #include <chrono>
@@ -62,8 +63,36 @@ static void test_canceled_waiter_leaves_the_install_running() {
           install_finished.load() && first_done.load());
 }
 
+// A ConfigurationException thrown by the worker must keep its type across the
+// worker boundary. run_tracked() used to reduce it to the message and rethrow a
+// plain std::runtime_error, which made the Router treat the failure as retryable
+// and evict resident models. The Router's no-eviction handler only fires for the
+// typed exception, so the type must survive.
+static void test_configuration_error_keeps_its_type() {
+    DownloadManager downloads;
+    const std::string message = "TheRock runtime for gfx1100 is missing or incomplete";
+    auto install = [&](lemon::DownloadProgressCallback, lemon::utils::CancelToken) {
+        throw lemon::ConfigurationException(message);
+    };
+    bool caught_config = false;
+    std::string error;
+    try {
+        downloads.run_tracked("backend:config-error", "backend", "config-error", install);
+    } catch (const lemon::ConfigurationException& e) {
+        caught_config = true;
+        error = e.what();
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    check("wait: a ConfigurationException keeps its type across the worker boundary",
+          caught_config);
+    check("wait: the ConfigurationException message is preserved",
+          caught_config && error == message);
+}
+
 int main() {
     test_canceled_waiter_leaves_the_install_running();
+    test_configuration_error_keeps_its_type();
     if (g_failures) {
         std::printf("%d FAILURE(S)\n", g_failures);
         return 1;
