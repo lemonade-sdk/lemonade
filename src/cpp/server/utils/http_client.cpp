@@ -1980,7 +1980,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                 return parallel;
             }
             const HashCheckResult hash_result = expected_hash.present()
-                ? verify_file_hash(partial_path_fs, expected_hash)
+                ? verify_file_hash(partial_path_fs, expected_hash, cancel)
                 : HashCheckResult{true, "", ""};
             if (hash_result.ok) {
                 if (expected_hash.present()) {
