@@ -3250,6 +3250,7 @@ class EndpointTests(ServerTestBase):
                 [{"checkpoint": "text-embedding-3-small"}],
                 [{"checkpoint": "foo", "labels": ["embeddings"]}],
                 [{"checkpoint": "foo", "labels": ["two words"]}],
+                [{"checkpoint": "foo", "labels": [f"label-{i}" for i in range(33)]}],
                 [{"checkpoint": "foo", "labels": "vision"}],
                 [{"checkpoint": "foo", "recipe": "cloud"}],
                 [{"labels": ["vision"]}],

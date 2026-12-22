@@ -390,6 +390,28 @@ int main() {
                 "parse_declared_models() rejects a repeated checkpoint");
         r.check(!CloudProviderRegistry::parse_declared_models(json::parse(R"({})"), parsed).empty(),
                 "parse_declared_models() rejects a value that is not an array");
+        {
+            json crowded = json::array();
+            for (int i = 0; i < 20000; ++i) {
+                crowded.push_back("label-" + std::to_string(i));
+            }
+            // Only reached by a parser that reads past the limit.
+            crowded.push_back(7);
+            const json request =
+                json::array({json{{"checkpoint", "model-a"}, {"labels", crowded}}});
+            r.check(CloudProviderRegistry::parse_declared_models(request, parsed) ==
+                        "Model 'model-a' has more than " +
+                            std::to_string(CloudProviderRegistry::kMaxDeclaredLabels) + " labels",
+                    "parse_declared_models() stops reading labels at the limit");
+        }
+        {
+            const json request = json::array(
+                {json{{"checkpoint", "model-a"}, {"labels", json::array_t(5000, "vision")}}});
+            r.check(CloudProviderRegistry::parse_declared_models(request, parsed).empty() &&
+                        parsed.size() == 1 &&
+                        parsed[0].labels == std::vector<std::string>{"vision"},
+                    "parse_declared_models() still folds a label repeated past the limit");
+        }
 
         r.check(CloudProviderRegistry::declared_models_to_json(
                     {Declared{"model-a", {}}, Declared{"model-b", {"vision"}}}) ==
