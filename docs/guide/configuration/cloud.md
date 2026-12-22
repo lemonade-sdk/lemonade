@@ -95,11 +95,20 @@ lemonade cloud install acme \
   --model vendor.model-b
 ```
 
-Declared models are registered in addition to whatever the provider lists, as `<provider>.<id>` like any other cloud model, and the id is sent upstream unchanged. A model the provider also lists keeps the provider's metadata. A declared model has none, so its capability labels come from its id alone and it reports no context window or price. An id is refused when it does not look like a chat model, or when it would get the same name as another declared id, as `foo` and `accounts/acme/models/foo` do. An id the provider itself lists as something other than a chat model is accepted but not registered.
+Declared models are registered in addition to whatever the provider lists, as `<provider>.<id>` like any other cloud model, and the id is sent upstream unchanged. A model the provider also lists keeps the provider's metadata. A declared model has none, so its capability labels come from its id and from the `labels` it is declared with, and it reports no context window or price. An id is refused when it does not look like a chat model, or when it would get the same name as another declared id, as `foo` and `accounts/acme/models/foo` do. Labels are refused when they name a mode other than `chat`, the only one a cloud model serves. An id the provider itself lists as something other than a chat model is accepted but not registered.
 
 With no listing to call, `lemond` cannot check the API key when the provider is installed: `models discovered` counts the declared models either way, and a wrong key shows up as an upstream error on the first request. A provider that answers the listing request with `401` has rejected the key: nothing is registered for it, declared or not, until it is given a key it accepts.
 
-The list persists per provider in `config.json`. A later `cloud install` that omits `--model` keeps it; one that passes `--model` replaces it, and the next request uses the new ids even for a model that is already loaded. To clear it, send `"models": []` to [`POST /v1/install`](../../api/lemonade.md).
+The list persists per provider in `config.json`. A later `cloud install` that omits `--model` keeps it; one that passes `--model` replaces it, and the next request uses the new ids even for a model that is already loaded. To clear it, send `"declared_models": []` to [`POST /v1/install`](../../api/lemonade.md).
+
+In the API, `system-info` and `config.json` the list is `declared_models`, an array of model definitions. Only `checkpoint`, the upstream model id, is required; `labels` is optional and takes the [model labels](../../api/openai.md#model-labels). `--model ID` declares `{"checkpoint": "ID"}`.
+
+```json
+"declared_models": [
+  {"checkpoint": "vendor.model-a"},
+  {"checkpoint": "vendor.model-b", "labels": ["vision", "tool-calling"]}
+]
+```
 
 Oracle Cloud Infrastructure Generative AI is one such provider: its OpenAI-compatible endpoint serves chat completions but no model listing.
 

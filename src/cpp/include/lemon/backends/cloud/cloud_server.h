@@ -115,23 +115,27 @@ public:
         const CloudProviderRegistry& registry,
         const std::string& provider);
 
-    /// Registers the ids an operator named by hand, which is all a provider
+    /// Registers the models an operator named by hand, which is all a provider
     /// without a /models endpoint can offer. A listed model always wins: it
-    /// carries the provider's own metadata, while a declared one has only what
-    /// its id suggests. An id that validate_declared_models() would refuse is
-    /// skipped, as is one whose public name a listed model already holds or
-    /// that the provider itself lists as something other than a chat model.
-    static void append_declared_models(const std::string& provider,
-                                       const std::vector<std::string>& declared,
-                                       std::vector<ModelInfo>& models,
-                                       const std::vector<std::string>& non_chat_ids = {});
+    /// carries the provider's own metadata, while a declared one has only its
+    /// declared labels and what its checkpoint suggests. An entry that
+    /// validate_declared_models() would refuse is skipped, as is one whose
+    /// public name a listed model already holds or that the provider itself
+    /// lists as something other than a chat model.
+    static void append_declared_models(
+        const std::string& provider,
+        const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
+        std::vector<ModelInfo>& models,
+        const std::vector<std::string>& non_chat_ids = {});
 
-    /// The checks that need to know how an id becomes a model: an id the
-    /// chat-only filter would drop from a listing, and two ids that clean up
-    /// to one public name ("foo" and "accounts/acme/models/foo"), of which
-    /// only the first would be reachable. Returns "" when the list is usable.
-    static std::string validate_declared_models(const std::string& provider,
-                                                const std::vector<std::string>& declared);
+    /// The checks that need to know how an entry becomes a model: a checkpoint
+    /// the chat-only filter would drop from a listing, labels that name a mode
+    /// the cloud backend does not serve, and two checkpoints that clean up to
+    /// one public name ("foo" and "accounts/acme/models/foo"), of which only
+    /// the first would be reachable. Returns "" when the list is usable.
+    static std::string validate_declared_models(
+        const std::string& provider,
+        const std::vector<CloudProviderRegistry::DeclaredModel>& declared);
 
     /// Strict gateways reject any call that omits this, discovery included, so
     /// relay and discovery must send the same value.
@@ -188,9 +192,12 @@ public:
 
     /// Build one discovered model from a /v1/models listing entry, optionally
     /// enriched from the provider's /v1/model/info entry for the same model.
+    /// `declared_labels` join the capabilities the two sources report, so a
+    /// declared `vision` also gives the model its image input.
     static ModelInfo build_discovered_model(const std::string& provider,
                                             const nlohmann::json& listing,
-                                            const nlohmann::json* model_info);
+                                            const nlohmann::json* model_info,
+                                            const std::vector<std::string>& declared_labels = {});
 
     /// Parse a provider's model pricing as USD per 1M tokens. Returns {input, output};
     /// a component is -1 when the provider does not report it in USD.

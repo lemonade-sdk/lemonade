@@ -3126,12 +3126,16 @@ class EndpointTests(ServerTestBase):
 
     def test_012x_cloud_declared_models_without_a_listing(self):
         """A provider with no /models endpoint has nothing to discover, so the
-        models named in the install's `models` field are what gets registered.
-        Covers the count before and after declaring, the upstream id reaching
-        the provider unchanged, a listed model not being doubled by a
-        declaration, and `[]` clearing the list."""
+        models named in the install's `declared_models` field are what gets
+        registered. Covers the count before and after declaring, declared
+        labels, the upstream id reaching the provider unchanged, a listed model
+        not being doubled by a declaration, and `[]` clearing the list."""
         provider = "nolisting"
-        declared = ["vendor.model-a", "vendor.model-b"]
+        declared = [
+            {"checkpoint": "vendor.model-a"},
+            {"checkpoint": "vendor.model-b", "labels": ["vision"]},
+        ]
+        declared_names = sorted(f"{provider}.{m['checkpoint']}" for m in declared)
         seen_models = []
 
         def chat_response(req):
@@ -3168,15 +3172,18 @@ class EndpointTests(ServerTestBase):
                 f"{self.base_url}/install", json=body, timeout=TIMEOUT_DEFAULT
             )
 
-        def listed_ids():
+        def listed():
             models = requests.get(
                 f"{self.base_url}/models", timeout=TIMEOUT_DEFAULT
             ).json()
-            return [
-                m["id"]
+            return {
+                m["id"]: m
                 for m in models.get("data", [])
                 if m["id"].startswith(f"{provider}.")
-            ]
+            }
+
+        def listed_ids():
+            return list(listed())
 
         base_url, stop_provider = self._start_mock_cloud_provider(
             [], chat_handler=chat_response, serve_models=False
@@ -3193,16 +3200,19 @@ class EndpointTests(ServerTestBase):
         try:
             resp = install(base_url)
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertEqual(resp.json()["models"], [])
+            self.assertEqual(resp.json()["declared_models"], [])
             self.assertEqual(resp.json()["models_discovered"], 0)
 
-            resp = install(base_url, models=declared)
+            resp = install(base_url, declared_models=declared)
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["declared_models"], declared)
             self.assertEqual(resp.json()["models_discovered"], 2)
-            self.assertEqual(
-                sorted(listed_ids()), sorted(f"{provider}.{m}" for m in declared)
+            registered = listed()
+            self.assertEqual(sorted(registered), declared_names)
+            self.assertNotIn(
+                "vision", registered[f"{provider}.vendor.model-a"]["labels"]
             )
+            self.assertIn("vision", registered[f"{provider}.vendor.model-b"]["labels"])
 
             resp = requests.post(
                 f"{self.base_url}/chat/completions",
@@ -3216,15 +3226,15 @@ class EndpointTests(ServerTestBase):
             self.assertEqual(resp.json()["choices"][0]["message"]["content"], "pong")
             self.assertEqual(seen_models, ["vendor.model-b"])
 
-            # A re-install that omits `models` keeps the declared list.
+            # A re-install that omits `declared_models` keeps the declared list.
             resp = install(base_url)
-            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["declared_models"], declared)
 
             info = requests.get(
                 f"{self.base_url}/system-info", timeout=TIMEOUT_DEFAULT
             ).json()
             entry = next(p for p in info["cloud"]["providers"] if p["name"] == provider)
-            self.assertEqual(entry["models"], declared)
+            self.assertEqual(entry["declared_models"], declared)
 
             # Against a provider that lists model-a, declaring it adds nothing.
             resp = install(listing_url)
@@ -3234,20 +3244,28 @@ class EndpointTests(ServerTestBase):
 
             # Every refused list leaves the declared one as it was.
             for refused in (
-                ["has space"],
-                ["foo", f"{provider}/foo"],
-                ["text-embedding-3-small"],
+                [{"checkpoint": "has space"}],
+                [{"checkpoint": "foo"}, {"checkpoint": f"{provider}/foo"}],
+                [{"checkpoint": "foo"}, {"checkpoint": "foo"}],
+                [{"checkpoint": "text-embedding-3-small"}],
+                [{"checkpoint": "foo", "labels": ["embeddings"]}],
+                [{"checkpoint": "foo", "labels": ["two words"]}],
+                [{"checkpoint": "foo", "labels": "vision"}],
+                [{"checkpoint": "foo", "recipe": "cloud"}],
+                [{"labels": ["vision"]}],
+                [{"checkpoint": 7}],
+                ["vendor.model-a"],
                 [7],
                 "vendor.model-a",
             ):
-                resp = install(base_url, models=refused)
+                resp = install(base_url, declared_models=refused)
                 self.assertEqual(resp.status_code, 400, f"{refused}: {resp.text}")
             resp = install(base_url)
-            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["declared_models"], declared)
 
-            resp = install(base_url, models=[])
+            resp = install(base_url, declared_models=[])
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertEqual(resp.json()["models"], [])
+            self.assertEqual(resp.json()["declared_models"], [])
             self.assertEqual(resp.json()["models_discovered"], 0)
             self.assertEqual(listed_ids(), [])
         finally:
@@ -3268,7 +3286,10 @@ class EndpointTests(ServerTestBase):
         """Declared models are read back from config.json on startup, so a
         provider with no /models endpoint still has its models after a restart."""
         provider = "startupdeclared"
-        declared = ["vendor.model-a", "vendor.model-b"]
+        declared = [
+            {"checkpoint": "vendor.model-a"},
+            {"checkpoint": "vendor.model-b", "labels": ["vision"]},
+        ]
 
         base_url, stop_provider = self._start_mock_cloud_provider(
             [], serve_models=False
@@ -3281,7 +3302,7 @@ class EndpointTests(ServerTestBase):
                     "name": provider,
                     "base_url": base_url,
                     "allow_insecure_http": True,
-                    "models": declared,
+                    "declared_models": declared,
                 }
             ]
         }
@@ -3301,12 +3322,16 @@ class EndpointTests(ServerTestBase):
                 headers=headers,
                 timeout=TIMEOUT_DEFAULT,
             ).json()
-            ids = sorted(
-                m["id"]
+            registered = {
+                m["id"]: m
                 for m in models.get("data", [])
                 if m["id"].startswith(f"{provider}.")
+            }
+            self.assertEqual(
+                sorted(registered),
+                sorted(f"{provider}.{m['checkpoint']}" for m in declared),
             )
-            self.assertEqual(ids, sorted(f"{provider}.{m}" for m in declared))
+            self.assertIn("vision", registered[f"{provider}.vendor.model-b"]["labels"])
         print("[OK] Declared cloud models are registered on startup")
 
     def _install_declaring_provider(self, provider, base_url, **extra):
@@ -3346,7 +3371,7 @@ class EndpointTests(ServerTestBase):
         for a key the provider refused, with or without declared models. An id
         the provider lists as something other than a chat model stays out."""
         provider = "overruled"
-        declared = ["vendor.model-a", "vendor.model-b"]
+        declared = [{"checkpoint": "vendor.model-a"}, {"checkpoint": "vendor.model-b"}]
 
         rejecting_url, stop_rejecting = self._start_mock_cloud_provider(
             [], models_status=401
@@ -3357,10 +3382,10 @@ class EndpointTests(ServerTestBase):
         self._remove_cloud_provider(provider)
         try:
             resp = self._install_declaring_provider(
-                provider, rejecting_url, models=declared
+                provider, rejecting_url, declared_models=declared
             )
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["declared_models"], declared)
             self.assertEqual(resp.json()["models_discovered"], 0)
             self.assertEqual(self._registered_cloud_ids(provider), [])
 
@@ -3378,7 +3403,7 @@ class EndpointTests(ServerTestBase):
 
             resp = self._install_declaring_provider(provider, listing_url)
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertEqual(resp.json()["models"], declared)
+            self.assertEqual(resp.json()["declared_models"], declared)
             self.assertEqual(resp.json()["models_discovered"], 1)
             self.assertEqual(
                 self._registered_cloud_ids(provider), [f"{provider}.vendor.model-b"]
@@ -3392,7 +3417,8 @@ class EndpointTests(ServerTestBase):
     def test_012za_cloud_redeclared_id_reaches_a_loaded_model(self):
         """`foo` and `<provider>/foo` register under one name. Replacing one
         with the other changes the upstream id behind a model that may already
-        be loaded, and the next request has to carry the new id."""
+        be loaded, and the next request has to carry the new id, also when the
+        provider's key was cleared in between."""
         provider = "rebound"
         public_name = f"{provider}.foo"
         seen_models = []
@@ -3434,19 +3460,34 @@ class EndpointTests(ServerTestBase):
         )
         self._remove_cloud_provider(provider)
         try:
-            resp = self._install_declaring_provider(provider, base_url, models=["foo"])
+            resp = self._install_declaring_provider(
+                provider, base_url, declared_models=[{"checkpoint": "foo"}]
+            )
             self.assertEqual(resp.status_code, 200, resp.text)
             self.assertEqual(self._registered_cloud_ids(provider), [public_name])
             chat()
             self.assertEqual(seen_models, ["foo"])
 
             resp = self._install_declaring_provider(
-                provider, base_url, models=[f"{provider}/foo"]
+                provider, base_url, declared_models=[{"checkpoint": f"{provider}/foo"}]
             )
             self.assertEqual(resp.status_code, 200, resp.text)
             self.assertEqual(self._registered_cloud_ids(provider), [public_name])
             chat()
             self.assertEqual(seen_models, ["foo", f"{provider}/foo"])
+
+            # Clearing the key drops the model's row and leaves it loaded.
+            resp = requests.delete(
+                f"{self.base_url}/cloud/auth/{provider}", timeout=TIMEOUT_DEFAULT
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(self._registered_cloud_ids(provider), [])
+            resp = self._install_declaring_provider(
+                provider, base_url, declared_models=[{"checkpoint": "foo"}]
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            chat()
+            self.assertEqual(seen_models, ["foo", f"{provider}/foo", "foo"])
         finally:
             stop_provider()
             self._remove_cloud_provider(provider)
