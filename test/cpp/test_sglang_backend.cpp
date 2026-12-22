@@ -506,6 +506,10 @@ void test_remove_store() {
         auto install = FileLock::try_acquire(layout.lock_file(), true);
         expect_throws([&] { remove_store(layout); }, "install", "an uninstall refuses during an install");
     }
+    expect(hold_env("SGLang", running) != nullptr, "a server can hold an installed environment");
+    fs::remove(running / kReadyMarker);
+    expect_throws([&] { hold_env("SGLang", running); }, "is being replaced",
+                  "a server cannot start from an environment that is being removed");
     remove_store(layout);
     expect(!fs::exists(layout.root), "an uninstall removes every environment once released");
 
@@ -1194,6 +1198,7 @@ struct FakeEnv {
         write_text(interpreter, "#!/bin/sh\nexec '" + python + "' '" +
                                     (dir.path / "fake_sglang.py").string() + "' \"$@\"\n");
         fs::permissions(interpreter, fs::perms::owner_all);
+        write_text(env_dir / kReadyMarker, "{}");
     }
 
     LaunchPlan plan(int port, const std::string& mode) const {

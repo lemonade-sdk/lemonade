@@ -834,6 +834,7 @@ void remove_store(const Layout& layout) {
     }
     // Every lock is taken before anything is removed, so a refusal leaves the
     // store as it was, and no server can start from an environment meanwhile.
+    std::vector<fs::path> envs;
     std::vector<std::unique_ptr<FileLock>> held;
     for (fs::directory_iterator it(layout.envs(), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_directory()) continue;
@@ -843,12 +844,19 @@ void remove_store(const Layout& layout) {
             throw std::runtime_error("The environment " + path_to_utf8(it->path()) +
                                      " is in use by a running server; unload its models first");
         }
+        envs.push_back(it->path());
         held.push_back(std::move(lock));
     }
     if (ec && ec != std::errc::no_such_file_or_directory) {
         throw std::runtime_error("Cannot list " + path_to_utf8(layout.envs()) + ": " + ec.message());
     }
     fs::remove(layout.active_file(), ec);
+    // hold_env refuses an environment without its marker, also once its lock is
+    // free again.
+    for (const fs::path& env : envs) {
+        remove_all_retrying(env / kReadyMarker, ec);
+        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(env) + ": " + ec.message());
+    }
 #ifdef _WIN32
     // An open file cannot be relied on to be removable.
     held.clear();
@@ -976,7 +984,8 @@ std::unique_ptr<FileLock> hold_env(const std::string& product, const fs::path& e
     } catch (const std::runtime_error& e) {
         throw ConfigurationException(e.what());
     }
-    if (!lock) {
+    std::error_code ec;
+    if (!lock || !fs::exists(env_dir / kReadyMarker, ec)) {
         throw ConfigurationException("The " + product + " environment " + path_to_utf8(env_dir) +
                                      " is being replaced; load the model again");
     }
