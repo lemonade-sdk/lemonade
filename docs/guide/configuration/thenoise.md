@@ -39,7 +39,7 @@ This is for testing a TheNoise version before its release. It needs a Lemonade s
    - `rocm`, a package Torch requires and AMD publishes only as source
    - `lemonade-triton-hip`, the piece of Triton that would otherwise be compiled on the user's machine and need a C compiler there
 
-   Torch, ROCm and comfy-kitchen have the versions named in the checkout's `build-scripts/build_portable.sh`. Other packages take the versions `sglang:rocm` pins, where TheNoise allows them. The build stops if the checkout's launcher sets a variable that Lemonade does not know. Expect a download of about 2 GB, kept in `thenoise-gfx1151-work` for the next build.
+   Torch, ROCm and comfy-kitchen have the versions named in the checkout's `build-scripts/build_portable.sh`. Other packages take the versions `sglang:rocm` pins, where TheNoise allows them. The build stops if the checkout's launcher sets a variable that Lemonade does not know. The first build downloads several GB, kept in `thenoise-gfx1151-work`. Later builds still read about 3 GB from AMD's index, because it lists no hashes and uv computes them itself.
 
 2. Copy the directory to `thenoise-local` in Lemonade's cache directory: `~/.cache/lemonade/thenoise-local` for a `lemond` run by your user, `/var/cache/lemonade/thenoise-local` for the systemd service. To use another location, start `lemond` with `LEMONADE_THENOISE_ROCM_PROFILE` set to the directory or to its `lemonade-profile.json`. The variable takes precedence.
 
@@ -49,8 +49,15 @@ To return to the published build, remove `thenoise-local` or unset the variable,
 
 ## Publish a build
 
-1. Build the directory of each GPU family with `--base-url` set to where its wheels will be published, such as `https://github.com/lemonade-sdk/thenoise/releases/download/<tag>`. This also writes `lemonade-profile-<family>.json`, which names every wheel by URL.
-2. Test the directory on the hardware, then publish the wheels.
+1. Check out the TheNoise release, download its `thenoise` wheel, and build the directory of each GPU family with both. `--base-url` names where the wheels will be published. With it, the tool also writes `lemonade-profile-<family>.json`, which names every wheel by URL:
+
+   ```bash
+   python3 tools/thenoise_rocm_profile.py build --source ../thenoise --target gfx1151 --out thenoise-gfx1151 \
+     --wheel thenoise-0.21.0-py3-none-any.whl \
+     --base-url https://github.com/lemonade-sdk/thenoise/releases/download/<tag>
+   ```
+
+2. Test the directory on the hardware, then add the `rocm` and `lemonade-triton-hip` wheels to that release. They are the same files for every GPU family.
 3. Pin each profile. This downloads every wheel and checks its SHA-256 and size:
 
    ```bash

@@ -210,6 +210,9 @@ class Uv:
             "UV_NO_CONFIG": "1",
             "UV_CACHE_DIR": str(work / "cache"),
             "UV_PYTHON_INSTALL_DIR": str(work / "python"),
+            # All GPU families share one release, where a file name exists once, so
+            # building a wheel again must give the same bytes (this is 1980-01-01).
+            "SOURCE_DATE_EPOCH": "315532800",
         }
 
     def __call__(self, *args, **kwargs):
@@ -405,6 +408,8 @@ def build_glue(uv, python, triton, rocm_core, out):
         run(
             *(os.environ.get("CC", "gcc"), driver, "-O3", "-shared", "-fPIC"),
             *("-Wno-psabi", "-s", "-o", glue, f"-I{temp}/{amd}include", f"-I{include}"),
+            # assert() embeds source paths, which differ on every build machine.
+            *(f"-ffile-prefix-map={temp}=.", f"-ffile-prefix-map={include}=python"),
         )
         license_file = next((m for m in members if m.endswith("/LICENSE")), None)
         package = GLUE.replace("-", "_")
@@ -453,6 +458,14 @@ def build_wheel(uv, source, python, out):
     return built
 
 
+def released_wheel(source, wheel, out):
+    """Take the wheel TheNoise released instead of building one from the checkout."""
+    project = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    if wheel.name != f"thenoise-{project['version']}-py3-none-any.whl":
+        raise ProfileError(f"{wheel.name}: the checkout is {project['version']}")
+    return Path(shutil.copy2(wheel, out))
+
+
 def write_dist(out, profile, base_url):
     def store(name, content):
         (out / name).write_text(json.dumps(content, indent=2) + "\n")
@@ -471,7 +484,7 @@ def write_dist(out, profile, base_url):
     )
 
 
-def build(source, target, out, work, base_url=None):
+def build(source, target, out, work, base_url=None, wheel=None):
     if out.exists() and any(out.iterdir()):
         raise ProfileError(f"{out} is not empty")
     out.mkdir(parents=True, exist_ok=True)
@@ -482,7 +495,10 @@ def build(source, target, out, work, base_url=None):
     extras = device_extras(target, pins)
     uv = Uv(work)
     python = uv.newest_python(pins.get("PYVER", "3.14"))
-    built = [build_wheel(uv, source, python, out)]
+    if wheel:
+        built = [released_wheel(source, wheel, out)]
+    else:
+        built = [build_wheel(uv, source, python, out)]
     packages = resolve(
         *(uv, work, python, pins["TORCH_INDEX"]),
         [
@@ -552,6 +568,11 @@ def main(argv=None):
         help="uv, its cache and downloads, kept for the next build (default: OUT-work)",
     )
     build_cmd.add_argument(
+        "--wheel",
+        type=Path,
+        help="the thenoise wheel released for this checkout (default: build one)",
+    )
+    build_cmd.add_argument(
         "--base-url",
         help="where the built wheels will be published; also writes the profile to pin",
     )
@@ -564,7 +585,9 @@ def main(argv=None):
     try:
         if args.command == "build":
             work = args.work or args.out.with_name(args.out.name + "-work")
-            profile = build(args.source, args.target, args.out, work, args.base_url)
+            profile = build(
+                *(args.source, args.target, args.out, work, args.base_url, args.wheel)
+            )
         elif args.command == "check":
             profile = check_dist(args.dist)
         else:
