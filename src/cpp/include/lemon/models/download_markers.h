@@ -5,6 +5,8 @@
 namespace lemon {
 namespace models {
 
+inline constexpr char kDownloadManifest[] = ".download_manifest.json";
+
 // What stands between bytes on disk and calling them complete: the manifest an interrupted
 // multi-file download leaves at its snapshot root, or a .partial beside a single file. A
 // .partial elsewhere in a directory checkpoint belongs to no running download and is

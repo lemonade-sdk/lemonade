@@ -23,9 +23,7 @@ struct ModelInfo;
 
 namespace models {
 
-class FetchableRepository;
 class ModelStore;
-struct ArtifactRef;
 
 class ArtifactSourceResolver;
 class ModelArtifactStore;
@@ -67,9 +65,8 @@ class ModelIngest : public ArtifactFetchService {
     RegistryId download_source_for(const ModelInfo& info) const override;
 
     void fetch_registry_artifacts(const ModelInfo& info, DownloadProgressCallback progress,
-                                  const utils::CancelToken& cancel) override;
-
-    std::unique_ptr<FetchableRepository> repository_for(const ArtifactRef& ref) const override;
+                                  const utils::CancelToken& cancel,
+                                  RegistryPlanProvider* provider = nullptr) override;
 
     // Why a `collection.omni` / `collection.router` definition cannot be registered,
     // in the words the caller returns; empty when it can.
@@ -97,7 +94,8 @@ class ModelIngest : public ArtifactFetchService {
     // Fetch an already-registered model, serialized per checkpoint repository.
     void fetch_model(const ModelInfo& info, bool do_not_upgrade,
                      DownloadProgressCallback progress,
-                     const utils::CancelToken& cancel = utils::CancelToken());
+                     const utils::CancelToken& cancel = utils::CancelToken(),
+                     RegistryPlanProvider* provider = nullptr);
 
     // Disk state only: no request, no registration.
     void populate_from_cached_manifest(ModelInfo& info);  // forwards to the collection unit
@@ -118,7 +116,7 @@ class ModelIngest : public ArtifactFetchService {
               const utils::CancelToken& cancel, bool allow_backend_args);
 
     void download_from_registry(const ModelInfo& info, DownloadProgressCallback progress_callback,
-                                const utils::CancelToken& cancel) const;
+                                const utils::CancelToken& cancel, RegistryPlanProvider* provider) const;
     void download_from_manifest(const nlohmann::json& manifest,
                                 std::map<std::string, std::string>& headers,
                                 DownloadProgressCallback progress_callback,
