@@ -1974,7 +1974,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                                  && final_result.http_code != 408
                                  && final_result.http_code != 429
                                  && !(options.retry_forbidden && final_result.http_code == 403));
-        if (is_permanent_4xx) {
+        if (is_permanent_4xx && !final_result.io_error) {
             LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
             if (path_exists(partial_path_fs)) {
                 std::error_code remove_ec;
