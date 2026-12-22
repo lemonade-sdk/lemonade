@@ -3234,6 +3234,7 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_PARSER_TEST_SRC}")
     )
     target_include_directories(test_routing_policy_parser PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server
         ${CMAKE_CURRENT_SOURCE_DIR}/test/cpp
         ${CMAKE_CURRENT_BINARY_DIR}/include
     )

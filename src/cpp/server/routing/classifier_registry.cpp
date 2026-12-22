@@ -1,6 +1,7 @@
 #include "lemon/routing_policy.h"
 #include "routing_internal.h"
 
+#include <string>
 #include <vector>
 
 namespace lemon {
@@ -16,6 +17,14 @@ const std::vector<ClassifierTypeDescriptor>& classifier_types() {
         cost_classifier_type(),
     };
     return types;
+}
+
+const std::vector<std::string>& reserved_classifier_types() {
+    static const std::vector<std::string> names = {
+        "pii_detection", "prompt_safety", "language_detection",
+        "domain_classification", "complexity", "sentiment",
+    };
+    return names;
 }
 
 const ClassifierTypeDescriptor* find_classifier_type(const std::string& type) {

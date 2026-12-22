@@ -6,7 +6,9 @@
 #include "fake_classifier_services.h"
 #include "lemon/routing_policy.h"
 #include "lemon/routing_policy_parser.h"
+#include "routing/routing_internal.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -15,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #ifndef ROUTING_FIXTURE_DIR
 #define ROUTING_FIXTURE_DIR "test/cpp/fixtures/routing"
@@ -552,6 +555,78 @@ static void test_schema_parser_key_parity() {
                schema_property_keys(schema["$defs"]["metadata_match"]["properties"]));
 }
 
+// The schema is written by hand until it is generated from the registry, so this
+// test is what keeps the two lists of classifier types equal.
+static std::vector<std::string> registry_schema_mismatches(const json& schema) {
+    using namespace lemon::routing_internal;
+    std::vector<std::string> problems;
+    const json& classifier = schema["$defs"]["classifier"];
+    std::set<std::string> enum_types;
+    for (const auto& t : classifier["properties"]["type"]["enum"]) {
+        enum_types.insert(t.get<std::string>());
+    }
+    std::set<std::string> blocks;
+    std::set<std::string> schema_window;
+    for (const auto& rule : classifier.value("allOf", json::array())) {
+        const json& when = rule.value("if", json::object());
+        if (when.contains("properties") && when["properties"].contains("type") &&
+            when["properties"]["type"].contains("const")) {
+            blocks.insert(when["properties"]["type"]["const"].get<std::string>());
+        }
+        if (when.value("required", json::array()) == json::array({"on_truncation"})) {
+            for (const auto& t : rule["then"]["properties"]["type"]["enum"]) {
+                schema_window.insert(t.get<std::string>());
+            }
+        }
+    }
+    std::set<std::string> registry;
+    std::set<std::string> registry_window;
+    for (const auto& d : classifier_types()) {
+        registry.insert(d.type);
+        if (d.reads_token_window) registry_window.insert(d.type);
+        if (!enum_types.count(d.type)) problems.push_back(d.type + ": not in the schema type enum");
+        if (!blocks.count(d.type)) problems.push_back(d.type + ": no if/then block in the schema");
+    }
+    const auto& reserved = reserved_classifier_types();
+    for (const auto& t : enum_types) {
+        const bool is_reserved = std::find(reserved.begin(), reserved.end(), t) != reserved.end();
+        if (!registry.count(t) && !is_reserved) {
+            problems.push_back(t + ": in the schema enum, but neither registered nor reserved");
+        }
+        if (registry.count(t) && is_reserved) problems.push_back(t + ": registered and reserved");
+    }
+    if (registry_window != schema_window) {
+        problems.push_back("the types that accept on_truncation differ from the schema");
+    }
+    return problems;
+}
+
+static void test_classifier_registry_matches_schema() {
+    const json schema = load_json_file(ROUTING_SCHEMA_FILE);
+    const std::vector<std::string> problems = registry_schema_mismatches(schema);
+    check("classifier registry matches the schema", problems.empty());
+    for (const auto& p : problems) std::printf("  %s\n", p.c_str());
+
+    // The comparison itself must notice drift in each list it reads.
+    json missing_type = schema;
+    auto& types = missing_type["$defs"]["classifier"]["properties"]["type"]["enum"];
+    types.erase(std::find(types.begin(), types.end(), json("cost")));
+    json extra_type = schema;
+    extra_type["$defs"]["classifier"]["properties"]["type"]["enum"].push_back("not_a_type");
+    json window = schema;
+    for (auto& rule : window["$defs"]["classifier"]["allOf"]) {
+        if (rule["if"].value("required", json::array()) == json::array({"on_truncation"})) {
+            rule["then"]["properties"]["type"]["enum"].push_back("llm");
+        }
+    }
+    check("a type missing from the schema enum is reported",
+          !registry_schema_mismatches(missing_type).empty());
+    check("an unknown type in the schema enum is reported",
+          !registry_schema_mismatches(extra_type).empty());
+    check("a different on_truncation type list is reported",
+          !registry_schema_mismatches(window).empty());
+}
+
 // collect_policy_helper_models is the residency seam: it must return exactly the
 // backend models a policy's classifiers keep resident (the routing-helper set),
 // as the sorted, de-duplicated union across classifiers — and must exclude the
@@ -714,6 +789,7 @@ int main() {
     test_inline_component_type_regression_pair();
     test_on_truncation_validation();
     test_schema_parser_key_parity();
+    test_classifier_registry_matches_schema();
     test_collect_policy_helper_models();
 
     if (g_failures == 0) {

@@ -72,6 +72,8 @@ struct ClassifierTypeDescriptor {
 // self-registering objects, which a linker can drop from a static library.
 const std::vector<ClassifierTypeDescriptor>& classifier_types();
 const ClassifierTypeDescriptor* find_classifier_type(const std::string& type);
+// Names the schema allows that no type implements yet.
+const std::vector<std::string>& reserved_classifier_types();
 
 ClassifierTypeDescriptor model_classifier_type();
 ClassifierTypeDescriptor zero_shot_classifier_type();

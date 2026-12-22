@@ -91,9 +91,8 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
                                                            expose_request_features});
     }
 
-    if (type == "pii_detection" || type == "prompt_safety" ||
-        type == "language_detection" || type == "domain_classification" ||
-        type == "complexity" || type == "sentiment") {
+    const auto& reserved = reserved_classifier_types();
+    if (std::find(reserved.begin(), reserved.end(), type) != reserved.end()) {
         throw std::invalid_argument("classifier type not implemented yet: " + type);
     }
 
