@@ -340,6 +340,8 @@ EnvVars uv_env(const SharedTools& tools) {
         {"UV_NO_CONFIG", "1"},
         {"UV_NO_PROGRESS", "1"},
         {"UV_PYTHON_DOWNLOADS", "automatic"},
+        // Stores equal files of different wheels once, such as those of two ROCm releases.
+        {"UV_PREVIEW_FEATURES", "content-addressed-cache"},
         {"UV_CACHE_DIR", path_to_utf8(tools.cache())},
         {"UV_PYTHON_INSTALL_DIR", path_to_utf8(tools.pythons())},
     };
@@ -535,8 +537,8 @@ void install_wheels(const fs::path& uv, const SharedTools& tools, const fs::path
                     const std::string& tag) {
     const fs::path requirements = env_dir / "requirements.txt";
     write_file_atomically(requirements, requirements_text(wheels));
-    // Hard links share a wheel's files with the cache and with every other
-    // environment that installs it. At run time packages only add files
+    // Hard links share a file with the cache and with every other environment
+    // that has the same file. At run time packages only add files
     // (bytecode, JIT builds), which are never shared.
     run_step(uv,
              {"pip", "install", "--python", path_to_utf8(env_python(env_dir)), "--no-deps",

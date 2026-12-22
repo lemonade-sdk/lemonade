@@ -21,7 +21,7 @@ To run your own TheNoise build, set `thenoise.rocm_bin` to the path of its `bin`
 
 ### What it shares with other backends
 
-An environment hard-links its files from the wheel cache in `bin/uv` in Lemonade's cache directory. A wheel that two backends pin at the same URL is downloaded and stored once. The largest wheels are Torch, Triton and the ROCm SDK, so most of the saving needs `thenoise:rocm` and `sglang:rocm` to pin the same ROCm release, Torch version and Python version. `lemonade backends uninstall thenoise:rocm` keeps `bin/uv`; delete it to reclaim the space once no backend uses it.
+An environment hard-links its files from the wheel cache in `bin/uv` in Lemonade's cache directory. A wheel that two backends pin at the same URL is downloaded and stored once. Equal files of different wheels are stored once too, such as a tool that did not change between two versions of Triton. Most of the space goes to Torch and the ROCm SDK, whose large files differ in every release. So the real saving comes when `thenoise:rocm` and `sglang:rocm` pin the same ROCm, Torch and Python versions. `lemonade backends uninstall thenoise:rocm` keeps `bin/uv`; delete it to reclaim the space once no backend uses it.
 
 ## Install from a wheel directory
 
