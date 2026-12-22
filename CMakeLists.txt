@@ -244,6 +244,7 @@ set(LEMON_BACKENDS
     "onnxruntime|onnxruntime"
     "trellis|trellis"
     "openmoss|openmoss"
+    "sglang|sglang"
 )
 
 # ============================================================
@@ -1190,7 +1191,9 @@ set(LEMON_BACKEND_DESCRIPTOR_SOURCES
 set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_ops.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/openai_proxy_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/python_env.cpp)
 foreach(_backend_entry ${LEMON_BACKENDS})
     string(REPLACE "|" ";" _backend_parts "${_backend_entry}")
     list(GET _backend_parts 1 _backend_stem)
@@ -1268,6 +1271,9 @@ if(WIN32)
     # Reports HIP's device order to the server; it must sit beside lemond.exe
     # and LemonadeServer.exe, which look for it in their own directory.
     add_executable(lemonade-hip-probe src/cpp/hip_probe/main.cpp)
+    if(MINGW)
+        target_link_options(lemonade-hip-probe PRIVATE -municode)
+    endif()
     target_compile_definitions(lemonade-hip-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
     set_target_properties(lemonade-hip-probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -2476,6 +2482,18 @@ if(BUILD_TESTING AND EXISTS "${_ARCHIVE_PLATFORM_TEST_SRC}")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
     )
     add_cpp_ci_test(ArchivePlatformTest CI ON COMMAND test_archive_platform)
+endif()
+
+# How a Windows GPU-counter sample maps to npu_percent: idle vs unavailable.
+set(_NPU_UTILIZATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_npu_utilization.cpp")
+if(BUILD_TESTING AND EXISTS "${_NPU_UTILIZATION_TEST_SRC}")
+    add_executable(test_npu_utilization
+        test/cpp/test_npu_utilization.cpp
+    )
+    target_include_directories(test_npu_utilization PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    add_cpp_ci_test(NpuUtilizationTest CI ON COMMAND test_npu_utilization)
 endif()
 
 # cmd.exe command-line construction used by the Windows run_command().
@@ -3928,6 +3946,24 @@ if(BUILD_TESTING AND EXISTS "${_GPU_MEMORY_SELECTION_TEST_SRC}")
     add_cpp_ci_test(GpuMemorySelectionTest CI ON COMMAND test_gpu_memory_selection)
 endif()
 
+# Builds the Linux sampler on its own: the test runs itself as a process tree
+# and needs nothing else from the server.
+set(_PROCESS_MEMORY_LINUX_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_process_memory_linux.cpp"
+)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_PROCESS_MEMORY_LINUX_TEST_SRC}")
+    add_executable(test_process_memory_linux
+        test/cpp/test_process_memory_linux.cpp
+        src/cpp/server/platform/process_memory_linux.cpp
+    )
+    target_include_directories(test_process_memory_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+    )
+    target_link_libraries(test_process_memory_linux PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    include(CTest)
+    add_cpp_ci_test(ProcessMemoryLinuxTest CI ON COMMAND test_process_memory_linux)
+endif()
+
 set(_TELEMETRY_HELPERS_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_telemetry_helpers.cpp")
 if(BUILD_TESTING AND EXISTS "${_TELEMETRY_HELPERS_TEST_SRC}")
     add_executable(test_telemetry_helpers test/cpp/test_telemetry_helpers.cpp)
@@ -4199,6 +4235,22 @@ if(BUILD_TESTING AND EXISTS "${_VLLM_CDNA_TEST_SRC}")
     else()
         add_cpp_ci_test(VllmCdnaGatingTest CI OFF COMMAND test_vllm_cdna_gating)
     endif()
+endif()
+
+# sglang:rocm: profile validation, the locked-environment install state machine,
+# device/argument policy, and a launch/proxy/unload cycle against a fake child.
+set(_SGLANG_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_sglang_backend.cpp")
+if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_executable(test_sglang_backend test/cpp/test_sglang_backend.cpp)
+    target_link_libraries(test_sglang_backend PRIVATE lemonade-server-core)
+    target_compile_definitions(test_sglang_backend PRIVATE
+        SGLANG_PROFILE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/fixtures/sglang_profiles.json"
+    )
+    add_dependencies(test_sglang_backend copy_resources)
+    add_cpp_ci_test(SGLangBackendTest CI ON
+        COMMAND test_sglang_backend ${Python3_EXECUTABLE}
+        TIMEOUT 300)
 endif()
 
 # llamacpp gfx950 (MI350) install gate: only the Linux + stable-channel asset is

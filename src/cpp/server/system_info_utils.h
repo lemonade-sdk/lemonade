@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 #include <string>
 #include <utility>
@@ -518,21 +519,75 @@ inline std::vector<HipProbeDevice> parse_hip_probe_output(const std::string& out
     return devices;
 }
 
-// Matches on bus, device and function only: Windows reports no PCI domain.
+// Windows display discovery reports bus, device and function, but not the domain.
+inline std::string windows_pci_address_without_domain(std::string id) {
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t colon = id.find(':');
+    return colon != std::string::npos && id.find(':', colon + 1) != std::string::npos
+        ? id.substr(colon + 1) : id;
+}
+
 inline int hip_index_for_pci_bus_id(const std::vector<HipProbeDevice>& devices,
                                     const std::string& pci_bus_id) {
-    auto without_domain = [](std::string id) {
-        std::transform(id.begin(), id.end(), id.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const size_t colon = id.find(':');
-        return colon != std::string::npos && id.find(':', colon + 1) != std::string::npos
-            ? id.substr(colon + 1) : id;
-    };
-    const std::string wanted = without_domain(pci_bus_id);
+    const std::string wanted = windows_pci_address_without_domain(pci_bus_id);
     for (const auto& device : devices) {
-        if (!wanted.empty() && without_domain(device.pci_bus_id) == wanted) return device.hip_index;
+        if (!wanted.empty() && windows_pci_address_without_domain(device.pci_bus_id) == wanted) {
+            return device.hip_index;
+        }
     }
     return -1;
+}
+
+inline void validate_windows_rocm_pci_selector(const std::string& selection) {
+    const size_t start = selection.compare(0, 5, "0000:") == 0 ? 5 : 0;
+    const auto hex = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    };
+    // bb:dd.f has an 8-bit bus, a 5-bit device and a 3-bit function.
+    if (selection.size() != start + 7 ||
+        !hex(selection[start]) || !hex(selection[start + 1]) || selection[start + 2] != ':' ||
+        (selection[start + 3] != '0' && selection[start + 3] != '1') ||
+        !hex(selection[start + 4]) || selection[start + 5] != '.' ||
+        selection[start + 6] < '0' || selection[start + 6] > '7') {
+        throw std::invalid_argument("Expected one Windows PCI address as 0000:bb:dd.f or bb:dd.f");
+    }
+}
+
+// Unlike the telemetry hint, an explicit launch pin must not pick the first
+// match when two devices have the same bus address in different PCI domains.
+inline std::string llamacpp_rocm_device_for_pci(const std::vector<HipProbeDevice>& devices,
+                                               const std::vector<std::string>& windows_pci_ids,
+                                               const std::string& selection) {
+    validate_windows_rocm_pci_selector(selection);
+    const auto wanted = windows_pci_address_without_domain(selection);
+    // Windows supplies a synthetic domain. Count matches in the physical
+    // inventory too: a HIP visibility filter can hide one of two PCI twins.
+    const auto physical_matches = std::count_if(
+        windows_pci_ids.begin(), windows_pci_ids.end(),
+        [&wanted](const std::string& pci) { return windows_pci_address_without_domain(pci) == wanted; });
+    if (physical_matches != 1) {
+        throw std::invalid_argument("Selected AMD GPU " + selection +
+                                    " does not identify exactly one physical PCI device on Windows; "
+                                    "use a llama.cpp ROCm device name instead");
+    }
+
+    int index = -1;
+    for (const auto& device : devices) {
+        if (device.hip_index < 0 || windows_pci_address_without_domain(device.pci_bus_id) != wanted) {
+            continue;
+        }
+        if (index >= 0) {
+            throw std::invalid_argument("Selected AMD GPU " + selection +
+                                        " matches more than one ROCm device");
+        }
+        index = device.hip_index;
+    }
+    if (index < 0) {
+        throw std::invalid_argument("Selected AMD GPU " + selection +
+                                    " is not visible to this llama.cpp ROCm runtime");
+    }
+    return "ROCm" + std::to_string(index);
 }
 
 // A container given all of /dev/kfd needs this index to run on the GPU it was sized

@@ -5,6 +5,8 @@
 #include <lemon/utils/cancel_token.h>
 
 #include <memory>
+#include <stdexcept>
+#include <string>
 
 namespace lemon {
 
@@ -13,12 +15,35 @@ struct ModelInfo;
 namespace models {
 
 struct ArtifactRef;
+struct DownloadPlan;
 class FetchableRepository;
+struct RepoListing;
 
-// The two things a backend needs while it fetches: which registry a model's bytes
-// come from, and the engine that writes them into the models directory. Handing
-// over this instead of the whole model layer keeps backend policy from reaching
-// into registry, cache and store state.
+struct RegistryPlanContext {
+    const FetchableRepository& repository;
+    const RepoListing& listing;
+    std::string snapshot;
+    std::string previous;
+    bool managed;
+    const utils::CancelToken& cancel;
+};
+
+class ArtifactIntegrityError : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+// Some repositories describe additional files in a manifest that must be fetched first.
+// A provider belongs to one pull. The engine executes both plans in the same snapshot.
+class RegistryPlanProvider {
+  public:
+    virtual ~RegistryPlanProvider() = default;
+    virtual bool managed_only() const = 0;
+    virtual DownloadPlan metadata(const RegistryPlanContext&) const = 0;
+    virtual DownloadPlan payload(const RegistryPlanContext&) = 0;
+    virtual void verify(const std::string& snapshot, const utils::CancelToken& cancel) const = 0;
+};
+
 class ArtifactFetchService {
   public:
     virtual ~ArtifactFetchService() = default;
@@ -30,10 +55,11 @@ class ArtifactFetchService {
     // The shared registry download: space check, transfer, verify, progress.
     virtual void fetch_registry_artifacts(const ModelInfo& info,
                                           DownloadProgressCallback progress,
-                                          const utils::CancelToken& cancel) = 0;
+                                          const utils::CancelToken& cancel,
+                                          RegistryPlanProvider* provider = nullptr) = 0;
 
-    // The resolver's repository for a ref, for a backend that lays out a repository's
-    // files itself. Never null; throws when the ref's registry has no repository.
+    // The resolver's repository for a ref, for a backend that reads a listing
+    // itself. Never null; throws when the ref's registry has no repository.
     virtual std::unique_ptr<FetchableRepository> repository_for(const ArtifactRef& ref) const = 0;
 };
 

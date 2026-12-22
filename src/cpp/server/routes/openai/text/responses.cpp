@@ -39,6 +39,10 @@ ordered_json response_schema() {
             "completed_at": {"type": "number", "description": "Unix timestamp of when the response completed, when the backend reports it."},
             "model": {"type": "string", "description": "The model that generated the response."},
             "status": {"type": "string", "description": "State of the response, such as `completed`."},
+            "incomplete_details": {
+                "type": ["object", "null"],
+                "description": "Details about why the response is incomplete, or `null` for a completed response."
+            },
             "output": {"type": "array", "items": {"type": "object"},
                        "description": "Output items; a message item carries its text in `content[].text`."},
             "usage": {

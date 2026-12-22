@@ -7,6 +7,8 @@
 #include <codecvt>
 #include <algorithm>
 #include <cstdio>
+#include <string_view>
+#include <cfgmgr32.h>
 // INITGUID must be defined before devpkey.h in exactly one .cpp to emit DEVPKEY symbols
 #include <initguid.h>
 #include <devpkey.h>
@@ -352,38 +354,75 @@ std::string get_driver_version_setupapi(const std::string& device_name_substr) {
     return result;
 }
 
+static std::string pci_bus_id(HDEVINFO dev_info, SP_DEVINFO_DATA& dev_data) {
+    // Numeric properties rather than DEVPKEY_Device_LocationInfo, whose
+    // "PCI bus 3, device 0, function 0" text is localized.
+    DEVPROPTYPE prop_type = 0;
+    UINT32 bus = 0;
+    UINT32 address = 0;
+    if (!SetupDiGetDevicePropertyW(dev_info, &dev_data, &DEVPKEY_Device_BusNumber, &prop_type,
+                                   reinterpret_cast<PBYTE>(&bus), sizeof(bus), nullptr, 0) ||
+        !SetupDiGetDevicePropertyW(dev_info, &dev_data, &DEVPKEY_Device_Address, &prop_type,
+                                   reinterpret_cast<PBYTE>(&address), sizeof(address), nullptr, 0)) {
+        return {};
+    }
+
+    // For PCI, the address is device << 16 | function.
+    char text[16];
+    snprintf(text, sizeof(text), "0000:%02x:%02x.%x", bus & 0xff,
+             (address >> 16) & 0x1f, address & 0x7);
+    return text;
+}
+
 std::string pci_bus_id_for_pnp_device(const std::string& pnp_device_id) {
-    if (pnp_device_id.rfind("PCI\\", 0) != 0) {
-        return "";
-    }
-    HDEVINFO dev_info = SetupDiCreateDeviceInfoList(NULL, NULL);
-    if (dev_info == INVALID_HANDLE_VALUE) {
-        return "";
-    }
+    if (pnp_device_id.rfind("PCI\\", 0) != 0) return {};
+    HDEVINFO dev_info = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+    if (dev_info == INVALID_HANDLE_VALUE) return {};
 
     std::string result;
     SP_DEVINFO_DATA dev_data = {};
     dev_data.cbSize = sizeof(SP_DEVINFO_DATA);
     const std::wstring instance_id = string_to_wstring(pnp_device_id);
-    if (SetupDiOpenDeviceInfoW(dev_info, instance_id.c_str(), NULL, 0, &dev_data)) {
-        // Numeric properties rather than DEVPKEY_Device_LocationInfo, whose
-        // "PCI bus 3, device 0, function 0" text is localized.
-        DEVPROPTYPE prop_type = 0;
-        UINT32 bus = 0;
-        UINT32 address = 0;
-        if (SetupDiGetDevicePropertyW(dev_info, &dev_data, &DEVPKEY_Device_BusNumber, &prop_type,
-                                      reinterpret_cast<PBYTE>(&bus), sizeof(bus), NULL, 0) &&
-            SetupDiGetDevicePropertyW(dev_info, &dev_data, &DEVPKEY_Device_Address, &prop_type,
-                                      reinterpret_cast<PBYTE>(&address), sizeof(address), NULL, 0)) {
-            // For PCI, the address is device << 16 | function.
-            char text[16];
-            snprintf(text, sizeof(text), "0000:%02x:%02x.%x", bus & 0xff,
-                     (address >> 16) & 0x1f, address & 0x7);
-            result = text;
-        }
+    if (SetupDiOpenDeviceInfoW(dev_info, instance_id.c_str(), nullptr, 0, &dev_data)) {
+        result = pci_bus_id(dev_info, dev_data);
     }
     SetupDiDestroyDeviceInfoList(dev_info);
     return result;
+}
+
+std::optional<std::vector<std::string>> present_amd_pci_bus_ids() {
+    // Enumerate the physical PCI bus, not just Win32_VideoController or HIP:
+    // either could omit a compute adapter. Do not deduplicate addresses.
+    const HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"PCI", nullptr,
+                                                  DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (dev_info == INVALID_HANDLE_VALUE) return std::nullopt;
+    std::optional<std::vector<std::string>> ids(std::in_place);
+    for (DWORD index = 0; ; ++index) {
+        SP_DEVINFO_DATA dev_data = {};
+        dev_data.cbSize = sizeof(SP_DEVINFO_DATA);
+        if (!SetupDiEnumDeviceInfo(dev_info, index, &dev_data)) {
+            if (GetLastError() != ERROR_NO_MORE_ITEMS) ids.reset();
+            break;
+        }
+
+        wchar_t instance_id[MAX_DEVICE_ID_LEN] = {};
+        if (!SetupDiGetDeviceInstanceIdW(dev_info, &dev_data, instance_id, MAX_DEVICE_ID_LEN, nullptr)) {
+            ids.reset();
+            break;
+        }
+        // Windows supplies an uppercase PCI hardware ID; compare case-insensitively.
+        constexpr std::wstring_view amd_prefix = L"PCI\\VEN_1002&";
+        if (_wcsnicmp(instance_id, amd_prefix.data(), amd_prefix.size()) != 0) continue;
+
+        const auto pci = pci_bus_id(dev_info, dev_data);
+        if (pci.empty()) {
+            ids.reset();
+            break;
+        }
+        ids->push_back(pci);
+    }
+    SetupDiDestroyDeviceInfoList(dev_info);
+    return ids;
 }
 
 } // namespace wmi

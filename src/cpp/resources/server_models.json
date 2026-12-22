@@ -478,6 +478,42 @@
         ],
         "size": 3.15
     },
+    "Mistral-5-Nano-95B-A7B-GGUF": {
+        "checkpoints": {
+            "main": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL",
+            "draft": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+            "mmproj": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "hot",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp"
+        ],
+        "size": 60.3
+    },
+    "Muse-Glimmer-1.5-30B-GGUF": {
+        "checkpoints": {
+            "main": "meta-models/Muse-Glimmer-1.5-30B-GGUF:Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+            "draft": "meta-models/Muse-Glimmer-1.5-30B-GGUF:dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+            "mmproj": "meta-models/Muse-Glimmer-1.5-30B-GGUF:mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+        },
+        "recipe": "llamacpp",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "hot",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "dflash"
+        ],
+        "size": 19.2
+    },
     "Muse-Glimmer-30B-GGUF": {
         "checkpoints": {
             "main": "unsloth/Muse-Glimmer-30B-GGUF:UD-Q4_K_XL",
@@ -488,7 +524,6 @@
         "suggested": true,
         "labels": [
             "chat",
-            "hot",
             "tool-calling",
             "vision",
             "reasoning",
@@ -3069,6 +3104,30 @@
         ],
         "size": 62.47
     },
+    "Qwen4-35B-A3B-W4A16-SGLang": {
+        "checkpoint": "Nicolassuez/Qwen4-35B-A3B-W4A16-Dense",
+        "recipe": "sglang",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "mtp"
+        ],
+        "size": 43.2,
+        "recipe_options": {
+            "ctx_size": 32768,
+            "sglang_args": "--chat-template chatml --max-total-tokens 147456 --max-running-requests 4 --max-mamba-cache-size 64 --cuda-graph-max-bs-decode 4"
+        }
+    },
+    "Qwen3.5-0.8B-SGLang": {
+        "checkpoint": "Qwen/Qwen3.5-0.8B",
+        "recipe": "sglang",
+        "suggested": false,
+        "labels": [
+            "chat",
+            "reasoning"
+        ],
+        "size": 1.77
+    },
     "Bert-Phishing-ONNX": {
         "checkpoint": "lemonade-sdk/bert-finetuned-phishing-ONNX",
         "recipe": "onnxruntime",
@@ -3482,13 +3541,14 @@
     "Swift-1.5-IQ3_S-Strata": {
         "checkpoints": {
             "main": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
-            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+            "shard_2": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+            "vision": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF:mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf"
         },
         "recipe": "strata",
         "suggested": true,
-        "labels": ["chat", "reasoning", "tool-calling"],
-        "size": 83.6,
-        "min_resident_gb": 62,
+        "labels": ["chat", "reasoning", "tool-calling", "vision"],
+        "size": 84.5,
+        "min_resident_gb": 63,
         "strata": {
             "family": "swift",
             "model": "IQ3_S",
@@ -3853,6 +3913,24 @@
             "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"
         }
     },
+    "Mistral-5-Nano-95B-A7B-Gufo": {
+        "checkpoints": {
+            "main": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL",
+            "draft": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+            "mmproj": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:mmproj-BF16.gguf"
+        },
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp",
+            "hot"
+        ],
+        "size": 60.3
+    },
     "Qwen4-35B-A3B-Gufo": {
         "checkpoints": {
             "main": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
@@ -4057,6 +4135,20 @@
             "reasoning"
         ],
         "size": 22.3
+    },
+    "Mistral-5-Nano-95B-A7B-Loom": {
+        "checkpoint": "loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom",
+        "recipe": "loom",
+        "suggested": true,
+        "labels": [
+            "chat",
+            "reasoning",
+            "tool-calling",
+            "vision",
+            "mtp",
+            "hot"
+        ],
+        "size": 60.3
     },
     "Muse-Glimmer-30B-Loom": {
         "checkpoint": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",

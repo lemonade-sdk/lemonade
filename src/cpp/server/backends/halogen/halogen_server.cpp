@@ -234,9 +234,12 @@ std::optional<halogen::FileObservation> verify_listed(const fs::path& dir, const
             LOG(INFO, "Halogen") << "Hashing " << utils::path_to_utf8(path)
                                  << ", which has no current hf download record" << std::endl;
             std::string error;
-            ok = utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm, hash,
-                                                       error, cancel);
-            throw_if_cancelled(cancel);
+            try {
+                ok = utils::HttpClient::verify_file_digest(utils::path_to_utf8(path), algorithm,
+                                                           hash, error, cancel);
+            } catch (const utils::HttpClientCancellationException&) {
+                throw models::TransferError("Download cancelled", true);
+            }
             if (!ok) {
                 LOG(INFO, "Halogen") << utils::path_to_utf8(path)
                                      << " does not match the repository: " << error << std::endl;

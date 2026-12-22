@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <tuple>
 
@@ -28,18 +30,6 @@ std::string lower_ascii(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
-}
-
-// A file URL for an absolute Windows path adds a third slash before the drive
-// letter. Percent-encoding is not decoded: nothing mints a file URL with an
-// encoded character today.
-std::string path_from_file_url(const std::string& url) {
-    std::string rest = url.substr(std::strlen(kFileScheme));
-    if (rest.size() >= 3 && rest[0] == '/' &&
-        std::isalpha(static_cast<unsigned char>(rest[1])) && rest[2] == ':') {
-        rest.erase(rest.begin());
-    }
-    return rest;
 }
 
 std::string target_directory_of(const DownloadPlan& plan, const DownloadFile& file) {
@@ -100,6 +90,20 @@ std::string size_in_gb(std::uint64_t bytes) {
 }
 
 }  // namespace
+
+// A file URL for an absolute Windows path adds a third slash before the drive
+// letter. Percent-encoding is not decoded: nothing mints a file URL with an
+// encoded character today.
+std::string path_from_file_url(const std::string& url) {
+    std::string rest = url.substr(std::strlen(kFileScheme));
+#ifdef _WIN32
+    if (rest.size() >= 3 && rest[0] == '/' &&
+        std::isalpha(static_cast<unsigned char>(rest[1])) && rest[2] == ':') {
+        rest.erase(rest.begin());
+    }
+#endif
+    return rest;
+}
 
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest) {
     DownloadPlan plan;
@@ -405,6 +409,13 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;
                 std::error_code ec;
                 fs::remove(partial_path, ec);
+                if (ec) {
+                    all_valid = false;
+                    LOG(ERROR, "ModelManager")
+                        << "Could not remove stale partial file: " << file.name << ".partial"
+                        << " (" << ec.message() << ")" << std::endl;
+                    continue;
+                }
             } else {
                 all_valid = false;
                 LOG(ERROR, "ModelManager") << "Incomplete file found: " << file.name << ".partial"
@@ -536,7 +547,8 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         throw TransferError("Could not open local source file: " + source_path);
     }
 
-    std::ofstream staged(path_from_utf8(partial_path), std::ios::binary | std::ios::trunc);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> staged(
+        open_private_file(path_from_utf8(partial_path), "wb"), &std::fclose);
     if (!staged) {
         throw TransferError("Could not create staged file: " + partial_path);
     }
@@ -550,37 +562,39 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         if (read <= 0) {
             break;
         }
-        staged.write(buffer.data(), read);
-        if (!staged) {
-            staged.close();
+        if (std::fwrite(buffer.data(), 1, static_cast<std::size_t>(read), staged.get()) !=
+            static_cast<std::size_t>(read)) {
             throw TransferError("Could not write staged file: " + partial_path);
         }
         copied += static_cast<std::uint64_t>(read);
         if (progress &&
             !progress(static_cast<std::size_t>(copied), static_cast<std::size_t>(source_size))) {
-            staged.close();
             throw TransferError("Download cancelled", true);
         }
         if (cancel.cancelled()) {
-            staged.close();
             throw TransferError("Download cancelled", true);
         }
         if (read < static_cast<std::streamsize>(buffer.size())) {
             break;
         }
     }
-    staged.close();
+    if (std::fclose(staged.release()) != 0) {
+        throw TransferError("Could not write staged file: " + partial_path);
+    }
     source.close();
 
-    if (!file.expected_hash.empty()) {
+    try {
         std::string hash_error;
-        if (!HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
-                                            file.expected_hash, hash_error)) {
+        if (!file.expected_hash.empty() &&
+            !HttpClient::verify_file_digest(partial_path, file.expected_hash_algorithm,
+                                            file.expected_hash, hash_error, cancel)) {
             std::error_code remove_ec;
             fs::remove(path_from_utf8(partial_path), remove_ec);
             throw TransferError("Content verification failed for " + file.name + ": " +
                                 hash_error);
         }
+    } catch (const HttpClientCancellationException& error) {
+        throw TransferError(error.what(), true);
     }
 
     fs::rename(path_from_utf8(partial_path), path_from_utf8(output_path), ec);

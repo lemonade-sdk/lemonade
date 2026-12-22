@@ -7,17 +7,29 @@ FROM ubuntu:24.04 AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    cmake \
-    ninja-build \
-    libssl-dev \
-    pkg-config \
-    libdrm-dev \
-    git \
-    nodejs \
-    npm \
-    python3 \
+# security.ubuntu.com sometimes serves package lists that do not match its
+# files after an update is published (404s, "Mirror sync in progress?"), and a
+# later attempt usually reaches a server that is in sync.
+RUN for attempt in 1 2 3 4 5; do \
+        apt-get update -o APT::Update::Error-Mode=any && apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            libssl-dev \
+            pkg-config \
+            libdrm-dev \
+            git \
+            nodejs \
+            npm \
+            python3 \
+        && break; \
+        if [ "$attempt" -eq 5 ]; then \
+            echo "apt-get failed after 5 attempts" >&2; \
+            exit 1; \
+        fi; \
+        echo "apt-get failed (attempt $attempt/5), retrying in 60s" >&2; \
+        sleep 60; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy source code
@@ -41,21 +53,31 @@ RUN echo "=== Build directory contents ===" && \
 FROM ubuntu:24.04
 
 # vLLM/Triton JIT-compiles native launcher modules at runtime.
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    libcurl4 \
-    curl \
-    libssl3 \
-    zlib1g \
-    libdrm2 \
-    vulkan-tools \
-    libvulkan1 \
-    unzip \
-    xz-utils \
-    libgomp1 \
-    libatomic1 \
-    libreadline8 \
-    podman-remote \
+# apt is retried for the same reason as in the build stage.
+RUN for attempt in 1 2 3 4 5; do \
+        apt-get update -o APT::Update::Error-Mode=any && apt-get install -y \
+            build-essential \
+            libcurl4 \
+            curl \
+            libssl3 \
+            zlib1g \
+            libdrm2 \
+            vulkan-tools \
+            libvulkan1 \
+            unzip \
+            xz-utils \
+            libgomp1 \
+            libatomic1 \
+            libreadline8 \
+            podman-remote \
+        && break; \
+        if [ "$attempt" -eq 5 ]; then \
+            echo "apt-get failed after 5 attempts" >&2; \
+            exit 1; \
+        fi; \
+        echo "apt-get failed (attempt $attempt/5), retrying in 60s" >&2; \
+        sleep 60; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 # Run as an unprivileged user; lemond never needs root at runtime.

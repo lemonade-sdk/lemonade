@@ -364,7 +364,7 @@ void validate_options(int ctx_size, const std::string& custom_args, int parallel
     }
     const auto error = utils::validate_custom_args(custom_args, {
         "--native", "--model", "--pack", "--max-context", "--ctx", "--serve", "--batch", "--slots",
-        "--tokens", "--force", "--emb", "--vision", "--bench-pp", "--bench-tg",
+        "--tokens", "--force", "--emb", "--bench-pp", "--bench-tg",
         "--max-new", "--n", "--greedy",
         "--dump-full-logits", "--help", "-h",
     });
@@ -491,6 +491,21 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
                   fs::last_write_time(utils::path_from_utf8(gguf)).time_since_epoch().count()))
             : "")));
     const fs::path request_path = runtime / "prepare.json";
+    const std::string vision_device_type =
+        backend == "cuda" ? "nvidia_gpu" : backend == "rocm" ? "amd_gpu" :
+        backend == "sycl" ? "intel_gpu" : backend == "metal" ? "metal" : "";
+    double vision_vram_gb = 0.0;
+    if (!vision_device_type.empty()) {
+        json entries = SystemInfoCache::get_system_info_with_cache()
+                           .value("devices", json::object())
+                           .value(vision_device_type, json::object());
+        if (!entries.is_array()) entries = json::array({entries});
+        for (const auto& gpu : entries) {
+            if (gpu.value("available", false)) {
+                vision_vram_gb = std::max(vision_vram_gb, gpu.value("vram_gb", 0.0));
+            }
+        }
+    }
     utils::JsonUtils::save_to_file({
         {"selection", selection}, {"paths", model_info.resolved_paths},
         {"output", runtime_dir_}, {"cache", utils::path_to_utf8(cache)},
@@ -498,6 +513,7 @@ void StrataServer::load(const std::string& model_name, const ModelInfo& model_in
         {"offline", RuntimeConfig::global() && RuntimeConfig::global()->offline()},
         {"backend", backend}, {"context", ctx_size}, {"parallel", parallel},
         {"executable", utils::path_to_utf8(paths.executable)}, {"name", model_name},
+        {"vram_gb", vision_vram_gb}, {"gpu_make", backend == "sycl" ? "intel" : ""},
         {"args", utils::parse_custom_args(custom_args)}, {"config", utils::path_to_utf8(config_path)},
     }, utils::path_to_utf8(request_path));
     {

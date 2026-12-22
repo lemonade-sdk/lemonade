@@ -169,7 +169,7 @@ InstallParams GufoServer::get_install_params(const std::string& backend,
 
 GufoServer::GufoServer(const std::string& log_level, ModelManager* model_manager,
                        BackendManager* backend_manager)
-    : WrappedServer("gufo", log_level, model_manager, backend_manager) {}
+    : OpenAIProxyServer("gufo", log_level, model_manager, backend_manager) {}
 
 GufoServer::~GufoServer() {
     unload();
@@ -280,43 +280,6 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
 
 void GufoServer::unload() {
     stop_server();
-}
-
-// gufo answers 404 to a request naming any model but its --served-model-name.
-// Clients may name the model by its public ID (a registration without its
-// "user." prefix), so forward the canonical name gufo was started with.
-json GufoServer::with_served_model_name(const json& request) const {
-    json modified_request = request;
-    modified_request["model"] = get_model_name();
-    return modified_request;
-}
-
-json GufoServer::chat_completion(const json& request) {
-    return forward_request("/v1/chat/completions", with_served_model_name(request));
-}
-
-json GufoServer::completion(const json& request) {
-    return forward_request("/v1/completions", with_served_model_name(request));
-}
-
-json GufoServer::responses(const json& request) {
-    return forward_request("/v1/responses", with_served_model_name(request));
-}
-
-void GufoServer::forward_streaming_request(const std::string& endpoint,
-                                           const std::string& request_body,
-                                           httplib::DataSink& sink,
-                                           bool sse,
-                                           long timeout_seconds,
-                                           TelemetryCallback telemetry_callback) {
-    std::string body = request_body;
-    try {
-        body = with_served_model_name(json::parse(request_body)).dump();
-    } catch (const json::exception&) {
-        // If JSON parsing fails, forward original request
-    }
-    WrappedServer::forward_streaming_request(endpoint, body, sink, sse,
-                                             timeout_seconds, telemetry_callback);
 }
 
 namespace gufo {

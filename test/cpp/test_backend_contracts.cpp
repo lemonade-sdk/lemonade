@@ -967,11 +967,21 @@ int run() {
         threw = e.cancelled;
     }
     check("a cancelled pull stops while it checks the folder", threw);
-    std::string digest_error;
-    check("a cancel stops hashing a file",
-          !lemon::utils::HttpClient::verify_file_digest(path_to_utf8(full / "model.hgn"), "sha256",
-                                                        kSha256OfX, digest_error, cancel) &&
-              digest_error == "cancelled");
+    {
+        // Fires once the planner's own check has passed, so the cancel lands
+        // inside the hash.
+        int asked = 0;
+        lemon::utils::CancelToken mid_hash;
+        mid_hash.should_cancel = [&asked] { return ++asked > 1; };
+        fs::remove_all(full / ".cache");
+        bool stopped = false;
+        try {
+            halogen::plan_local_copy(info, listing, full, hf, {}, {}, mid_hash);
+        } catch (const lemon::models::TransferError& e) {
+            stopped = e.cancelled;
+        }
+        check("a cancel during a hash stops the pull as a cancel", stopped && asked == 2);
+    }
 #ifdef __linux__
     bool write_failed = false;
     try {
