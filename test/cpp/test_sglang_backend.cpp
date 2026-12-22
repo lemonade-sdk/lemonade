@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -603,7 +604,7 @@ void test_device_selection() {
 // ---------------------------------------------------------------------------
 // Arguments and child environment
 
-// The parts of Qwen4-35B-A3B's config.json that size its caches.
+// Excerpt of Qwen4-35B-A3B's config.json.
 const std::string kQwen4Config = [] {
     json layers = json::array();
     for (int i = 0; i < 40; ++i) layers.push_back(i % 4 == 3 ? "full_attention" : "linear_attention");
@@ -932,6 +933,16 @@ void test_launch_plan() {
     const int64_t limited = auto_context_size(memory);
     expect(limited > 400000 && limited < 480000,
            "a smaller GPU share of the memory shortens the context to what fits");
+    const auto limited_with = [&](const std::string& args) {
+        AutoContextInputs typed = memory;
+        typed.user_args = args;
+        return static_cast<double>(auto_context_size(typed)) / static_cast<double>(limited);
+    };
+    expect(std::abs(limited_with("--kv-cache-dtype fp8_e4m3") - 2.0) < 0.01 &&
+               std::abs(limited_with("--dtype float32") - 0.5) < 0.01,
+           "the KV cache's dtype sets how many tokens fit");
+    expect(limited_with("--dtype float32 --kv-cache-dtype bf16") == 1.0,
+           "an explicit KV cache dtype wins over the model's");
     memory.gpu_free_gib = 93.0;
     memory.ram_free_gib = 82.0;
     const int64_t busy = auto_context_size(memory);

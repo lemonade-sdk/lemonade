@@ -254,8 +254,7 @@ public:
         int64_t tokens = 0;
         bool kept = false;  // a load with the requested options keeps the process
     };
-    // The context size a running model got from an automatic ctx_size, or
-    // nullopt when it is not running or was given a fixed one.
+    // nullopt when the model is not running or has a fixed ctx_size.
     std::optional<RunningAutoContext> running_auto_context(
         const std::string& model_name, const RecipeOptions& requested_options) const;
 

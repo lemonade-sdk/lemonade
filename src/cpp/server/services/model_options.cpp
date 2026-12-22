@@ -104,8 +104,7 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
             } catch (const std::invalid_argument&) {
                 // The load reports why; the options view shows the context as unresolved.
             }
-            // The running model holds the memory the estimate starts from. A load
-            // keeps it as it runs, or frees that memory first when options changed.
+            // The estimate counts the running model's memory as taken; a reload frees it.
             if (auto_ctx != -2) {
                 if (const auto running = ctx.router->running_auto_context(model_key, effective)) {
                     if (running->kept) {

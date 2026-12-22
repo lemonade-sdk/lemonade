@@ -92,10 +92,8 @@ public:
         return std::nullopt;
     }
 
-    // Auto-tune reads a model's KV cost from its GGUF. A backend with another
-    // checkpoint format resolves an automatic context itself, from the GiB free
-    // to the GPU and in RAM (0 or less: unknown). Default: nullopt, auto-tune
-    // decides.
+    // For checkpoints that are not GGUF. Free memory of 0 or less is unknown;
+    // nullopt leaves the context to auto-tune.
     virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
                                                        const RecipeOptions& options,
                                                        double gpu_free_gib,

@@ -472,7 +472,7 @@ void SGLangServer::launch(const sglang::LaunchPlan& plan, int port, long timeout
                  command, timeout_seconds);
     chat_context_capacity_ = chat_context::model_capacity(read_context_metadata("/v1/models"),
                                                           get_model_name(), "max_model_len");
-    // max_model_len is the context length; a request must also fit the KV pool.
+    // max_model_len ignores the size of the KV pool.
     const json limits = read_context_metadata("/get_server_info");
     const json max_req_len = limits.is_object() ? limits.value("max_req_len", json()) : json();
     const bool limit_known = max_req_len.is_number_integer() && max_req_len.get<int64_t>() > 0;
@@ -480,7 +480,6 @@ void SGLangServer::launch(const sglang::LaunchPlan& plan, int port, long timeout
         (chat_context_capacity_ <= 0 || max_req_len.get<int64_t>() < chat_context_capacity_)) {
         chat_context_capacity_ = max_req_len.get<int64_t>();
     }
-    // Without the pool's limit, the size Lemonade launched with is the better answer.
     if (ctx_size_is_auto() && limit_known) {
         std::lock_guard<std::mutex> lock(state_mutex_);
         recipe_options_.set_option("ctx_size", chat_context_capacity_);

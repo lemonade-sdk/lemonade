@@ -45,16 +45,13 @@ const RefusedFamily kRefusedFamilies[] = {
      "The SGLang backend in Lemonade loads weights from the local snapshot only"},
 };
 
-// SGLang's own fraction (0.86 on gfx1151) leaves too little of the shared
-// memory for activations and graph capture.
+// SGLang's own 0.86 on gfx1151 leaves too little for activations and graph capture.
 constexpr const char* kMemFractionStatic = "0.70";
 constexpr int64_t kDefaultRequests = 4;
-// Linear-attention states SGLang keeps for running requests and cached
-// prefixes. A running request takes up to five.
 constexpr int64_t kMinStateSlots = 64;
+// A running request takes up to five linear-attention states.
 constexpr int64_t kStateSlotsPerRequest = 5;
-// Measured with Qwen4-35B-A3B-W4A16 and MTP: loading takes up to 3 GiB more
-// than the files on disk, graphs and activations up to 4 GiB.
+// Measured with Qwen4-35B-A3B-W4A16 and MTP: up to 3 GiB and 4 GiB.
 constexpr double kLoadedWeightsExtraGib = 3.0;
 constexpr double kRuntimeReserveGib = 5.0;
 constexpr int64_t kFallbackContext = 4096;
@@ -105,7 +102,7 @@ bool user_sets(const std::vector<std::string>& args, const std::string& flag) {
 }
 
 std::optional<int64_t> user_count(const std::vector<std::string>& args, const std::string& flag) {
-    // SGLang also reads token counts such as 64k, 1.5M or 128Ki.
+    // SGLang accepts suffixed counts such as 64k or 128Ki.
     static const std::map<std::string, double> kUnits = {
         {"", 1.0}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
         {"Ki", 1024.0}, {"Mi", 1048576.0}, {"Gi", 1073741824.0}, {"Ti", 1099511627776.0},
@@ -130,8 +127,7 @@ int64_t state_slots(const std::vector<std::string>& user_args) {
         .value_or(std::max(kMinStateSlots, kStateSlotsPerRequest * running_requests(user_args)));
 }
 
-// SGLang fills --mem-fraction-static with its KV and state caches, however short
-// the context, so a 0.8B model takes 80 GiB. Size both for the context instead.
+// Unlimited, SGLang's caches fill --mem-fraction-static however short the context.
 void add_cache_limits(const LaunchInputs& inputs, const std::vector<std::string>& user_args,
                       std::vector<std::string>& args) {
     const fs::path model_dir = utils::path_from_utf8(inputs.model_path);
@@ -139,7 +135,6 @@ void add_cache_limits(const LaunchInputs& inputs, const std::vector<std::string>
         const int64_t window = context_window(model_dir);
         int64_t tokens = inputs.ctx_size > 0 ? inputs.ctx_size : window;
         if (inputs.ctx_size > 0 && !inputs.ctx_size_auto) {
-            // Room for every request at its full context, up to one whole window.
             tokens *= running_requests(user_args);
             if (window > 0) tokens = std::min(tokens, std::max(inputs.ctx_size, window));
         }
@@ -179,14 +174,22 @@ void add_mtp_defaults(const LaunchInputs& inputs, const std::vector<std::string>
     }
 }
 
+// An "auto" cache dtype follows the model's, which only --dtype makes FP32.
+double kv_element_bytes(const std::vector<std::string>& user_args) {
+    const std::string cache = user_value(user_args, "--kv-cache-dtype").value_or("auto");
+    if (starts_with(cache, "fp8_") || cache == "mxfp8") return 1.0;
+    const std::string model = user_value(user_args, "--dtype").value_or("auto");
+    return cache == "auto" && (model == "float" || model == "float32") ? 4.0 : 2.0;
+}
+
 struct CacheLayout {
     double kv_bytes_per_token = 0.0;
     double state_bytes_per_slot = 0.0;
 };
 
-// What SGLang's caches take for standard attention and Gated DeltaNet layers,
-// or nullopt for a layout this does not know.
-std::optional<CacheLayout> cache_layout(const fs::path& model_dir, bool mtp) {
+// nullopt for anything but standard attention and Gated DeltaNet layers.
+std::optional<CacheLayout> cache_layout(const fs::path& model_dir, bool mtp,
+                                        double element_bytes) {
     std::ifstream in(model_dir / "config.json");
     if (!in) return std::nullopt;
     const nlohmann::json config = nlohmann::json::parse(in, nullptr, false);
@@ -216,11 +219,10 @@ std::optional<CacheLayout> cache_layout(const fs::path& model_dir, bool mtp) {
         : heads > 0.0 ? number("hidden_size") / heads : 0.0;
 
     CacheLayout layout;
-    constexpr double kKeyAndValueBf16 = 2.0 * 2.0;
     // Qwen4 also keeps a sparse-attention index, 3 % of its keys and values.
     constexpr double kIndexMargin = 1.05;
     layout.kv_bytes_per_token =
-        attention_layers * kv_heads * head_dim * kKeyAndValueBf16 * kIndexMargin;
+        attention_layers * kv_heads * head_dim * 2.0 * element_bytes * kIndexMargin;
     layout.state_bytes_per_slot = linear_layers * number("linear_num_value_heads") *
         number("linear_value_head_dim") * number("linear_key_head_dim") * sizeof(float);
     if (layout.kv_bytes_per_token <= 0.0 ||
@@ -253,8 +255,7 @@ int64_t context_window(const fs::path& model_dir) {
     if (!config.is_object()) return 0;
     const auto text = config.find("text_config");
     const nlohmann::json& section = text != config.end() && text->is_object() ? *text : config;
-    // Same reading as SGLang's get_context_length: a RoPE factor stretches the
-    // window unless the config already states the stretched one.
+    // Mirrors SGLang's get_context_length.
     double factor = 1.0;
     for (const char* key : {"rope_scaling", "rope_parameters"}) {
         const auto rope = section.find(key);
@@ -285,7 +286,7 @@ int64_t auto_context_size(const AutoContextInputs& inputs) {
     if (user_sets(user_args, "--max-total-tokens")) {
         return std::min(window, user_count(user_args, "--max-total-tokens").value_or(window));
     }
-    const auto layout = cache_layout(inputs.model_dir, inputs.mtp);
+    const auto layout = cache_layout(inputs.model_dir, inputs.mtp, kv_element_bytes(user_args));
     if (!layout || inputs.weights_gib <= 0.0 || inputs.gpu_free_gib <= 0.0 ||
         user_sets(user_args, "--mamba-full-memory-ratio")) {
         return window;
@@ -487,9 +488,7 @@ LaunchPlan build_launch_plan(const LaunchInputs& inputs, const EnvVars& device_e
         if (const auto chat_template = fallback_chat_template(utils::path_from_utf8(inputs.model_path))) {
             plan.args.push_back("--chat-template");
             plan.args.push_back(utils::path_to_utf8(*chat_template));
-            // Qwen4's template opens a reasoning block in every answer, which
-            // stays in the content unless a parser splits it off. SGLang tells
-            // the matching parsers from the template.
+            // Without a parser, the template's reasoning block stays in the content.
             plan.keep_special_tokens = true;
             for (const char* parser : {"--reasoning-parser", "--tool-call-parser"}) {
                 if (!user_sets(user_args, parser)) {
