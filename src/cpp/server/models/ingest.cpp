@@ -134,6 +134,28 @@ static bool all_checkpoints_local(const ArtifactSourceResolver& resolver, const 
     return true;
 }
 
+// What a listing says about each selected file, in the form the snapshot
+// comparison reads: a listing comes through the repository, so the comparison
+// asks nothing a pull did not already ask.
+static std::map<std::string, registry_files::HfFileMetadata> listed_file_metadata(
+    const std::string& repo_id, const std::vector<RegistryFile>& files,
+    const std::vector<std::string>& selected) {
+    const std::set<std::string> wanted(selected.begin(), selected.end());
+    std::map<std::string, registry_files::HfFileMetadata> metadata;
+    for (const auto& file : files) {
+        if (file.directory || wanted.count(file.path) == 0) continue;
+        registry_files::HfFileMetadata entry;
+        entry.size = static_cast<std::size_t>(file.size);
+        entry.hash_algorithm = file.hash_algorithm;
+        entry.hash_value = file.hash;
+        if (!file.hash.empty()) {
+            entry.content_id = (file.hash_algorithm == "sha256" ? "lfs:" : "git:") + file.hash;
+        }
+        metadata[registry_files::hf_file_metadata_key(repo_id, file.path)] = std::move(entry);
+    }
+    return metadata;
+}
+
 static std::string join_conflict_parts(const std::vector<std::string>& parts) {
     std::string result;
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -282,6 +304,33 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         repositories.emplace(ref.repo_id, std::move(repository));
     }
 
+    if (const auto expect = info.extras.find(kFetchRevision);
+        expect != info.extras.end() && expect->second.is_object()) {
+        const std::string repo = expect->second.value("repo", "");
+        const std::string expected = expect->second.value("revision", "");
+        const auto listing = listings.find(repo);
+        if (!expected.empty() && listing != listings.end()) {
+            const std::string listed = listing->second.revision.id.empty()
+                ? listing->second.download_revision
+                : listing->second.revision.id;
+            if (listed != expected) {
+                throw std::runtime_error("The repository " + repo + " changed while " +
+                                         info.model_name + " was pulled. Pull it again.");
+            }
+        }
+    }
+    std::set<std::pair<std::string, std::string>> skipped;  // (repository, name)
+    if (const auto skip = info.extras.find(kFetchSkipTypes);
+        skip != info.extras.end() && skip->second.is_array()) {
+        for (const auto& type : skip->second) {
+            if (!type.is_string()) continue;
+            const std::string checkpoint = info.checkpoint(type.get<std::string>());
+            if (checkpoint.empty()) continue;
+            skipped.emplace(repo_id_from_checkpoint(checkpoint),
+                            variant_from_checkpoint(checkpoint));
+        }
+    }
+
     // The existence rule stays the pull's own: its words tell the user which
     // host refused, where the plan builder's generic words do not.
     for (const auto& ref : refs) {
@@ -312,6 +361,10 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             repo_ids.insert(ref.repo_id);
             continue;
         }
+        if (skipped.count({ref.repo_id, ref.variant}) != 0) {
+            if (ref.repo_id == main_repo_id) repo_ids.insert(ref.repo_id);
+            continue;
+        }
         const FetchableRepository& repository = *repositories.at(ref.repo_id);
         const RepoListing& listing = listings.at(ref.repo_id);
         Placement where;
@@ -322,6 +375,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         const DownloadPlan part =
             registry_download_plan(repository, ref, hf_hub_layout(), where, listing);
         for (const DownloadFile& file : part.files) {
+            if (skipped.count({ref.repo_id, file.name}) != 0) continue;
             if (seen.insert({ref.repo_id, file.name}).second) {
                 selected.push_back(PlannedFile{ref.repo_id, file});
                 repo_ids.insert(ref.repo_id);
@@ -468,48 +522,38 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             for (const auto& planned : selected) {
                 if (planned.repo_id == repo_id) comparison_files.push_back(planned.file.name);
             }
-            if (repo_id == main_repo_id) {
-                try {
-                    const RepoListing previous_listing =
-                        repositories.at(repo_id)->list(repo_id, previous_ref);
-                    std::vector<std::string> previous_repo_files;
-                    for (const auto& file : previous_listing.files) {
-                        if (!file.directory) previous_repo_files.push_back(file.path);
-                    }
-                    std::vector<std::string> main_repo_files;
-                    for (const auto& file : listings.at(repo_id).files) {
-                        if (!file.directory) main_repo_files.push_back(file.path);
-                    }
-                    comparison_files = registry_files::merge_reuse_comparison_files(
-                        comparison_files, repo_id, main_variant, previous_repo_files,
-                        main_repo_files);
-                } catch (const std::exception& e) {
-                    LOG(DEBUG, "ModelManager")
-                        << "Could not confirm no files were removed from " << repo_id
-                        << " since " << previous_ref << ", re-downloading: " << e.what()
-                        << std::endl;
-                    continue;
-                } catch (...) {
-                    LOG(DEBUG, "ModelManager")
-                        << "Could not confirm no files were removed from " << repo_id
-                        << " since " << previous_ref << ", re-downloading" << std::endl;
-                    continue;
-                }
-            }
-
-            std::map<std::string, registry_files::HfFileMetadata> current_metadata;
-            std::map<std::string, registry_files::HfFileMetadata> previous_metadata;
+            RepoListing previous_listing;
             try {
-                current_metadata = registry_files::fetch_file_metadata_for_ref(
-                    repo_id, current_ref, comparison_files, headers, nullptr);
-                previous_metadata = registry_files::fetch_file_metadata_for_ref(
-                    repo_id, previous_ref, comparison_files, headers, nullptr);
+                previous_listing = repositories.at(repo_id)->list(repo_id, previous_ref);
             } catch (const std::exception& e) {
                 LOG(DEBUG, "ModelManager")
-                    << "Could not compare " << repo_id << " at " << previous_ref
-                    << " with " << current_ref << ", re-downloading: " << e.what() << std::endl;
+                    << "Could not list " << repo_id << " at " << previous_ref
+                    << ", re-downloading: " << e.what() << std::endl;
+                continue;
+            } catch (...) {
+                LOG(DEBUG, "ModelManager")
+                    << "Could not list " << repo_id << " at " << previous_ref
+                    << ", re-downloading" << std::endl;
                 continue;
             }
+            if (repo_id == main_repo_id) {
+                std::vector<std::string> previous_repo_files;
+                for (const auto& file : previous_listing.files) {
+                    if (!file.directory) previous_repo_files.push_back(file.path);
+                }
+                std::vector<std::string> main_repo_files;
+                for (const auto& file : listings.at(repo_id).files) {
+                    if (!file.directory) main_repo_files.push_back(file.path);
+                }
+                comparison_files = registry_files::merge_reuse_comparison_files(
+                    comparison_files, repo_id, main_variant, previous_repo_files,
+                    main_repo_files);
+            }
+
+            const auto current_metadata =
+                listed_file_metadata(repo_id, listings.at(repo_id).files, comparison_files);
+            const auto previous_metadata =
+                listed_file_metadata(repo_id, previous_listing.files, comparison_files);
             const fs::path previous_snapshot =
                 repo_cache_paths.at(repo_id) / "snapshots" / previous_ref;
             if (registry_files::can_reuse_previous_hf_snapshot(

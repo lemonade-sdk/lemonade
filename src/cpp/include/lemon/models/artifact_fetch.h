@@ -44,6 +44,18 @@ class RegistryPlanProvider {
     virtual void verify(const std::string& snapshot, const utils::CancelToken& cancel) const = 0;
 };
 
+// Keys of ModelInfo::extras a backend sets on the model it hands to
+// fetch_registry_artifacts.
+//
+// kFetchSkipTypes: an array of checkpoint types whose files the backend already
+// has elsewhere. The plan leaves their files out, and the model's own "main"
+// still decides which repository the pull belongs to.
+inline constexpr const char* kFetchSkipTypes = "fetch_skip_types";
+// kFetchRevision: {"repo", "revision"}, the revision the backend checked its own
+// files against. A listing of that repository at another revision fails the pull
+// before any byte moves.
+inline constexpr const char* kFetchRevision = "fetch_revision";
+
 class ArtifactFetchService {
   public:
     virtual ~ArtifactFetchService() = default;

@@ -369,6 +369,42 @@ int main() {
         make_file(new_snapshot / "changed.json", "new");
         check("a different file already in the new snapshot is not counted",
               rf::link_previous_hf_files(old_snapshot, new_snapshot, {"changed.json"}) == 0);
+
+        // A link a killed run made is not this run's to undo: another model of the
+        // repository may already read it from the new snapshot.
+        const fs::path leftover = new_snapshot / "sub" / "table.hgn";
+        created.clear();
+        rf::link_previous_hf_files(old_snapshot, new_snapshot, {"sub/table.hgn"}, &created);
+        for (const auto& link : created) fs::remove(link);
+        check("a failed run leaves a link an earlier run made", fs::exists(leftover));
+    }
+
+    // --- an hf download cache: snapshot files are symlinks into blobs/ ---
+    {
+        const fs::path repo = base_dir / "linked_reuse";
+        const fs::path blob = repo / "blobs" / "9f3c";
+        const fs::path old_snapshot = repo / "snapshots" / "aaaa1111";
+        const fs::path new_snapshot = repo / "snapshots" / "bbbb2222";
+        make_file(blob, "weights");
+        fs::create_directories(old_snapshot);
+        fs::create_directories(new_snapshot);
+        std::error_code link_ec;
+        fs::create_symlink(fs::path("..") / ".." / "blobs" / "9f3c", old_snapshot / "model.hgn",
+                           link_ec);
+        if (link_ec) {
+            std::printf("[SKIP] symlinks are not available here: %s\n",
+                        link_ec.message().c_str());
+        } else {
+            std::vector<fs::path> created;
+            check("a snapshot symlink is linked through to its blob",
+                  rf::link_previous_hf_files(old_snapshot, new_snapshot, {"model.hgn"},
+                                             &created) == 1);
+            std::error_code ec;
+            check("the new snapshot holds a hard link to the blob, not a symlink",
+                  !fs::is_symlink(fs::symlink_status(new_snapshot / "model.hgn", ec)) &&
+                      fs::equivalent(blob, new_snapshot / "model.hgn", ec) &&
+                      fs::hard_link_count(blob, ec) == 2);
+        }
     }
 
     // --- can_reuse_previous_hf_snapshot: identical content at both revisions ---
