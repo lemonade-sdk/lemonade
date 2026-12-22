@@ -990,7 +990,7 @@ void test_registration() {
     expect(spec && spec->custom_install_fn != nullptr && spec->custom_uninstall_fn != nullptr &&
                spec->binary == python_env::Layout{}.active_file().filename().string(),
            "sglang installs and uninstalls through its own locked environment");
-    for (const char* other : {"vllm", "thenoise", "llamacpp"}) {
+    for (const char* other : {"vllm", "llamacpp"}) {
         const auto* other_spec = try_get_spec_for_recipe(other);
         expect(other_spec && other_spec->custom_install_fn == nullptr &&
                    other_spec->custom_uninstall_fn == nullptr,

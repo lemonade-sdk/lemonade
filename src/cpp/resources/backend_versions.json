@@ -682,7 +682,7 @@
     "rocm": "sglang-1.0.0"
   },
   "thenoise": {
-    "comment": "TheNoise shared release: ROCm uses <tag>-gfxNNNN-x64.tar.gz on Linux and <tag>-gfxNNNN-win-x64.zip on Windows; CUDA uses <tag>-cuda-x64.tar.gz on Linux and <tag>-cuda-win-x64.zip on Windows.",
+    "comment": "TheNoise shared release: ROCm uses the locked wheel set of each GPU family in resources/thenoise_rocm_profiles.json on Linux and <tag>-gfxNNNN-win-x64.zip on Windows; CUDA uses <tag>-cuda-x64.tar.gz on Linux and <tag>-cuda-win-x64.zip on Windows.",
     "rocm": "thenoise-0.21.0-rocm10.3.0",
     "cuda": "thenoise-0.21.0-rocm10.3.0"
   },

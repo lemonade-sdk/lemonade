@@ -1,0 +1,48 @@
+{
+  "comment": "Locked environments for thenoise:rocm on Linux, one per GPU family. A profile is written by tools/thenoise_rocm_profile.py build and pinned here by its pin command, which downloads and checks every wheel; every wheel has an exact URL, SHA-256 and size. It must hold the TheNoise version that backend_versions.json pins. While a profile is null, thenoise:rocm cannot be installed on that GPU family. The uv that installs a profile is pinned in uv.json.",
+  "schema_version": 1,
+  "targets": {
+    "gfx103X": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    },
+    "gfx110X": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    },
+    "gfx1150": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    },
+    "gfx1151": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    },
+    "gfx1152": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    },
+    "gfx120X": {
+      "profile": null,
+      "missing": [
+        "a TheNoise release with its wheel, the rocm meta package and lemonade-triton-hip",
+        "Torch and ROCm wheels at permanent URLs"
+      ]
+    }
+  }
+}
