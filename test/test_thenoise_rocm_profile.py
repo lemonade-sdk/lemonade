@@ -192,6 +192,21 @@ class BuildInputTests(unittest.TestCase):
             self.pins(BUILD_SCRIPT.replace("TORCH_INDEX=", "INDEX="))
         self.assertIn("TORCH_INDEX", str(caught.exception))
 
+    def test_released_wheel_must_be_of_the_checkouts_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, out = Path(temp) / "source", Path(temp) / "out"
+            source.mkdir()
+            out.mkdir()
+            (source / "pyproject.toml").write_text('[project]\nversion = "0.21.0"\n')
+            wheel = Path(temp) / "thenoise-0.21.0-py3-none-any.whl"
+            wheel.write_bytes(b"released")
+            taken = profile_tool.released_wheel(source, wheel, out)
+            self.assertEqual(taken, out / wheel.name)
+            self.assertEqual(taken.read_bytes(), b"released")
+            other = wheel.rename(wheel.with_name("thenoise-0.20.1-py3-none-any.whl"))
+            with self.assertRaises(profile_tool.ProfileError):
+                profile_tool.released_wheel(source, other, out)
+
     def test_glibc_floor_follows_the_lowest_tag_of_a_wheel(self):
         url = "https://h.example.invalid/a-1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64"
         self.assertEqual(profile_tool.tagged_glibc(url + ".whl"), "2.17")
