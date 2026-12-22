@@ -603,6 +603,60 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // --- same-file source without a digest ignores a stale partial ----------
+    {
+        const fs::path dir = make_temp_dir("local_source_same_no_digest");
+        const std::string content = "the local source bytes";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "source.bin.partial", "stale partial");
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.bin", file_url(dir / "source.bin"),
+                                          content.size(), {}, {}, {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("a same-file source without a digest succeeds", !threw);
+        check("a same-file source without a digest removes the stale partial",
+              !fs::exists(dir / "source.bin.partial") && read_file(dir / "source.bin") == content);
+        fs::remove_all(dir);
+    }
+
+    // --- a verification error does not delete the existing output ------------
+    {
+        const fs::path dir = make_temp_dir("local_source_unsupported_digest");
+        const std::string content = "an existing output the verifier cannot check";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "model.bin", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"model.bin", file_url(dir / "source.bin"),
+                                          content.size(), "md5", "0123456789abcdef", {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("an unsupported digest algorithm fails the transfer", threw);
+        check("an unsupported digest algorithm keeps the existing output",
+              fs::exists(dir / "model.bin") && read_file(dir / "model.bin") == content);
+        fs::remove_all(dir);
+    }
+
     // --- a planned name stays inside its directory ---------------------------
     {
         const fs::path dir = make_temp_dir("placement");
