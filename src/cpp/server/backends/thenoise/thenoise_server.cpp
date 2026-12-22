@@ -1,6 +1,7 @@
 #include "lemon/backends/thenoise/thenoise_server.h"
 #include "lemon/backends/thenoise/thenoise.h"
 #include "lemon/backends/thenoise/thenoise_bundle.h"
+#include "lemon/backends/thenoise/thenoise_env.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backend_manager.h"
@@ -91,7 +92,8 @@ bool create_private_job_directory(const fs::path& dir) {
 // Give each subprocess its own directory, owned by that process wrapper.
 class TheNoiseProcess final : public NativeProcess {
 public:
-    explicit TheNoiseProcess(ProcessOutput output) : NativeProcess(output) {
+    TheNoiseProcess(ProcessOutput output, fs::path env_dir)
+        : NativeProcess(output), env_dir_(std::move(env_dir)) {
         const auto root = path_from_utf8(get_cache_dir()) / "thenoise-jobs";
         try {
             fs::create_directories(root);
@@ -132,9 +134,16 @@ public:
         }
     }
 
+    std::string start(const ServerCommand& command) override {
+        if (!env_dir_.empty()) in_use_ = python_env::hold_env(thenoise::naming(), env_dir_);
+        return NativeProcess::start(command);
+    }
+
     std::string cache_dir() const { return path_to_utf8(cache_dir_); }
 
 private:
+    fs::path env_dir_;
+    std::unique_ptr<python_env::FileLock> in_use_;
     fs::path cache_dir_;
 };
 
@@ -166,18 +175,31 @@ std::string resolve_thenoise_backend(const std::string& requested) {
     return supported.backends.front();
 }
 
+// How to run the thenoise CLI of an installed backend.
+struct Runtime {
+    std::string program;
+    std::vector<std::string> args;  // ahead of the CLI arguments
+    python_env::EnvVars env;
+    fs::path env_dir;  // empty for a release bundle or the user's own build
+};
+
+Runtime installed_runtime(const std::string& backend) {
+    if (thenoise::runs_env(backend)) {
+        const auto env = python_env::usable_env(thenoise::host_env());
+        if (!env) throw std::runtime_error("thenoise:" + backend + " is not installed");
+        return {path_to_utf8(python_env::env_python(env->dir)), {"-I", "-m", "thenoise"},
+                thenoise::runtime_env(env->dir), env->dir};
+    }
+    const std::string launcher = BackendUtils::get_backend_binary_path(*thenoise::spec(), backend);
 #ifdef _WIN32
-void launch_bundled_python(std::string& exe_path,
-                           std::vector<std::string>& args,
-                           std::vector<std::pair<std::string, std::string>>& env_vars,
-                           const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"), backend);
-    exe_path = launch.executable;
-    args.insert(args.begin(), launch.args.begin(), launch.args.end());
-    env_vars = launch.env_vars;
-}
+        launcher, get_environment_variable_utf8("PATH"), backend);
+    return {launch.executable, launch.args, launch.env_vars, {}};
+#else
+    return {launcher, {}, {}, {}};
 #endif
+}
+
 }  // namespace
 
 InstallParams TheNoiseServer::get_install_params(const std::string& backend, const std::string& version) {
@@ -197,13 +219,29 @@ InstallParams TheNoiseServer::get_install_params(const std::string& backend, con
         throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
 
-    std::string target_arch = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
-#ifdef _WIN32
-    params.filename = version + "-" + target_arch + "-win-x64.zip";
-#else
-    params.filename = version + "-" + target_arch + "-x64.tar.gz";
-#endif
+    if (thenoise::installs_env(backend)) {
+        return python_env::wheel_install_params(thenoise::host_env(), "thenoise");
+    }
+    params.filename = version + "-" + SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch()) +
+                      "-win-x64.zip";
     return params;
+}
+
+bool TheNoiseServer::install(const std::string& backend, bool force,
+                             DownloadProgressCallback progress_cb) {
+    if (!thenoise::installs_env(backend)) return false;
+    if (thenoise::runs_env(backend)) {
+        thenoise::install_env(force, std::move(progress_cb));
+    } else {
+        python_env::InstallProgress(std::move(progress_cb), 1, 0).complete("thenoise:" + backend);
+    }
+    return true;
+}
+
+bool TheNoiseServer::uninstall(const std::string& backend) {
+    if (!thenoise::installs_env(backend)) return false;
+    python_env::remove_store(thenoise::env_layout());
+    return true;
 }
 
 TheNoiseServer::TheNoiseServer(const std::string& log_level, ModelManager* model_manager, BackendManager* backend_manager)
@@ -267,7 +305,7 @@ void TheNoiseServer::load(const std::string& model_name,
         LOG(DEBUG, "TheNoise") << "Using text encoder: " << text_encoder_path << std::endl;
     }
 
-    std::string exe_path = BackendUtils::get_backend_binary_path(*thenoise::spec(), backend);
+    Runtime runtime = installed_runtime(backend);
 
     port_ = choose_port();
     if (port_ == 0) {
@@ -276,7 +314,8 @@ void TheNoiseServer::load(const std::string& model_name,
 
     LOG(INFO, "TheNoise") << "Starting server on port " << port_ << " (backend: " << backend << ")" << std::endl;
 
-    std::vector<std::string> args = {"serve", "--dit", dit_path};
+    std::vector<std::string> args = runtime.args;
+    args.insert(args.end(), {"serve", "--dit", dit_path});
     if (!text_encoder_path.empty()) {
         args.insert(args.end(), {"--text-encoder", text_encoder_path});
     }
@@ -319,7 +358,8 @@ void TheNoiseServer::load(const std::string& model_name,
         args.push_back(upscaler_dir);
     }
 
-    auto process = std::make_unique<TheNoiseProcess>(ProcessOutput{is_debug(), false});
+    auto process = std::make_unique<TheNoiseProcess>(ProcessOutput{is_debug(), false},
+                                                     runtime.env_dir);
     args.insert(args.end(), {"--cache-dir", process->cache_dir()});
 
     if (!custom_args.empty()) {
@@ -328,17 +368,13 @@ void TheNoiseServer::load(const std::string& model_name,
         args.insert(args.end(), tokens.begin(), tokens.end());
     }
 
-    std::vector<std::pair<std::string, std::string>> env_vars;
-#ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars, backend);
-    LOG(DEBUG, "TheNoise") << "Launching bundled interpreter: " << exe_path << std::endl;
-#endif
-    BackendUtils::apply_accelerator_device_env_vars(env_vars, "TheNoise", backend, selected_device);
+    LOG(DEBUG, "TheNoise") << "Launching " << runtime.program << std::endl;
+    BackendUtils::apply_accelerator_device_env_vars(runtime.env, "TheNoise", backend, selected_device);
 
     ServerCommand command;
-    command.program = exe_path;
+    command.program = runtime.program;
     command.args = std::move(args);
-    command.env = std::move(env_vars);
+    command.env = std::move(runtime.env);
     command.port = port_;
     // thenoise compiles the DiT with torch.compile on first load, which can take
     // several minutes; give it a generous startup window.
@@ -1040,12 +1076,14 @@ std::string TheNoiseServer::upscale_via_cli(
     const std::string backend = resolve_thenoise_backend(configured_backend);
     RuntimeConfig::validate_backend_choice("thenoise", backend);
     backend_manager_->install_backend(thenoise::spec()->recipe, backend);
-    std::string exe_path = BackendUtils::get_backend_binary_path(*thenoise::spec(), backend);
+    Runtime runtime = installed_runtime(backend);
 
-    if (!fs::exists(exe_path)) {
-        LOG(ERROR, "TheNoise") << "thenoise binary not found at: " << exe_path << std::endl;
+    if (!fs::exists(runtime.program)) {
+        LOG(ERROR, "TheNoise") << "thenoise binary not found at: " << runtime.program << std::endl;
         return "";
     }
+    const auto in_use = runtime.env_dir.empty()
+        ? nullptr : python_env::hold_env(thenoise::naming(), runtime.env_dir);
 
     std::string raw = JsonUtils::base64_decode(b64_image);
 
@@ -1098,26 +1136,23 @@ std::string TheNoiseServer::upscale_via_cli(
         out.write(raw.data(), raw.size());
     }
 
-    std::vector<std::string> args = {
+    std::vector<std::string> args = runtime.args;
+    args.insert(args.end(), {
         "upscale",
         "--pixel-upscaler", upscale_model_path,
         "--input", input_path.string(),
         "--out", output_path.string()
-    };
+    });
     if (upscale_factor > 0.0) {
         args.push_back("--upscale-factor");
         args.push_back(std::to_string(upscale_factor));
     }
 
-    std::vector<std::pair<std::string, std::string>> env_vars;
-#ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars, backend);
-#endif
     const std::string selected_device = recipe_options_.has_option("thenoise_device")
         ? recipe_options_.get_option("thenoise_device").get<std::string>() : "";
-    BackendUtils::apply_accelerator_device_env_vars(env_vars, "TheNoise", backend, selected_device);
+    BackendUtils::apply_accelerator_device_env_vars(runtime.env, "TheNoise", backend, selected_device);
     auto proc = ProcessManager::start_process(
-        exe_path, args, "", true, false, env_vars);
+        runtime.program, args, "", true, false, runtime.env);
 
     int exit_code = ProcessManager::wait_for_exit(proc, 300);
     if (exit_code == -1) {
@@ -1140,7 +1175,7 @@ std::string TheNoiseServer::upscale_via_cli(
     } else {
         LOG(WARNING, "TheNoise") << "Upscale failed (exit code: "
             << exit_code << ", model: " << upscale_model_path
-            << ", cli: " << exe_path << ")" << std::endl;
+            << ", cli: " << runtime.program << ")" << std::endl;
     }
 
     return result;
@@ -1153,13 +1188,29 @@ namespace lemon {
 namespace backends {
 namespace thenoise {
 
+class TheNoiseOps : public python_env::LockedEnvOps {
+protected:
+    const python_env::ProfileNaming& profile_naming() const override { return naming(); }
+    python_env::HostEnv host_env(const std::string&) const override { return thenoise::host_env(); }
+    bool installs_env(const std::string& backend) const override { return runs_env(backend); }
+};
+
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
     return make_server<TheNoiseServer>(ctx);
 }
 
 
-const BackendSpec* spec() { return make_spec<TheNoiseServer>(descriptor, /*split=*/true); }
-const BackendOps* ops() { return default_backend_ops(); }
+const BackendSpec* spec() {
+    static const BackendSpec kSpec = [] {
+        BackendSpec spec(descriptor.recipe, descriptor.binary, TheNoiseServer::get_install_params, true);
+        spec.custom_install_fn = TheNoiseServer::install;
+        spec.custom_uninstall_fn = TheNoiseServer::uninstall;
+        return spec;
+    }();
+    return &kSpec;
+}
+
+const BackendOps* ops() { return single_ops<TheNoiseOps>(); }
 }  // namespace thenoise
 }  // namespace backends
 }  // namespace lemon

@@ -52,6 +52,17 @@ inline std::string join_path_list(const std::vector<std::string>& entries) {
     return joined;
 }
 
+// What the launcher of every ROCm build sets besides library paths. Without them
+// attention takes Torch's math path, and Strix Point is known to hang.
+// tools/thenoise_rocm_profile.py checks a release's launcher against this list.
+inline std::vector<std::pair<std::string, std::string>> rocm_launcher_env() {
+    return {
+        {"TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1"},
+        {"MIOPEN_FIND_MODE", "FAST"},
+        {"TRITON_DEFAULT_FP_FUSION", "1"},
+    };
+}
+
 inline std::vector<std::pair<std::string, std::string>> env_vars_for(
     const std::string& bundle_root,
     const std::string& inherited_path,
@@ -85,12 +96,8 @@ inline std::vector<std::pair<std::string, std::string>> env_vars_for(
         inherited_path,
     };
 
-    std::vector<std::pair<std::string, std::string>> env_vars = {
-        {"PATH", join_path_list(path_entries)},
-        {"TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1"},
-        {"MIOPEN_FIND_MODE", "FAST"},
-        {"TRITON_DEFAULT_FP_FUSION", "1"},
-    };
+    auto env_vars = rocm_launcher_env();
+    env_vars.emplace_back("PATH", join_path_list(path_entries));
     return env_vars;
 }
 
