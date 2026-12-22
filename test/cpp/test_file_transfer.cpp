@@ -525,6 +525,30 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // --- an unverified output beside a partial is recopied -------------------
+    {
+        const fs::path dir = make_temp_dir("local_unverified_partial");
+        const std::string content = "complete bytes of the local source";
+        write_file(dir / "source.bin", content);
+        write_file(dir / "cache" / "model.bin", "truncated");
+        write_file(dir / "cache" / "model.bin.partial", "stale partial");
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir / "cache");
+        plan.files.push_back(DownloadFile{"model.bin", file_url(dir / "source.bin"),
+                                          content.size(), {}, {}, {}});
+        local_only.execute(plan, {}, nullptr, {});
+        check("an output without a digest and with a partial is recopied",
+              read_file(dir / "cache" / "model.bin") == content);
+        check("the stale partial is gone after the recopy",
+              !fs::exists(dir / "cache" / "model.bin.partial"));
+        fs::remove_all(dir);
+    }
+
     // --- a planned name stays inside its directory ---------------------------
     {
         const fs::path dir = make_temp_dir("placement");

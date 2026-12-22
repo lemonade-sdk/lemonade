@@ -1033,18 +1033,29 @@ void test_failed_repull_keeps_active_snapshot_downloaded() {
     fs::copy_file(staged_tokenizer, saved_tokenizer);
     fs::remove(staged_tokenizer);
 
+    bool queried_during_repull = false;
+    bool downloaded_during_repull = true;
+    auto during_repull = [&](const auto&) -> bool {
+        if (!queried_during_repull) {
+            queried_during_repull = true;
+            downloaded_during_repull = mm.is_model_downloaded("user.Repull-Active");
+        }
+        return true;
+    };
+
     bool threw = false;
     try {
-        mm.download_model("user.Repull-Active", nlohmann::json::object(), false, nullptr,
+        mm.download_model("user.Repull-Active", nlohmann::json::object(), false, during_repull,
                           lemon::utils::CancelToken(), /*allow_backend_args=*/true);
     } catch (const std::exception&) {
         threw = true;
     }
     check(threw, "a failing re-pull of the active snapshot throws");
+    check(queried_during_repull && !downloaded_during_repull,
+          "another client sees the manifest and caches the model as not downloaded");
     check(!fs::exists(snapshot / ".download_manifest.json"),
           "the failed re-pull clears its manifest from the active snapshot");
 
-    mm.invalidate_models_cache();
     ModelInfo active = mm.get_model_info("user.Repull-Active");
     check(active.downloaded,
           "a failed re-pull does not hide the already active model from the catalog");
@@ -1063,6 +1074,50 @@ void test_failed_repull_keeps_active_snapshot_downloaded() {
     mm.invalidate_models_cache();
     check(mm.get_model_info("user.Repull-Active").downloaded,
           "the active model stays downloaded after the retry completes");
+}
+
+void test_failed_repull_keeps_manifest_when_shard_missing() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_shards_stage");
+    const std::string first_shard = "Q4_K_M/model-00001-of-00002.gguf";
+    const std::string second_shard = "Q4_K_M/model-00002-of-00002.gguf";
+    const std::map<std::string, std::string> files = {
+        {first_shard, staged_gguf("shard1")},
+        {second_shard, staged_gguf("shard2")},
+    };
+    add_repo_fixture(fx, "vendor/shards", "snap-shards-1", files,
+                     {{first_shard, "0c2cc15e39a6401f79cc491581af5e3c2efb8c39c5c7ae6c6a67f8e86b8269c6"},
+                      {second_shard, "169d897fe99d30e045d1f0c43c54c317721a9bb42ae940a459ae3a3b387f0e9e"}});
+    const auto definition = nlohmann::json{{"type", "llm"},
+                                           {"recipe", "llamacpp"},
+                                           {"checkpoints", {{"main", "vendor/shards:Q4_K_M"}}}};
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Sharded-Active", definition, false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Sharded-Active").downloaded,
+          "the sharded variant pull activates the model");
+
+    const fs::path repo = repo_cache(mm, "vendor/shards");
+    const fs::path snapshot = repo / "snapshots" / "snap-shards-1";
+    const fs::path second = snapshot / second_shard;
+    stage(second, staged_gguf("corrupt"));
+    stage(fx.stage / "vendor-shards" / second_shard, staged_gguf("corrupt-upstream"));
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Sharded-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull failing to replace a shard throws");
+    check(!fs::exists(second), "the mismatched shard is removed before the failure");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays while a planned shard is missing");
+    check(!mm.is_model_downloaded("user.Sharded-Active"),
+          "a variant missing a later shard is not reported downloaded");
 }
 
 }  // namespace
@@ -1088,6 +1143,7 @@ int main() {
     test_search_is_a_source_answer();
     test_failed_first_pull_stays_uncommitted_until_retry();
     test_failed_repull_keeps_active_snapshot_downloaded();
+    test_failed_repull_keeps_manifest_when_shard_missing();
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;

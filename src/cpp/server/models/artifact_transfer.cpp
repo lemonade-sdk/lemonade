@@ -539,7 +539,7 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
     }
 
     if (fs::exists(path_from_utf8(output_path))) {
-        bool output_valid = true;
+        bool output_valid = !fs::exists(path_from_utf8(partial_path));
         if (!file.expected_hash.empty()) {
             std::string hash_error;
             output_valid = HttpClient::verify_file_digest(output_path, file.expected_hash_algorithm,

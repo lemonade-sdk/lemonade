@@ -547,11 +547,33 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         }
     } catch (...) {
         // A manifest left in the snapshot refs/main already points at would hide
-        // the active model from the catalog until the next pull finishes.
+        // the active model from the catalog until the next pull finishes. Keep it
+        // when the failure took a planned GGUF away: shard siblings are not part of
+        // the checkpoint completeness check, so the model is no longer usable.
         if (!refreshing &&
             repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
-            std::error_code manifest_ec;
-            fs::remove(manifest_path, manifest_ec);
+            bool planned_gguf_intact = true;
+            for (const auto& planned : selected) {
+                const std::string& name = planned.file.name;
+                if (name.size() < 5) continue;
+                std::string ext = name.substr(name.size() - 5);
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ext != ".gguf") continue;
+                std::error_code exists_ec;
+                const fs::path path = path_from_utf8(repo_download_paths.at(planned.repo_id)) /
+                                      path_from_utf8(name);
+                if (!fs::exists(path, exists_ec) || exists_ec) {
+                    planned_gguf_intact = false;
+                    break;
+                }
+            }
+            if (planned_gguf_intact) {
+                std::error_code manifest_ec;
+                if (fs::remove(manifest_path, manifest_ec); !manifest_ec) {
+                    deps_.store->invalidate();
+                }
+            }
         }
         throw;
     }
