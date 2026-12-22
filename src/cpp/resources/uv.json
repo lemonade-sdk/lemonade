@@ -1,9 +1,16 @@
 {
-  "comment": "uv installs the locked Python environments of Python backends (sglang:rocm, thenoise:rocm). One binary, wheel cache and set of CPython installs under bin/uv serve all of them. Stay below 0.14 while rocm-sdk-core has a script named amdclang++: uv 0.14 rejects such names.",
+  "comment": "uv installs the locked Python environments of Python backends (sglang:rocm, thenoise). One binary, wheel cache and set of CPython installs under bin/uv serve all of them. Stay below 0.14 while rocm-sdk-core has a script named amdclang++: uv 0.14 rejects such names.",
   "uv": {
     "version": "0.13.17",
-    "url": "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-x86_64-unknown-linux-gnu.tar.gz",
-    "sha256": "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c",
-    "size": 17621584
+    "linux-x86_64": {
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c",
+      "size": 17621584
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.17/uv-x86_64-pc-windows-msvc.zip",
+      "sha256": "36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55",
+      "size": 16144625
+    }
   }
 }

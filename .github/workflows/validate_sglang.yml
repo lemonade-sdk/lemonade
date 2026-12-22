@@ -19,8 +19,6 @@ on:
       - 'src/cpp/include/lemon/backends/openai_proxy_server.h'
       - 'src/cpp/server/backends/python_env.cpp'
       - 'src/cpp/include/lemon/backends/python_env.h'
-      - 'src/cpp/server/backends/locked_profile.cpp'
-      - 'src/cpp/include/lemon/backends/locked_profile.h'
       - 'src/cpp/resources/sglang_rocm_profiles.json'
       - 'src/cpp/resources/uv.json'
       - 'test/server_llm.py'

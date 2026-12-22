@@ -1,67 +1,54 @@
 # TheNoise Backend Options
 
-[TheNoise](https://github.com/lemonade-sdk/thenoise) is Lemonade's PyTorch engine for images, video and 3D models. Its command-line options are listed in the [CLI guide](../cli.md#thenoise-thenoise-recipe). This page covers how `thenoise:rocm` is installed.
+[TheNoise](https://github.com/lemonade-sdk/thenoise) is Lemonade's PyTorch engine for images, video and 3D models. Its command-line options are listed in the [CLI guide](../cli.md#thenoise-thenoise-recipe). This page covers how `thenoise:rocm` and `thenoise:cuda` are installed.
 
-`lemonade backends install` sets up each backend one way per platform:
+## Install
 
-| Backend | Linux | Windows |
-|---|---|---|
-| `thenoise:rocm` | A locked Python environment that [uv](https://github.com/astral-sh/uv) installs from pinned wheels | TheNoise's release bundle |
-| `thenoise:cuda` | TheNoise's release bundle | TheNoise's release bundle |
+```bash
+lemonade backends install thenoise:rocm
+```
 
-## The locked environment
+Both backends run in a locked Python environment, on Linux and Windows x86_64. Every TheNoise release carries a `thenoise-manifest.json` that names the exact wheels of each build by URL, SHA-256 and size, along with the Python version and the variables TheNoise needs. Lemonade reads the manifest of the release it installs, picks the build for the platform, and installs it with a pinned [uv](https://github.com/astral-sh/uv). Nothing is resolved or built on your machine, so no system Python, ROCm or C compiler is needed. Linux needs the glibc version the manifest states.
 
-The environment holds the same Python packages as TheNoise's own ROCm build for that GPU family: its Torch, ROCm and comfy-kitchen versions come from TheNoise's build script, and every wheel is pinned by URL, SHA-256 and size. TheNoise starts with the variables its own launcher sets. The install works as [for `sglang:rocm`](sglang.md#install), and the new environment becomes active only after a check on the GPU. No C compiler or system ROCm is needed.
+For `thenoise:rocm`, the environment holds AMD's GPU-specific wheels for every supported GPU in the system. After you add a GPU of another kind, the next install or model load adds its wheels.
 
-It needs Linux x86_64 and the glibc version the wheels were built for. After a Lemonade update that pins a new TheNoise, the next install or model load downloads it, so be online once.
+The new environment becomes active only after TheNoise has started in it and PyTorch has computed on the GPU. A failed or cancelled install keeps the previous one. After a Lemonade update that pins a new TheNoise, the next install or model load downloads it; without a connection, the installed version keeps running. A release bundle from an older Lemonade also keeps running until an environment replaces it, and is then removed.
 
-A release bundle that an older Lemonade installed is removed when the environment is installed.
+### Choose a version
 
-To run your own TheNoise build, set `thenoise.rocm_bin` to the path of its `bin` directory. A release tag or `latest` works on Windows only.
+`thenoise.rocm_bin` and `thenoise.cuda_bin` select what runs:
+
+| Value | Effect |
+|---|---|
+| `builtin` | The release this Lemonade pins |
+| `latest` | The newest TheNoise release |
+| A release tag | That release. It must have a `thenoise-manifest.json` |
+| A path | Your own TheNoise build: the directory that holds its launcher |
+
+A new release may change its PyTorch, ROCm or comfy-kitchen version or its environment variables without a Lemonade update, because the manifest carries all of them.
 
 ### What it shares with other backends
 
-An environment hard-links its files from the wheel cache in `bin/uv` in Lemonade's cache directory. A wheel that two backends pin at the same URL is downloaded and stored once. Equal files of different wheels are stored once too, such as a tool that did not change between two versions of Triton. Most of the space goes to Torch and the ROCm SDK, whose large files differ in every release. So the real saving comes when `thenoise:rocm` and `sglang:rocm` pin the same ROCm, Torch and Python versions. `lemonade backends uninstall thenoise:rocm` keeps `bin/uv`; delete it to reclaim the space once no backend uses it.
+An environment hard-links its files from the wheel cache in `bin/uv` in Lemonade's cache directory. A wheel that two backends pin at the same URL is downloaded and stored once, and so are equal files of different wheels. Most of the space goes to PyTorch and the ROCm SDK, whose large files differ in every release. So the real saving comes when `thenoise:rocm` and [`sglang:rocm`](sglang.md) use the same ROCm, PyTorch and Python versions. `lemonade backends uninstall thenoise:rocm` keeps `bin/uv`; delete it to reclaim the space once no backend uses it.
 
-## Install from a wheel directory
+## Install from a local manifest
 
-This is for testing a TheNoise version before its release. It needs a Lemonade source checkout, git, gcc and readelf.
+This is for testing a TheNoise version before its release.
 
-1. Build the directory from a TheNoise checkout:
-
-   ```bash
-   python3 tools/thenoise_rocm_profile.py build --source ../thenoise --target gfx1151 --out thenoise-gfx1151
-   ```
-
-   `--target` is a GPU family: `gfx103X`, `gfx110X`, `gfx1150`, `gfx1151`, `gfx1152` or `gfx120X`. The directory holds three wheels and `lemonade-profile.json`, which pins them and every other wheel by URL, SHA-256 and size:
-
-   - `thenoise`, from the checkout's committed and modified files
-   - `rocm`, a package Torch requires and AMD publishes only as source
-   - `lemonade-triton-hip`, the piece of Triton that would otherwise be compiled on the user's machine and need a C compiler there
-
-   Torch, ROCm and comfy-kitchen have the versions named in the checkout's `build-scripts/build_portable.sh`. Other packages take the versions `sglang:rocm` pins, where TheNoise allows them. The build stops if the checkout's launcher sets a variable that Lemonade does not know. The first build downloads several GB, kept in `thenoise-gfx1151-work`. Later builds still read about 3 GB from AMD's index, because it lists no hashes and uv computes them itself.
-
-2. Copy the directory to `thenoise-local` in Lemonade's cache directory: `~/.cache/lemonade/thenoise-local` for a `lemond` run by your user, `/var/cache/lemonade/thenoise-local` for the systemd service. To use another location, start `lemond` with `LEMONADE_THENOISE_ROCM_PROFILE` set to the directory or to its `lemonade-profile.json`. The variable takes precedence.
-
-3. Run `lemonade backends install thenoise:rocm`. The installed version is marked `local`.
+1. Write the manifest from a TheNoise checkout, as described in its [development guide](https://github.com/lemonade-sdk/thenoise/blob/main/docs/development.md). The directory holds `thenoise-manifest.json` and the wheels that are published nowhere else.
+2. Copy the directory to `thenoise-local` in Lemonade's cache directory: `~/.cache/lemonade/thenoise-local` for a `lemond` run by your user, `/var/cache/lemonade/thenoise-local` for the systemd service. To use another location, start `lemond` with `LEMONADE_THENOISE_MANIFEST` set to the directory or the file. The variable takes precedence.
+3. Install the backend. The installed version is marked `local`.
 
 To return to the published build, remove `thenoise-local` or unset the variable, then install again.
 
-## Publish a build
+## Pin a new release
 
-1. Check out the TheNoise release, download its `thenoise` wheel, and build the directory of each GPU family with both. `--base-url` names where the wheels will be published. With it, the tool also writes `lemonade-profile-<family>.json`, which names every wheel by URL:
+Set `thenoise.rocm` and `thenoise.cuda` in `backend_versions.json` to the release tag, and the SHA-256 of its manifest in `checksums.github`:
 
-   ```bash
-   python3 tools/thenoise_rocm_profile.py build --source ../thenoise --target gfx1151 --out thenoise-gfx1151 \
-     --wheel thenoise-0.21.0-py3-none-any.whl \
-     --base-url https://github.com/lemonade-sdk/thenoise/releases/download/<tag>
-   ```
+```json
+"lemonade-sdk/thenoise": {
+  "<tag>": { "thenoise-manifest.json": "sha256:<hash>" }
+}
+```
 
-2. Test the directory on the hardware, then add the `rocm` and `lemonade-triton-hip` wheels to that release. They are the same files for every GPU family.
-3. Pin each profile. This downloads every wheel and checks its SHA-256 and size:
-
-   ```bash
-   python3 tools/thenoise_rocm_profile.py pin lemonade-profile-gfx1151.json --write-resource
-   ```
-
-The Torch and ROCm URLs must be permanent, because Lemonade downloads from them for as long as a release pins the profile. Update `thenoise.rocm` in `backend_versions.json`, which also names the Windows bundle, in the same change; a test fails while a profile holds another TheNoise version.
+The manifest pins every other file. Its URLs must stay available for as long as a Lemonade release pins it: files on AMD's `rc` index are deleted two years after their upload.

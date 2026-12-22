@@ -1,7 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <thread>
 
 namespace lemon {
 namespace utils {
@@ -43,6 +45,18 @@ inline std::filesystem::path long_path(const std::filesystem::path& path) {
 inline void remove_all_long(const std::filesystem::path& dir, std::error_code& ec) {
     ec.clear();
     std::filesystem::remove_all(long_path(dir), ec);
+}
+
+// On Windows, antivirus scanning or indexing can briefly lock files after they
+// were written, so a removal that fails is tried again.
+inline void remove_all_retrying(const std::filesystem::path& dir, std::error_code& ec) {
+    remove_all_long(dir, ec);
+#ifdef _WIN32
+    for (int attempt = 0; ec && attempt < 4; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        remove_all_long(dir, ec);
+    }
+#endif
 }
 
 }  // namespace utils

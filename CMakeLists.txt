@@ -1192,7 +1192,6 @@ set(LEMON_BACKEND_FACTORY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/backend_ops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/hf_cache_util.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/locked_profile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/openai_proxy_server.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/backends/python_env.cpp)
 foreach(_backend_entry ${LEMON_BACKENDS})
@@ -4254,15 +4253,12 @@ if(BUILD_TESTING AND EXISTS "${_SGLANG_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL
         TIMEOUT 300)
 endif()
 
-# thenoise:rocm on Linux: profile validation, launch environment, install and state.
+# TheNoise's locked environment: release manifest, launch environment, install and state.
 set(_THENOISE_ENV_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_thenoise_env.cpp")
-if(BUILD_TESTING AND EXISTS "${_THENOISE_ENV_TEST_SRC}" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+if(BUILD_TESTING AND EXISTS "${_THENOISE_ENV_TEST_SRC}" AND NOT APPLE
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     add_executable(test_thenoise_env test/cpp/test_thenoise_env.cpp)
     target_link_libraries(test_thenoise_env PRIVATE lemonade-server-core)
-    target_compile_definitions(test_thenoise_env PRIVATE
-        THENOISE_PROFILE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/fixtures/thenoise_profiles.json"
-    )
     add_dependencies(test_thenoise_env copy_resources)
     add_cpp_ci_test(TheNoiseEnvTest CI ON COMMAND test_thenoise_env)
 endif()

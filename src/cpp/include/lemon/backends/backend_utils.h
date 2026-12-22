@@ -71,14 +71,13 @@ namespace lemon::backends {
         BuildMatchesFn build_matches;
         // Replaces the archive download for a backend whose install is not one
         // archive (sglang builds a locked Python environment). It owns gating,
-        // offline handling, progress and cancellation via `progress_cb`. False
-        // leaves the install to the archive download, having done nothing.
-        using CustomInstallFn = bool(*)(const std::string& backend, bool force,
+        // offline handling, progress and cancellation via `progress_cb`.
+        using CustomInstallFn = void(*)(const std::string& backend, bool force,
                                         DownloadProgressCallback progress_cb);
         CustomInstallFn custom_install_fn = nullptr;
         // Replaces removing the install directory, for an install that other
-        // processes may be running from. False leaves the removal to the caller.
-        using CustomUninstallFn = bool(*)(const std::string& backend);
+        // processes may be running from.
+        using CustomUninstallFn = void(*)(const std::string& backend);
         CustomUninstallFn custom_uninstall_fn = nullptr;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
@@ -170,6 +169,11 @@ namespace lemon::backends {
          *  extracted archive is installed. Throws when `subdir` escapes the
          *  tree or is not a directory in it. */
         static void keep_archive_subdir(const std::string& staging_dir, const std::string& subdir);
+
+        /** The SHA-256 backend_versions.json pins for a GitHub release asset, in lowercase hex, or "" for none. */
+        static std::string pinned_asset_sha256(const std::string& recipe, const std::string& backend,
+                                               const std::string& version, const std::string& repo,
+                                               const std::string& filename);
 
         /** Get the latest version number for the given recipe/backend */
         static std::string get_backend_version(const std::string& recipe, const std::string& backend);
