@@ -15,8 +15,8 @@ namespace backends {
 class SGLangServer : public OpenAIProxyServer {
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
-    static void install(const std::string& backend, bool force, DownloadProgressCallback progress_cb);
-    static void uninstall(const std::string& backend);
+    static bool install(const std::string& backend, bool force, DownloadProgressCallback progress_cb);
+    static bool uninstall(const std::string& backend);
 
     SGLangServer(const std::string& log_level,
                  ModelManager* model_manager,

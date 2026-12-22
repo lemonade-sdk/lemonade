@@ -878,8 +878,8 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         throw std::runtime_error("[BackendManager] Unknown recipe: " + recipe);
     }
 
-    if (spec->custom_install_fn) {
-        spec->custom_install_fn(resolved_backend, force, progress_cb);
+    if (spec->custom_install_fn &&
+        spec->custom_install_fn(resolved_backend, force, progress_cb)) {
         return;
     }
 
@@ -1207,8 +1207,7 @@ void BackendManager::uninstall_backend(const std::string& recipe, const std::str
     }
 
     std::lock_guard<std::mutex> serialized_install(install_mutex(recipe, resolved_backend));
-    if (spec->custom_uninstall_fn) {
-        spec->custom_uninstall_fn(resolved_backend);
+    if (spec->custom_uninstall_fn && spec->custom_uninstall_fn(resolved_backend)) {
         return;
     }
     const auto install_dir = backends::BackendUtils::get_install_directory(
