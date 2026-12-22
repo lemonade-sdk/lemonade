@@ -1431,7 +1431,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
     curl_easy_cleanup(curl);
 
-    if (was_stalled) {
+    if (was_stalled && !prog_data->write_failed) {
         const size_t current_file_size = file_size_or_zero(output_path_fs);
 
         result.cancelled = false;
@@ -1532,7 +1532,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
 
         std::ostringstream oss;
         if (disk_full) {
-            oss << "Disk full: not enough space to complete download";
+            oss << "Disk full: not enough space to complete download: " << output_path;
             std::error_code ec;
             auto si = fs::space(disk_space_probe_path, ec);
             if (!ec) {
