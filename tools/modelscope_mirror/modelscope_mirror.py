@@ -74,9 +74,9 @@ USER_AGENT = "lemonade-modelscope-mirror"
 VLLM_FAMILIES = ["gfx110X", "gfx120X", "gfx1150", "gfx1151"]
 # AMD's vLLM bundle is not a GitHub release; lemond always downloads it from AMD.
 VLLM_AMD_BUNDLE_PREFIX = "vllm-portable-"
-# Their pin names no GitHub release: lemond installs every file from the URL and
-# SHA-256 a profile resource pins (sglang_rocm_profiles.json), for every source.
-OWN_URL_BACKENDS = {"sglang"}
+# lemond installs these from the URLs and SHA-256 hashes that a list of wheels names,
+# for every source: sglang_rocm_profiles.json, or the manifest of a TheNoise release.
+OWN_URL_BACKENDS = {"sglang", "thenoise"}
 THEROCK_DATACENTER = {"gfx908", "gfx90a", "gfx94X-dcgpu", "gfx950-dcgpu"}
 THEROCK_OS = ["windows", "linux"]
 
@@ -97,7 +97,6 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
     "flm": {"*": ("ROCm/FastFlowLM", "npu")},
     "kokoro": {"*": ("lemonade-sdk/Kokoros", "small")},
     "vllm": {"rocm": ("lemonade-sdk/vllm-rocm", "vllm")},
-    "thenoise": {"*": ("lemonade-sdk/thenoise", "thenoise")},
     "strata": {"*": ("Niko1221/Strata", "strata")},
     "moonshine": {"*": ("lemonade-sdk/moonshine-server-rocm", "small")},
     "onnxruntime": {"*": ("lemonade-sdk/ort-server", "small")},
