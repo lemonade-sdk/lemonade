@@ -2454,6 +2454,7 @@ add_custom_target(embeddable
     COMMAND ${CMAKE_COMMAND} -E copy
         "$<TARGET_FILE_DIR:lemond>/resources/toolDefinitions.json"
         "$<TARGET_FILE_DIR:lemond>/resources/strata_prepare.py"
+        "$<TARGET_FILE_DIR:lemond>/resources/uv.json"
         "${EMBEDDABLE_STAGING_DIR}/resources/"
 
     # Create archive
