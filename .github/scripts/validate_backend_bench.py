@@ -554,7 +554,7 @@ def find_previous_results(
         return []
     runs = sorted(
         [p for p in model_dir.glob("run-*.json") if "regression" not in p.name],
-        key=lambda p: p.stat().st_mtime,
+        key=lambda p: p.name,
         reverse=True,
     )
     return runs[:limit]
@@ -653,12 +653,9 @@ def check_regression_detail(
         if metric != "tps":
             return True
         # Pre-fix runs derived a one-token TPS estimate from a clamped decode
-        # duration and labeled it "backend"; never compare against it.
-        # output_tokens only holds the first run's count, so an aggregate
-        # whose stats reach the clamped value is contaminated as well.
-        output_tokens = previous_scenario.get("output_tokens")
-        if type(output_tokens) is int and 0 < output_tokens <= 1:
-            return False
+        # duration and labeled it "backend"; never compare against it. A
+        # one-token aggregate with real multi-token samples stays usable, so
+        # judge by the statistics rather than the first sample's token count.
         tps = previous_scenario.get("tps")
         if isinstance(tps, dict):
             for stat in ("min", "max", "mean", "p50", "p95"):

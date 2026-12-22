@@ -159,6 +159,18 @@ def main():
     assert {a["metric"] for a in alerts} == {"tps"}, alerts
     assert unavailable == [], unavailable
 
+    mixed = result(
+        2,
+        {"method": "backend", "mean": 100.0, "max": 100.0, "samples": 2},
+        ttft,
+        output_tokens=1,
+    )
+    alerts, unavailable = check_regression_detail(
+        result(2, slow_tps, ttft), mixed, "fork", "model"
+    )
+    assert {a["metric"] for a in alerts} == {"tps"}, alerts
+    assert unavailable == [], unavailable
+
     contaminated = result(
         2,
         {"method": "backend", "mean": 333366.0, "max": 1000000.0},
@@ -181,12 +193,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         model_dir = Path(tmp) / "fork" / "model"
         model_dir.mkdir(parents=True)
-        older = model_dir / "run-1.json"
-        newer = model_dir / "run-2.json"
+        older = model_dir / "run-20260101T000000Z.json"
+        newer = model_dir / "run-20260102T000000Z.json"
         older.write_text("{}")
         newer.write_text("{}")
-        os.utime(older, (1, 1))
-        os.utime(newer, (2, 2))
+        # A restore step can rewrite mtimes; the filename timestamp decides.
+        os.utime(older, (200, 200))
+        os.utime(newer, (100, 100))
         assert find_previous_results(Path(tmp), "fork", "model", limit=1) == [newer]
 
     lb = {}
