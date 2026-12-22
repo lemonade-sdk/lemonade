@@ -1477,6 +1477,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     }
 
     if (res != CURLE_OK) {
+        if (prog_data->write_failed && res != CURLE_WRITE_ERROR) {
+            res = CURLE_WRITE_ERROR;
+            result.curl_code = static_cast<int>(res);
+            result.curl_error = curl_easy_strerror(res);
+        }
         bool retryable = false;
         bool disk_full = false;
         const fs::path disk_space_probe_path = get_disk_space_probe_path(output_path_fs);
