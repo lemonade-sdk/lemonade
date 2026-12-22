@@ -424,7 +424,13 @@ void run_step(const fs::path& program, const std::vector<std::string>& args, con
     int code = -1;
     while (true) {
         code = ProcessManager::wait_for_exit(handle, 1);
-        if (code >= 0) break;
+        if (code >= 0) {
+#ifdef _WIN32
+            // Unlike waitpid, the wait leaves the process handle open.
+            ProcessManager::reap_process(handle);
+#endif
+            break;
+        }
         if (!ProcessManager::is_running(handle)) {
             code = ProcessManager::reap_process(handle);
             break;
@@ -828,11 +834,9 @@ void remove_store(const Layout& layout) {
     }
     // Every lock is taken before anything is removed, so a refusal leaves the
     // store as it was, and no server can start from an environment meanwhile.
-    std::vector<fs::path> envs;
     std::vector<std::unique_ptr<FileLock>> held;
     for (fs::directory_iterator it(layout.envs(), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_directory()) continue;
-        envs.push_back(it->path());
         if (path_to_utf8(it->path().filename()).rfind(".removing-", 0) == 0) continue;
         auto lock = FileLock::try_acquire(it->path() / kInUseLock, true);
         if (!lock) {
@@ -848,14 +852,21 @@ void remove_store(const Layout& layout) {
 #ifdef _WIN32
     // An open file cannot be relied on to be removable.
     held.clear();
-    install.reset();
 #endif
-    for (const fs::path& dir : envs) {
-        remove_all_retrying(dir, ec);
-        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(dir) + ": " + ec.message());
+    std::vector<fs::path> entries;
+    for (fs::directory_iterator it(layout.root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path() != layout.lock_file()) entries.push_back(it->path());
     }
-    remove_all_retrying(layout.root, ec);
-    if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(layout.root) + ": " + ec.message());
+    if (ec) throw std::runtime_error("Cannot list " + path_to_utf8(layout.root) + ": " + ec.message());
+    // Once the lock file is gone another process may install here again. It goes
+    // last, and a root that is in use again by then stays.
+    entries.push_back(layout.lock_file());
+    for (const fs::path& entry : entries) {
+        remove_all_retrying(entry, ec);
+        if (ec) throw std::runtime_error("Failed to remove " + path_to_utf8(entry) + ": " + ec.message());
+    }
+    install.reset();
+    fs::remove(layout.root, ec);
 }
 
 // ---------------------------------------------------------------------------
