@@ -698,6 +698,10 @@ int main() {
             archs(" 1 ,0") == std::vector<std::string>{"gfx1100", "gfx1201"}, true);
         failures += !expect_bool("a UUID after the first ordinal contributes its device ISA",
             archs("0,gpu-00000000000000AA") == std::vector<std::string>{"gfx1201", "gfx1100"}, true);
+        failures += !expect_bool("a UUID in the first mask position selects its GPU's ISA",
+            archs("gpu-00000000000000aa") == std::vector<std::string>{"gfx1100"}, true);
+        failures += !expect_bool("a UUID-first mask keeps the following ordinal in order",
+            archs("gpu-00000000000000aa,0") == std::vector<std::string>{"gfx1100", "gfx1201"}, true);
         failures += !expect_bool("ROCr ignores devices after its first invalid ordinal",
             archs("1,2,0") == std::vector<std::string>{"gfx1100"}, true);
         failures += !expect_bool("ROCr ignores devices after a duplicate ordinal",

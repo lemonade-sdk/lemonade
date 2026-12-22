@@ -905,8 +905,15 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
         backends::recipe_uses_therock_runtime(recipe) &&
         resolved_backend == "rocm-stable";
     const auto require_runtime_for_reuse = [&] {
+        // A self-contained external backend (rocm_bin pointing at a binary that
+        // ships its own ROCm libraries) launches with its executable directory on
+        // LD_LIBRARY_PATH, so it does not depend on Lemonade's managed TheRock
+        // runtime. can_use_existing_backend() already accepts it; keep this guard
+        // from blocking it on the offline / unreachable-service / failed-update
+        // reuse paths.
         if (os != "linux" || !is_rocm_stable_backend ||
-            !will_install_therock(os, backend_versions_)) {
+            !will_install_therock(os, backend_versions_) ||
+            !backends::BackendUtils::find_external_backend_binary(recipe, resolved_backend).empty()) {
             return;
         }
         const auto arch = SystemInfo::get_rocm_arch();
@@ -915,7 +922,11 @@ void BackendManager::install_backend(const std::string& recipe, const std::strin
             std::error_code ec;
             if (!paths.empty() && fs::is_directory(utils::path_from_utf8(paths.front()), ec)) return;
         }
-        throw std::runtime_error("Cannot reuse " + recipe + ":" + resolved_backend +
+        // Deterministic on these reuse paths: the cache and download policy are
+        // unchanged, so retrying (or evicting other models to free memory) cannot
+        // install the missing runtime. Report it as a configuration error so the
+        // Router does not enter its broad eviction-and-retry path.
+        throw ConfigurationException("Cannot reuse " + recipe + ":" + resolved_backend +
             ": TheRock runtime for " + arch +
             " is missing or incomplete. Install the backend with executable downloads enabled.");
     };

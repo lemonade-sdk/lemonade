@@ -511,7 +511,7 @@ inline std::vector<std::string> rocm_archs_for_visible_devices(
         size_t index = gpus.size();
         if (*parsed_end == '\0' && ordinal >= 0 && static_cast<size_t>(ordinal) < gpus.size()) {
             index = static_cast<size_t>(ordinal);
-        } else if (!archs.empty()) {
+        } else {
             std::transform(token.begin(), token.end(), token.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (token.size() > 4 && token.compare(0, 4, "gpu-") == 0) {

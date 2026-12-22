@@ -13,6 +13,7 @@
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 #include "lemon/backends/vllm/vllm_server.h"
+#include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/path_utils.h"
@@ -546,7 +547,8 @@ int main() {
             fs::create_directories(root / "lib");
             std::ofstream(root / "version.txt") << version;
         };
-        const auto reuse_error = [](bool offline) {
+        bool reuse_threw_config_error = false;
+        const auto reuse_error = [&](bool offline) {
             lemon::RuntimeConfig config(nlohmann::json{
                 {"offline", offline}, {"no_fetch_executables", !offline}});
             lemon::RuntimeConfig::set_global(&config);
@@ -554,8 +556,9 @@ int main() {
             std::string message;
             try {
                 manager.install_backend("llamacpp", "rocm-stable");
-            } catch (const std::runtime_error& error) {
+            } catch (const lemon::ConfigurationException& error) {
                 message = error.what();
+                reuse_threw_config_error = true;
             }
             lemon::RuntimeConfig::set_global(nullptr);
             return message;
@@ -565,8 +568,38 @@ int main() {
         const std::string missing = "TheRock runtime for gfx1100 is missing or incomplete";
         expect(reuse_error(true).find(missing) != std::string::npos,
                "offline reuse rejects a runtime cached only for another ISA");
+        expect(reuse_threw_config_error,
+               "a missing-runtime reuse failure is a ConfigurationException, so the Router does not evict other models");
         expect(reuse_error(false).find(missing) != std::string::npos,
                "download-disabled reuse rejects a runtime cached only for another ISA");
+
+        // A self-contained external backend (rocm_bin pointing at a binary that
+        // ships its own ROCm libraries) launches with its executable directory on
+        // LD_LIBRARY_PATH, so it must be reusable offline without Lemonade's managed
+        // TheRock runtime.
+        {
+            reuse_threw_config_error = false;
+            const fs::path external_dir = cache / "external-llama";
+            fs::create_directories(external_dir);
+            std::ofstream(external_dir / "llama-server") << "launcher";
+            lemon::RuntimeConfig external_config(nlohmann::json{
+                {"offline", true}, {"no_fetch_executables", false},
+                {"llamacpp", {{"rocm_bin", external_dir.string()}}}});
+            lemon::RuntimeConfig::set_global(&external_config);
+            lemon::BackendManager manager;
+            bool threw = false;
+            try {
+                manager.install_backend("llamacpp", "rocm-stable");
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            lemon::RuntimeConfig::set_global(nullptr);
+            expect(!threw && !reuse_threw_config_error,
+                   "offline reuse of a self-contained external backend does not require the managed TheRock runtime");
+            fs::remove(external_dir / "llama-server");
+            fs::remove(external_dir);
+        }
+
         cache_runtime("gfx1100");
         expect(reuse_error(true).empty(), "offline reuse accepts the runtime for the selected ISA");
         fs::remove_all(BackendUtils::get_therock_install_dir("gfx1100", version));
