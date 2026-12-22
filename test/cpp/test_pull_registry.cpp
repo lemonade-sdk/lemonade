@@ -1120,6 +1120,46 @@ void test_failed_repull_keeps_manifest_when_shard_missing() {
           "a variant missing a later shard is not reported downloaded");
 }
 
+void test_failed_repull_keeps_manifest_when_support_file_missing() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_support_stage");
+    const std::map<std::string, std::string> files = {
+        {"model.gguf", staged_gguf("repull")},
+        {"tokenizer.json", "tok"},
+    };
+    add_repo_fixture(fx, "vendor/support", "snap-support-1", files,
+                     {{"model.gguf", kRepullSha256},
+                      {"tokenizer.json",
+                       "1a7674eb4ee78df7e1ac439a93c3fa8e3c945784d4dec9fd8e3011738b2f1d62"}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Support-Active", single_repo_definition("vendor/support"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Support-Active").downloaded,
+          "the first pull activates the model with its support file");
+
+    const fs::path repo = repo_cache(mm, "vendor/support");
+    const fs::path snapshot = repo / "snapshots" / "snap-support-1";
+    stage(snapshot / "tokenizer.json", "corrupt");
+    stage(fx.stage / "vendor-support" / "tokenizer.json", "tampered");
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Support-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull failing to replace a support file throws");
+    check(!fs::exists(snapshot / "tokenizer.json"),
+          "the mismatched support file is removed before the failure");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays while a planned support file is missing");
+    check(!mm.is_model_downloaded("user.Support-Active"),
+          "a variant missing its support file is not reported downloaded");
+}
+
 }  // namespace
 
 int main() {
@@ -1144,6 +1184,7 @@ int main() {
     test_failed_first_pull_stays_uncommitted_until_retry();
     test_failed_repull_keeps_active_snapshot_downloaded();
     test_failed_repull_keeps_manifest_when_shard_missing();
+    test_failed_repull_keeps_manifest_when_support_file_missing();
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;

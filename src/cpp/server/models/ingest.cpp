@@ -28,6 +28,7 @@
 #include <lemon/system_info.h>
 #include <lemon/utils/aixlog.hpp>
 #include <lemon/utils/backend_args.h>
+#include <lemon/utils/http_client.h>
 #include <lemon/utils/json_file.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
@@ -548,27 +549,31 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     } catch (...) {
         // A manifest left in the snapshot refs/main already points at would hide
         // the active model from the catalog until the next pull finishes. Keep it
-        // when the failure took a planned GGUF away: shard siblings are not part of
-        // the checkpoint completeness check, so the model is no longer usable.
+        // unless every planned file is still present and matches its digest: the
+        // checkpoint completeness check does not cover shard siblings or support
+        // files, so a missing or rejected file makes the model unusable.
         if (!refreshing &&
             repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
-            bool planned_gguf_intact = true;
+            bool planned_files_intact = true;
             for (const auto& planned : selected) {
-                const std::string& name = planned.file.name;
-                if (name.size() < 5) continue;
-                std::string ext = name.substr(name.size() - 5);
-                std::transform(ext.begin(), ext.end(), ext.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (ext != ".gguf") continue;
                 std::error_code exists_ec;
                 const fs::path path = path_from_utf8(repo_download_paths.at(planned.repo_id)) /
-                                      path_from_utf8(name);
+                                      path_from_utf8(planned.file.name);
                 if (!fs::exists(path, exists_ec) || exists_ec) {
-                    planned_gguf_intact = false;
+                    planned_files_intact = false;
                     break;
                 }
+                if (!planned.file.expected_hash.empty()) {
+                    std::string hash_error;
+                    if (!HttpClient::verify_file_digest(
+                            path_to_utf8(path), planned.file.expected_hash_algorithm,
+                            planned.file.expected_hash, hash_error)) {
+                        planned_files_intact = false;
+                        break;
+                    }
+                }
             }
-            if (planned_gguf_intact) {
+            if (planned_files_intact) {
                 std::error_code manifest_ec;
                 if (fs::remove(manifest_path, manifest_ec); !manifest_ec) {
                     deps_.store->invalidate();

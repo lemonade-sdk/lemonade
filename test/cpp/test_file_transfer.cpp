@@ -549,6 +549,34 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // --- a local source that is also the output is never removed -------------
+    {
+        const fs::path dir = make_temp_dir("local_source_is_output");
+        const std::string content = "bytes that fail the stale digest";
+        write_file(dir / "source.bin", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.bin", file_url(dir / "source.bin"),
+                                          content.size(), "sha256",
+                                          "0000000000000000000000000000000000000000000000000000000000000000",
+                                          {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("a digest mismatch on the source path fails", threw);
+        check("the source stays intact when it is also the output",
+              fs::exists(dir / "source.bin") && read_file(dir / "source.bin") == content);
+        fs::remove_all(dir);
+    }
+
     // --- a planned name stays inside its directory ---------------------------
     {
         const fs::path dir = make_temp_dir("placement");

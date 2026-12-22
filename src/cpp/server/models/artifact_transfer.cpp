@@ -542,13 +542,25 @@ std::uint64_t LocalCopyFileTransfer::transfer(const DownloadFile& file,
         bool output_valid = !fs::exists(path_from_utf8(partial_path));
         if (!file.expected_hash.empty()) {
             std::string hash_error;
-            output_valid = HttpClient::verify_file_digest(output_path, file.expected_hash_algorithm,
-                                                          file.expected_hash, hash_error);
+            try {
+                output_valid = HttpClient::verify_file_digest(
+                    output_path, file.expected_hash_algorithm, file.expected_hash, hash_error,
+                    cancel);
+            } catch (const HttpClientCancellationException& error) {
+                throw TransferError(error.what(), true);
+            }
         }
         if (output_valid) {
             std::error_code remove_ec;
             fs::remove(path_from_utf8(partial_path), remove_ec);
             return 0;
+        }
+        std::error_code same_ec;
+        if (fs::equivalent(path_from_utf8(source_path), path_from_utf8(output_path), same_ec) &&
+            !same_ec) {
+            throw TransferError("Content verification failed for " + file.name +
+                                ": the local source is the existing output file " +
+                                output_path);
         }
         fs::remove(path_from_utf8(output_path), ec);
         if (ec) {
