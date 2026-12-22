@@ -549,15 +549,22 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     } catch (...) {
         // A manifest left in the snapshot refs/main already points at would hide
         // the active model from the catalog until the next pull finishes. Keep it
-        // unless every planned file is still present and matches its digest: the
+        // unless every planned file is still in place and matches its digest: the
         // checkpoint completeness check does not cover shard siblings or support
         // files, so a missing or rejected file makes the model unusable.
         if (!refreshing &&
             repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
             bool planned_files_intact = true;
             for (const auto& planned : selected) {
+                const std::string& target_dir = repo_download_paths.at(planned.repo_id);
+                try {
+                    require_safe_placement(target_dir, planned.file.name);
+                } catch (const std::exception&) {
+                    planned_files_intact = false;
+                    break;
+                }
                 std::error_code exists_ec;
-                const fs::path path = path_from_utf8(repo_download_paths.at(planned.repo_id)) /
+                const fs::path path = path_from_utf8(target_dir) /
                                       path_from_utf8(planned.file.name);
                 if (!fs::exists(path, exists_ec) || exists_ec) {
                     planned_files_intact = false;

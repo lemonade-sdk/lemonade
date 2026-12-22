@@ -91,6 +91,12 @@ std::string size_in_gb(std::uint64_t bytes) {
 
 }  // namespace
 
+void require_safe_placement(const std::string& target_dir, const std::string& name) {
+    require_placed_inside(target_dir, name);
+    const fs::path target = path_from_utf8(target_dir);
+    require_final_link_owns_its_target(target / path_from_utf8(name), target);
+}
+
 // A file URL for an absolute Windows path adds a third slash before the drive
 // letter. Percent-encoding is not decoded: nothing mints a file URL with an
 // encoded character today.
@@ -224,11 +230,8 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
     chosen.reserve(plan.files.size());
     for (const auto& file : plan.files) {
         const std::string target_dir = target_directory_of(plan, file);
-        require_placed_inside(target_dir, file.name);
-        const fs::path target = path_from_utf8(target_dir);
-        fs::path placed = target;
-        placed /= path_from_utf8(file.name);
-        require_final_link_owns_its_target(placed, target);
+        require_safe_placement(target_dir, file.name);
+        fs::path placed = path_from_utf8(target_dir) / path_from_utf8(file.name);
         placed += ".partial";
         require_no_staged_link(placed);
 

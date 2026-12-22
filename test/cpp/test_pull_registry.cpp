@@ -1160,6 +1160,45 @@ void test_failed_repull_keeps_manifest_when_support_file_missing() {
           "a variant missing its support file is not reported downloaded");
 }
 
+void test_failed_repull_keeps_manifest_when_checkpoint_links_outside() {
+    Fixture fx;
+    fx.stage = lemon::test::make_scratch_dir("pull_link_stage");
+    add_repo_fixture(fx, "vendor/linked", "snap-linked-1",
+                     {{"model.gguf", staged_gguf("repull")}},
+                     {{"model.gguf", kRepullSha256}});
+
+    ModelManager mm = fx.make_manager();
+    mm.download_model("user.Linked-Active", single_repo_definition("vendor/linked"), false,
+                      nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    mm.invalidate_models_cache();
+    check(mm.get_model_info("user.Linked-Active").downloaded,
+          "the first pull activates the model before its checkpoint is relinked");
+
+    const fs::path snapshot = repo_cache(mm, "vendor/linked") / "snapshots" / "snap-linked-1";
+    const fs::path outside = fx.stage / "outside.gguf";
+    stage(outside, staged_gguf("repull"));
+    fs::remove(snapshot / "model.gguf");
+    std::error_code link_ec;
+    fs::create_symlink(outside, snapshot / "model.gguf", link_ec);
+    if (link_ec) {
+        std::cout << "[SKIP] symlink unavailable (" << link_ec.message() << ")" << std::endl;
+        return;
+    }
+
+    bool threw = false;
+    try {
+        mm.download_model("user.Linked-Active", nlohmann::json::object(), false, nullptr,
+                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "a re-pull through a link outside the cache throws");
+    check(fs::exists(snapshot / ".download_manifest.json"),
+          "the manifest stays when a planned file links outside the cache");
+    check(!mm.is_model_downloaded("user.Linked-Active"),
+          "a checkpoint linked outside the cache is not reported downloaded");
+}
+
 }  // namespace
 
 int main() {
@@ -1185,6 +1224,7 @@ int main() {
     test_failed_repull_keeps_active_snapshot_downloaded();
     test_failed_repull_keeps_manifest_when_shard_missing();
     test_failed_repull_keeps_manifest_when_support_file_missing();
+    test_failed_repull_keeps_manifest_when_checkpoint_links_outside();
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;
