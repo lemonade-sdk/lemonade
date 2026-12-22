@@ -298,82 +298,186 @@ int main() {
     }
 
     {
-        r.check(CloudProviderRegistry::validate_model_id("xai.grok-4.3").empty(),
-                "validate_model_id() accepts a dotted id");
-        r.check(CloudProviderRegistry::validate_model_id("accounts/acme/models/kimi").empty(),
-                "validate_model_id() accepts a slashed id");
-        r.check(!CloudProviderRegistry::validate_model_id("").empty(),
-                "validate_model_id() rejects an empty id");
-        r.check(!CloudProviderRegistry::validate_model_id("gpt 4").empty(),
-                "validate_model_id() rejects whitespace");
-        r.check(!CloudProviderRegistry::validate_model_id("gpt\r\n4").empty(),
-                "validate_model_id() rejects control characters");
-        r.check(!CloudProviderRegistry::validate_model_id(std::string(257, 'a')).empty(),
-                "validate_model_id() rejects an id over 256 characters");
-        r.check(CloudProviderRegistry::validate_models({}).empty(),
-                "validate_models() accepts an empty list");
-        r.check(!CloudProviderRegistry::validate_models({"a", "b", "a"}).empty(),
-                "validate_models() rejects a repeated id");
-        r.check(!CloudProviderRegistry::validate_models(
-                    std::vector<std::string>(CloudProviderRegistry::kMaxDeclaredModels + 1, "a"))
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        r.check(CloudProviderRegistry::validate_declared_checkpoint("xai.grok-4.3").empty(),
+                "validate_declared_checkpoint() accepts a dotted id");
+        r.check(CloudProviderRegistry::validate_declared_checkpoint("accounts/acme/models/kimi")
+                    .empty(),
+                "validate_declared_checkpoint() accepts a slashed id");
+        r.check(!CloudProviderRegistry::validate_declared_checkpoint("").empty(),
+                "validate_declared_checkpoint() rejects an empty id");
+        r.check(!CloudProviderRegistry::validate_declared_checkpoint("gpt 4").empty(),
+                "validate_declared_checkpoint() rejects whitespace");
+        r.check(!CloudProviderRegistry::validate_declared_checkpoint("gpt\r\n4").empty(),
+                "validate_declared_checkpoint() rejects control characters");
+        r.check(!CloudProviderRegistry::validate_declared_checkpoint(std::string(257, 'a')).empty(),
+                "validate_declared_checkpoint() rejects an id over 256 characters");
+        r.check(CloudProviderRegistry::validate_declared_models({}).empty(),
+                "validate_declared_models() accepts an empty list");
+        r.check(CloudProviderRegistry::validate_declared_models(
+                    {Declared{"a", {"vision", "tool-calling"}}, Declared{"b", {}}})
+                    .empty(),
+                "validate_declared_models() accepts labelled and unlabelled entries");
+        r.check(!CloudProviderRegistry::validate_declared_models(
+                     {Declared{"a", {}}, Declared{"b", {}}, Declared{"a", {"vision"}}})
                      .empty(),
-                "validate_models() rejects a list over the limit");
+                "validate_declared_models() rejects a repeated checkpoint");
+        r.check(!CloudProviderRegistry::validate_declared_models(
+                     std::vector<Declared>(CloudProviderRegistry::kMaxDeclaredModels + 1,
+                                           Declared{"a", {}}))
+                     .empty(),
+                "validate_declared_models() rejects a list over the limit");
+        r.check(!CloudProviderRegistry::validate_declared_models({Declared{"a", {""}}}).empty(),
+                "validate_declared_models() rejects an empty label");
+        r.check(!CloudProviderRegistry::validate_declared_models({Declared{"a", {"two words"}}})
+                     .empty(),
+                "validate_declared_models() rejects a label with whitespace");
+        r.check(!CloudProviderRegistry::validate_declared_models(
+                     {Declared{"a", {std::string(65, 'x')}}})
+                     .empty(),
+                "validate_declared_models() rejects a label over 64 characters");
+        r.check(!CloudProviderRegistry::validate_declared_models(
+                     {Declared{"a", std::vector<std::string>(
+                                        CloudProviderRegistry::kMaxDeclaredLabels + 1, "x")}})
+                     .empty(),
+                "validate_declared_models() rejects more labels than the limit");
     }
 
     {
+        // The install request is read strictly: nothing is dropped in silence.
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        std::vector<Declared> parsed;
+        r.check(CloudProviderRegistry::parse_declared_models(
+                    json::parse(R"([{"checkpoint": "model-a"},
+                                    {"checkpoint": "model-b",
+                                     "labels": ["vision", "tool-calling", "vision"]}])"),
+                    parsed)
+                    .empty(),
+                "parse_declared_models() accepts objects with a checkpoint");
+        r.check(parsed == std::vector<Declared>{Declared{"model-a", {}},
+                                                Declared{"model-b", {"vision", "tool-calling"}}},
+                "parse_declared_models() keeps order and folds a repeated label");
+        r.check(CloudProviderRegistry::parse_declared_models(json::array(), parsed).empty() &&
+                    parsed.empty(),
+                "parse_declared_models() accepts an empty array");
+        r.check(!CloudProviderRegistry::parse_declared_models(json::parse(R"(["model-a"])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects a bare string entry");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"labels": ["vision"]}])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects an entry without a checkpoint");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"checkpoint": 7}])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects a checkpoint that is not a string");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"checkpoint": "model-a", "recipe": "cloud"}])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects a field it does not act on");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"checkpoint": "model-a", "labels": "vision"}])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects labels that are not an array");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"checkpoint": "model-a", "labels": [1]}])"), parsed)
+                     .empty(),
+                "parse_declared_models() rejects a label that is not a string");
+        r.check(!CloudProviderRegistry::parse_declared_models(
+                     json::parse(R"([{"checkpoint": "model-a"}, {"checkpoint": "model-a"}])"),
+                     parsed)
+                     .empty(),
+                "parse_declared_models() rejects a repeated checkpoint");
+        r.check(!CloudProviderRegistry::parse_declared_models(json::parse(R"({})"), parsed).empty(),
+                "parse_declared_models() rejects a value that is not an array");
+
+        r.check(CloudProviderRegistry::declared_models_to_json(
+                    {Declared{"model-a", {}}, Declared{"model-b", {"vision"}}}) ==
+                    json::parse(R"([{"checkpoint": "model-a"},
+                                    {"checkpoint": "model-b", "labels": ["vision"]}])"),
+                "declared_models_to_json() omits labels from an entry that has none");
+    }
+
+    {
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        const std::vector<Declared> declared = {Declared{"model-b", {"vision"}},
+                                                Declared{"model-a", {}}};
         CloudProviderRegistry registry;
         registry.install("acme", "https://gateway.example.com/v1");
-        r.check(registry.models_for("acme").empty(), "models default to none declared");
-        r.check(registry.models_for("not-installed").empty(),
-                "models_for() on unknown provider -> empty");
-        r.check(!registry.to_config_array()[0].contains("models"),
+        r.check(registry.declared_models_for("acme").empty(), "models default to none declared");
+        r.check(registry.declared_models_for("not-installed").empty(),
+                "declared_models_for() on unknown provider -> empty");
+        r.check(!registry.to_config_array()[0].contains("declared_models"),
                 "an empty declared list is omitted from the serialized config");
 
         CloudProviderRegistry::InstallOptions options;
-        options.models = std::vector<std::string>{"model-b", "model-a"};
+        options.declared_models = declared;
         r.check(registry.install("acme", "https://gateway.example.com/v1", options),
                 "install with declared models -> reports a change");
         r.check(!registry.install("acme", "https://gateway.example.com/v1", options),
                 "re-install with identical declared models -> reports no change");
-        r.check(registry.models_for("acme") == std::vector<std::string>{"model-b", "model-a"},
+        r.check(registry.declared_models_for("acme") == declared,
                 "declared models keep the order given");
+        r.check(registry.to_config_array()[0]["declared_models"] ==
+                    json::parse(R"([{"checkpoint": "model-b", "labels": ["vision"]},
+                                    {"checkpoint": "model-a"}])"),
+                "declared models are persisted as model definitions");
 
         CloudProviderRegistry reloaded;
         reloaded.load_from_config(registry.to_config_array());
-        r.check(reloaded.models_for("acme") == std::vector<std::string>{"model-b", "model-a"},
+        r.check(reloaded.declared_models_for("acme") == declared,
                 "declared models round-trip through the config");
+
+        CloudProviderRegistry::InstallOptions relabelled;
+        relabelled.declared_models =
+            std::vector<Declared>{Declared{"model-b", {}}, Declared{"model-a", {}}};
+        r.check(registry.install("acme", "https://gateway.example.com/v1", relabelled),
+                "re-install with other labels -> reports a change");
+        options.declared_models = declared;
+        registry.install("acme", "https://gateway.example.com/v1", options);
 
         r.check(!registry.install("acme", "https://gateway.example.com/v1"),
                 "re-install without models -> reports no change");
-        r.check(registry.models_for("acme").size() == 2,
+        r.check(registry.declared_models_for("acme").size() == 2,
                 "re-install without models -> declared list preserved");
 
         CloudProviderRegistry::InstallOptions cleared;
-        cleared.models = std::vector<std::string>{};
+        cleared.declared_models = std::vector<Declared>{};
         r.check(registry.install("acme", "https://gateway.example.com/v1", cleared),
                 "re-install with an empty list -> reports a change");
-        r.check(registry.models_for("acme").empty(),
+        r.check(registry.declared_models_for("acme").empty(),
                 "re-install with an empty list -> declared list cleared");
     }
 
     {
         // config.json is hand-editable: one bad entry must not cost the rest.
-        json mixed_array = json::array({
-            {{"name", "acme"}, {"base_url", "https://gateway.example.com/v1"},
-             {"models", json::array({"good-1", "", 7, "has space", "good-1", "good-2"})}}
-        });
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        json mixed_array = json::parse(R"([
+            {"name": "acme", "base_url": "https://gateway.example.com/v1",
+             "declared_models": [
+                {"checkpoint": "good-1", "labels": ["vision", "", 7, "has space", "vision"]},
+                {"checkpoint": ""},
+                7,
+                "bare-string",
+                {"labels": ["vision"]},
+                {"checkpoint": "has space"},
+                {"checkpoint": "good-1"},
+                {"checkpoint": "good-2", "labels": "vision", "size": 3}
+             ]}
+        ])");
         CloudProviderRegistry registry;
         registry.load_from_config(mixed_array);
-        r.check(registry.models_for("acme") == std::vector<std::string>{"good-1", "good-2"},
-                "invalid and repeated persisted model ids are dropped individually");
+        r.check(registry.declared_models_for("acme") ==
+                    std::vector<Declared>{Declared{"good-1", {"vision"}}, Declared{"good-2", {}}},
+                "unusable persisted entries and labels are dropped individually");
 
         json not_array = json::array({
             {{"name", "acme"}, {"base_url", "https://gateway.example.com/v1"},
-             {"models", "good-1"}}
+             {"declared_models", "good-1"}}
         });
         registry.load_from_config(not_array);
-        r.check(registry.is_installed("acme") && registry.models_for("acme").empty(),
-                "a non-array persisted models value is ignored, provider kept");
+        r.check(registry.is_installed("acme") && registry.declared_models_for("acme").empty(),
+                "a non-array persisted declared_models value is ignored, provider kept");
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

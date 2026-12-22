@@ -1690,7 +1690,11 @@ int LemonadeClient::install_cloud_provider(const std::string& provider,
             body["wire_format"] = *wire_format;
         }
         if (models) {
-            body["models"] = *models;
+            json declared = json::array();
+            for (const auto& id : *models) {
+                declared.push_back({{"checkpoint", id}});
+            }
+            body["declared_models"] = std::move(declared);
         }
         std::string response = make_request("/api/v1/install", "POST",
                                              body.dump(), "application/json");
@@ -1842,10 +1846,14 @@ int LemonadeClient::cloud_list(bool json_output) const {
             if (wire_format != "openai") {
                 std::cout << "    wire format: " << wire_format << std::endl;
             }
-            if (p.contains("models") && p["models"].is_array() && !p["models"].empty()) {
+            if (p.contains("declared_models") && p["declared_models"].is_array() &&
+                !p["declared_models"].empty()) {
                 std::cout << "    declared models:";
-                for (const auto& id : p["models"]) {
-                    if (id.is_string()) std::cout << " " << id.get<std::string>();
+                for (const auto& model : p["declared_models"]) {
+                    if (model.is_object() && model.contains("checkpoint") &&
+                        model["checkpoint"].is_string()) {
+                        std::cout << " " << model["checkpoint"].get<std::string>();
+                    }
                 }
                 std::cout << std::endl;
             }

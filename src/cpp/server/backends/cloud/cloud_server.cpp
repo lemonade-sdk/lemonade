@@ -1,4 +1,5 @@
 #include "lemon/backends/cloud/cloud_server.h"
+#include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/model_manager.h"
 #include "lemon/cloud_provider_registry.h"
@@ -302,6 +303,18 @@ std::vector<std::string> capability_labels(const json& m) {
     if (tools) labels.push_back("tool-calling");
     if (reasoning) labels.push_back("reasoning");
     return labels;
+}
+
+// Why a declared entry cannot become a cloud chat model; "" when it can.
+std::string declared_model_refusal(const CloudProviderRegistry::DeclaredModel& model) {
+    if (!is_chat_model(json{{"id", model.checkpoint}})) {
+        return "it does not look like a chat model";
+    }
+    std::vector<std::string> labels = chat_labels();
+    for (const auto& label : model.labels) {
+        add_label_once(labels, label);
+    }
+    return illegal_deployment_labels(labels, "cloud");
 }
 
 } // namespace
@@ -689,7 +702,8 @@ std::map<std::string, json> CloudServer::parse_model_info_index(const json& body
 
 ModelInfo CloudServer::build_discovered_model(const std::string& provider,
                                               const json& listing,
-                                              const json* model_info) {
+                                              const json* model_info,
+                                              const std::vector<std::string>& declared_labels) {
     // Lay the non-null model-info keys over the listing entry (skipping `id`:
     // LiteLLM puts the deployment id there) and run the shared parsers once on
     // the merged view, so listing and model/info follow the same rules and
@@ -810,6 +824,9 @@ ModelInfo CloudServer::build_discovered_model(const std::string& provider,
     info.labels = chat_labels();
     for (auto& cap : capability_labels(merged)) {
         info.labels.push_back(std::move(cap));
+    }
+    for (const auto& label : declared_labels) {
+        add_label_once(info.labels, label);
     }
     // Display-only metadata; never affects routing. Limits are parsed from the
     // original sources, not the overlay: a zero or budget-tier value in
@@ -1556,7 +1573,7 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
         return {};
     }
 
-    const std::vector<std::string> declared = registry.models_for(provider);
+    const auto declared = registry.declared_models_for(provider);
     ListingVerdict verdict;
     std::vector<ModelInfo> models;
     try {
@@ -1580,12 +1597,14 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
     return models;
 }
 
-void CloudServer::append_declared_models(const std::string& provider,
-                                         const std::vector<std::string>& declared,
-                                         std::vector<ModelInfo>& models,
-                                         const std::vector<std::string>& non_chat_ids) {
+void CloudServer::append_declared_models(
+    const std::string& provider,
+    const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
+    std::vector<ModelInfo>& models,
+    const std::vector<std::string>& non_chat_ids) {
     size_t added = 0;
-    for (const auto& upstream_id : declared) {
+    for (const auto& model : declared) {
+        const std::string& upstream_id = model.checkpoint;
         if (std::find(non_chat_ids.begin(), non_chat_ids.end(), upstream_id) !=
             non_chat_ids.end()) {
             LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
@@ -1593,13 +1612,13 @@ void CloudServer::append_declared_models(const std::string& provider,
                                   << "as something other than a chat model" << std::endl;
             continue;
         }
-        if (!is_chat_model(json{{"id", upstream_id}})) {
+        if (const std::string refused = declared_model_refusal(model); !refused.empty()) {
             LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
-                                  << provider << "' is not registered: it does not look like "
-                                  << "a chat model" << std::endl;
+                                  << provider << "' is not registered: " << refused << std::endl;
             continue;
         }
-        ModelInfo info = build_discovered_model(provider, json{{"id", upstream_id}}, nullptr);
+        ModelInfo info =
+            build_discovered_model(provider, json{{"id", upstream_id}}, nullptr, model.labels);
         const auto taken = std::find_if(models.begin(), models.end(), [&](const ModelInfo& m) {
             return m.checkpoint() == upstream_id || m.model_name == info.model_name;
         });
@@ -1621,16 +1640,19 @@ void CloudServer::append_declared_models(const std::string& provider,
     }
 }
 
-std::string CloudServer::validate_declared_models(const std::string& provider,
-                                                  const std::vector<std::string>& declared) {
+std::string CloudServer::validate_declared_models(
+    const std::string& provider,
+    const std::vector<CloudProviderRegistry::DeclaredModel>& declared) {
     for (size_t i = 0; i < declared.size(); ++i) {
-        if (!is_chat_model(json{{"id", declared[i]}})) {
-            return "Model id '" + declared[i] + "' does not look like a chat model";
+        const std::string& checkpoint = declared[i].checkpoint;
+        if (const std::string refused = declared_model_refusal(declared[i]); !refused.empty()) {
+            return "Model '" + checkpoint + "': " + refused;
         }
-        const std::string name = build_public_name(provider, declared[i]);
+        const std::string name = build_public_name(provider, checkpoint);
         for (size_t j = 0; j < i; ++j) {
-            if (declared[j] != declared[i] && build_public_name(provider, declared[j]) == name) {
-                return "Model ids '" + declared[j] + "' and '" + declared[i] +
+            if (declared[j].checkpoint != checkpoint &&
+                build_public_name(provider, declared[j].checkpoint) == name) {
+                return "Checkpoints '" + declared[j].checkpoint + "' and '" + checkpoint +
                        "' would both register as '" + name + "'";
             }
         }

@@ -254,7 +254,18 @@ ordered_json system_info_schema() {
                                 "auth_header_name": {"type": "string", "description": "Header this provider's API key is sent in (default `Authorization`)."},
                                 "auth_header_prefix": {"type": "string", "description": "Value prefix placed before the key (default `Bearer `)."},
                                 "wire_format": {"enum": ["openai", "anthropic"], "description": "Request/response shape this provider speaks: `openai` (default) or `anthropic`."},
-                                "models": {"type": "array", "items": {"type": "string"}, "description": "Model ids declared for this provider, registered in addition to the ones it lists. Empty when none are declared."},
+                                "declared_models": {
+                                    "type": "array",
+                                    "description": "Models declared for this provider, registered in addition to the ones it lists. Empty when none are declared.",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["checkpoint"],
+                                        "properties": {
+                                            "checkpoint": {"type": "string", "description": "The upstream model id."},
+                                            "labels": {"type": "array", "items": {"type": "string"}, "description": "The labels declared for the model; absent when none are."}
+                                        }
+                                    }
+                                },
                                 "env_var": {"type": "string", "description": "Canonical environment variable name for this provider's API key (e.g. `LEMONADE_FIREWORKS_API_KEY`). The variable's *name* is reported, never its value."},
                                 "env_var_set": {"type": "boolean", "description": "`true` if the env var is set in `lemond`'s environment."},
                                 "runtime_key_set": {"type": "boolean", "description": "`true` if an in-memory key has been supplied through [`POST /v1/cloud/auth`](#post-v1cloudauth) since `lemond` started."},
@@ -370,7 +381,8 @@ public:
                 {"auth_header_name", rec.auth_header_name},
                 {"auth_header_prefix", rec.auth_header_prefix},
                 {"wire_format", rec.wire_format},
-                {"models", rec.models},
+                {"declared_models",
+                 CloudProviderRegistry::declared_models_to_json(rec.declared_models)},
                 {"env_var", CloudProviderRegistry::env_var_name(rec.name)},
                 {"env_var_set", state.env_var_set},
                 {"runtime_key_set", state.runtime_key_set},

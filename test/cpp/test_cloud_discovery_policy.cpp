@@ -11,7 +11,9 @@
 // effective under the Release build the CI `default` preset uses, where
 // -DNDEBUG would compile assert() to a no-op.
 
+#include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 #include <map>
 #include <atomic>
 #include <string>
@@ -1383,10 +1385,19 @@ int main() {
     // Declared models: registered in addition to the listing, and the only
     // models a provider with no /models endpoint can have.
     {
+        using Declared = CloudProviderRegistry::DeclaredModel;
+        const auto declare = [](std::initializer_list<const char*> checkpoints) {
+            std::vector<Declared> declared;
+            for (const char* checkpoint : checkpoints) {
+                declared.push_back(Declared{checkpoint, {}});
+            }
+            return declared;
+        };
         std::vector<lemon::ModelInfo> models;
         models.push_back(CloudServer::build_discovered_model(
             "acme", nlohmann::json{{"id", "listed-model"}, {"context_length", 8000}}, nullptr));
-        CloudServer::append_declared_models("acme", {"listed-model", "declared-model"}, models);
+        CloudServer::append_declared_models("acme", declare({"listed-model", "declared-model"}),
+                                            models);
         r.check(models.size() == 2, "declared: an id the listing already has is not added twice");
         r.check(models[0].checkpoint() == "listed-model" && models[0].max_context_window == 8000,
                 "declared: the listed entry keeps the provider's own metadata");
@@ -1396,38 +1407,74 @@ int main() {
                 "declared: an unlisted id becomes a cloud model under the provider's namespace");
 
         std::vector<lemon::ModelInfo> none;
-        CloudServer::append_declared_models("acme", {}, none);
+        CloudServer::append_declared_models("acme", declare({}), none);
         r.check(none.empty(), "declared: an empty declared list adds nothing");
 
         // "accounts/acme/models/foo" and "foo" both become "acme.foo".
         std::vector<lemon::ModelInfo> wrapped;
         wrapped.push_back(CloudServer::build_discovered_model(
             "acme", nlohmann::json{{"id", "accounts/acme/models/foo"}}, nullptr));
-        CloudServer::append_declared_models("acme", {"foo"}, wrapped);
+        CloudServer::append_declared_models("acme", declare({"foo"}), wrapped);
         r.check(wrapped.size() == 1 && wrapped[0].checkpoint() == "accounts/acme/models/foo",
                 "declared: an id whose public name a listed model holds is skipped");
 
         // The same chat-only rule a listing goes through.
         std::vector<lemon::ModelInfo> not_chat;
-        CloudServer::append_declared_models("acme", {"text-embedding-3-small"}, not_chat);
+        CloudServer::append_declared_models("acme", declare({"text-embedding-3-small"}), not_chat);
         r.check(not_chat.empty(), "declared: an id that is not a chat model's is skipped");
-        r.check(!CloudServer::validate_declared_models("acme", {"gpt-5", "whisper-1"}).empty(),
+        r.check(!CloudServer::validate_declared_models("acme", declare({"gpt-5", "whisper-1"}))
+                     .empty(),
                 "declared: an id that is not a chat model's is refused");
 
         std::vector<lemon::ModelInfo> ruled_out;
-        CloudServer::append_declared_models("acme", {"foo", "bar"}, ruled_out, {"foo"});
+        CloudServer::append_declared_models("acme", declare({"foo", "bar"}), ruled_out, {"foo"});
         r.check(ruled_out.size() == 1 && ruled_out[0].checkpoint() == "bar",
                 "declared: an id the provider lists as not a chat model is skipped");
 
-        r.check(CloudServer::validate_declared_models("acme", {"foo", "bar"}).empty(),
+        r.check(CloudServer::validate_declared_models("acme", declare({"foo", "bar"})).empty(),
                 "declared: distinct public names are no conflict");
-        r.check(CloudServer::validate_declared_models("acme", {}).empty(),
+        r.check(CloudServer::validate_declared_models("acme", declare({})).empty(),
                 "declared: an empty list is no conflict");
-        r.check(!CloudServer::validate_declared_models("acme", {"foo", "acme/foo"}).empty(),
+        r.check(!CloudServer::validate_declared_models("acme", declare({"foo", "acme/foo"})).empty(),
                 "declared: an id and its provider-prefixed form conflict");
         r.check(!CloudServer::validate_declared_models(
-                     "acme", {"bar", "foo", "accounts/acme/models/foo"}).empty(),
+                     "acme", declare({"bar", "foo", "accounts/acme/models/foo"})).empty(),
                 "declared: an id and its accounts/.../models/ form conflict");
+
+        // Declared labels describe the model the declaration registers.
+        std::vector<lemon::ModelInfo> labelled;
+        CloudServer::append_declared_models(
+            "acme", {Declared{"plain-model", {}}, Declared{"seeing-model", {"vision", "chat"}}},
+            labelled);
+        r.check(labelled.size() == 2 && !has_label(labelled[0].labels, "vision") &&
+                    labelled[0].input_modalities.empty(),
+                "declared: an entry without labels claims no capability");
+        r.check(labelled.size() == 2 && has_label(labelled[1].labels, "vision") &&
+                    has_label(labelled[1].labels, "cloud") &&
+                    std::count(labelled[1].labels.begin(), labelled[1].labels.end(), "chat") == 1,
+                "declared: labels join the cloud and chat labels without repeating one");
+        r.check(labelled.size() == 2 &&
+                    labelled[1].input_modalities == std::vector<std::string>{"text", "image"},
+                "declared: a vision label gives the model its image input");
+
+        // A listed model keeps what the provider says about it.
+        std::vector<lemon::ModelInfo> listed;
+        listed.push_back(CloudServer::build_discovered_model(
+            "acme", nlohmann::json{{"id", "listed-model"}}, nullptr));
+        CloudServer::append_declared_models("acme", {Declared{"listed-model", {"vision"}}},
+                                            listed);
+        r.check(listed.size() == 1 && !has_label(listed[0].labels, "vision"),
+                "declared: labels do not reach a model the provider lists");
+
+        // The cloud backend serves chat and nothing else.
+        r.check(!CloudServer::validate_declared_models(
+                     "acme", {Declared{"some-model", {"embeddings"}}}).empty(),
+                "declared: a label naming a mode cloud does not serve is refused");
+        std::vector<lemon::ModelInfo> wrong_mode;
+        CloudServer::append_declared_models("acme", {Declared{"some-model", {"embeddings"}}},
+                                            wrong_mode);
+        r.check(wrong_mode.empty(),
+                "declared: an entry whose labels name another mode is skipped");
     }
 
     {
@@ -1444,7 +1491,8 @@ int main() {
             CloudProviderRegistry registry;
             CloudProviderRegistry::InstallOptions options;
             options.allow_insecure_http = true;
-            options.models = std::vector<std::string>{"vendor.model-a", "vendor.model-b"};
+            options.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{
+                {"vendor.model-a", {}}, {"vendor.model-b", {}}};
             registry.install("nolist", base_url, options);
 
             r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
@@ -1461,7 +1509,7 @@ int main() {
             }
 
             CloudProviderRegistry::InstallOptions cleared;
-            cleared.models = std::vector<std::string>{};
+            cleared.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{};
             registry.install("nolist", base_url, cleared);
             r.check(CloudServer::discover_provider_models(registry, "nolist").empty(),
                     "declared: clearing the list leaves a 404 listing with no models");
@@ -1493,7 +1541,8 @@ int main() {
             CloudProviderRegistry registry;
             CloudProviderRegistry::InstallOptions options;
             options.allow_insecure_http = true;
-            options.models = std::vector<std::string>{"vendor.model-a", "vendor.model-b"};
+            options.declared_models = std::vector<CloudProviderRegistry::DeclaredModel>{
+                {"vendor.model-a", {}}, {"vendor.model-b", {}}};
             registry.install("listing", base_url, options);
             registry.set_runtime_key("listing", "test-key");
 
