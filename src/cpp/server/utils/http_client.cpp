@@ -115,12 +115,6 @@ static std::string describe_os_error(int error_number, int win32_error_number = 
     return os_error_text(error_number);
 }
 
-static size_t file_size_or_zero(const fs::path& path) {
-    std::error_code ec;
-    const auto size = fs::file_size(path, ec);
-    return ec ? 0 : static_cast<size_t>(size);
-}
-
 static bool path_exists(const fs::path& path) {
     std::error_code ec;
     return fs::exists(path, ec) && !ec;
@@ -1432,7 +1426,18 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     curl_easy_cleanup(curl);
 
     if (was_stalled && !prog_data->write_failed) {
-        const size_t current_file_size = file_size_or_zero(output_path_fs);
+        std::error_code stall_size_ec;
+        const auto stall_size = fs::file_size(output_path_fs, stall_size_ec);
+        if (stall_size_ec && !is_missing_path_error(stall_size_ec)) {
+            result.cancelled = false;
+            result.io_error = true;
+            result.can_resume = true;
+            result.error_message = "I/O error reading partial file size " + output_path + ": " +
+                                   stall_size_ec.message();
+            return result;
+        }
+        const size_t current_file_size =
+            stall_size_ec ? 0 : static_cast<size_t>(stall_size);
 
         result.cancelled = false;
         result.can_resume = current_file_size > 0;
@@ -1447,7 +1452,7 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
     }
 
     // Handle user cancellation
-    if (was_cancelled || res == CURLE_ABORTED_BY_CALLBACK) {
+    if (was_cancelled || (res == CURLE_ABORTED_BY_CALLBACK && !prog_data->write_failed)) {
         result.cancelled = true;
         result.error_message = "Download cancelled by user";
         result.can_resume = true;  // Partial file can be resumed later
@@ -1526,7 +1531,16 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 retryable = false;
         }
 
-        const size_t current_file_size = file_size_or_zero(output_path_fs);
+        std::error_code err_size_ec;
+        const auto err_size = fs::file_size(output_path_fs, err_size_ec);
+        if (err_size_ec && !is_missing_path_error(err_size_ec)) {
+            result.io_error = true;
+            result.can_resume = true;
+            result.error_message = "I/O error reading partial file size " + output_path + ": " +
+                                   err_size_ec.message();
+            return result;
+        }
+        const size_t current_file_size = err_size_ec ? 0 : static_cast<size_t>(err_size);
         result.can_resume = retryable && (current_file_size > 0);
         result.disk_full = disk_full;
 
@@ -1884,6 +1898,9 @@ DownloadResult HttpClient::download_file(const std::string& url,
         // If disk is full, fail immediately — retrying will just waste bandwidth
         if (final_result.disk_full) {
             LOG(ERROR, "HttpClient") << "[Download] " << final_result.error_message << std::endl;
+            if (!options.resume_partial) {
+                final_result.can_resume = false;
+            }
             return final_result;
         }
 
@@ -2005,6 +2022,9 @@ DownloadResult HttpClient::download_file(const std::string& url,
     oss << "Download failed after " << (options.max_retries + 1) << " attempts.\n";
     oss << "Last error: " << final_result.error_message;
 
+    if (!options.resume_partial) {
+        final_result.can_resume = false;
+    }
     if (options.resume_partial) {
         std::error_code size_ec;
         const auto partial_size = fs::file_size(partial_path_fs, size_ec);
