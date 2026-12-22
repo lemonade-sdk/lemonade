@@ -122,6 +122,7 @@ nav:
     - Junie: integrations/junie.md
     - LangChain: integrations/langchain.md
     - Lemon Zest: integrations/lemon-zest.md
+    - Locus: integrations/locus.md
     - Mindcraft: integrations/mindcraft.md
     - Open Hands: integrations/open-hands.md
     - Open WebUI: integrations/open-webui.md
