@@ -225,6 +225,37 @@ static void test_a_changed_upstream_id_is_named_across_an_eviction() {
           rebound == std::vector<std::string>{"moved"});
 }
 
+// After a restart the rows come from a build, and no refresh has seen them yet.
+static void test_a_changed_upstream_id_is_named_after_a_build() {
+    const std::vector<ModelInfo> now{listed_as("kept", "p1", "kept-id"),
+                                     listed_as("moved", "p1", "new-id")};
+    const std::map<std::string, ModelInfo> built{{"kept", listed_as("kept", "p1", "kept-id")},
+                                                 {"moved", listed_as("moved", "p1", "old-id")}};
+    {
+        lemon::models::AliasManager aliases{""};
+        ModelStore store{aliases};
+        publish(store, built);
+        CloudRows rows(store, [&now](const std::string&) { return now; });
+
+        std::vector<std::string> rebound;
+        rows.refresh("p1", &rebound);
+        check("a row a build published is compared with the first listing after it",
+              rebound == std::vector<std::string>{"moved"});
+    }
+    {
+        lemon::models::AliasManager aliases{""};
+        ModelStore store{aliases};
+        publish(store, built);
+        CloudRows rows(store, [&now](const std::string&) { return now; });
+
+        rows.evict("p1");
+        std::vector<std::string> rebound;
+        rows.refresh("p1", &rebound);
+        check("dropping a build's rows first does not hide the change either",
+              rebound == std::vector<std::string>{"moved"});
+    }
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
@@ -235,6 +266,7 @@ int main() {
     test_another_provider_overtakes_nobody();
     test_refresh_names_what_changed_upstream_id();
     test_a_changed_upstream_id_is_named_across_an_eviction();
+    test_a_changed_upstream_id_is_named_after_a_build();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);

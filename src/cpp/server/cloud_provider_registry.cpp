@@ -228,6 +228,12 @@ std::string CloudProviderRegistry::parse_declared_models(const json& array,
                     return "`labels` must be an array of strings";
                 }
                 add_once(model.labels, label.get<std::string>());
+                // One label over the limit is enough for the check below to refuse the
+                // model, and stopping here keeps a huge array from being compared label
+                // by label.
+                if (model.labels.size() > kMaxDeclaredLabels) {
+                    break;
+                }
             }
         }
         out.push_back(std::move(model));

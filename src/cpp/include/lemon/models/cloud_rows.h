@@ -44,8 +44,9 @@ private:
     List list_;
     std::mutex refresh_mutex_;
     std::map<std::string, std::uint64_t> latest_refresh_;
-    // The upstream id each name was last published with. Kept across evict(): a model
-    // loaded before its row was dropped still forwards that id.
+    // The upstream id each name last stood for, whether refresh() or a build published
+    // the row. Kept across evict(): a model loaded before its row was dropped still
+    // forwards that id.
     std::map<std::string, std::string> last_checkpoints_;
 };
 

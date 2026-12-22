@@ -53,6 +53,9 @@ std::size_t CloudRows::refresh(const std::string& provider,
     // disappears. Other providers' entries are untouched.
     for (auto it = write.draft().begin(); it != write.draft().end();) {
         if (it->second.recipe == kCloudRecipe && it->second.cloud_provider == provider) {
+            // A row a build published, such as the one a restart brings back, was never
+            // seen by a refresh. An id already remembered is the older one and stays.
+            last_checkpoints_.try_emplace(it->first, it->second.checkpoint());
             it = write.draft().erase(it);
         } else {
             ++it;
@@ -100,10 +103,13 @@ std::size_t CloudRows::refresh(const std::string& provider,
 
 std::size_t CloudRows::evict(const std::string& provider) {
     if (provider.empty()) return 0;
+    // Same order as refresh(): the remembered ids first, then the store.
+    std::lock_guard<std::mutex> lock(refresh_mutex_);
     ModelStore::Write write(store_);
     size_t removed = 0;
     for (auto it = write.draft().begin(); it != write.draft().end();) {
         if (it->second.recipe == kCloudRecipe && it->second.cloud_provider == provider) {
+            last_checkpoints_.try_emplace(it->first, it->second.checkpoint());
             it = write.draft().erase(it);
             ++removed;
         } else {
