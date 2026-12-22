@@ -1167,6 +1167,65 @@ test.describe('Lemonade UI — Feature Parity', () => {
     expect(deleteRequested).toBe(false);
   });
 
+  test('Models shows the server’s reason when it refuses to delete a moved Loom bundle', async ({ page }) => {
+    const model = { id: 'Qwen-Loom', name: 'Qwen-Loom', recipe: 'loom', downloaded: true };
+    const reason = 'Cannot delete the Loom bundle for Qwen-Loom: it is stored in extra_models_dir. Delete it manually.';
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/delete', route => route.fulfill({ status: 500, json: { error: reason } }));
+    page.on('dialog', dialog => dialog.accept());
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.name }).click();
+    const remove = page.getByRole('button', { name: 'Delete downloaded files for Qwen-Loom' });
+    await remove.click();
+    const error = page.locator('.model-detail-panel__error');
+    await expect(error).toHaveText(reason);
+    await expect(remove).toBeEnabled();
+
+    await page.route('**/api/v1/delete', route => route.fulfill({ status: 403, body: '<html>Forbidden</html>' }));
+    await remove.click();
+    await expect(error).toHaveText('Could not delete Qwen-Loom (HTTP 403). Check the server log.');
+
+    await page.route('**/api/v1/delete', route => route.fulfill({ json: { status: 'success' } }));
+    await remove.click();
+    await expect(remove).toBeEnabled();
+    await expect(error).toHaveCount(0);
+  });
+
+  test('A pending delete and its error belong to the connection that started it', async ({ page }) => {
+    const model = { id: 'user.X', name: 'user.X', recipe: 'llamacpp', custom: true, downloaded: true };
+    const requests: Route[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/delete', route => { requests.push(route); });
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.name }).click();
+    const remove = page.getByRole('button', { name: 'Delete custom model definition for user.X' });
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(remove).toBeDisabled();
+    await page.evaluate(() => {
+      const api = (window as any).apiClient;
+      const original = api.baseUrl;
+      api.baseUrl = 'http://127.0.0.1:55443';
+      api.baseUrl = original;
+    });
+    await expect(remove).toBeEnabled();
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(2);
+    await requests[0].fulfill({ status: 500, json: { error: 'Old connection' } });
+    await expect(remove).toBeDisabled();
+    await requests[1].fulfill({ status: 500, json: { error: 'Current connection' } });
+    const error = page.locator('.model-detail-panel__error');
+    await expect(error).toHaveText('Current connection');
+    await page.evaluate(() => (window as any).apiClient.setSessionApiKey('replacement'));
+    await expect(error).toHaveCount(0);
+  });
+
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {
     let loadRequestBody: Record<string, unknown> | null = null;
     await page.addInitScript(() => {

@@ -31,6 +31,8 @@ struct DownloadPlan {
     std::vector<DownloadFile> files;
 };
 
+std::string path_from_file_url(const std::string& url);
+
 // Reads the manifest written by the registry download path.
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest);
 

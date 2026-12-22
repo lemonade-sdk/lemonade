@@ -38,6 +38,7 @@ export interface LemonadeRequestError extends Error {
   url?: string;
   endpoint?: string;
   userMessage?: string;
+  serverMessage?: string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -858,6 +859,7 @@ class LemonadeAPI {
   private _systemInfoGeneration = 0;
   private _systemInfoServer: string | null = null;
   private _serverChangeListeners = new Set<() => void>();
+  private _connectionId = 0;
   private _modelStateSnapshot: ModelStateSnapshot = {
     status: 'disconnected',
     health: null,
@@ -922,13 +924,16 @@ class LemonadeAPI {
     this._noteServerChange(previous);
   }
 
+  get connectionId(): number { return this._connectionId; }
+
   onServerChange(fn: () => void): () => void {
     this._serverChangeListeners.add(fn);
     return () => { this._serverChangeListeners.delete(fn); };
   }
 
-  private _noteServerChange(previous: string): void {
-    if (this.baseUrl === previous) return;
+  private _noteServerChange(previous: string, previousKey = this._sessionApiKey): void {
+    if (this.baseUrl === previous && this._sessionApiKey === previousKey) return;
+    this._connectionId++;
     this._systemInfoGeneration++;
     this._systemInfoInFlight = null;
     this._systemInfoFetchedAt = 0;
@@ -984,7 +989,7 @@ class LemonadeAPI {
     this._connectionSettingsPromise = (async () => {
       const hostApi = await waitForHostSettingsApi();
       if (!hostApi || hostApi.isWebApp) {
-        this._sessionApiKey = safeGetLocalStorage(LS_API_KEY) || '';
+        this.setSessionApiKey(safeGetLocalStorage(LS_API_KEY) || '');
         this._apiKeyPersisted = Boolean(this._sessionApiKey);
       } else {
         // Native clients must continue to use their host settings, not browser storage.
@@ -1013,7 +1018,7 @@ class LemonadeAPI {
           await hostApi.saveSettings(mergeConnectionSettings(settings, resolvedUrl, ''));
         }
         if (!hostApi.isWebApp) {
-          this._sessionApiKey = apiKey;
+          this.setSessionApiKey(apiKey);
           this._apiKeyPersisted = Boolean(apiKey);
         }
         return;
@@ -1030,7 +1035,7 @@ class LemonadeAPI {
       }
       if (hostApi.getServerAPIKey && !hostApi.isWebApp) {
         const apiKey = await hostApi.getServerAPIKey();
-        this._sessionApiKey = typeof apiKey === 'string' ? apiKey : '';
+        this.setSessionApiKey(typeof apiKey === 'string' ? apiKey : '');
         this._apiKeyPersisted = Boolean(this._sessionApiKey);
       }
     })().catch(err => {
@@ -1043,11 +1048,12 @@ class LemonadeAPI {
 
   async saveConnectionSettings(baseUrl: string, apiKey: string, rememberApiKey: boolean): Promise<ConnectionSettingsSaveResult> {
     const previous = this.baseUrl;
+    const previousKey = this._sessionApiKey;
     const normalized = normalizeBaseUrl(baseUrl);
     this._hostBaseUrl = normalized;
     this._sessionApiKey = apiKey;
     safeSetLocalStorage(LS_BASE_URL, normalized);
-    this._noteServerChange(previous);
+    this._noteServerChange(previous, previousKey);
 
     const hostApi = await waitForHostSettingsApi();
     if (!hostApi || hostApi.isWebApp) {
@@ -1081,13 +1087,14 @@ class LemonadeAPI {
 
   async clearConnectionSettings(): Promise<void> {
     const previous = this.baseUrl;
+    const previousKey = this._sessionApiKey;
     this._hostBaseUrl = null;
     this._sessionApiKey = '';
     this._sessionAdminApiKey = '';
     this._apiKeyPersisted = false;
     safeRemoveLocalStorage(LS_BASE_URL);
     safeRemoveLocalStorage(LS_API_KEY);
-    this._noteServerChange(previous);
+    this._noteServerChange(previous, previousKey);
 
     const hostApi = await waitForHostSettingsApi();
     if (hostApi?.getSettings && hostApi?.saveSettings) {
@@ -1119,7 +1126,9 @@ class LemonadeAPI {
   }
 
   setSessionApiKey(key: string): void {
+    const previousKey = this._sessionApiKey;
     this._sessionApiKey = key;
+    this._noteServerChange(this.baseUrl, previousKey);
   }
 
   clearStoredApiKey(): void {
@@ -1317,13 +1326,16 @@ class LemonadeAPI {
       err.status = resp.status;
       err.url = url;
       err.endpoint = endpoint;
-      err.userMessage = resp.status === 401
-        ? auth === 'admin'
+      if (resp.status === 401) {
+        err.userMessage = auth === 'admin'
           ? 'The server rejected the admin API key. Enter the matching admin key in the MCP panel.'
-          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.'
-        : resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed'
-          ? originNotAllowedMessage(this.baseUrl)
-          : `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+          : 'The server requires an API key or rejected the current one. Enter the matching key in Settings, then reconnect.';
+      } else if (resp.status === 403 && serverMessage.toLowerCase() === 'origin not allowed') {
+        err.userMessage = originNotAllowedMessage(this.baseUrl);
+      } else {
+        err.serverMessage = serverMessage.trimStart().startsWith('<') ? '' : serverMessage.trim();
+        err.userMessage = `${url} returned ${resp.status} ${statusText}${serverMessage ? `: ${serverMessage}` : ''}`;
+      }
       throw err;
     }
     return resp;

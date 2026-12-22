@@ -34,6 +34,8 @@ struct GPUInfo : DeviceInfo {
     // devices.amd_gpu (iGPU first). -1 when it could not be determined.
     int hip_index = -1;
     std::string pci_bus_id;  // PCI domain:bus:device.function, when known
+    // AMD HAL_AMD_GPU_ASSIGNMENT token ("linux_device:maj:min" or "windows_adapter:luid:idx").
+    std::string amd_hal_identity;
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
