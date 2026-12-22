@@ -204,6 +204,27 @@ static void test_refresh_names_what_changed_upstream_id() {
     check("the row carries the new id", store.read()->find("moved")->checkpoint() == "new-id");
 }
 
+// Clearing a key drops the rows but leaves a loaded model running on its old id.
+static void test_a_changed_upstream_id_is_named_across_an_eviction() {
+    std::vector<std::vector<ModelInfo>> listings{
+        {listed_as("kept", "p1", "kept-id"), listed_as("moved", "p1", "old-id")},
+        {listed_as("kept", "p1", "kept-id"), listed_as("moved", "p1", "new-id")}};
+    size_t calls = 0;
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows rows(store, [&listings, &calls](const std::string&) {
+        return listings[std::min(calls++, listings.size() - 1)];
+    });
+
+    rows.refresh("p1");
+    rows.evict("p1");
+
+    std::vector<std::string> rebound;
+    rows.refresh("p1", &rebound);
+    check("an eviction in between does not hide the change, and an unchanged name stays quiet",
+          rebound == std::vector<std::string>{"moved"});
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
@@ -213,6 +234,7 @@ int main() {
     test_an_overtaken_refresh_publishes_nothing();
     test_another_provider_overtakes_nobody();
     test_refresh_names_what_changed_upstream_id();
+    test_a_changed_upstream_id_is_named_across_an_eviction();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
