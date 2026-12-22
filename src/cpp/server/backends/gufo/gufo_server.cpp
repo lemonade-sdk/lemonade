@@ -282,6 +282,39 @@ void GufoServer::unload() {
     stop_server();
 }
 
+json GufoServer::get_slots() {
+    auto slots = forward_get_request("/slots");
+    if (slots.contains("error")) return slots;
+    if (!slots.is_array()) {
+        return ErrorResponse::from_exception(BackendException("gufo", "Invalid /slots response"));
+    }
+    // gufo fixes n_prompt_tokens at admission and does not grow it while tokens
+    // generate, unlike llama.cpp's live context. The monitor derives KV usage
+    // from it, so report the session's real occupancy: prompt plus decoded.
+    for (auto& slot : slots) {
+        if (!slot.is_object()) continue;
+        const auto prompt = slot.find("n_prompt_tokens");
+        if (prompt == slot.end() || !prompt->is_number_integer()) continue;
+        std::int64_t cache_tokens = prompt->get<std::int64_t>();
+        const auto next = slot.find("next_token");
+        if (next != slot.end() && next->is_array() && !next->empty() && (*next)[0].is_object()) {
+            const auto decoded = (*next)[0].find("n_decoded");
+            if (decoded != (*next)[0].end() && decoded->is_number_integer()) {
+                cache_tokens += decoded->get<std::int64_t>();
+            }
+        }
+        slot["n_cache_tokens"] = cache_tokens;
+    }
+    return slots;
+}
+
+json GufoServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
+    (void)slot_id;
+    (void)action;
+    (void)request_body;
+    return ErrorResponse::from_exception(UnsupportedOperationException("Slot actions", "gufo"));
+}
+
 namespace gufo {
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
