@@ -92,6 +92,19 @@ public:
         return std::nullopt;
     }
 
+    // For checkpoints that are not GGUF. Free memory of 0 or less is unknown;
+    // nullopt leaves the context to auto-tune.
+    virtual std::optional<int64_t> auto_context_tokens(const ModelInfo& info,
+                                                       const RecipeOptions& options,
+                                                       double gpu_free_gib,
+                                                       double ram_free_gib) const {
+        (void)info;
+        (void)options;
+        (void)gpu_free_gib;
+        (void)ram_free_gib;
+        return std::nullopt;
+    }
+
     // Add the checkpoints a registry row implies but does not name, before its
     // paths resolve and before it downloads. Default: none.
     virtual void add_implied_checkpoints(ModelInfo& info) const {
