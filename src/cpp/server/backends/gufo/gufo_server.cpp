@@ -10,6 +10,7 @@
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
 #include "lemon/backends/gufo/reasoning_efforts.h"
+#include "lemon/backends/gufo/slot_cache.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
@@ -288,23 +289,7 @@ json GufoServer::get_slots() {
     if (!slots.is_array()) {
         return ErrorResponse::from_exception(BackendException("gufo", "Invalid /slots response"));
     }
-    // gufo fixes n_prompt_tokens at admission and does not grow it while tokens
-    // generate, unlike llama.cpp's live context. The monitor derives KV usage
-    // from it, so report the session's real occupancy: prompt plus decoded.
-    for (auto& slot : slots) {
-        if (!slot.is_object()) continue;
-        const auto prompt = slot.find("n_prompt_tokens");
-        if (prompt == slot.end() || !prompt->is_number_integer()) continue;
-        std::int64_t cache_tokens = prompt->get<std::int64_t>();
-        const auto next = slot.find("next_token");
-        if (next != slot.end() && next->is_array() && !next->empty() && (*next)[0].is_object()) {
-            const auto decoded = (*next)[0].find("n_decoded");
-            if (decoded != (*next)[0].end() && decoded->is_number_integer()) {
-                cache_tokens += decoded->get<std::int64_t>();
-            }
-        }
-        slot["n_cache_tokens"] = cache_tokens;
-    }
+    gufo::add_cache_token_counts(slots);
     return slots;
 }
 

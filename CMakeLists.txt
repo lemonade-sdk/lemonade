@@ -1394,6 +1394,13 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_reasoning
     add_cpp_ci_test(reasoning_efforts CI ON COMMAND test_reasoning_efforts)
 endif()
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_gufo_slot_cache.cpp")
+    add_executable(test_gufo_slot_cache test/cpp/test_gufo_slot_cache.cpp)
+    target_include_directories(test_gufo_slot_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include)
+    target_link_libraries(test_gufo_slot_cache PRIVATE nlohmann_json::nlohmann_json)
+    add_cpp_ci_test(gufo_slot_cache CI ON COMMAND test_gufo_slot_cache)
+endif()
+
 set(LLAMACPP_SYSTEMONE_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_llamacpp_systemone.cpp")
 if(BUILD_TESTING AND EXISTS "${LLAMACPP_SYSTEMONE_TEST_SOURCE}")
     add_executable(test_llamacpp_systemone
