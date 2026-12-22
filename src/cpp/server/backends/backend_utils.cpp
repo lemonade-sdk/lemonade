@@ -507,6 +507,14 @@ namespace lemon::backends {
         }
     }
 
+    std::string BackendUtils::pinned_asset_sha256(const std::string& recipe, const std::string& backend,
+                                                  const std::string& version, const std::string& repo,
+                                                  const std::string& filename) {
+        const std::string hash = lookup_expected_asset_hash(backend_source::kGitHub, recipe, backend,
+                                                            version, repo, filename);
+        return hash.substr(hash.find(':') + 1);
+    }
+
     std::string BackendUtils::get_install_directory(const std::string& dir_name, const std::string& backend) {
         // Use fs::path throughout to ensure consistent native separators
         fs::path ret = fs::path(utils::get_downloaded_bin_dir()) / dir_name;

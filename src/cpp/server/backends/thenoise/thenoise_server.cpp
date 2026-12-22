@@ -135,7 +135,7 @@ public:
     }
 
     std::string start(const ServerCommand& command) override {
-        if (!env_dir_.empty()) in_use_ = python_env::hold_env(thenoise::naming(), env_dir_);
+        if (!env_dir_.empty()) in_use_ = python_env::hold_env("TheNoise", env_dir_);
         return NativeProcess::start(command);
     }
 
@@ -180,17 +180,20 @@ struct Runtime {
     std::string program;
     std::vector<std::string> args;  // ahead of the CLI arguments
     python_env::EnvVars env;
-    fs::path env_dir;  // empty for a release bundle or the user's own build
+    fs::path env_dir;  // empty for the user's own build or an old release bundle
 };
 
 Runtime installed_runtime(const std::string& backend) {
-    if (thenoise::runs_env(backend)) {
-        const auto env = python_env::usable_env(thenoise::host_env());
-        if (!env) throw std::runtime_error("thenoise:" + backend + " is not installed");
+    std::string launcher;
+    if (thenoise::uses_own_build(backend)) {
+        launcher = BackendUtils::get_backend_binary_path(*thenoise::spec(), backend);
+    } else if (const auto env = thenoise::usable_env(backend)) {
         return {path_to_utf8(python_env::env_python(env->dir)), {"-I", "-m", "thenoise"},
-                thenoise::runtime_env(env->dir), env->dir};
+                thenoise::runtime_env(backend, env->dir, env->record.at("launch")), env->dir};
+    } else {
+        launcher = path_to_utf8(thenoise::old_bundle_launcher(backend));
+        if (launcher.empty()) throw std::runtime_error("thenoise:" + backend + " is not installed");
     }
-    const std::string launcher = BackendUtils::get_backend_binary_path(*thenoise::spec(), backend);
 #ifdef _WIN32
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
         launcher, get_environment_variable_utf8("PATH"), backend);
@@ -203,45 +206,18 @@ Runtime installed_runtime(const std::string& backend) {
 }  // namespace
 
 InstallParams TheNoiseServer::get_install_params(const std::string& backend, const std::string& version) {
-    InstallParams params;
-    params.repo = "lemonade-sdk/thenoise";
-    if (backend == "cuda") {
-#if defined(__linux__) && defined(__x86_64__)
-        params.filename = version + "-cuda-x64.tar.gz";
-#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
-        params.filename = version + "-cuda-win-x64.zip";
-#else
-        throw std::runtime_error("TheNoise CUDA is supported on Linux and Windows x86_64 only");
-#endif
-        return params;
-    }
-    if (backend != "rocm") {
+    (void)version;
+    if (backend != "rocm" && backend != "cuda") {
         throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
-
-    if (thenoise::installs_env(backend)) {
-        return python_env::wheel_install_params(thenoise::host_env(), "thenoise");
-    }
-    params.filename = version + "-" + SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch()) +
-                      "-win-x64.zip";
+    InstallParams params;
+    params.repo = thenoise::kRepo;
+    params.filename = thenoise::kManifestFile;
     return params;
 }
 
-bool TheNoiseServer::install(const std::string& backend, bool force,
-                             DownloadProgressCallback progress_cb) {
-    if (!thenoise::installs_env(backend)) return false;
-    if (thenoise::runs_env(backend)) {
-        thenoise::install_env(force, std::move(progress_cb));
-    } else {
-        python_env::InstallProgress(std::move(progress_cb), 1, 0).complete("thenoise:" + backend);
-    }
-    return true;
-}
-
-bool TheNoiseServer::uninstall(const std::string& backend) {
-    if (!thenoise::installs_env(backend)) return false;
-    python_env::remove_store(thenoise::env_layout());
-    return true;
+void TheNoiseServer::uninstall(const std::string& backend) {
+    python_env::remove_store(thenoise::env_layout(backend));
 }
 
 TheNoiseServer::TheNoiseServer(const std::string& log_level, ModelManager* model_manager, BackendManager* backend_manager)
@@ -1083,7 +1059,7 @@ std::string TheNoiseServer::upscale_via_cli(
         return "";
     }
     const auto in_use = runtime.env_dir.empty()
-        ? nullptr : python_env::hold_env(thenoise::naming(), runtime.env_dir);
+        ? nullptr : python_env::hold_env("TheNoise", runtime.env_dir);
 
     std::string raw = JsonUtils::base64_decode(b64_image);
 
@@ -1188,11 +1164,28 @@ namespace lemon {
 namespace backends {
 namespace thenoise {
 
-class TheNoiseOps : public python_env::LockedEnvOps {
-protected:
-    const python_env::ProfileNaming& profile_naming() const override { return naming(); }
-    python_env::HostEnv host_env(const std::string&) const override { return thenoise::host_env(); }
-    bool installs_env(const std::string& backend) const override { return runs_env(backend); }
+class TheNoiseOps : public BackendOps {
+public:
+    InstallCheck check_install(const std::string& backend, bool binary_found) const override {
+        if (uses_own_build(backend)) return {binary_found, ""};
+        return {usable_env(backend) || !old_bundle_launcher(backend).empty(), ""};
+    }
+
+    std::string resolve_version(const std::string& backend,
+                                const std::string& file_version) const override {
+        const auto active = usable_env(backend);
+        return active && !uses_own_build(backend) ? active->id : file_version;
+    }
+
+    // Only a local manifest: an installed release has the pin as its version.
+    std::optional<std::string> expected_install_version(const std::string& backend) const override {
+        if (uses_own_build(backend)) return std::nullopt;
+        try {
+            return local_env_id(backend);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
 };
 
 std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
@@ -1202,8 +1195,8 @@ std::unique_ptr<WrappedServer> create(const BackendContext& ctx) {
 
 const BackendSpec* spec() {
     static const BackendSpec kSpec = [] {
-        BackendSpec spec(descriptor.recipe, descriptor.binary, TheNoiseServer::get_install_params, true);
-        spec.custom_install_fn = TheNoiseServer::install;
+        BackendSpec spec(descriptor.recipe, descriptor.binary, TheNoiseServer::get_install_params);
+        spec.custom_install_fn = install_env;
         spec.custom_uninstall_fn = TheNoiseServer::uninstall;
         return spec;
     }();

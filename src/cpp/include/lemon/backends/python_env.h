@@ -87,15 +87,21 @@ struct UvPin {
 };
 
 UvPin parse_uv_pin(const nlohmann::json& pin);
-// The pin in resources/uv.json. It names the Linux x86_64 build, the only
-// host python_env backends run on; elsewhere this throws.
+// "linux-x86_64" or "windows-x86_64", the hosts locked environments run on;
+// empty on any other.
+std::string host_platform();
+// The build for this host in resources/uv.json. Throws on any other host.
 UvPin shipped_uv_pin();
 
 struct SharedTools {
     std::filesystem::path root;
 
     std::filesystem::path uv(const std::string& version) const {
+#ifdef _WIN32
+        return root / ("uv-" + version) / "uv.exe";
+#else
         return root / ("uv-" + version) / "uv";
+#endif
     }
     std::filesystem::path cache() const { return root / "cache"; }
     std::filesystem::path pythons() const { return root / "python"; }
@@ -168,17 +174,33 @@ void pip_check(const std::filesystem::path& uv, const SharedTools& tools,
                const std::filesystem::path& env_dir, const std::function<void()>& heartbeat,
                const std::string& tag);
 
+std::optional<std::filesystem::path> site_packages(const std::filesystem::path& env_dir);
+
 // The ROCm SDK tree (site-packages/_rocm_sdk_core) of an environment that
 // installs ROCm from AMD's wheels.
 std::optional<std::filesystem::path> rocm_sdk_core_root(const std::filesystem::path& env_dir);
 
+// PATH, LD_LIBRARY_PATH, ROCM_PATH and ROCM_HOME for a Linux process of
+// `env_dir`: its own tools and ROCm SDK, never a system ROCm.
+void append_rocm_env(EnvVars& env, const std::filesystem::path& env_dir);
+
 // ---------------------------------------------------------------------------
 // Environment store of one backend
+
+// ROCm's Windows libraries fail to open files past MAX_PATH, and some of their
+// files have paths of 171 characters inside site-packages.
+#ifdef _WIN32
+inline constexpr const char* kEnvsDir = "e";
+inline constexpr const char* kVenvDir = "v";
+#else
+inline constexpr const char* kEnvsDir = "envs";
+inline constexpr const char* kVenvDir = "venv";
+#endif
 
 struct Layout {
     std::filesystem::path root;
 
-    std::filesystem::path envs() const { return root / "envs"; }
+    std::filesystem::path envs() const { return root / kEnvsDir; }
     std::filesystem::path active_file() const { return root / "active.json"; }
     std::filesystem::path version_file() const { return root / "version.txt"; }
     std::filesystem::path lock_file() const { return root / ".install.lock"; }
@@ -190,6 +212,7 @@ inline constexpr const char* kInUseLock = ".in-use.lock";
 struct ActiveEnv {
     std::string id;
     std::filesystem::path dir;
+    nlohmann::json record;  // of the ready marker
 };
 
 // The active environment, only when its ready marker names the same id and its
@@ -227,6 +250,42 @@ enum class InstallOutcome { AlreadyInstalled, Installed };
 // directory and leaves the previous active environment untouched.
 InstallOutcome install_env(const Layout& layout, const std::string& id, bool force,
                            const InstallSteps& steps);
+
+// One environment and how it is checked before it becomes the active one.
+struct EnvPlan {
+    std::string product;  // names the backend in messages and in the log
+    std::string id;
+    std::string label;  // what the wheels are for, in the progress
+    std::string python;
+    std::string min_glibc;  // empty when no floor is known
+    std::vector<LockedWheel> packages;
+
+    // Python run inside the new environment with `probe_env`. It writes one
+    // line to the file named by its first argument; `check_probe` throws when
+    // that line shows a broken environment, and returns the record to keep in
+    // the ready marker.
+    std::string probe_script;
+    std::function<EnvVars(const std::filesystem::path& env_dir)> probe_env;
+    std::function<nlohmann::json(const std::string& line)> check_probe;
+};
+
+inline constexpr int kBuildSteps = 4;
+
+// Builds `plan` with the shared uv and makes it active; see install_env for
+// failures and cancellation. Reports kBuildSteps steps, without the completion.
+InstallOutcome build_env(const Layout& layout, const EnvPlan& plan, bool force,
+                         InstallProgress& progress);
+
+// Python for a probe that has imported glob, os and torch: sets result["gpu"] to
+// the first GPU's ISA, or its name when it is not from AMD. A GPU that does not
+// initialize sets result["gpu_error"] and what may explain it.
+const std::string& gpu_probe();
+
+// Holds `env_dir` against removal for as long as a process runs from it. Throws
+// ConfigurationException while the environment is being replaced, so the router
+// does not unload other models to retry.
+std::unique_ptr<FileLock> hold_env(const std::string& product,
+                                   const std::filesystem::path& env_dir);
 
 // Removes environments other than the active one that no running server holds.
 void remove_inactive_envs(const Layout& layout);

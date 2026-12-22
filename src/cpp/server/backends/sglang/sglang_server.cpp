@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -43,15 +44,39 @@ namespace backends {
 namespace {
 
 constexpr const char* kTag = "SGLang";
+constexpr const char* kProfileEnv = "LEMONADE_SGLANG_ROCM_PROFILE";
 // A cold start compiles Triton kernels for the GPU, as vLLM does.
 constexpr long kStartupTimeoutSeconds = 1800;
+
+bool starts_with(const std::string& text, const std::string& prefix) {
+    return text.compare(0, prefix.size(), prefix) == 0;
+}
 
 json load_profiles_resource() {
     return JsonUtils::load_from_file(get_resource_path("resources/sglang_rocm_profiles.json"));
 }
 
+// Outside the install tree, so uninstalling sglang:rocm keeps it.
+fs::path local_wheel_dir() {
+    return path_from_utf8(get_cache_dir()) / "sglang-local";
+}
+
+std::string local_profile_path() {
+    const char* value = std::getenv(kProfileEnv);
+    if (value && *value) return value;
+    std::error_code ec;
+    const fs::path dir = local_wheel_dir();
+    return fs::is_regular_file(dir / sglang::kLocalProfileFile, ec) ? path_to_utf8(dir) : "";
+}
+
 python_env::Layout layout_for(const std::string& backend) {
     return {path_from_utf8(BackendUtils::get_install_directory(sglang::descriptor.recipe, backend))};
+}
+
+void require_supported_host() {
+#if !defined(__linux__) || !(defined(__x86_64__) || defined(_M_X64))
+    throw std::runtime_error("sglang:rocm runs on Linux x86_64 only");
+#endif
 }
 
 sglang::DeviceChoice device_for(const std::string& requested) {
@@ -76,22 +101,8 @@ std::string host_target() {
     return std::find(targets.begin(), targets.end(), arch) != targets.end() ? arch : targets.front();
 }
 
-sglang::ProfileChoice profile_for(const std::string& target) {
-    return sglang::choose_profile(load_profiles_resource(), target,
-                                  python_env::local_profile_path(sglang::naming()));
-}
-
-python_env::HostEnv host_env_for(const std::string& backend, const std::string& target,
-                                 const sglang::ProfileChoice& choice) {
-    return python_env::make_host_env(
-        layout_for(backend), BackendUtils::get_backend_version(sglang::descriptor.recipe, backend),
-        target, choice);
-}
-
-void require_rocm(const std::string& backend) {
-    if (backend != "rocm") {
-        throw std::runtime_error("SGLang backend '" + backend + "' is not supported. Supported: rocm");
-    }
+void report_ready(const DownloadProgressCallback& progress_cb) {
+    python_env::InstallProgress(progress_cb, python_env::kBuildSteps, 0).complete("sglang:rocm");
 }
 
 std::string registry_repo_id(const std::string& checkpoint) {
@@ -121,7 +132,7 @@ public:
     ~SGLangProcess() override { SGLangProcess::stop(); }
 
     std::string start(const ServerCommand& command) override {
-        in_use_ = python_env::hold_env(sglang::naming(), env_dir_);
+        in_use_ = python_env::hold_env(kTag, env_dir_);
         const std::string token = random_token();
         instance_entry_ = std::string(kInstanceVar) + "=" + token;
         ServerCommand tagged = command;
@@ -167,35 +178,101 @@ private:
 
 InstallParams SGLangServer::get_install_params(const std::string& backend, const std::string& version) {
     (void)version;
-    require_rocm(backend);
-    python_env::require_supported_host(sglang::naming());
-    const std::string target = host_target();
-    return python_env::wheel_install_params(host_env_for(backend, target, profile_for(target)), "sglang");
+    if (backend != "rocm") {
+        throw std::runtime_error("SGLang backend '" + backend + "' is not supported. Supported: rocm");
+    }
+    require_supported_host();
+    const auto choice = sglang::choose_profile(load_profiles_resource(), host_target(), local_profile_path());
+    if (!choice.profile) {
+        throw std::runtime_error(choice.unavailable_reason);
+    }
+    for (const auto& package : choice.profile->packages) {
+        if (package.name == "sglang") {
+            InstallParams params;
+            params.filename = package.url.substr(package.url.rfind('/') + 1);
+            params.url = package.url;
+            return params;
+        }
+    }
+    throw std::runtime_error("SGLang profile has no sglang wheel");
 }
 
-bool SGLangServer::install(const std::string& backend, bool force,
+void SGLangServer::install(const std::string& backend, bool force,
                            DownloadProgressCallback progress_cb) {
-    require_rocm(backend);
-    python_env::require_supported_host(sglang::naming());
+    if (backend != "rocm") {
+        throw std::runtime_error("SGLang backend '" + backend + "' is not supported. Supported: rocm");
+    }
+    require_supported_host();
     const sglang::DeviceChoice device = probe_device();
-    const auto choice = profile_for(device.target);
-    const python_env::EnvProbe probe = {
-        sglang::kProbePrefix,
-        sglang::probe_script(),
-        [&](const fs::path& env_dir) {
-            return sglang::runtime_env(device.target, env_dir, device.env);
-        },
-        [&](const json& result) { sglang::check_probe(result, *choice.profile); },
+    if (device.target == "gfx1151" && needs_gfx1151_cwsr_fix()) {
+        throw std::runtime_error(
+            std::string("sglang:rocm needs a Linux kernel with the gfx1151 CWSR fix; see ") +
+            kGfx1151CwsrGuideUrl);
+    }
+    const python_env::Layout layout = layout_for(backend);
+    const std::string pin = BackendUtils::get_backend_version(sglang::descriptor.recipe, backend);
+    const json resource = load_profiles_resource();
+    const auto choice = sglang::choose_profile(resource, device.target, local_profile_path());
+    const auto active = python_env::read_active_env(layout);
+
+    if (!choice.profile) {
+        if (!force && active && sglang::active_env_serves(choice, active->id, pin, device.target)) {
+            LOG(WARNING, kTag) << "Using installed environment " << active->id << "; "
+                               << choice.unavailable_reason << std::endl;
+            report_ready(progress_cb);
+            return;
+        }
+        throw std::runtime_error(choice.unavailable_reason);
+    }
+    const sglang::Profile& profile = *choice.profile;
+    if (profile.local) {
+        LOG(INFO, kTag) << "Installing local SGLang profile " << profile.label << std::endl;
+    }
+    const std::string id = sglang::installed_id(pin, profile);
+
+    if (auto* cfg = RuntimeConfig::global(); cfg && (cfg->offline() || cfg->no_fetch_executables())) {
+        if (!force && active && starts_with(active->id, pin + "-" + device.target + "-")) {
+            if (active->id != id) {
+                LOG(WARNING, kTag) << "Using installed environment " << active->id << " instead of "
+                                   << id << ": fetching is disabled" << std::endl;
+            }
+            report_ready(progress_cb);
+            return;
+        }
+        throw std::runtime_error(cfg->offline()
+                                     ? "Cannot install sglang:rocm: offline mode"
+                                     : "Fetching executable artifacts is disabled for sglang:rocm");
+    }
+
+    python_env::EnvPlan plan;
+    plan.product = kTag;
+    plan.id = id;
+    plan.label = profile.label;
+    plan.python = profile.python;
+    plan.min_glibc = profile.min_glibc;
+    plan.packages = profile.packages;
+    plan.probe_script = sglang::probe_script();
+    plan.probe_env = [&](const fs::path& env_dir) {
+        return sglang::runtime_env(device.target, env_dir, device.env);
     };
-    python_env::install_profile(sglang::naming(), host_env_for(backend, device.target, choice), probe,
-                                force, std::move(progress_cb));
-    return true;
+    plan.check_probe = [&](const std::string& line) {
+        const auto probe = sglang::parse_probe_line(line);
+        if (!probe) throw std::runtime_error("SGLang environment probe wrote no result");
+        sglang::check_probe(*probe, profile);
+        return json{{"profile", profile.label}, {"local", profile.local}, {"probe", *probe}};
+    };
+
+    python_env::InstallProgress progress(progress_cb, python_env::kBuildSteps,
+                                         python_env::download_bytes(profile.packages));
+    python_env::build_env(layout, plan, force, progress);
+    progress.complete("sglang:rocm");
 }
 
-bool SGLangServer::uninstall(const std::string& backend) {
-    require_rocm(backend);
+void SGLangServer::uninstall(const std::string& backend) {
+    if (backend != "rocm") {
+        throw std::runtime_error("SGLang backend '" + backend + "' is not supported. Supported: rocm");
+    }
     python_env::remove_store(layout_for(backend));
-    return true;
 }
 
 SGLangServer::SGLangServer(const std::string& log_level, ModelManager* model_manager,
@@ -399,8 +476,31 @@ namespace lemon {
 namespace backends {
 namespace sglang {
 
-class SGLangOps : public python_env::LockedEnvOps {
+class SGLangOps : public BackendOps {
 public:
+    // An environment counts as installed only while load() would run it, so a
+    // broken configured profile shows as action required, not as installed.
+    InstallCheck check_install(const std::string& backend, bool binary_found) const override {
+        (void)binary_found;
+        const auto active = read_active_env(layout_for(backend));
+        if (!active) return {false, ""};
+        try {
+            const std::string target = host_target();
+            const auto choice = choose_profile(load_profiles_resource(), target, local_profile_path());
+            const std::string pin = BackendUtils::get_backend_version(descriptor.recipe, backend);
+            if (choice.profile || active_env_serves(choice, active->id, pin, target)) return {true, ""};
+            return {false, choice.unavailable_reason};
+        } catch (const std::exception& e) {
+            return {false, e.what()};
+        }
+    }
+
+    std::string resolve_version(const std::string& backend,
+                                const std::string& file_version) const override {
+        const auto active = read_active_env(layout_for(backend));
+        return active ? active->id : file_version;
+    }
+
     void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
         const std::string path = info.resolved_path();
         if (path.empty()) return;
@@ -426,12 +526,44 @@ public:
         return tokens > 0 ? std::optional<int64_t>(tokens) : std::nullopt;
     }
 
-protected:
-    const python_env::ProfileNaming& profile_naming() const override { return naming(); }
+    // Only asked once the host has passed the gfx1151 support check, so the
+    // backend stays listed, with the reason it cannot be installed yet and a
+    // guide, instead of disappearing as unsupported.
+    std::optional<UnavailableState> classify_unavailable(
+        const std::string& backend, const std::string& install_error,
+        const std::string& default_install_command) const override {
+        (void)backend;
+        (void)default_install_command;
+        static const std::string kGuide = "https://lemonade-server.ai/docs/guide/configuration/sglang/";
+        if (!install_error.empty() && needs_gfx1151_cwsr_fix()) {
+            return UnavailableState{"action_required", install_error, kGfx1151CwsrGuideUrl, false};
+        }
+        json resource;
+        try {
+            resource = load_profiles_resource();
+        } catch (const std::exception& e) {
+            return UnavailableState{"action_required", e.what(), kGuide, false};
+        }
+        std::string reason;
+        for (const auto& target : supported_targets()) {
+            const auto choice = choose_profile(resource, target, local_profile_path());
+            if (choice.profile) return std::nullopt;
+            reason = choice.unavailable_reason;
+        }
+        return UnavailableState{"action_required", reason, kGuide, false};
+    }
 
-    python_env::HostEnv host_env(const std::string& backend) const override {
-        const std::string target = host_target();
-        return host_env_for(backend, target, profile_for(target));
+    std::optional<std::string> expected_install_version(const std::string& backend) const override {
+        if (backend != "rocm") return std::nullopt;
+        try {
+            const std::string pin = BackendUtils::get_backend_version(descriptor.recipe, backend);
+            const auto choice = choose_profile(load_profiles_resource(), host_target(), local_profile_path());
+            if (choice.profile) return installed_id(pin, *choice.profile);
+            if (choice.unresolved) return installed_id(pin, *choice.unresolved);
+            return std::nullopt;
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
     }
 };
 

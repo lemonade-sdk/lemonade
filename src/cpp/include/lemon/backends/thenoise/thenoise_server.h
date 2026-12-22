@@ -18,10 +18,7 @@ class TheNoiseServer : public WrappedServer, public IImageServer, public IVideoS
 public:
     static InstallParams get_install_params(const std::string& backend, const std::string& version);
 
-    // BackendSpec::custom_install_fn and custom_uninstall_fn: the locked
-    // environment of thenoise:rocm on Linux.
-    static bool install(const std::string& backend, bool force, DownloadProgressCallback progress_cb);
-    static bool uninstall(const std::string& backend);
+    static void uninstall(const std::string& backend);
 
     explicit TheNoiseServer(const std::string& log_level,
                             ModelManager* model_manager,
