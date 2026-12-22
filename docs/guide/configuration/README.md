@@ -198,9 +198,12 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
     }
   },
   "thenoise": {
+    "args": "",
     "backend": "auto",
+    "cuda_args": "",
     "cuda_bin": "builtin",
     "lora_dir": "",
+    "rocm_args": "",
     "rocm_bin": "builtin",
     "upscaler_dir": ""
   },

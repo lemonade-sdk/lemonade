@@ -232,6 +232,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 |--------|----------|------|---------|-------------|
 | `thenoise_backend` | `--thenoise` | BACKEND | "" | TheNoise backend to use |
 | `thenoise_device` | `--thenoise-device` | DEVICES | "" | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically |
+| `thenoise_args` | `--thenoise-args` | ARGS | "" | Custom arguments to pass to thenoise serve (must not conflict with managed args) |
 | `steps` | — | SIZE | 20 | Number of denoising steps |
 | `cfg_scale` | — | SIZE | 7.0 | CFG scale (<= 1.0 disables CFG) |
 | `width` | — | SIZE | 512 | Output image width |

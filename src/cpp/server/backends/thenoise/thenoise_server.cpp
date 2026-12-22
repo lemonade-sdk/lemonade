@@ -10,6 +10,7 @@
 #include "lemon/model_types.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
+#include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
@@ -221,6 +222,12 @@ void TheNoiseServer::load(const std::string& model_name,
 
     RuntimeConfig::validate_backend_choice("thenoise", backend);
     const std::string selected_device = options.get_option("thenoise_device");
+    const std::string custom_args = options.string_option("thenoise_args").value_or("");
+    const std::string args_error = utils::validate_custom_args(
+        custom_args, thenoise::reserved_custom_arg_flags(), /*abbreviations*/ true);
+    if (!args_error.empty()) {
+        throw std::invalid_argument("Invalid custom thenoise arguments:\n" + args_error);
+    }
 
     device_type_ = DEVICE_GPU;
 
@@ -314,6 +321,12 @@ void TheNoiseServer::load(const std::string& model_name,
 
     auto process = std::make_unique<TheNoiseProcess>(ProcessOutput{is_debug(), false});
     args.insert(args.end(), {"--cache-dir", process->cache_dir()});
+
+    if (!custom_args.empty()) {
+        LOG(DEBUG, "TheNoise") << "Adding custom arguments: " << custom_args << std::endl;
+        const std::vector<std::string> tokens = utils::parse_custom_args(custom_args);
+        args.insert(args.end(), tokens.begin(), tokens.end());
+    }
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32

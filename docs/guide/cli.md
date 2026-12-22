@@ -455,6 +455,7 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--thenoise BACKEND` | TheNoise backend to use | Auto-detected |
 | `--thenoise-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
+| `--thenoise-args ARGS` | Custom arguments to pass to thenoise serve (must not conflict with managed args) | `""` |
 
 #### DwarfStar4 (`ds4` recipe)
 
