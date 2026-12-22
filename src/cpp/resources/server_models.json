@@ -1720,6 +1720,15 @@
         ],
         "size": 0.0367
     },
+    "Qwen3-Reranker-0.6B-Gufo": {
+        "checkpoint": "Qwen/Qwen3-Reranker-0.6B",
+        "recipe": "gufo",
+        "suggested": true,
+        "labels": [
+            "reranking"
+        ],
+        "size": 1.21
+    },
     "Devstral-Small-2507-GGUF": {
         "checkpoint": "mistralai/Devstral-Small-2507_gguf:Q4_K_M",
         "recipe": "llamacpp",
