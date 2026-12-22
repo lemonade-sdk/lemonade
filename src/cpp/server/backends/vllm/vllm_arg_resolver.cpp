@@ -341,6 +341,31 @@ VLLMArgResolution resolve_vllm_args(const std::string& model_name,
     };
 }
 
+std::string apply_speculative_override(const std::string& speculative_config,
+                                       const std::string& override_json) {
+    if (override_json.empty()) return speculative_config;
+    if (override_json == "off") return "";
+    const nlohmann::json patch = nlohmann::json::parse(override_json, nullptr, false);
+    if (!patch.is_object()) {
+        throw std::invalid_argument(
+            "vllm_speculative_config must be \"off\" or a JSON object, got: " + override_json);
+    }
+    nlohmann::json merged = speculative_config.empty()
+        ? nlohmann::json::object() : nlohmann::json::parse(speculative_config);
+    const std::string bundled_method = merged.value("method", "");
+    merged.merge_patch(patch);
+    if (merged.empty()) return "";
+
+    // A model supports the method it ships with, plus ngram, which needs no draft weights.
+    const std::string method = merged.value("method", "");
+    if (method != bundled_method && method != "ngram") {
+        throw std::invalid_argument(
+            "vllm_speculative_config method '" + method + "' is not supported by this model; it supports: " +
+            (bundled_method.empty() ? "ngram" : bundled_method + ", ngram"));
+    }
+    return merged.dump();
+}
+
 bool is_discrete_hbm_arch(const std::string& arch) {
     // gfx9* covers every CDNA generation plus Vega20 — all HBM discrete parts, no RDNA
     // (gfx10xx-gfx12xx). Vega20's inclusion is inert: the support gate rejects it first.

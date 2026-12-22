@@ -273,6 +273,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
 | `vllm_backend` | `--vllm` | BACKEND | "" | vLLM backend to use |
 | `vllm_args` | `--vllm-args` | ARGS | "" | Custom arguments to pass to vllm-server |
+| `vllm_speculative_config` | `--vllm-speculative-config` | ARGS | "" | Speculative decoding config: a JSON object merged into the model's own (null removes a field; method must be the model's own or ngram), or "off" |
 
 #### `whispercpp` — Whisper.cpp
 

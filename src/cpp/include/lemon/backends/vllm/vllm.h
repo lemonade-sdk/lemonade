@@ -23,6 +23,9 @@ inline const BackendDescriptor descriptor = {
          "vLLM backend to use", "vLLM Options"},
         {"vllm_args", "--vllm-args", "", "ARGS",
          "Custom arguments to pass to vllm-server", "vLLM Options"},
+        {"vllm_speculative_config", "--vllm-speculative-config", "", "ARGS",
+         "Speculative decoding config: a JSON object merged into the model's own (null removes a field; method must be the model's own or ngram), or \"off\"",
+         "vLLM Options"},
     },
     /*support*/ {
         {"rocm", BackendTier::Experimental, BackendFormat::Python, {"linux"}, {{"amd_gpu", {"gfx1150", "gfx1151", "gfx110X", "gfx120X", "gfx942", "gfx950"}}}, "AMD ROCm iGPU/dGPU and Instinct (gfx1150, gfx1151, gfx110X, gfx120X, gfx942, gfx950)"},

@@ -8,7 +8,8 @@ namespace lemon {
 namespace utils {
 
 inline bool is_backend_arg_option(const std::string& key) {
-    return key == "merge_args" ||
+    // vllm_speculative_config can name a draft model, so it needs the same trust as *_args.
+    return key == "merge_args" || key == "vllm_speculative_config" ||
            (key.size() >= 5 && key.compare(key.size() - 5, 5, "_args") == 0);
 }
 
