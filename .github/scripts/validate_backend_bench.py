@@ -1041,9 +1041,7 @@ def main() -> int:
                     "status": (
                         "CRITICAL"
                         if any(a["severity"] == "CRITICAL" for a in alerts)
-                        else "WARN"
-                        if alerts
-                        else "INCOMPLETE" if unavailable else "OK"
+                        else "WARN" if alerts else "INCOMPLETE" if unavailable else "OK"
                     ),
                     "alerts": alerts,
                     "unavailable": unavailable,
