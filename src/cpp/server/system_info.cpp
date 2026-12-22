@@ -3031,9 +3031,11 @@ NPUInfo WindowsSystemInfo::get_npu_device() {
 static bool query_dxgi_amd_memory(const std::string& name,
                                   double& dedicated_gb, double& shared_gb,
                                   double& dedicated_used_gb, double& shared_used_gb,
-                                  const std::string& pci_bus_id = {}) {
+                                  const std::string& pci_bus_id = {},
+                                  std::string* hal_identity = nullptr) {
     dedicated_used_gb = -1.0;
     shared_used_gb = -1.0;
+    if (hal_identity) hal_identity->clear();
     using Microsoft::WRL::ComPtr;
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
@@ -3051,8 +3053,9 @@ static bool query_dxgi_amd_memory(const std::string& name,
     }
 
     const DXGI_ADAPTER_DESC1* match = nullptr;
-    for (const auto& desc : amd_adapters) {
-        if (!pci_bus_id.empty()) {
+    bool unique_match = false;
+    if (!pci_bus_id.empty()) {
+        for (const auto& desc : amd_adapters) {
             D3DKMT_ADAPTERADDRESS address{};
             if (!d3dkmt.adapter_address(desc.AdapterLuid, address) ||
                 system_info_detail::pci_bus_id(0, address.BusNumber, address.DeviceNumber,
@@ -3060,13 +3063,31 @@ static bool query_dxgi_amd_memory(const std::string& name,
                 continue;
             if (match) return false;
             match = &desc;
-        } else if (wmi::wstring_to_string(desc.Description) == name) {
-            match = &desc;
-            break;
+        }
+        unique_match = (match != nullptr);
+    } else {
+        size_t name_matches = 0;
+        for (const auto& desc : amd_adapters) {
+            if (wmi::wstring_to_string(desc.Description) == name) {
+                if (!match) match = &desc;
+                ++name_matches;
+            }
+        }
+        unique_match = (name_matches == 1);
+        if (!match && amd_adapters.size() == 1) {
+            match = &amd_adapters.front();
         }
     }
-    if (!match && pci_bus_id.empty() && amd_adapters.size() == 1) match = &amd_adapters.front();
     if (!match) return false;
+
+    if (hal_identity && unique_match) {
+        ULONG phys_count = 0;
+        if (d3dkmt.physical_adapter_count(match->AdapterLuid, phys_count) && phys_count == 1) {
+            *hal_identity = system_info_detail::windows_adapter_assignment(
+                static_cast<int32_t>(match->AdapterLuid.HighPart),
+                static_cast<uint32_t>(match->AdapterLuid.LowPart), 0);
+        }
+    }
 
     dedicated_gb = static_cast<double>(match->DedicatedVideoMemory) / BYTES_PER_GIB;
     shared_gb = static_cast<double>(match->SharedSystemMemory) / BYTES_PER_GIB;
@@ -3137,7 +3158,9 @@ std::vector<GPUInfo> WindowsSystemInfo::detect_amd_gpus(const std::string& gpu_t
                     double vram_gb = 0.0, shared_gb, shared_used_gb;
                     if (gpu.pci_bus_id.empty() ||
                         !query_dxgi_amd_memory(name, vram_gb, shared_gb, gpu.vram_used_gb,
-                                               shared_used_gb, gpu.pci_bus_id) || vram_gb <= 0.0) {
+                                               shared_used_gb, gpu.pci_bus_id,
+                                               &gpu.amd_hal_identity) ||
+                        vram_gb <= 0.0) {
                         gpu.vram_used_gb = -1.0;
                         vram_gb = get_gpu_vram_dxdiag(name);
                     }
@@ -3156,8 +3179,14 @@ std::vector<GPUInfo> WindowsSystemInfo::detect_amd_gpus(const std::string& gpu_t
                     double shared_gb = 0.0;
                     double dedicated_used_gb = -1.0;
                     double shared_used_gb = -1.0;
-                    if (query_dxgi_amd_memory(name, dedicated_gb, shared_gb,
-                                              dedicated_used_gb, shared_used_gb)) {
+                    const bool matched =
+                        (!gpu.pci_bus_id.empty() &&
+                         query_dxgi_amd_memory(name, dedicated_gb, shared_gb, dedicated_used_gb,
+                                               shared_used_gb, gpu.pci_bus_id,
+                                               &gpu.amd_hal_identity)) ||
+                        query_dxgi_amd_memory(name, dedicated_gb, shared_gb, dedicated_used_gb,
+                                              shared_used_gb, {}, &gpu.amd_hal_identity);
+                    if (matched) {
                         gpu.vram_gb = dedicated_gb;
                         gpu.virtual_gb = shared_gb;
                         gpu.vram_used_gb = dedicated_used_gb;
@@ -3825,6 +3854,8 @@ std::vector<GPUInfo> LinuxSystemInfo::detect_amd_gpus(const std::string& gpu_typ
         gpu.hip_index = node.hip_index;
         gpu.uuid = system_info_detail::rocm_uuid(node.unique_id);
         gpu.pci_bus_id = system_info_detail::kfd_pci_bus_id(node);
+        gpu.amd_hal_identity = system_info_detail::linux_drm_device_assignment(
+            "/sys/class/drm", drm_render_minor);
         gpu.name = gfx_target_version;
         gpu.display_name = system_info_detail::gpu_display_name(
             query_amdgpu_marketing_name(drm_render_minor),
