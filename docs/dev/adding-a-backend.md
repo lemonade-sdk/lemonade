@@ -187,7 +187,7 @@ A backend on ROCm Torch builds on `lemon/backends/locked_profile.h`, which has w
 
 `BackendSpec::custom_install_fn` and `custom_uninstall_fn` return false to leave a variant to the archive installer, as `thenoise` does for CUDA and on Windows.
 
-Backends that install with `python_env` share `bin/uv` in the cache directory: the uv pinned in `resources/uv.json`, its wheel cache and the CPython builds it provisions. Environments hard-link wheel files from that cache, so a second backend on the same Torch build adds little disk space.
+Backends that install with `python_env` share `bin/uv` in the cache directory: the uv pinned in `resources/uv.json`, its wheel cache and the CPython builds it provisions. Environments hard-link wheel files from that cache, and the cache stores equal files of different wheels once, so a second backend on the same Torch build adds little disk space.
 
 ### Register it: one line
 
