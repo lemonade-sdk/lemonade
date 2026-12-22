@@ -3,7 +3,7 @@
 // Guards summarizeMatchExpr() in decisionTree.tsx. The routing parser permits
 // multiple deterministic conditions in a single leaf object (e.g.
 // {"min_chars": 4000, "has_tools": true}), compiled as an implicit `all` -
-// see make_leaf_factory in src/cpp/server/routing_policy.cpp. The tree,
+// see make_leaf_factory in src/cpp/server/routing/classifier_band.cpp. The tree,
 // tooltip, and accessible label must render every condition in a leaf, not
 // just the first key, since all of them jointly decide the match.
 
@@ -90,7 +90,7 @@ const tests = [
     name: 'summarizeMatchExpr - multi-condition leaf (implicit AND) renders every condition',
     run() {
       // The engine compiles {min_chars, has_tools} in one leaf object as an
-      // implicit `all` (make_leaf_factory in routing_policy.cpp) - both
+      // implicit `all` (make_leaf_factory in routing/classifier_band.cpp) - both
       // conditions co-decide the match, so both must be visible, not just
       // the first object key.
       const text = summarizeMatchExpr({ min_chars: 4000, has_tools: true });

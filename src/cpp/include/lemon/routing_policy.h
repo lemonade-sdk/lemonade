@@ -488,7 +488,7 @@ ConditionPtr compile_match_expr(const MatchExpr& expr, const LeafFactory& leaf_f
 //
 // expose_request_features gates an `llm` classifier's has_tools/has_images
 // visibility (#2789) — see LlmClassifier::effective_prompt in
-// routing_policy.cpp for which classifiers the parser passes true for. The
+// routing/classifiers/llm.cpp for which classifiers the parser passes true for. The
 // default preserves prior always-expose behavior for direct callers (tests,
 // standalone tooling).
 ClassifierPtr make_classifier(const json& config, bool expose_request_features = true);

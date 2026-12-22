@@ -7,7 +7,7 @@
 // routing.
 //
 // Compile: g++ -std=c++17 -I src/cpp/include -I build/_deps/json-src/include \
-//   test/cpp/test_routing_policy_cost_router.cpp src/cpp/server/routing_policy.cpp \
+//   test/cpp/test_routing_policy_cost_router.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp \
 //   src/cpp/server/routing_policy_parser.cpp -o test_routing_policy_cost_router
 
 #include "fake_classifier_services.h"

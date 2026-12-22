@@ -13,7 +13,7 @@
 //
 // Compile (standalone):
 //   g++ -std=c++17 -I src/cpp/include -I build/_deps/json-src/include -I test/cpp \
-//       test/cpp/test_routing_policy_engine.cpp src/cpp/server/routing_policy.cpp \
+//       test/cpp/test_routing_policy_engine.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp \
 //       -o test_routing_policy_engine
 
 #include "fake_classifier_services.h"

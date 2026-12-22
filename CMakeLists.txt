@@ -1043,6 +1043,21 @@ file(GLOB_RECURSE HTTP_SERVER_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/server/routes/*.cpp
 )
 
+set(LEMON_ROUTING_ENGINE_SOURCES
+    src/cpp/server/routing/classifier_band.cpp
+    src/cpp/server/routing/classifier_factory.cpp
+    src/cpp/server/routing/classifier_support.cpp
+    src/cpp/server/routing/classifiers/cost.cpp
+    src/cpp/server/routing/classifiers/llm.cpp
+    src/cpp/server/routing/classifiers/model.cpp
+    src/cpp/server/routing/classifiers/semantic_similarity.cpp
+    src/cpp/server/routing/classifiers/systemone.cpp
+    src/cpp/server/routing/classifiers/zero_shot.cpp
+    src/cpp/server/routing/conditions_deterministic.cpp
+    src/cpp/server/routing/engine.cpp
+    src/cpp/server/routing/match_compile.cpp
+)
+
 set(SOURCES_CORE
     src/cpp/server/server.cpp
     ${HTTP_SERVER_SOURCES}
@@ -1109,7 +1124,7 @@ set(SOURCES_CORE
     src/cpp/server/routing_classifier_services.cpp
     src/cpp/server/routing_classifier_services_router.cpp
     src/cpp/server/thinking_controls.cpp
-    src/cpp/server/routing_policy.cpp
+    ${LEMON_ROUTING_ENGINE_SOURCES}
     src/cpp/server/routing_policy_parser.cpp
     src/cpp/server/route_decision_response.cpp
     src/cpp/server/runtime_config.cpp
@@ -3037,7 +3052,7 @@ set(_ROUTING_CONTRACT_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_CONTRACT_TEST_SRC}")
     add_executable(test_routing_policy_contract
         test/cpp/test_routing_policy_contract.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_contract PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3061,7 +3076,7 @@ set(_ROUTING_EVALUATOR_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_EVALUATOR_TEST_SRC}")
     add_executable(test_routing_policy_evaluator
         test/cpp/test_routing_policy_evaluator.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_evaluator PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3081,7 +3096,7 @@ set(_ROUTING_REGISTRY_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_REGISTRY_TEST_SRC}")
     add_executable(test_routing_policy_registry
         test/cpp/test_routing_policy_registry.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_registry PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3103,7 +3118,7 @@ set(_ROUTING_SEMANTIC_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_SEMANTIC_TEST_SRC}")
     add_executable(test_routing_policy_semantic
         test/cpp/test_routing_policy_semantic.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_semantic PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3124,7 +3139,7 @@ set(_ROUTING_LLM_ROUTER_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_LLM_ROUTER_TEST_SRC}")
     add_executable(test_routing_policy_llm_router
         test/cpp/test_routing_policy_llm_router.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
         src/cpp/server/routing_policy_parser.cpp
     )
     target_include_directories(test_routing_policy_llm_router PRIVATE
@@ -3146,7 +3161,7 @@ set(_ROUTING_COST_ROUTER_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_COST_ROUTER_TEST_SRC}")
     add_executable(test_routing_policy_cost_router
         test/cpp/test_routing_policy_cost_router.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
         src/cpp/server/routing_policy_parser.cpp
     )
     target_include_directories(test_routing_policy_cost_router PRIVATE
@@ -3168,7 +3183,7 @@ set(_ROUTING_DETERMINISTIC_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_DETERMINISTIC_TEST_SRC}")
     add_executable(test_routing_policy_deterministic
         test/cpp/test_routing_policy_deterministic.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_deterministic PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3190,7 +3205,7 @@ set(_ROUTING_ENGINE_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_ENGINE_TEST_SRC}")
     add_executable(test_routing_policy_engine
         test/cpp/test_routing_policy_engine.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_policy_engine PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
@@ -3213,7 +3228,7 @@ set(_ROUTING_PARSER_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_ROUTING_PARSER_TEST_SRC}")
     add_executable(test_routing_policy_parser
         test/cpp/test_routing_policy_parser.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
         src/cpp/server/routing_policy_parser.cpp
     )
     target_include_directories(test_routing_policy_parser PRIVATE
@@ -3268,7 +3283,7 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_CONFORMANCE_CORPUS_TEST_SRC}")
         src/cpp/server/route_decision_response.cpp
         src/cpp/server/routing_classifier_services.cpp
         src/cpp/server/thinking_controls.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
         src/cpp/server/routing_policy_parser.cpp
     )
     target_include_directories(test_routing_conformance_corpus PRIVATE
@@ -3847,7 +3862,7 @@ if(BUILD_TESTING AND EXISTS "${_ROUTING_CLASSIFIER_SERVICES_TEST_SRC}")
         src/cpp/server/route_context.cpp
         src/cpp/server/routing_classifier_services.cpp
         src/cpp/server/thinking_controls.cpp
-        src/cpp/server/routing_policy.cpp
+        ${LEMON_ROUTING_ENGINE_SOURCES}
     )
     target_include_directories(test_routing_classifier_services PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
