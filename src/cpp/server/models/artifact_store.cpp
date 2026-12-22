@@ -1445,6 +1445,7 @@ fs::path ModelArtifactStore::repo_cache_dir(const ModelInfo& info, const std::st
         if (repo_id_from_checkpoint(checkpoint) != repo_id) continue;
         const fs::path resolved = utils::path_from_utf8(info.resolved_path(type));
         if (resolved.empty()) continue;
+        if (resolved.parent_path() == managed / "snapshots") return managed;
         if (path_inside(resolved, extra_repo) ||
             (type != "main" && !extra_main_repo.empty() && path_inside(resolved, extra_main_repo))) {
             return extra_repo;

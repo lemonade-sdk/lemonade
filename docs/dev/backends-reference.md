@@ -24,6 +24,7 @@ the generator instead. Prose outside the markers is preserved. -->
 | `rocmfpx` | ROCm FPX | no | yes | rocm |
 | `ryzenai-llm` | Ryzen AI LLM | no | yes | npu |
 | `sd-cpp` | StableDiffusion.cpp | yes | no | cpu, cuda, metal, rocm, vulkan |
+| `sglang` | SGLang ROCm | yes | yes | rocm |
 | `strata` | Strata | yes | yes | cuda, metal, rocm, sycl |
 | `thenoise` | TheNoise | yes | no | cuda, rocm |
 | `thinksound` | ThinkSound | yes | no | cuda, rocm, vulkan |
@@ -57,9 +58,9 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp` | cpu | core | native | linux, windows | cpu (arm64, x86_64) |
 | `llamacpp` | nathanw | guest | container | linux | amd_gpu (gfx1151) |
 | `llamacpp` | halobox | guest | container | linux | amd_gpu (gfx1151) |
-| `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1151) |
-| `loom` | system | experimental | native | linux | amd_gpu (gfx1151, gfx1201) |
-| `loom` | hrx | experimental | native | linux, windows | amd_gpu (gfx1151, gfx120X) |
+| `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1150, gfx1151) |
+| `loom` | system | experimental | native | linux | amd_gpu |
+| `loom` | hrx | experimental | native | linux, windows | amd_gpu |
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
 | `moonshine` | cpu | core | python | macos | cpu (arm64) |
@@ -75,6 +76,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `sd-cpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `sd-cpp` | cpu | core | native | linux, windows | cpu (x86_64) |
+| `sglang` | rocm | experimental | python | linux | amd_gpu (gfx1151) |
 | `strata` | cuda | experimental | python | linux, windows | nvidia_gpu (sm_120, sm_75, sm_86, sm_89) |
 | `strata` | rocm | experimental | python | linux, windows | amd_gpu (gfx1030, gfx1031, gfx1100, gfx1101, gfx1102, gfx1151, gfx1200, gfx1201) |
 | `strata` | sycl | experimental | python | linux | intel_gpu (arc) |
@@ -206,6 +208,15 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `fps` | — | SIZE | 16 | Video frames per second |
 | `soft_pixel_cap` | — | SIZE | 0 | Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default) |
 
+#### `sglang` — SGLang ROCm
+
+| Option | CLI flag | Type | Default | Description |
+|--------|----------|------|---------|-------------|
+| `ctx_size` | `--ctx-size` | SIZE | -1 | Context size for the model |
+| `sglang_backend` | `--sglang` | BACKEND | "" | SGLang backend to use |
+| `sglang_args` | `--sglang-args` | ARGS | "" | Custom arguments to pass to sglang.launch_server |
+| `sglang_device` | `--sglang-device` | DEVICES | "" | GPU to use: ROCm0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically |
+
 #### `strata` — Strata
 
 | Option | CLI flag | Type | Default | Description |
@@ -237,6 +248,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `film_grain` | — | SIZE | 0.0 | Film grain strength (0.0-10.0) |
 | `sharpening` | — | SIZE | 0.0 | RCAS sharpening strength (0.0-1.0) |
 | `lora_specs` | — | ARGS | "" | Comma-separated LoRA specs, e.g. "style:0.8,sub/detail:0.5" |
+| `optimizations` | — | ARGS | "" | Comma-separated lossy accelerations to permit, e.g. "int8_attention,kv_cache"; "none" computes everything exactly; empty uses the model defaults |
 | `soft_pixel_cap` | — | SIZE | 0 | Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default) |
 
 #### `thinksound` — ThinkSound
@@ -269,6 +281,16 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `whispercpp_backend` | `--whispercpp` | BACKEND | "" | WhisperCpp backend to use |
 | `whispercpp_args` | `--whispercpp-args` | ARGS | "" | Custom arguments to pass to whisper-server |
 <!-- END GENERATED: backend-options -->
+
+### Windows ROCm device selection
+
+On Windows, llama.cpp's `--llamacpp-device` option also accepts a single AMD PCI
+ID from `/v1/system-info` with the native `rocm-stable` and `rocm-nightly`
+backends. Lemonade resolves it to the selected llama.cpp runtime's HIP index
+when the model loads. Windows discovery does not expose the PCI domain. If the
+physical bus/device/function is not unique or cannot be verified, use a
+runtime device name such as `ROCm0` instead. The selected GPU must still be
+visible to that HIP runtime.
 
 
 ## Implementation notes

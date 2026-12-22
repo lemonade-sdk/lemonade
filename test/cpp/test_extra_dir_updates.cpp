@@ -8,6 +8,7 @@
 #include <lemon/models/backend_availability.h>
 #include <lemon/models/fetchable_repository.h>
 #include <lemon/models/registry_types.h>
+#include <lemon/runtime_config.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
 
@@ -27,6 +28,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -117,11 +119,13 @@ bool has_probe_leftovers(const fs::path& dir) {
 }
 
 struct Remote {
+    bool authenticated = false;
     std::map<std::string, std::string> snapshot_by_repo;
-    std::map<std::string, std::string> file_by_repo;
+    std::map<std::string, std::vector<std::string>> files_by_repo;
+    std::map<std::string, std::pair<std::string, std::string>> hashes_by_path;
 };
 
-// Lists one file per repository at a scripted snapshot and serves it from a staged
+// Lists files at a scripted snapshot and serves it from a staged
 // tree over file://, so a sync really writes bytes.
 class ScriptedRepository : public FetchableRepository {
   public:
@@ -146,10 +150,16 @@ class ScriptedRepository : public FetchableRepository {
         listing.repo_id = repo_id;
         listing.revision = {remote_->snapshot_by_repo.at(repo_id), false};
         listing.download_revision = "main";
-        RegistryFile file;
-        file.path = remote_->file_by_repo.at(repo_id);
-        file.size = 0;
-        listing.files = {file};
+        for (const auto& path : remote_->files_by_repo.at(repo_id)) {
+            RegistryFile file;
+            file.path = path;
+            file.size = 0;
+            if (auto it = remote_->hashes_by_path.find(path); it != remote_->hashes_by_path.end()) {
+                file.hash_algorithm = it->second.first;
+                file.hash = it->second.second;
+            }
+            listing.files.push_back(file);
+        }
         return listing;
     }
 
@@ -157,6 +167,11 @@ class ScriptedRepository : public FetchableRepository {
         std::string flat = ref.repo_id;
         std::replace(flat.begin(), flat.end(), '/', '-');
         return "file://" + stage_ + "/" + flat + "/" + ref.path;
+    }
+
+    std::map<std::string, std::string> auth_headers() const override {
+        if (remote_->authenticated) return {{"Authorization", "Bearer fixture"}};
+        return {};
     }
 
     bool can_go_stale() const override { return true; }
@@ -196,7 +211,7 @@ Fixture make_fixture(const std::string& prefix, const std::string& extra_leaf = 
 
     write_file(fx.stage / "vendor-repo" / "model.gguf", gguf("new-main"));
     write_file(fx.stage / "vendor-proj" / "proj.gguf", gguf("new-proj"));
-    fx.remote.file_by_repo = {{"vendor/repo", "model.gguf"}, {"vendor/proj", "proj.gguf"}};
+    fx.remote.files_by_repo = {{"vendor/repo", {"model.gguf"}}, {"vendor/proj", {"proj.gguf"}}};
     fx.remote.snapshot_by_repo = {{"vendor/repo", "snap-2"}, {"vendor/proj", "proj-2"}};
 
     json user_models = {
@@ -405,6 +420,246 @@ void test_an_update_lands_beside_the_extra_copy() {
     check(std::find(again.up_to_date_models.begin(), again.up_to_date_models.end(),
                     "Extra-Upd") != again.up_to_date_models.end(),
           "after the update the extra copy is reported up to date");
+}
+
+void test_loom_bundle_update() {
+    Fixture fx = make_fixture("loom_update");
+    const std::string repo = "vendor/bundle";
+    fx.managed = fx.extra / repo_dir_name(repo) / "managed";
+    lemon::utils::set_models_dir(path_to_utf8(fx.managed));
+    add_user_models(fx, {{"Moved-Loom", {{"checkpoint", repo}, {"recipe", "loom"}}}});
+    lemon::RuntimeConfig config(json{{"extra_models_dir", path_to_utf8(fx.extra)},
+                                     {"disable_model_filtering", true},
+                                     {"offline", false},
+                                     {"no_fetch_executables", true}});
+    struct RestoreConfig {
+        lemon::RuntimeConfig* previous = lemon::RuntimeConfig::global();
+        ~RestoreConfig() { lemon::RuntimeConfig::set_global(previous); }
+    } restore;
+    lemon::RuntimeConfig::set_global(&config);
+
+    const std::string card = R"({
+        "schema_version":1, "model":{"id":"fixture"},
+        "origins":{"base":{"kind":"hf","repository":"vendor/weights","revision":"pinned"}},
+        "parameters":[{"path":"parameter/model.gguf","origin":"@base/model.gguf"}]
+    })";
+    const std::string lock = R"({"files":[{"origin":"@base/model.gguf","size":5,
+        "sha256":"5bbc1c37978c9e6aa56d7ea0b4a3031c759193223b8e8f21b09dbe8153911dab"}]})";
+    const auto cache = make_hf_repo(fx.extra, repo, "old", "model.json", card);
+    const auto old = cache / "snapshots" / "old";
+    write_file(old / "model.json.lock", lock);
+    // The pinned repository is offline. Only the moved snapshot has the weights.
+    write_file(old / "parameter/model.gguf", "GGUFa");
+    // A card-only fetch can move refs/main past the last usable snapshot.
+    make_hf_repo(fx.extra, repo, "preview", "model.json", card);
+    fx.remote.snapshot_by_repo[repo] = "new";
+    fx.remote.files_by_repo[repo] = {"model.json", "model.json.lock", "program.loom"};
+    const auto remote = fx.stage / "vendor-bundle";
+    write_file(remote / "model.json", card);
+    write_file(remote / "model.json.lock", lock);
+    write_file(remote / "program.loom", "updated");
+
+    auto mm = make_manager(fx, path_to_utf8(fx.extra), lemon::models::BackendAvailability{});
+    check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), old),
+          "Loom resolves the moved bundle before updating");
+    fs::create_directory(cache / ".lemonade_registry.json");
+    check_synced(*mm, "Moved-Loom", "Loom updates even when it cannot write registry provenance");
+    const auto next = cache / "snapshots" / "new";
+    check(read_file(cache / "refs/main") == "new" && read_file(next / "program.loom") == "updated",
+          "Loom activates the new revision in the extra cache");
+    check(read_file(next / "parameter/model.gguf") == "GGUFa", "Loom reuses the pinned weight");
+    const auto managed = fx.managed / repo_dir_name(repo);
+    check(!fs::exists(managed), "no duplicate in the managed cache");
+    const auto again = mm->check_updates({"user.Moved-Loom"});
+    check(std::find(again.up_to_date_models.begin(), again.up_to_date_models.end(), "Moved-Loom") !=
+              again.up_to_date_models.end(), "Loom reports the updated bundle as current");
+    fs::remove(cache / ".lemonade_registry.json");
+
+    fx.remote.snapshot_by_repo[repo] = "bad";
+    auto bad_lock = json::parse(lock);
+    bad_lock["files"].push_back({{"origin", "program.loom"}, {"size", 7},
+                                 {"sha256", std::string(64, '1')}});
+    write_file(remote / "model.json.lock", bad_lock.dump());
+    std::string why;
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom", &why) &&
+              why.find("program.loom") != std::string::npos && read_file(cache / "refs/main") == "new",
+          "a lock mismatch fails before activation");
+    check(same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "the last verified revision remains usable");
+
+    fx.remote.snapshot_by_repo[repo] = "new";
+    write_file(remote / "model.json.lock", lock);
+    const auto repull_error = [&](lemon::DownloadProgressCallback progress,
+                                  const lemon::utils::CancelToken& cancel = {}) -> std::string {
+        try {
+            mm->download_registered_model(mm->get_model_info("user.Moved-Loom"), false, progress, cancel);
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+        return {};
+    };
+    const auto cancelled = repull_error([](const auto&) { return false; });
+    mm->invalidate_models_cache();
+    check(cancelled.find("cancelled") != std::string::npos &&
+              same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "cancelling a re-pull keeps the installed revision available");
+
+    const auto snapshots = cache / "snapshots";
+    const auto marker = ".download_manifest.json";
+    fx.remote.snapshot_by_repo[repo] = "unpublished";
+    const auto ref = cache / "refs/main";
+    fs::rename(ref, cache / "refs/saved");
+    fs::create_directory(ref);
+    const auto publish_error = repull_error(nullptr);
+    fs::remove(ref);
+    fs::rename(cache / "refs/saved", ref);
+    check(publish_error.find("Cannot publish revision") != std::string::npos &&
+              fs::exists(snapshots / "unpublished" / marker) &&
+              fs::exists(snapshots / "unpublished/program.loom"),
+          "a failed ref replacement leaves the downloaded snapshot pending");
+    fx.remote.snapshot_by_repo[repo] = "new";
+    const auto unavailable = repull_error([&](const auto& progress) {
+        if (progress.file_index == progress.total_files && progress.percent == 100) {
+            fs::rename(next / "model.json", next / "temporary");
+        }
+        return true;
+    });
+    fs::rename(next / "temporary", next / "model.json");
+    check(!unavailable.empty() && !fs::exists(next / marker),
+          "a transient metadata read failure does not hide an installed bundle");
+
+    fx.remote.snapshot_by_repo[repo] = "reserved";
+    fx.remote.files_by_repo[repo].push_back(marker);
+    write_file(remote / marker, "payload");
+    check(repull_error(nullptr).find(marker) != std::string::npos &&
+              read_file(cache / "refs/main") == "new", "bundle files cannot claim the download manifest");
+    fx.remote.files_by_repo[repo].pop_back();
+
+    std::error_code ec;
+    const auto outside = fx.root / "outside";
+    fs::create_directories(outside);
+    fs::create_directory_symlink(outside, snapshots / "linked", ec);
+    if (!ec) {
+        fx.remote.snapshot_by_repo[repo] = "linked";
+        check(!repull_error(nullptr).empty() && fs::is_empty(outside),
+              "a linked revision cannot redirect metadata writes");
+    }
+    fx.remote.snapshot_by_repo[repo] = "linked-marker";
+    write_file(outside / "keep", "original");
+    fs::create_directories(snapshots / "linked-marker");
+    fs::create_hard_link(outside / "keep", snapshots / "linked-marker" / marker, ec);
+    if (!ec) {
+        check(!repull_error(nullptr).empty() && read_file(outside / "keep") == "original",
+              "a linked download manifest is refused without writing through it");
+    }
+
+    fx.remote.snapshot_by_repo[repo] = "cancelled";
+    bool transferred = false;
+    const auto interrupted = repull_error([&](const auto& progress) {
+        transferred = progress.file_index == progress.total_files && progress.percent == 100;
+        return true;
+    }, {nullptr, [&] { return transferred; }});
+    check(interrupted.find("cancelled") != std::string::npos &&
+              read_file(cache / "refs/main") == "new" && fs::exists(snapshots / "cancelled" / marker),
+          "cancellation after transfer prevents activation");
+
+    fx.remote.snapshot_by_repo[repo] = "stale";
+    write_file(cache / "snapshots/stale/parameter/model.gguf", "GGUFb");
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom", &why) &&
+              why.find("parameter/model.gguf") != std::string::npos &&
+              read_file(cache / "refs/main") == "new",
+          "a same-size corrupt weight blocks activation in the extra cache");
+
+    fx.remote.snapshot_by_repo[repo] = "private";
+    const auto weights = make_hf_repo(fx.managed, "vendor/weights", "pinned", "private.gguf", "GGUFa");
+    auto private_card = json::parse(card);
+    private_card["parameters"][0] = {
+        {"path", "parameter/private.gguf"}, {"origin", "@base/private.gguf"}};
+    auto private_lock = json::parse(lock);
+    private_lock["files"][0]["origin"] = "@base/private.gguf";
+    write_file(remote / "model.json", private_card.dump());
+    write_file(remote / "model.json.lock", private_lock.dump());
+    check(sync_failed(sync(*mm, "user.Moved-Loom"), "Moved-Loom") &&
+              !fs::exists(cache / "snapshots/private/parameter/private.gguf") &&
+              read_file(cache / "refs/main") == "new",
+          "an anonymous update cannot copy private weights into the shared cache");
+
+    fx.remote.authenticated = true;
+    fx.remote.snapshot_by_repo[repo] = "unfinished";
+    check(repull_error([](const auto&) { return false; }).find("cancelled") != std::string::npos &&
+              fs::exists(managed / "snapshots/unfinished" / marker),
+          "an interrupted metadata-only bundle is hidden even with cached origins");
+    fx.remote.snapshot_by_repo[repo] = "private";
+    check_synced(*mm, "Moved-Loom", "an authenticated pull can reuse the managed weights");
+    check(read_file(managed / "snapshots/private/parameter/private.gguf") == "GGUFa" &&
+              read_file(managed / "refs/main") == "private" && read_file(cache / "refs/main") == "new",
+          "authenticated downloads stay in the managed cache");
+
+    const auto installed = managed / "snapshots/private";
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFa");
+    write_file(installed / "parameter/private.gguf", "GGUFb");
+    const auto mismatch = repull_error(nullptr);
+    check(read_file(installed / marker).find("vendor-weights/private.gguf") != std::string::npos,
+          "an existing managed weight goes through the registry's digest-checking transfer");
+    mm->invalidate_models_cache();
+    check(mismatch.find("parameter/private.gguf") != std::string::npos &&
+              same_file(mm->get_model_info("user.Moved-Loom").resolved_path(), next),
+          "a re-pull that detects corrupt managed weights falls back to the verified extra copy");
+
+    fx.remote.snapshot_by_repo[repo] = "recovered";
+    write_file(weights / "snapshots/pinned/private.gguf", "GGUFb");
+    write_file(weights / "blobs" / private_lock["files"][0]["sha256"].get<std::string>(), "GGUFb");
+    check(repull_error(nullptr).empty() &&
+              read_file(managed / "snapshots/recovered/parameter/private.gguf") == "GGUFa",
+          "same-size corrupt pinned and blob candidates fall back to the registry");
+
+    fx.remote.authenticated = false;
+    fx.remote.snapshot_by_repo[repo] = "nested";
+    check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "nested" &&
+              read_file(cache / "refs/main") == "new",
+          "an anonymous pull updates the managed cache nested inside the extra repository");
+
+    fx.remote.authenticated = true;
+    fx.remote.snapshot_by_repo[repo] = "overlap";
+    fx.remote.files_by_repo[repo].push_back("parameter/private.gguf");
+    fx.remote.hashes_by_path["parameter/private.gguf"] = {"sha256", private_lock["files"][0]["sha256"]};
+    fs::remove(fx.stage / "vendor-weights/private.gguf");
+    write_file(remote / "parameter/private.gguf", "GGUFa");
+    check(repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap",
+          "a listed weight with a pinned origin has just one download target");
+    fx.remote.snapshot_by_repo[repo] = "wrong-overlap";
+    const std::string pinned_sha256 =
+        "0fb10151d0bfb73ed6d1368186836d401ccef957ff82301d8d57dc6e5f094f08";
+    private_lock["files"][0]["sha256"] = pinned_sha256;
+    write_file(remote / "model.json.lock", private_lock.dump());
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFb");
+    check(!repull_error(nullptr).empty() && read_file(managed / "refs/main") == "overlap" &&
+              !fs::exists(managed / "snapshots/wrong-overlap/parameter/private.gguf"),
+          "a listed file cannot bypass the origin digest");
+    write_file(fx.stage / "vendor-weights/private.gguf", "GGUFc");
+    check(repull_error(nullptr).empty() &&
+              read_file(managed / "snapshots/wrong-overlap/parameter/private.gguf") == "GGUFc",
+          "the pinned origin supplies a weight when the listed copy differs");
+
+    fs::remove(fx.stage / "vendor-weights/private.gguf");
+    for (const std::string revision : {"no-hash", "git-sha1"}) {
+        const auto path = "parameter/" + revision + ".gguf";
+        fx.remote.snapshot_by_repo[repo] = revision;
+        fx.remote.files_by_repo[repo].back() = path;
+        if (revision == "git-sha1") {
+            fx.remote.hashes_by_path[path] = {"git-sha1", "393937de728c9cccccb4ec363b15ed8a385f3ac0"};
+        }
+        private_card["parameters"][0]["path"] = path;
+        write_file(remote / "model.json", private_card.dump());
+        const auto target = managed / "snapshots" / revision / path;
+        write_file(remote / path, "GGUFb");
+        check(repull_error(nullptr).find(pinned_sha256) != std::string::npos && !fs::exists(target),
+              "the pinned digest rejects corrupt bundled bytes before installation: " + revision);
+        write_file(remote / path, "GGUFc");
+        check(repull_error(nullptr).empty() && read_file(target) == "GGUFc",
+              "Loom uses the bundled weight with the origin offline: " + revision);
+    }
+    check(!fs::exists(managed / ".lemonade_registry.json"), "Loom leaves registry provenance alone");
 }
 
 void test_an_unwritable_extra_copy_fails_and_stays_put() {
@@ -955,6 +1210,7 @@ int main() {
         {"current", test_an_extra_copy_at_the_latest_snapshot_is_up_to_date},
         {"stale", test_an_older_extra_copy_is_flagged},
         {"update", test_an_update_lands_beside_the_extra_copy},
+        {"loom", test_loom_bundle_update},
         {"readonly", test_an_unwritable_extra_copy_fails_and_stays_put},
         {"in-use", test_an_open_old_file_does_not_block_the_update},
         {"managed-wins", test_a_managed_copy_still_wins},

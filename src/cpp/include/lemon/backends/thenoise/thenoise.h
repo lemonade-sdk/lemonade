@@ -60,6 +60,7 @@ inline const BackendDescriptor descriptor = {
         {"film_grain", "", 0.0, "SIZE", "Film grain strength (0.0-10.0)", "TheNoise Options"},
         {"sharpening", "", 0.0, "SIZE", "RCAS sharpening strength (0.0-1.0)", "TheNoise Options"},
         {"lora_specs", "", "", "ARGS", "Comma-separated LoRA specs, e.g. \"style:0.8,sub/detail:0.5\"", "TheNoise Options"},
+        {"optimizations", "", "", "ARGS", "Comma-separated lossy accelerations to permit, e.g. \"int8_attention,kv_cache\"; \"none\" computes everything exactly; empty uses the model defaults", "TheNoise Options"},
         {"soft_pixel_cap", "", 0, "SIZE", "Largest output area, in pixels, that images/edits infers from the first reference image when size is omitted (0 = server default)", "TheNoise Options", false},
     },
     /*support*/ {

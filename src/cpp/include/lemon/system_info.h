@@ -34,6 +34,8 @@ struct GPUInfo : DeviceInfo {
     // devices.amd_gpu (iGPU first). -1 when it could not be determined.
     int hip_index = -1;
     std::string pci_bus_id;  // PCI domain:bus:device.function, when known
+    // AMD HAL_AMD_GPU_ASSIGNMENT token ("linux_device:maj:min" or "windows_adapter:luid:idx").
+    std::string amd_hal_identity;
     std::string driver_version;
     // Human-readable name for display. Empty when no better name than `name` is
     // available; `name` itself stays machine-readable because the ROCm arch lookup
@@ -302,6 +304,7 @@ std::string identify_cuda_arch_from_name(const std::string& device_name);
 
 // Check if kernel has CWSR fix for Strix Halo
 bool needs_gfx1151_cwsr_fix();
+inline constexpr const char* kGfx1151CwsrGuideUrl = "https://lemonade-server.ai/gfx1151_linux.html";
 
 // HIP_VISIBLE_DEVICES for the first GPU `recipe:backend` supports, or "" when none
 // is present. A host-wide pick such as get_rocm_arch() prefers a discrete GPU the

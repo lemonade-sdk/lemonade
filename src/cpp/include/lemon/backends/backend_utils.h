@@ -7,6 +7,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include <nlohmann/json_fwd.hpp>
 #include "lemon/backends/backend_descriptor.h"
 #include "lemon/utils/long_path.h"
 
@@ -68,6 +69,16 @@ namespace lemon::backends {
 
         using BuildMatchesFn = bool(*)(const std::filesystem::path&, const std::string& asset);
         BuildMatchesFn build_matches;
+        // Replaces the archive download for a backend whose install is not one
+        // archive (sglang builds a locked Python environment). It owns gating,
+        // offline handling, progress and cancellation via `progress_cb`.
+        using CustomInstallFn = void(*)(const std::string& backend, bool force,
+                                        DownloadProgressCallback progress_cb);
+        CustomInstallFn custom_install_fn = nullptr;
+        // Replaces removing the install directory, for an install that other
+        // processes may be running from.
+        using CustomUninstallFn = void(*)(const std::string& backend);
+        CustomUninstallFn custom_uninstall_fn = nullptr;
 
         BackendSpec(std::string r, std::string b, InstallParamsFn fn = nullptr,
                     bool split = false, BuildMatchesFn matches = nullptr)
@@ -422,6 +433,35 @@ namespace lemon::backends {
             const std::string& selection,
             const std::vector<std::pair<int, std::string>>& hip_gpus,
             int available_gpu_count);
+
+        struct RocmGpu {
+            int hip_index = -1;  // -1 when HIP's device order is unknown
+            std::string family;
+            std::string uuid;
+            std::string pci_bus_id;
+        };
+
+        static std::vector<RocmGpu> available_rocm_gpus(const nlohmann::json& system_info);
+
+        struct RocmGpuSelection {
+            std::string selection;  // rocmN
+            RocmGpu gpu;
+            std::vector<std::pair<std::string, std::string>> env;
+        };
+
+        // The GPU that `selection` (rocmN, a ROCr uuid or a PCI address) names,
+        // and the environment that pins a ROCm subprocess to it.
+        static RocmGpuSelection select_rocm_gpu(const std::string& selection,
+                                                const std::vector<RocmGpu>& gpus);
+
+        // GPU visibility variables in lemond's own environment that a ROCm
+        // subprocess started with `env` still applies. They filter what the
+        // subprocess sees, so they can hide or renumber the GPU `env` selects.
+        static std::vector<std::string> inherited_rocm_visibility(
+            const std::vector<std::pair<std::string, std::string>>& env = {});
+        static void warn_inherited_rocm_visibility(
+            const std::string& log_tag,
+            const std::vector<std::pair<std::string, std::string>>& env);
 
         // Parses ggml `--list-devices` output: one "name<TAB>description" line per
         // device, in the order the backend's own runtime enumerates them.

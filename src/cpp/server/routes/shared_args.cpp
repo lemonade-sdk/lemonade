@@ -138,7 +138,7 @@ namespace model_options {
 const RouteArg kCtxSize{"ctx_size", ArgIn::JsonBody, {{"type", json::array({"integer", "null"})}}, false, Support::Available,
                         "Context size: a positive whole number, or `-1` to size it automatically even when the "
                         "server-wide `ctx_size` is a specific number. Only recipes that take a context size use "
-                        "it, such as `llamacpp`, `flm`, `ryzenai-llm` and `vllm`."};
+                        "it, such as `llamacpp`, `flm`, `ryzenai-llm`, `vllm` and `sglang`."};
 } // namespace model_options
 
 namespace job_routes {
