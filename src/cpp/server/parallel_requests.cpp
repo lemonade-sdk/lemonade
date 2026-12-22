@@ -280,7 +280,7 @@ std::vector<std::string> gufo_session_args(int requests, const std::vector<std::
     if (requests <= 0) return {};
     if (has_flag(custom, {"--sessions", "-j"})) {
         throw std::invalid_argument(std::string(kOption) +
-                                    " sets gufo's sessions; remove --sessions from gufo_args");
+                                    " sets gufo's sessions; remove --sessions from the custom arguments");
     }
     return {"--sessions", std::to_string(requests)};
 }

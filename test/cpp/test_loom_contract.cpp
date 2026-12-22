@@ -234,6 +234,18 @@ void check_launch_contract() {
                   (void)loom::build_server_argv("/run", 1, "", {}, custom);
               }));
     }
+
+    check("gufo serves a bundle directory under Lemonade's model name",
+          loom::build_gufo_argv("M-Loom", "/run", 14123, "--context 32768 --speculative off") ==
+              std::vector<std::string>({"serve", "llm", "--model", "/run", "--served-model-name",
+                                        "M-Loom", "--host", "0.0.0.0", "--port", "14123",
+                                        "--context", "32768", "--speculative", "off"}));
+    for (const std::string custom : {"--port 80", "--host=127.0.0.1", "--model /other",
+                                     "--served-model-name x", "--api-key k"}) {
+        check("Reserved custom gufo argument is rejected: " + custom, throws_exception([&] {
+                  (void)loom::build_gufo_argv("M-Loom", "/run", 1, custom);
+              }));
+    }
 }
 
 void check_device_targets() {
@@ -844,12 +856,17 @@ void check_descriptor_contract() {
     const json defaults = loom::descriptor.config_defaults();
     check("Loom config defaults enable backend auto-selection and prefer_system",
           defaults.value("backend", "") == "auto" && defaults.value("prefer_system", false));
-    check("Loom has experimental native system and hrx variants",
-          support.size() == 2 && support[0].backend == "system" &&
+    check("Loom has experimental native system and hrx variants, then gufo's container",
+          support.size() == 3 && support[0].backend == "system" &&
               support[0].tier == lemon::BackendTier::Experimental &&
               support[1].backend == "hrx" &&
-              support[1].tier == lemon::BackendTier::Experimental);
+              support[1].tier == lemon::BackendTier::Experimental &&
+              support[2].backend == "gufo" &&
+              support[2].tier == lemon::BackendTier::Experimental);
+    check("loom:gufo is limited to Strix Halo",
+          support[2].devices.at("amd_gpu") == std::set<std::string>{"gfx1151"});
     for (const auto& row : support) {
+        if (row.backend == "gufo") continue;
         const auto gpus = row.devices.find("amd_gpu");
         check("Loom " + row.backend + " supports all AMD GPUs without ISA gating",
               gpus != row.devices.end() && gpus->second.empty() && row.arch_gates.empty());

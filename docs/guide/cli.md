@@ -395,7 +395,7 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--loom BACKEND` | Loom backend to use | Auto-detected |
-| `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+| `--loom-args ARGS` | Custom arguments to pass to loom-serve, or to gufo serve on the gufo backend | `""` |
 | `--parallel-requests SIZE` | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required | `0` |
 
 #### Strata (`strata` recipe)
@@ -631,6 +631,8 @@ The `update-models` command checks and updates downloaded models against upstrea
 
 > [!NOTE]
 > **Loom models:** each Loom model runs on the Loom SDK release its card names. If an update moves a card to another SDK release, Lemonade downloads that release the next time it loads the model. If a card moves to a card format newer than your Lemonade reads, Lemonade keeps the newest revision it can read (from the card's SDK tags) until you update Lemonade.
+>
+> On a Linux Strix Halo, `--loom gufo` runs a Loom model in [Gufo's container](configuration/container-backends.md) instead. Gufo includes one Loom SDK series and refuses a model built for another. It reserves memory for the model's full context when it loads; `--loom-args "--context 32768"` lowers that.
 
 > [!NOTE]
 > Because model synchronization operates as an administrative control routing, executing `lemonade update-models` requires appropriate credentials when server-side API authentication is enabled. The client will automatically propagate the `LEMONADE_ADMIN_API_KEY` (or the standard `LEMONADE_API_KEY` if no distinct administrative key is configured) as a bearer token.

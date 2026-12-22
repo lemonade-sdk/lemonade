@@ -169,6 +169,12 @@ std::vector<std::string> build_server_argv(const std::string& model_dir, int por
                                            const std::string& custom_args,
                                            const std::string& device_query = "");
 
+// `gufo serve llm`'s arguments for a bundle directory. gufo picks the card's
+// preset for the GPU itself.
+std::vector<std::string> build_gufo_argv(const std::string& model_name,
+                                         const std::string& model_dir, int port,
+                                         const std::string& custom_args);
+
 // loom-serve registers the bundle under the card's model id and reads
 // chat_template_kwargs itself, so the `/no_think` prefix Lemonade adds for other
 // templates would reach the model as user text.

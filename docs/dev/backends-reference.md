@@ -17,7 +17,7 @@ the generator instead. Prose outside the markers is preserved. -->
 | `kokoro` | Kokoro | no | no | cpu, metal |
 | `llamacpp` | Llama.cpp GPU | yes | yes | cpu, cuda, halobox, metal, nathanw, rocm, system, vulkan |
 | `llamacpp-hrx` | HRX GPU | no | yes | hrx |
-| `loom` | Loom | yes | no | hrx, system |
+| `loom` | Loom | yes | no | gufo, hrx, system |
 | `moonshine` | Moonshine | no | no | cpu |
 | `onnxruntime` | ONNX Runtime | no | no | cpu |
 | `openmoss` | OpenMOSS TTS | yes | no | cuda, vulkan |
@@ -61,6 +61,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `llamacpp-hrx` | hrx | experimental | native | linux | amd_gpu (gfx1100, gfx1150, gfx1151) |
 | `loom` | system | experimental | native | linux | amd_gpu |
 | `loom` | hrx | experimental | native | linux, windows | amd_gpu |
+| `loom` | gufo | experimental | container | linux | amd_gpu (gfx1151) |
 | `moonshine` | cpu | core | python | windows | cpu (x86_64) |
 | `moonshine` | cpu | core | python | linux | cpu (arm64, x86_64) |
 | `moonshine` | cpu | core | python | macos | cpu (arm64) |
@@ -160,7 +161,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | Option | CLI flag | Type | Default | Description |
 |--------|----------|------|---------|-------------|
 | `loom_backend` | `--loom` | BACKEND | "" | Loom backend to use |
-| `loom_args` | `--loom-args` | ARGS | "" | Custom arguments to pass to loom-serve |
+| `loom_args` | `--loom-args` | ARGS | "" | Custom arguments to pass to loom-serve, or to gufo serve on the gufo backend |
 | `parallel_requests` | `--parallel-requests` | SIZE | 0 | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required |
 
 #### `moonshine` — Moonshine

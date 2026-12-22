@@ -1,5 +1,6 @@
 #include "lemon/backends/loom/loom_bundle.h"
 
+#include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/loom/loom.h"
 #include "lemon/utils/custom_args.h"
 #include "lemon/utils/version_utils.h"
@@ -573,6 +574,30 @@ std::vector<std::string> build_server_argv(const std::string& model_dir, int por
     if (!preset.empty()) argv.push_back("--preset=" + preset);
     argv.insert(argv.end(), serve_args.begin(), serve_args.end());
     argv.insert(argv.end(), parsed_custom_args.begin(), parsed_custom_args.end());
+    return argv;
+}
+
+std::vector<std::string> build_gufo_argv(const std::string& model_name,
+                                         const std::string& model_dir, int port,
+                                         const std::string& custom_args) {
+    // Lemonade sets neither for a bundle: the card carries the context and drafter.
+    std::set<std::string> reserved = gufo::reserved_custom_arg_flags();
+    for (const char* flag : {"-c", "--context", "--speculative"}) reserved.erase(flag);
+    const std::string error = utils::validate_custom_args(custom_args, reserved);
+    if (!error.empty()) {
+        throw std::invalid_argument("Invalid custom gufo arguments:\n" + error);
+    }
+
+    // A container's port is published from its own network namespace.
+    std::vector<std::string> argv = {
+        "serve", "llm",
+        "--model", model_dir,
+        "--served-model-name", model_name,
+        "--host", "0.0.0.0",
+        "--port", std::to_string(port),
+    };
+    const std::vector<std::string> custom = utils::parse_custom_args(custom_args);
+    argv.insert(argv.end(), custom.begin(), custom.end());
     return argv;
 }
 

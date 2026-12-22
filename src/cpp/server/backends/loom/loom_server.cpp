@@ -2,6 +2,7 @@
 
 #include "lemon/backend_manager.h"
 #include "lemon/chat_context.h"
+#include "lemon/error_types.h"
 #include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
@@ -53,6 +54,7 @@ namespace backends {
 namespace {
 
 constexpr const char* kBackend = "hrx";
+constexpr const char* kGufoBackend = "gufo";
 constexpr long kBundleTimeoutSeconds = 3600;
 
 fs::path hf_cache_root() {
@@ -484,6 +486,16 @@ loom::CandidateList require_amd_gpus() {
     throw std::runtime_error("Loom requires an AMD GPU");
 }
 
+// gufo's kernels are for gfx1151, so another GPU in the host is no candidate.
+loom::CandidateList require_gufo_gpus() {
+    loom::CandidateList candidates = require_amd_gpus();
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                    [](const loom::DeviceCandidate& gpu) { return gpu.arch != "gfx1151"; }),
+                     candidates.end());
+    if (candidates.empty()) throw std::runtime_error("loom:gufo requires an AMD Strix Halo GPU");
+    return candidates;
+}
+
 std::mutex& quick_start_refresh_mutex() {
     static std::mutex mutex;
     return mutex;
@@ -608,7 +620,9 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     LOG(INFO, "Loom") << "Using Loom backend: " << loom_backend << std::endl;
 
     const std::string checkpoint = model_info.checkpoint();
-    const loom::CandidateList candidates = require_amd_gpus();
+    const bool in_gufo = loom_backend == kGufoBackend;
+    const loom::CandidateList candidates = in_gufo ? require_gufo_gpus() : require_amd_gpus();
+    if (in_gufo) backend_manager_->install_backend(loom::descriptor.recipe, kGufoBackend);
     device_type_ = DEVICE_GPU;
 
     std::string external_hrx_program;
@@ -633,7 +647,7 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
                                      << "); falling back to managed loom:hrx backend" << std::endl;
             }
         }
-    } else if (loom_backend != kBackend) {
+    } else if (loom_backend != kBackend && !in_gufo) {
         throw std::runtime_error("Loom has no '" + loom_backend + "' backend");
     }
 
@@ -765,6 +779,11 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         mark_quick_start_refresh_checked(dir, selection.target);
     }
 
+    if (in_gufo) {
+        start_gufo(model_name, utils::path_to_utf8(dir), options);
+        return;
+    }
+
     const loom::QuickStart quick_start =
         loom::resolve_quick_start(card, info, selection.target);
 
@@ -868,6 +887,51 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
     chat_context_capacity_ = loom::preset_limits(card, quick_start.preset).context_capacity;
     wait_for_bundle(model_name);
     parallel_report_ = parallel::loom_report(parallel_requests, chat_context_capacity_).to_json();
+}
+
+void LoomServer::start_gufo(const std::string& model_name, const std::string& bundle_dir,
+                            const RecipeOptions& options) {
+    const std::string loom_args = options.get_option("loom_args");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
+    server_name_ = "gufo";
+    served_model_id_ = model_name;
+    port_ = choose_port();
+
+    ServerCommand command;
+    command.program = "gufo";
+    command.args = loom::build_gufo_argv(model_name, bundle_dir, port_, loom_args);
+    const auto sessions =
+        parallel::gufo_session_args(parallel_requests, utils::parse_custom_args(loom_args));
+    command.args.insert(command.args.end(), sessions.begin(), sessions.end());
+    command.model_files = {bundle_dir};
+    command.port = port_;
+    // /health answers as soon as the process is up; /ready waits for the model.
+    command.ready_endpoint = "/ready";
+
+    set_active_backend(kGufoBackend);
+    start_server(std::make_unique<ContainerProcess>(
+                     ProcessOutput{(log_level_ == "info") || is_debug(), true},
+                     loom::descriptor.recipe, kGufoBackend, model_name,
+                     *loom::descriptor.container_for(kGufoBackend),
+                     BackendUtils::get_backend_image(loom::descriptor.recipe, kGufoBackend)),
+                 command);
+
+    const json models = read_context_metadata("/v1/models");
+    chat_context_capacity_ = chat_context::model_capacity(models, model_name, "context_length");
+    const json props = read_context_metadata("/props");
+    if (parallel_requests > 0) {
+        const std::string problem = parallel::gufo_props_problem(props, parallel_requests);
+        if (!problem.empty()) {
+            stop_server();
+            // The same arguments start the same sessions on every attempt.
+            throw ConfigurationException("gufo did not start " + std::to_string(parallel_requests) +
+                                         " parallel requests: " + problem);
+        }
+    }
+    parallel_report_ =
+        parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
+    set_reasoning_effort_levels(
+        reasoning::from_models(models, model_name).value_or(std::vector<std::string>{}));
 }
 
 void LoomServer::wait_for_bundle(const std::string& model_name) {

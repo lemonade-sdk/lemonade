@@ -38,7 +38,8 @@ inline const BackendDescriptor descriptor = {
         {"loom_backend", "--loom", "", "BACKEND",
          "Loom backend to use", "Loom Options"},
         {"loom_args", "--loom-args", "", "ARGS",
-         "Custom arguments to pass to loom-serve", "Loom Options"},
+         "Custom arguments to pass to loom-serve, or to gufo serve on the gufo backend",
+         "Loom Options"},
         {"parallel_requests", "--parallel-requests", 0, "SIZE",
          "Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required",
          "Loom Options"},
@@ -50,12 +51,17 @@ inline const BackendDescriptor descriptor = {
         {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux"},
          {{"amd_gpu", {}}},
          "AMD GPUs"},
+        {"gufo", BackendTier::Experimental, BackendFormat::Container, {"linux"},
+         {{"amd_gpu", {"gfx1151"}}},
+         "AMD Strix Halo"},
     },
     /*about*/ {
         {"system", {"The loom-serve already installed on this Linux system, from a distribution package or your own build.",
                     "AMD Loom", "Your system", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
         {"hrx", {"AMD's experimental HRX Loom runtime, serving compiled Loom model bundles.",
                  "AMD Loom", "AMD Loom", "Apache-2.0", "https://github.com/ROCm/hrx-system"}},
+        {"gufo", {"Loom model bundles served by Gufo, from the same container image as gufo:rocm.",
+                  "Gufo (gufo-org)", "Gufo (gufo-org)", "MIT", "https://github.com/gufo-org/gufo"}},
     },
     /*supported_modes*/ {"chat"},
     /*required_checkpoints*/ {"main"},
@@ -71,6 +77,16 @@ inline const BackendDescriptor descriptor = {
     /*arg_variants*/    {},
     /*bin_variants*/    {"hrx"},
     /*config_extra*/    {{"prefer_system", true}},
+    /*streams_model_from_storage*/ false,
+    /*containers*/ {
+        {"gufo", {
+            /*image*/   "ghcr.io/gufo-org/toolboxes/gufo-runtime",
+            /*devices*/ {"/dev/dri", "/dev/kfd"},
+            /*cap_add*/ {},
+            /*user*/    lemon::utils::ContainerUser{1000, 1000},
+            /*former_images*/ {},
+        }},
+    },
 };
 
 }  // namespace loom
