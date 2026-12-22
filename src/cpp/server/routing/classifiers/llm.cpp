@@ -212,7 +212,7 @@ private:
 namespace routing_internal {
 
 ClassifierTypeDescriptor llm_classifier_type() {
-    return {"llm", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"llm", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -224,6 +224,7 @@ ClassifierTypeDescriptor llm_classifier_type() {
             on_error, std::move(labels), std::move(default_label),
             expose_request_features);
     }};
+    return descriptor;
 }
 
 } // namespace routing_internal

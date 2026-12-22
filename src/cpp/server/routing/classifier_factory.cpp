@@ -76,8 +76,8 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
                                     "only the systemone type asks one");
     }
 
-    if (config.contains("on_truncation") && type != "zero_shot" && type != "classifier" &&
-        type != "systemone") {
+    const ClassifierTypeDescriptor* descriptor = find_classifier_type(type);
+    if (config.contains("on_truncation") && !(descriptor && descriptor->reads_token_window)) {
         throw std::invalid_argument(
             "classifier '" + id + "' of type '" + type +
             "' does not accept on_truncation; only the model-backed types "
@@ -86,7 +86,6 @@ ClassifierPtr make_classifier(const json& config, bool expose_request_features) 
     const OnTruncation on_truncation =
         parse_on_truncation(config.value("on_truncation", "score"));
 
-    const ClassifierTypeDescriptor* descriptor = find_classifier_type(type);
     if (descriptor) {
         return descriptor->create(config, ClassifierCommon{id, type, on_error, on_truncation,
                                                            expose_request_features});

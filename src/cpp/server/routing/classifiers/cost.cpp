@@ -141,7 +141,7 @@ public:
 namespace routing_internal {
 
 ClassifierTypeDescriptor cost_classifier_type() {
-    return {"cost", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"cost", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -150,6 +150,7 @@ ClassifierTypeDescriptor cost_classifier_type() {
         return std::make_shared<CostClassifier>(
             id, type, on_error, std::move(labels), std::move(default_label));
     }};
+    return descriptor;
 }
 
 } // namespace routing_internal

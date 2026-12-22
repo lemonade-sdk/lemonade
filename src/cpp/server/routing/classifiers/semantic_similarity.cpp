@@ -197,7 +197,7 @@ std::vector<SemanticConcept> parse_reference_phrases(
 namespace routing_internal {
 
 ClassifierTypeDescriptor semantic_similarity_classifier_type() {
-    return {"semantic_similarity", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"semantic_similarity", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -218,6 +218,15 @@ ClassifierTypeDescriptor semantic_similarity_classifier_type() {
             id, type, config.value("model", ""), std::move(concepts), on_error,
             std::move(labels), std::move(default_label));
     }};
+    descriptor.check_model = [](const ModelCheck& m) {
+        if (m.model_type && *m.model_type != ModelType::EMBEDDING) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original + "' has type '" +
+                model_type_to_string(*m.model_type) +
+                "', which cannot serve semantic_similarity (needs an embedding model)");
+        }
+    };
+    return descriptor;
 }
 
 } // namespace routing_internal

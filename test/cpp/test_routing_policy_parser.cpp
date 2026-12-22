@@ -606,7 +606,105 @@ static void test_router_only_keys_are_root_keys_and_read_back() {
     }
 }
 
+// Each classifier entry checked against a model of each kind, and the exact parser
+// message. "<accepted>" means the policy parses. Moving the type checks must keep
+// every message, and must keep skipping a check whose resolver is not configured.
+static void test_classifier_model_check_messages_are_stable() {
+    using lemon::ModelType;
+    struct Facts {
+        ModelType type;
+        bool zero_shot;
+        bool systemone;
+    };
+    const std::map<std::string, Facts> models = {
+        {"chat", {ModelType::LLM, false, false}},
+        {"clf", {ModelType::CLASSIFICATION, false, false}},
+        {"zs", {ModelType::CLASSIFICATION, true, false}},
+        {"dm", {ModelType::CLASSIFICATION, true, true}},
+        {"emb", {ModelType::EMBEDDING, false, false}},
+        {"broken", {ModelType::CLASSIFICATION, true, false}},
+    };
+    RoutingPolicyParseOptions resolvers;
+    resolvers.get_model_type = [&models](const std::string& name) -> std::optional<ModelType> {
+        auto it = models.find(name);
+        if (it == models.end()) return std::nullopt;
+        return it->second.type;
+    };
+    resolvers.serves_zero_shot = [&models](const std::string& name) {
+        auto it = models.find(name);
+        return it != models.end() && it->second.zero_shot;
+    };
+    resolvers.serves_systemone = [&models](const std::string& name) {
+        auto it = models.find(name);
+        return it != models.end() && it->second.systemone;
+    };
+    resolvers.load_refusal = [](const std::string& name) -> std::string {
+        return name == "broken" ? "it needs a GPU" : "";
+    };
+
+    const json cases = json::parse(R"json([
+        ["classifier + chat model", {"id": "c", "type": "classifier", "model": "chat", "labels": ["a"]}, true, "<accepted>"],
+        ["classifier + classification model", {"id": "c", "type": "classifier", "model": "clf", "labels": ["a"]}, true, "<accepted>"],
+        ["classifier + embedding model", {"id": "c", "type": "classifier", "model": "emb", "labels": ["a"]}, true, "routing.classifiers[0].model 'emb' has type 'embedding', which cannot serve as a classifier (needs an LLM or classification model)"],
+        ["classifier + chat model + on_truncation", {"id": "c", "type": "classifier", "model": "chat", "labels": ["a"], "on_truncation": "fail"}, true, "routing.classifiers[0].on_truncation needs a classification model; 'chat' is an LLM, and a chat model reports no truncation"],
+        ["classifier + zero-shot model", {"id": "c", "type": "classifier", "model": "zs", "labels": ["a"]}, true, "routing.classifiers[0].model 'zs' is a zero-shot model, which needs its labels with every request; use type 'zero_shot'"],
+        ["classifier + decision model", {"id": "c", "type": "classifier", "model": "dm", "labels": ["a"]}, true, "routing.classifiers[0].model 'dm' is a zero-shot model, which needs its labels with every request; use type 'zero_shot'"],
+        ["zero_shot + zero-shot model", {"id": "c", "type": "zero_shot", "model": "zs", "labels": ["a"]}, true, "<accepted>"],
+        ["zero_shot + decision model", {"id": "c", "type": "zero_shot", "model": "dm", "labels": ["a"]}, true, "<accepted>"],
+        ["zero_shot + chat model", {"id": "c", "type": "zero_shot", "model": "chat", "labels": ["a"]}, true, "routing.classifiers[0].model 'chat' has type 'llm', which cannot serve zero_shot (needs a classification model)"],
+        ["zero_shot + fixed-label classifier", {"id": "c", "type": "zero_shot", "model": "clf", "labels": ["a"]}, true, "routing.classifiers[0].model 'clf' is not a zero-shot model (needs the 'zero-shot' label); a fixed-label classifier refuses per-request labels, so use type 'classifier'"],
+        ["zero_shot + embedding model", {"id": "c", "type": "zero_shot", "model": "emb", "labels": ["a"]}, true, "routing.classifiers[0].model 'emb' has type 'embedding', which cannot serve zero_shot (needs a classification model)"],
+        ["systemone + decision model", {"id": "c", "type": "systemone", "model": "dm", "question": {"type": "noul", "instructions": "q"}}, true, "<accepted>"],
+        ["systemone + chat model", {"id": "c", "type": "systemone", "model": "chat", "question": {"type": "noul", "instructions": "q"}}, true, "routing.classifiers[0].model 'chat' has type 'llm', which cannot serve systemone (needs a classification model)"],
+        ["systemone + zero-shot model", {"id": "c", "type": "systemone", "model": "zs", "question": {"type": "noul", "instructions": "q"}}, true, "routing.classifiers[0].model 'zs' is not a SystemOne decision model (needs the 'systemone' label on a backend that answers /v1/systemone, such as llamacpp)"],
+        ["semantic_similarity + embedding model", {"id": "c", "type": "semantic_similarity", "model": "emb", "reference_phrases": {"x": ["y"]}}, true, "<accepted>"],
+        ["semantic_similarity + chat model", {"id": "c", "type": "semantic_similarity", "model": "chat", "reference_phrases": {"x": ["y"]}}, true, "routing.classifiers[0].model 'chat' has type 'llm', which cannot serve semantic_similarity (needs an embedding model)"],
+        ["llm + chat model", {"id": "c", "type": "llm", "model": "chat", "prompt": "p", "labels": ["a"]}, true, "<accepted>"],
+        ["llm + embedding model", {"id": "c", "type": "llm", "model": "emb", "prompt": "p", "labels": ["a"]}, true, "<accepted>"],
+        ["cost, no model", {"id": "c", "type": "cost", "labels": ["chat"]}, true, "<accepted>"],
+        ["unresolvable model type", {"id": "c", "type": "zero_shot", "model": "ghost", "labels": ["a"]}, true, "routing.classifiers[0].model 'ghost' has an unresolvable type; cannot validate it as a 'zero_shot'"],
+        ["model that cannot load", {"id": "c", "type": "zero_shot", "model": "broken", "labels": ["a"]}, true, "routing.classifiers[0].model 'broken' cannot be loaded: it needs a GPU"],
+        ["on_truncation on llm", {"id": "c", "type": "llm", "model": "chat", "prompt": "p", "labels": ["a"], "on_truncation": "fail"}, true, "routing.classifiers[0].on_truncation is accepted on the model-backed types ('classifier', 'zero_shot' and 'systemone'), not 'llm', which reads no token window it can overflow"],
+        ["on_truncation on unknown type", {"id": "c", "type": "nope", "model": "chat", "on_truncation": "fail"}, true, "routing.classifiers[0].on_truncation is accepted on the model-backed types ('classifier', 'zero_shot' and 'systemone'), not 'nope', which reads no token window it can overflow"],
+        ["bad on_truncation value", {"id": "c", "type": "zero_shot", "model": "zs", "labels": ["a"], "on_truncation": "maybe"}, true, "routing.classifiers[0].on_truncation must be score or fail"],
+        ["no resolvers: zero_shot + chat model", {"id": "c", "type": "zero_shot", "model": "chat", "labels": ["a"]}, false, "<accepted>"],
+        ["no resolvers: systemone + chat model", {"id": "c", "type": "systemone", "model": "chat", "question": {"type": "noul", "instructions": "q"}}, false, "<accepted>"],
+        ["no resolvers: classifier + embedding model", {"id": "c", "type": "classifier", "model": "emb", "labels": ["a"]}, false, "<accepted>"]
+    ])json");
+    for (const auto& c : cases) {
+        const std::string name = c[0].get<std::string>();
+        const std::string expected = c[3].get<std::string>();
+        json doc = {
+            {"version", "1"},
+            {"recipe", "collection.router"},
+            {"components", {"chat", "clf", "zs", "dm", "emb", "ghost", "broken"}},
+            {"routing", {
+                {"candidates", {"chat"}},
+                {"default_model", "chat"},
+                {"classifiers", json::array({c[1]})},
+                {"rules", {{{"id", "r"}, {"match", {{"keywords_any", {"x"}}}}, {"route_to", "chat"}}}},
+            }},
+        };
+        std::string actual = "<accepted>";
+        try {
+            lemon::parse_route_policy_collection(
+                doc, c[2].get<bool>() ? resolvers : RoutingPolicyParseOptions{});
+        } catch (const std::exception& e) {
+            actual = e.what();
+        }
+        if (expected.empty()) {
+            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
+            continue;
+        }
+        check(("model check message: " + name).c_str(), actual == expected);
+        if (actual != expected) {
+            std::printf("    expected: %s\n    actual:   %s\n", expected.c_str(), actual.c_str());
+        }
+    }
+}
+
 int main() {
+    test_classifier_model_check_messages_are_stable();
     test_router_only_keys_are_root_keys_and_read_back();
     test_parse_keywords_fixture_and_route();
     test_component_resolver_canonicalizes_policy();

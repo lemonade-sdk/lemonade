@@ -1,6 +1,7 @@
 #include "lemon/routing_policy_parser.h"
 
 #include "lemon/model_types.h"
+#include "routing/routing_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -435,6 +436,8 @@ json parse_classifier_configs(const json& routing,
         reject_unknown_keys(classifier, routing_classifier_keys(), path);
         required_string(classifier, "id", path);
         const std::string type = required_string(classifier, "type", path);
+        const routing_internal::ClassifierTypeDescriptor* descriptor =
+            routing_internal::find_classifier_type(type);
 
         if (type == "cost" && classifier.contains("labels")) {
             const json& labels = classifier.at("labels");
@@ -476,7 +479,7 @@ json parse_classifier_configs(const json& routing,
         }
 
         if (classifier.contains("on_truncation")) {
-            if (type != "zero_shot" && type != "classifier" && type != "systemone") {
+            if (!(descriptor && descriptor->reads_token_window)) {
                 throw std::invalid_argument(
                     path + ".on_truncation is accepted on the model-backed types "
                     "('classifier', 'zero_shot' and 'systemone'), not '" +
@@ -495,13 +498,9 @@ json parse_classifier_configs(const json& routing,
             std::string resolved_model = resolve_component(original, options, path + ".model");
             require_declared(resolved_model, original, declared, options, path + ".model");
 
-            // Fail at parse time, not at first request: a "classifier" model
-            // must be able to answer /v1/classify (ModelType::CLASSIFICATION)
-            // or serve as an LLM-as-classifier via chat_completion
-            // (ModelType::LLM); a "semantic_similarity" model must be able to
-            // embed (ModelType::EMBEDDING). Skipped when get_model_type isn't
-            // configured (pure parser tests, and callers that don't have a
-            // model registry to check against).
+            // Fail at parse time, not at first request. Each type's model rules are in
+            // its descriptor; see ModelCheck for why a missing resolver skips them.
+            std::optional<ModelType> model_type;
             if (options.get_model_type) {
                 const std::optional<ModelType> resolved_type = options.get_model_type(resolved_model);
                 if (!resolved_type) {
@@ -509,58 +508,11 @@ json parse_classifier_configs(const json& routing,
                         path + ".model '" + original + "' has an unresolvable type; "
                         "cannot validate it as a '" + type + "'");
                 }
-                const ModelType model_type = *resolved_type;
-                if (type == "classifier" &&
-                    model_type != ModelType::LLM && model_type != ModelType::CLASSIFICATION) {
-                    throw std::invalid_argument(
-                        path + ".model '" + original + "' has type '" +
-                        model_type_to_string(model_type) +
-                        "', which cannot serve as a classifier (needs an LLM or "
-                        "classification model)");
-                }
-                if (type == "classifier" && model_type == ModelType::LLM &&
-                    classifier.contains("on_truncation")) {
-                    throw std::invalid_argument(
-                        path + ".on_truncation needs a classification model; '" + original +
-                        "' is an LLM, and a chat model reports no truncation");
-                }
-
-                if ((type == "zero_shot" || type == "systemone") &&
-                    model_type != ModelType::CLASSIFICATION) {
-                    throw std::invalid_argument(
-                        path + ".model '" + original + "' has type '" +
-                        model_type_to_string(model_type) + "', which cannot serve " + type +
-                        " (needs a classification model)");
-                }
-                if (type == "semantic_similarity" && model_type != ModelType::EMBEDDING) {
-                    throw std::invalid_argument(
-                        path + ".model '" + original + "' has type '" +
-                        model_type_to_string(model_type) +
-                        "', which cannot serve semantic_similarity (needs an embedding model)");
-                }
+                model_type = *resolved_type;
             }
-            if (options.serves_zero_shot) {
-                const bool zero_shot_model = options.serves_zero_shot(resolved_model);
-                if (type == "zero_shot" && !zero_shot_model) {
-                    throw std::invalid_argument(
-                        path + ".model '" + original +
-                        "' is not a zero-shot model (needs the 'zero-shot' label); a "
-                        "fixed-label classifier refuses per-request labels, so use type "
-                        "'classifier'");
-                }
-                if (type == "classifier" && zero_shot_model) {
-                    throw std::invalid_argument(
-                        path + ".model '" + original +
-                        "' is a zero-shot model, which needs its labels with every request; "
-                        "use type 'zero_shot'");
-                }
-            }
-            if (type == "systemone" && options.serves_systemone &&
-                !options.serves_systemone(resolved_model)) {
-                throw std::invalid_argument(
-                    path + ".model '" + original + "' is not a SystemOne decision model "
-                    "(needs the 'systemone' label on a backend that answers /v1/systemone, "
-                    "such as llamacpp)");
+            if (descriptor && descriptor->check_model) {
+                descriptor->check_model(routing_internal::ModelCheck{
+                    classifier, path, original, resolved_model, type, model_type, options});
             }
             if (options.load_refusal) {
                 const std::string refusal = options.load_refusal(resolved_model);

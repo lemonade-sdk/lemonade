@@ -260,7 +260,7 @@ private:
 namespace routing_internal {
 
 ClassifierTypeDescriptor systemone_classifier_type() {
-    return {"systemone", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"systemone", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -280,6 +280,22 @@ ClassifierTypeDescriptor systemone_classifier_type() {
             std::move(question.labels), std::move(default_label),
             std::move(question.question), on_truncation);
     }};
+    descriptor.reads_token_window = true;
+    descriptor.check_model = [](const ModelCheck& m) {
+        if (m.model_type && *m.model_type != ModelType::CLASSIFICATION) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original + "' has type '" +
+                model_type_to_string(*m.model_type) + "', which cannot serve " + m.type +
+                " (needs a classification model)");
+        }
+        if (m.options.serves_systemone && !m.options.serves_systemone(m.resolved)) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original + "' is not a SystemOne decision model "
+                "(needs the 'systemone' label on a backend that answers /v1/systemone, "
+                "such as llamacpp)");
+        }
+    };
+    return descriptor;
 }
 
 } // namespace routing_internal

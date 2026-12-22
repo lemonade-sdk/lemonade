@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemon/routing_policy.h"
+#include "lemon/routing_policy_parser.h"
 
 #include <atomic>
 #include <functional>
@@ -45,10 +46,26 @@ struct ClassifierCommon {
     bool expose_request_features;
 };
 
+// What the parser knows about a classifier's model. `model_type` is empty when the
+// caller gave no type resolver: /v1/routing/validate skips model checks on purpose.
+struct ModelCheck {
+    const json& entry;
+    const std::string& path;
+    const std::string& original;
+    const std::string& resolved;
+    const std::string& type;
+    std::optional<ModelType> model_type;
+    const RoutingPolicyParseOptions& options;
+};
+
 // One classifier type. `create` checks the keys that only this type has and builds it.
 struct ClassifierTypeDescriptor {
     std::string type;
     std::function<ClassifierPtr(const json& config, const ClassifierCommon& common)> create;
+    // Whether the type reads a token window, so `on_truncation` applies to it.
+    bool reads_token_window = false;
+    // Throws when the model cannot serve this type. Empty: no model rules.
+    std::function<void(const ModelCheck& check)> check_model;
 };
 
 // The registry is an explicit list (classifier_registry.cpp) rather than

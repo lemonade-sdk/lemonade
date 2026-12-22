@@ -67,7 +67,7 @@ private:
 namespace routing_internal {
 
 ClassifierTypeDescriptor model_classifier_type() {
-    return {"classifier", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"classifier", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -78,6 +78,31 @@ ClassifierTypeDescriptor model_classifier_type() {
             id, type, config.value("model", ""), on_error,
             std::move(labels), std::move(default_label), on_truncation);
     }};
+    descriptor.reads_token_window = true;
+    descriptor.check_model = [](const ModelCheck& m) {
+        if (m.model_type) {
+            const ModelType model_type = *m.model_type;
+            if (model_type != ModelType::LLM && model_type != ModelType::CLASSIFICATION) {
+                throw std::invalid_argument(
+                    m.path + ".model '" + m.original + "' has type '" +
+                    model_type_to_string(model_type) +
+                    "', which cannot serve as a classifier (needs an LLM or "
+                    "classification model)");
+            }
+            if (model_type == ModelType::LLM && m.entry.contains("on_truncation")) {
+                throw std::invalid_argument(
+                    m.path + ".on_truncation needs a classification model; '" + m.original +
+                    "' is an LLM, and a chat model reports no truncation");
+            }
+        }
+        if (m.options.serves_zero_shot && m.options.serves_zero_shot(m.resolved)) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original +
+                "' is a zero-shot model, which needs its labels with every request; "
+                "use type 'zero_shot'");
+        }
+    };
+    return descriptor;
 }
 
 } // namespace routing_internal

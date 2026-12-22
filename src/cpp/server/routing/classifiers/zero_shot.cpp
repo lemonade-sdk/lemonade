@@ -83,7 +83,7 @@ private:
 namespace routing_internal {
 
 ClassifierTypeDescriptor zero_shot_classifier_type() {
-    return {"zero_shot", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
+    ClassifierTypeDescriptor descriptor{"zero_shot", [](const json& config, const ClassifierCommon& common) -> ClassifierPtr {
         const std::string& id = common.id;
         const std::string& type = common.type;
         const OnError on_error = common.on_error;
@@ -103,6 +103,23 @@ ClassifierTypeDescriptor zero_shot_classifier_type() {
             id, type, config.value("model", ""), on_error,
             std::move(labels), std::move(default_label), on_truncation);
     }};
+    descriptor.reads_token_window = true;
+    descriptor.check_model = [](const ModelCheck& m) {
+        if (m.model_type && *m.model_type != ModelType::CLASSIFICATION) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original + "' has type '" +
+                model_type_to_string(*m.model_type) + "', which cannot serve " + m.type +
+                " (needs a classification model)");
+        }
+        if (m.options.serves_zero_shot && !m.options.serves_zero_shot(m.resolved)) {
+            throw std::invalid_argument(
+                m.path + ".model '" + m.original +
+                "' is not a zero-shot model (needs the 'zero-shot' label); a "
+                "fixed-label classifier refuses per-request labels, so use type "
+                "'classifier'");
+        }
+    };
+    return descriptor;
 }
 
 } // namespace routing_internal
