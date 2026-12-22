@@ -126,6 +126,17 @@ static bool path_exists(const fs::path& path) {
     return fs::exists(path, ec) && !ec;
 }
 
+static bool is_disk_full_write_error(int error_number, int win32_error_number) {
+#ifdef _WIN32
+    return win32_error_number == ERROR_DISK_FULL ||
+           win32_error_number == ERROR_HANDLE_DISK_FULL ||
+           error_number == ENOSPC;
+#else
+    (void)win32_error_number;
+    return error_number == ENOSPC || error_number == EDQUOT;
+#endif
+}
+
 static bool is_missing_path_error(const std::error_code& ec) {
     return ec == std::errc::no_such_file_or_directory ||
            ec == std::errc::not_a_directory ||
@@ -526,6 +537,7 @@ struct ProgressData {
     ProgressCallback callback;
     const CancelToken* cancel = nullptr;
     bool redirecting_body = false;
+    bool error_body = false;
     bool cancelled = false;
     bool stalled = false;
     long stalled_after = 0;
@@ -552,7 +564,7 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
     if (sink->prog != nullptr && (sink->prog->range_ignored || sink->prog->range_mismatch)) {
         return 0;
     }
-    if (sink->prog != nullptr && sink->prog->redirecting_body) {
+    if (sink->prog != nullptr && (sink->prog->redirecting_body || sink->prog->error_body)) {
         return size * nmemb;
     }
     size_t written = fwrite(ptr, size, nmemb, sink->file);
@@ -610,6 +622,7 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
         iss >> http_version >> status_code;
         data->current_response_code = status_code;
         data->redirecting_body = status_code >= 300 && status_code < 400 && status_code != 304;
+        data->error_body = status_code >= 400;
         // Through an HTTP CONNECT proxy libcurl hands over `200 Connection established` before
         // the origin speaks, and a verdict carried past this line rejects a good 206.
         data->range_ignored = data->expect_partial_response && status_code >= 200 &&
@@ -1489,6 +1502,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
                 retryable = false;
                 break;
             case CURLE_WRITE_ERROR: {
+                if (is_disk_full_write_error(prog_data->write_errno,
+                                             prog_data->write_win32_errno)) {
+                    disk_full = true;
+                    break;
+                }
                 std::error_code ec;
                 auto si = fs::space(disk_space_probe_path, ec);
                 if (!ec && si.available < 1024 * 1024) {  // Less than 1 MB free
@@ -1795,7 +1813,18 @@ DownloadResult HttpClient::download_file(const std::string& url,
             if (options.resume_partial) {
                 std::error_code size_ec;
                 const auto new_offset = fs::file_size(partial_path_fs, size_ec);
-                if (!size_ec && static_cast<size_t>(new_offset) != resume_offset) {
+                if (size_ec) {
+                    if (!is_missing_path_error(size_ec)) {
+                        final_result.success = false;
+                        final_result.io_error = true;
+                        final_result.can_resume = true;
+                        final_result.error_message =
+                            "I/O error reading partial file size " + partial_path + ": " +
+                            size_ec.message();
+                        return final_result;
+                    }
+                    resume_offset = 0;
+                } else if (static_cast<size_t>(new_offset) != resume_offset) {
                     resume_offset = static_cast<size_t>(new_offset);
                     if (resume_offset > 0) {
                         LOG(INFO, "Download") << "Resuming from "

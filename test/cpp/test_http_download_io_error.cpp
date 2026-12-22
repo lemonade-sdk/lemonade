@@ -22,8 +22,10 @@
 #include <windows.h>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <lemon/utils/http_client.h>
@@ -97,10 +99,6 @@ public:
         }
         struct rlimit limited = old_limit_;
         limited.rlim_cur = static_cast<rlim_t>(offset);
-        if (old_limit_.rlim_max != RLIM_INFINITY &&
-            limited.rlim_max > static_cast<rlim_t>(offset)) {
-            limited.rlim_max = static_cast<rlim_t>(offset);
-        }
         if (setrlimit(RLIMIT_FSIZE, &limited) != 0) {
             sigaction(SIGXFSZ, &old_action_, nullptr);
             return false;
@@ -155,11 +153,19 @@ public:
         if (stat(path.c_str(), &st) != 0) {
             return false;
         }
-        path_ = path;
         old_mode_ = st.st_mode;
         if (chmod(path.c_str(), 0) != 0) {
             return false;
         }
+        const int probe = open(path.c_str(), O_RDONLY);
+        if (probe >= 0) {
+            // A privileged process can still read the file; the fixture cannot
+            // establish a read failure here.
+            close(probe);
+            chmod(path.c_str(), old_mode_);
+            return false;
+        }
+        path_ = path;
         armed_ = true;
         return true;
 #endif
@@ -319,25 +325,28 @@ int main() {
             ranges.clear();
         }
         UnreadableFile unreadable;
-        check(unreadable.arm(output), "existing file made unreadable");
-        auto verify_result = HttpClient::download_file(
-            url, output.string(), nullptr, {}, options, HttpSecurityPolicy::AllowInsecureHttp);
-        check(!verify_result.success, "verification of an unreadable file fails");
-        check(verify_result.io_error, "the verification failure is classified as a local I/O error");
-        check(verify_result.error_message.find("I/O error verifying existing file") != std::string::npos,
-              "the verification error names the local I/O failure");
-        check(verify_result.error_message.find("hash mismatch") == std::string::npos &&
-                  verify_result.error_message.find("failed verification") == std::string::npos,
-              "the verification error is not reported as a hash mismatch");
-        unreadable.release();
-        check(fs::exists(output) && read_file(output) == kBody,
-              "the existing file is kept intact after a verification I/O error");
-        bool requested = false;
-        {
-            std::lock_guard<std::mutex> lock(ranges_mutex);
-            requested = !ranges.empty();
+        if (unreadable.arm(output)) {
+            auto verify_result = HttpClient::download_file(
+                url, output.string(), nullptr, {}, options, HttpSecurityPolicy::AllowInsecureHttp);
+            check(!verify_result.success, "verification of an unreadable file fails");
+            check(verify_result.io_error, "the verification failure is classified as a local I/O error");
+            check(verify_result.error_message.find("I/O error verifying existing file") != std::string::npos,
+                  "the verification error names the local I/O failure");
+            check(verify_result.error_message.find("hash mismatch") == std::string::npos &&
+                      verify_result.error_message.find("failed verification") == std::string::npos,
+                  "the verification error is not reported as a hash mismatch");
+            unreadable.release();
+            check(fs::exists(output) && read_file(output) == kBody,
+                  "the existing file is kept intact after a verification I/O error");
+            bool requested = false;
+            {
+                std::lock_guard<std::mutex> lock(ranges_mutex);
+                requested = !ranges.empty();
+            }
+            check(!requested, "no download is started after a verification I/O error");
+        } else {
+            std::printf("[SKIP] existing file unreadable fixture needs a non-privileged user\n");
         }
-        check(!requested, "no download is started after a verification I/O error");
     }
 
     server.stop();

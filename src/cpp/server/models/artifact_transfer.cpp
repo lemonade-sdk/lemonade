@@ -435,7 +435,13 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         if (file.size > 0) {
             std::error_code size_ec;
             const std::uintmax_t actual_size = fs::file_size(expected_path, size_ec);
-            if (!size_ec && actual_size != file.size) {
+            if (size_ec) {
+                all_valid = false;
+                LOG(ERROR, "ModelManager") << "Could not read file size: " << file.name
+                                           << ": " << size_ec.message() << std::endl;
+                continue;
+            }
+            if (actual_size != file.size) {
                 LOG(WARNING, "ModelManager")
                     << "Size note for " << file.name << ": tree API reports " << file.size
                     << " bytes, actual " << actual_size << " bytes" << std::endl;
