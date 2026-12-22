@@ -210,6 +210,9 @@ InstallParams TheNoiseServer::get_install_params(const std::string& backend, con
     if (backend != "rocm" && backend != "cuda") {
         throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
+    if (python_env::host_platform().empty()) {
+        throw std::runtime_error("TheNoise is supported on Linux and Windows x86_64 only");
+    }
     InstallParams params;
     params.repo = thenoise::kRepo;
     params.filename = thenoise::kManifestFile;
