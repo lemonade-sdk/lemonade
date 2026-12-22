@@ -105,6 +105,15 @@ std::string path_from_file_url(const std::string& url) {
     return rest;
 }
 
+bool is_local_source_of(const DownloadFile& file, const std::string& path) {
+    if (lower_ascii(file.url).rfind(kFileScheme, 0) != 0) {
+        return false;
+    }
+    std::error_code ec;
+    return fs::equivalent(path_from_utf8(path_from_file_url(file.url)), path_from_utf8(path), ec) &&
+           !ec;
+}
+
 DownloadPlan download_plan_from_manifest(const nlohmann::json& manifest) {
     DownloadPlan plan;
     plan.download_path = manifest.at("download_path").get<std::string>();
@@ -311,6 +320,10 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         if (gguf_reader_detail::ends_with_ignore_case(file.name, ".gguf") &&
             fs::exists(output_path) && !fs::exists(partial_path) &&
             !gguf_reader_detail::has_gguf_magic(output_path)) {
+            if (is_local_source_of(file, output_path)) {
+                throw std::runtime_error("Invalid GGUF cache file is the local source and "
+                                         "cannot be removed: " + output_path);
+            }
             LOG(WARNING, "ModelManager")
                 << "Removing invalid GGUF cache file before download: " << file.name << std::endl;
             std::error_code remove_ec;
@@ -448,6 +461,11 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
             all_valid = false;
             LOG(ERROR, "ModelManager") << "Invalid GGUF file: " << file.name
                                        << " (missing GGUF magic header)" << std::endl;
+            if (is_local_source_of(file, expected_path)) {
+                LOG(ERROR, "ModelManager") << "Refusing to remove invalid GGUF file that is "
+                                           << "the local source: " << expected_path << std::endl;
+                continue;
+            }
             std::error_code remove_ec;
             fs::remove(path_from_utf8(expected_path), remove_ec);
             if (remove_ec) {

@@ -577,6 +577,32 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // --- an invalid same-file GGUF is rejected, not deleted ------------------
+    {
+        const fs::path dir = make_temp_dir("local_source_gguf");
+        const std::string content = "<html>not a gguf</html>";
+        write_file(dir / "source.gguf", content);
+
+        std::vector<std::unique_ptr<FileTransfer>> local_transfers;
+        local_transfers.push_back(std::make_unique<LocalCopyFileTransfer>());
+        const ArtifactTransfer local_only(std::move(local_transfers));
+
+        DownloadPlan plan;
+        plan.download_path = lemon::utils::path_to_utf8(dir);
+        plan.files.push_back(DownloadFile{"source.gguf", file_url(dir / "source.gguf"),
+                                          content.size(), {}, {}, {}});
+        bool threw = false;
+        try {
+            local_only.execute(plan, {}, nullptr, {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check("an invalid same-file GGUF is rejected", threw);
+        check("an invalid same-file GGUF stays intact",
+              fs::exists(dir / "source.gguf") && read_file(dir / "source.gguf") == content);
+        fs::remove_all(dir);
+    }
+
     // --- a planned name stays inside its directory ---------------------------
     {
         const fs::path dir = make_temp_dir("placement");

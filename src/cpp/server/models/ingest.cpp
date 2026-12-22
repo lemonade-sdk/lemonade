@@ -565,12 +565,24 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 }
                 if (!planned.file.expected_hash.empty()) {
                     std::string hash_error;
-                    if (!HttpClient::verify_file_digest(
-                            path_to_utf8(path), planned.file.expected_hash_algorithm,
-                            planned.file.expected_hash, hash_error)) {
+                    try {
+                        if (!HttpClient::verify_file_digest(
+                                path_to_utf8(path), planned.file.expected_hash_algorithm,
+                                planned.file.expected_hash, hash_error, cancel)) {
+                            planned_files_intact = false;
+                            break;
+                        }
+                    } catch (const HttpClientCancellationException&) {
                         planned_files_intact = false;
                         break;
                     }
+                }
+            }
+            if (planned_files_intact && provider) {
+                try {
+                    provider->verify(snapshot, cancel);
+                } catch (const std::exception&) {
+                    planned_files_intact = false;
                 }
             }
             if (planned_files_intact) {
