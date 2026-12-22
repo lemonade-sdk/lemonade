@@ -1054,7 +1054,13 @@ set(LEMON_ROUTING_ENGINE_SOURCES
     src/cpp/server/routing/classifiers/semantic_similarity.cpp
     src/cpp/server/routing/classifiers/systemone.cpp
     src/cpp/server/routing/classifiers/zero_shot.cpp
-    src/cpp/server/routing/conditions_deterministic.cpp
+    src/cpp/server/routing/condition_support.cpp
+    src/cpp/server/routing/conditions/chars.cpp
+    src/cpp/server/routing/conditions/keywords.cpp
+    src/cpp/server/routing/conditions/metadata.cpp
+    src/cpp/server/routing/conditions/regex.cpp
+    src/cpp/server/routing/conditions/request_features.cpp
+    src/cpp/server/routing/conditions/turns.cpp
     src/cpp/server/routing/engine.cpp
     src/cpp/server/routing/match_compile.cpp
 )

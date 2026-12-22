@@ -4,6 +4,7 @@
 #include "lemon/routing_policy_parser.h"
 
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -36,6 +37,15 @@ void apply_on_truncation(Score& score, OnTruncation on_truncation,
 bool scores_exactly_declared(const Score& score, const std::vector<std::string>& labels);
 
 using SemanticConcept = std::pair<std::string, std::vector<std::string>>;
+
+void trace_leaf(EvalContext& ctx, const char* name, bool result);
+std::size_t non_negative_bound(const json& value, const char* op);
+void add_keywords_factories(NamedLeafFactories& factories);
+void add_regex_factories(NamedLeafFactories& factories);
+void add_chars_factories(NamedLeafFactories& factories);
+void add_turns_factories(NamedLeafFactories& factories);
+void add_request_features_factories(NamedLeafFactories& factories);
+void add_metadata_factories(NamedLeafFactories& factories);
 
 // The fields make_classifier() reads for every type, before it knows the type.
 struct ClassifierCommon {
