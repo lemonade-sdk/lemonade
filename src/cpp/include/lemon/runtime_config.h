@@ -21,8 +21,7 @@ using ConfigSideEffectCallback = std::function<void(const json& applied_changes)
 
 class RuntimeConfig {
 public:
-    // Matches hf_xet's starting download concurrency.
-    static constexpr int kDefaultDownloadConnections = 4;
+    static constexpr int kDefaultDownloadConnections = 8;
     static constexpr int kMaxDownloadConnections = 16;
 
     /// Construct from a full nested config JSON (loaded from config.json).

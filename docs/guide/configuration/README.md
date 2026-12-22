@@ -57,7 +57,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "ctx_size": -1,
   "default_model_source": "huggingface",
   "disable_model_filtering": false,
-  "download_connections": 4,
+  "download_connections": 8,
   "download_rate_limit": "",
   "ds4": {
     "args": ""
@@ -260,7 +260,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `ctx_size` | int | -1 | Default context size for LLM models. Use `-1` for auto-resolution: the server computes the largest context that fits in available device memory using GGUF architecture metadata. Use a positive integer to set an explicit size. |
 | `default_model_source` | string | "huggingface" | Remote registry policy for checkpoints without a source. Accepts `huggingface`, `modelscope`, or `auto`. |
 | `backend_source` | string | "github" | Where backend binaries are downloaded from: `github` (GitHub Releases) or `modelscope` (the [`lemonade-sdk/backends`](https://modelscope.cn/datasets/lemonade-sdk/backends) mirror on ModelScope, for networks that cannot reach GitHub reliably). See [Downloading backends from ModelScope](#downloading-backends-from-modelscope). |
-| `download_connections` | int | 4 | Connections used to fetch one model file when the server supports range requests (1-16). `1` downloads over a single connection. Ignored while `download_rate_limit` is set. |
+| `download_connections` | int | 8 | Connections used to fetch one model file when the server supports range requests (1-16). `1` downloads over a single connection. Ignored while `download_rate_limit` is set. |
 | `download_rate_limit` | string | "" | Caps model/backend download speed. Byte rate with curl-style suffixes: `512`, `100K`, `10M`, etc. Use `""` for unlimited download speed. A non-empty value also serializes concurrent transfers. |
 | `offline` | bool | false | Skip model downloads |
 | `auto_check_model_updates` | bool | true | Check downloaded Hugging Face-backed models for updates during server startup. Set to `false` to check only with `lemonade check-updates` or `POST /v1/models/check-updates`. Manual downloads and updates remain enabled. |
