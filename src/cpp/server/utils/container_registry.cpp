@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -125,15 +126,20 @@ std::string link_next(const std::string& link) {
 
 // Digit runs as a version ranking, so "0.45.0" beats "0.44.1" and
 // "master-1117-5519d71" ranks by the digits it holds. Hex-only tags have no
-// digit runs and rank below every tag that does.
+// digit runs and rank below every tag that does. Tags may run to 128
+// characters, so a digit run saturates rather than overflowing.
 std::vector<long long> digit_runs(const std::string& tag) {
     std::vector<long long> out;
     long long cur = 0;
     bool in_num = false;
     for (char c : tag) {
         if (std::isdigit(static_cast<unsigned char>(c))) {
-            cur = cur * 10 + (c - '0');
-            in_num = true;
+            if (!in_num) {
+                cur = c - '0';
+                in_num = true;
+            } else if (cur <= (std::numeric_limits<long long>::max() - 9) / 10) {
+                cur = cur * 10 + (c - '0');
+            }
         } else if (in_num) {
             out.push_back(cur);
             cur = 0;

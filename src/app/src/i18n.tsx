@@ -98,7 +98,7 @@ const ZH_CN: Record<string, string> = {
   'Version': '版本',
   'Loading versions…': '正在加载版本…',
   'Version list unavailable: {error}': '版本列表不可用：{error}',
-  'Switching pulls that version on the next load, so it can take a while. Turn off Custom backend versions to go back to the pinned one.': '切换后将在下次加载时拉取该版本，可能需要一些时间。关闭“自定义后端版本”即可恢复锁定版本。',
+  'Switching starts pulling that version right away and can interrupt loaded models. Turn off Custom backend versions to go back to the pinned one.': '切换后会立即开始拉取该版本，可能中断已加载的模型。关闭“自定义后端版本”即可恢复锁定版本。',
   'the pinned version': '已锁定的版本',
   'Lemonade default': 'Lemonade 默认',
   'Lemonade default ({version})': 'Lemonade 默认（{version}）',

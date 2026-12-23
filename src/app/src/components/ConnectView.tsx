@@ -73,13 +73,13 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
   const [customVersionsError, setCustomVersionsError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (status !== 'connected') return;
+    if (!isActive || status !== 'connected') return;
     let cancelled = false;
     api.getRuntimeConfig()
       .then(config => { if (!cancelled) setCustomVersions(config.custom_backend_versions === true); })
       .catch(() => { /* the toggle stays off when the config cannot be read */ });
     return () => { cancelled = true; };
-  }, [status]);
+  }, [isActive, status]);
 
   const handleCustomVersionsChange = async (enabled: boolean) => {
     setCustomVersionsBusy(true);

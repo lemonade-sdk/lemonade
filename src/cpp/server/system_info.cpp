@@ -5,6 +5,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/version.h"
 #include "lemon/backend_manager.h"
+#include "lemon/backend_version_policy.h"
 #include "lemon/utils/container_manager.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/version_utils.h"
@@ -1764,8 +1765,16 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     && (!version_known
                         || version_compare(installed_version, expected_version) < 0);
             } else {
+                // A container's installed version carries its digest while a
+                // chosen *_bin names the bare tag; compare tag against tag so
+                // a chosen version matches its own install.
+                std::string installed_for_match = installed_version;
+                if (backends::BackendUtils::get_container_policy(def.recipe, def.backend) &&
+                    expected_version.find('@') == std::string::npos) {
+                    installed_for_match = container_pin_tag(installed_for_match);
+                }
                 needs_update = has_expected
-                    && (!version_known || !versions_match(installed_version, expected_version));
+                    && (!version_known || !versions_match(installed_for_match, expected_version));
             }
 
             // A locked environment is named by its pin and a digest of its profile,

@@ -296,8 +296,9 @@ function backendBinTarget(
   backend: string,
 ): { flatKey: string; field: string; value: string } | null {
   const sectionName = backendConfigSectionForRecipe(recipe);
-  const section = backendRuntimeRecord(config[sectionName]);
-  if (!section) return null;
+  // A section absent from the config is an empty one: the server accepts the
+  // backend's *_bin key and creates the section on the first write.
+  const section = backendRuntimeRecord(config[sectionName]) ?? {};
   const field = `${normalizeBackendConfigField(backend)}_bin`;
   const value = typeof section[field] === 'string' ? (section[field] as string).trim() : '';
   return { flatKey: `${sectionName}_${field}`, field, value: value || 'builtin' };
@@ -1250,10 +1251,15 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
       // The guard doubles as a loaded marker: a key is fetched once while the
       // panel is open; only a failed lookup is retried on a later refresh.
       api.getBackendVersions(recipe, backend)
-        .then(res => setBackendVersions(current => ({
-          ...current,
-          [key]: { loading: false, pinned: res.pinned, versions: res.versions, error: res.error },
-        })))
+        .then(res => {
+          // A failed lookup (registry down, unknown backend) is not a loaded
+          // one: release the guard so a later refresh retries it.
+          if (!res.available) versionsFetchGuardRef.current.delete(key);
+          setBackendVersions(current => ({
+            ...current,
+            [key]: { loading: false, pinned: res.pinned, versions: res.versions, error: res.error },
+          }));
+        })
         .catch(err => {
           versionsFetchGuardRef.current.delete(key);
           setBackendVersions(current => ({
@@ -1486,7 +1492,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                       className="backend-card__variant-meta"
                       title={state?.error
                         ? t('Version list unavailable: {error}', { error: state.error })
-                        : t('Switching pulls that version on the next load, so it can take a while. Turn off Custom backend versions to go back to the pinned one.')}
+                        : t('Switching starts pulling that version right away and can interrupt loaded models. Turn off Custom backend versions to go back to the pinned one.')}
                     >
                       <span>{t('Version')}</span>
                       <select

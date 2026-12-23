@@ -512,7 +512,7 @@ Container backends — the recipes that run as a container image through podman,
 
 Resolution always lands on a digest: lemonade asks the registry for the tag's `sha256` digest before pulling, and records `<tag>@<digest>` in `version.txt` like any pinned install, so pulls stay reproducible. A selection is resolved once per `lemond` process, like `"latest"` for a native backend — restart `lemond` to re-resolve. If the registry cannot be reached, an already-installed image naming the requested tag keeps working; a fresh install reports the failure. A path value is rejected: a container backend's `*_bin` names an image tag, not a directory.
 
-Turning `custom_backend_versions` off returns every container backend to its pinned version on the next load, with no reinstall.
+Turning `custom_backend_versions` off returns every container backend to its pinned version on the next load, which re-downloads the pinned image if the chosen one replaced it.
 
 ```bash
 # Let container backends follow their registry

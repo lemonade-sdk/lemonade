@@ -786,20 +786,6 @@ namespace lemon::backends {
         return descriptor ? descriptor->container_for(backend) : nullptr;
     }
 
-    std::string BackendUtils::get_backend_image(const std::string& recipe, const std::string& backend) {
-        const ContainerPolicy* policy = get_container_policy(recipe, backend);
-        if (!policy) {
-            throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
-        }
-        const std::string pin = get_effective_container_pin(recipe, backend);
-        const auto parsed = parse_container_pin(pin);
-        if (!parsed) {
-            throw std::runtime_error("backend_versions.json pins " + recipe + ":" + backend +
-                                     " to '" + pin + "', which is not <tag>@sha256:<digest>");
-        }
-        return policy->image + "@" + parsed->digest;
-    }
-
     namespace {
 
     // A custom container version is resolved once per lemond process, mirroring
@@ -816,6 +802,26 @@ namespace lemon::backends {
     }
 
     }  // namespace
+
+    std::string BackendUtils::get_backend_image(const std::string& recipe, const std::string& backend) {
+        const ContainerPolicy* policy = get_container_policy(recipe, backend);
+        if (!policy) {
+            throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
+        }
+        // A launch runs the image its version marker records: a fresh registry
+        // answer could name a newer tag whose image was never pulled. Only an
+        // uninstalled backend asks what the chosen pin would fetch.
+        std::string pin = installed_container_pin(recipe, backend);
+        if (pin.empty() || !parse_container_pin(pin)) {
+            pin = get_effective_container_pin(recipe, backend);
+        }
+        const auto parsed = parse_container_pin(pin);
+        if (!parsed) {
+            throw std::runtime_error("backend_versions.json pins " + recipe + ":" + backend +
+                                     " to '" + pin + "', which is not <tag>@sha256:<digest>");
+        }
+        return policy->image + "@" + parsed->digest;
+    }
 
     std::string BackendUtils::get_effective_container_pin(const std::string& recipe,
                                                           const std::string& backend) {

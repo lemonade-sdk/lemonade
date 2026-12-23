@@ -132,6 +132,16 @@ public:
             res.set_content(response.dump(), "application/json");
             return;
         }
+        if (ctx_.config && (ctx_.config->offline() || ctx_.config->no_fetch_executables())) {
+            // The same short circuit get_effective_container_pin applies: an
+            // environment that blocks fetching answers immediately instead of
+            // paying a registry timeout on every request.
+            response["error"] =
+                ctx_.config->offline() ? "offline mode"
+                                       : "fetching executable artifacts is disabled";
+            res.set_content(response.dump(), "application/json");
+            return;
+        }
         try {
             const std::vector<std::string> versions =
                 backends::BackendUtils::list_container_versions(recipe, backend);

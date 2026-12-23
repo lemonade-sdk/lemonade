@@ -11,7 +11,6 @@
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/container_manager.h"
-#include "lemon/utils/container_registry.h"
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
@@ -218,7 +217,15 @@ void install_container_backend(const std::string& recipe, const std::string& bac
     }
 
     const std::string pin = backends::BackendUtils::get_effective_container_pin(recipe, backend);
-    const std::string image = backends::BackendUtils::get_backend_image(recipe, backend);
+    const auto pin_parts = backends::parse_container_pin(pin);
+    if (!pin_parts) {
+        throw std::runtime_error(recipe + ":" + backend + " resolved to '" + pin +
+                                 "', which is not <tag>@sha256:<digest>");
+    }
+    // The image comes from the resolved pin itself: resolving twice could pair
+    // a registry answer with a fallback pin and pull one image while recording
+    // another.
+    const std::string image = policy->image + "@" + pin_parts->digest;
     const fs::path version_file = container_version_file(recipe, backend);
     const std::string installed_pin = read_version_file(version_file);
 
@@ -743,23 +750,13 @@ std::string BackendManager::get_or_resolve_latest_tag(const std::string& recipe,
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         // A container backend publishes versions as image tags in its registry.
-        if (auto* policy = backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
-            // Cached like a GitHub "latest": resolved once per process, so a
-            // status poll does not page through the registry every time.
-            const std::string cache_key = "image:" + policy->image;
-            {
-                std::lock_guard<std::mutex> lock(latest_version_cache_mutex_);
-                const auto it = latest_version_cache_.find(cache_key);
-                if (it != latest_version_cache_.end()) return it->second;
-            }
+        if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
+            // Answer through the same once-per-process resolution an install
+            // performs, so the version a status poll offers is the version a
+            // load fetches, and offline settings keep the registry quiet.
             try {
-                const auto image = utils::ContainerRegistry::parse_image(policy->image);
-                if (!image) return "";
-                const std::string tag = utils::ContainerRegistry::newest_tag(
-                    utils::ContainerRegistry().list_tags(*image));
-                std::lock_guard<std::mutex> lock(latest_version_cache_mutex_);
-                latest_version_cache_[cache_key] = tag;
-                return tag;
+                return container_pin_tag(
+                    backends::BackendUtils::get_effective_container_pin(recipe, resolved_backend));
             } catch (const std::exception& e) {
                 LOG(WARNING, "BackendManager") << "latest tag for " << recipe << ":"
                                                << resolved_backend << ": " << e.what() << std::endl;
@@ -1353,11 +1350,23 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         if (const ContainerPolicy* policy = backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
-            result.version = backends::short_container_pin(
-                backends::BackendUtils::get_backend_version(recipe, resolved_backend));
-            result.download_filename =
-                backends::BackendUtils::get_backend_image(recipe, resolved_backend);
             result.release_url = container_registry_url(policy->image);
+            try {
+                // An uninstalled row advertises the pin a pull would fetch —
+                // the user's choice once custom versions are on — and version
+                // and image must name the same pin.
+                const std::string pin = backends::BackendUtils::get_effective_container_pin(
+                    recipe, resolved_backend);
+                result.version = backends::short_container_pin(pin);
+                if (auto parsed = backends::parse_container_pin(pin)) {
+                    result.download_filename = policy->image + "@" + parsed->digest;
+                }
+            } catch (const std::exception&) {
+                // An unresolvable selection names no image; the built-in pin
+                // still describes the release's own page.
+                result.version = backends::short_container_pin(
+                    backends::BackendUtils::get_backend_version(recipe, resolved_backend));
+            }
             return result;
         }
         // All standard recipes (including ryzenai-llm): one get_install_params() call gives us everything
