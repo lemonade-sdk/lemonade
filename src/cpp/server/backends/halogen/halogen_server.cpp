@@ -429,11 +429,6 @@ fs::path recorded_copy(const ModelInfo& info, const std::string& type,
     return variant.empty() ? fs::path{} : (dir / variant).lexically_normal();
 }
 
-bool path_inside(const fs::path& path, const fs::path& root) {
-    const fs::path relative = path.lexically_normal().lexically_relative(root.lexically_normal());
-    return !relative.empty() && *relative.begin() != "..";
-}
-
 // Set on the subset a pull fetches beside a verified copy, so the fetch reads the
 // revision the copy was verified against instead of listing the repository again.
 
@@ -526,12 +521,15 @@ public:
         const models::RepoListing listing = repository->list(repo);
         throw_if_cancelled(ctx.cancel);
 
+        // A recorded copy can sit inside models_dir when extra_models_dir
+        // overlaps it, so only a repository cache there counts as managed.
         std::set<std::string> managed_complete;
         for (const auto& [type, checkpoint] : info.checkpoints) {
             (void)checkpoint;
             const std::string resolved = info.resolved_path(type);
             if (!resolved.empty() &&
-                path_inside(utils::path_from_utf8(resolved), utils::path_from_utf8(models_root)) &&
+                inside_repo_cache(utils::path_from_utf8(resolved),
+                                  utils::path_from_utf8(models_root)) &&
                 models::ModelArtifactStore::path_complete(resolved)) {
                 managed_complete.insert(type);
             }

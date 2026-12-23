@@ -657,6 +657,27 @@ void test_a_halogen_pull_fetches_only_what_the_copy_lacks() {
           "the main file is read from the copy");
 }
 
+void test_a_second_halogen_pull_rereads_a_copy_inside_models_dir() {
+    HalogenFixture h;
+    lemon::utils::set_models_dir(lemon::utils::path_to_utf8(h.extra));
+    const fs::path copy = h.extra / "hgn-copy" / "model.hgn";
+    stage(copy, h.main_bytes);
+    ModelManager mm = h.fx.make_manager();
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the first pull reads the copy");
+    reset_trace(h.fx);
+    mm.download_model("user.HgnOverlap", HalogenFixture::definition(), false, nullptr,
+                      lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+    check(!h.fetched("model.hgn"),
+          "with extra_models_dir as models_dir, a second pull does not download the copy again");
+    check(!fs::exists(repo_cache(mm, "vendor/hgn") / "snapshots" / "hgn-1" / "model.hgn") &&
+              fs::equivalent(mm.get_model_info("user.HgnOverlap").resolved_path("main"), copy),
+          "with extra_models_dir as models_dir, the second pull still reads the copy");
+}
+
 void test_a_release_during_a_halogen_pull_moves_no_bytes() {
     HalogenFixture h;
     stage(h.extra / "hgn-copy" / "model.hgn", h.main_bytes);
@@ -1081,6 +1102,7 @@ int main() {
     test_an_update_with_one_changed_file_downloads_only_that_file();
     test_a_halogen_pull_without_a_copy_lists_once();
     test_a_halogen_pull_fetches_only_what_the_copy_lacks();
+    test_a_second_halogen_pull_rereads_a_copy_inside_models_dir();
     test_a_release_during_a_halogen_pull_moves_no_bytes();
     test_a_missing_aux_checkpoint_is_refused_in_words();
     test_a_scheme_prefixed_router_downloads_from_its_repository();
