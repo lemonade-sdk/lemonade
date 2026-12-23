@@ -83,7 +83,6 @@ public:
     /// serve, or a key that may chat but not list.
     struct ListingVerdict {
         bool key_rejected = false;
-        std::vector<std::string> non_chat_ids;
     };
 
     /// Fetch the list of models accessible to this API key from the
@@ -120,19 +119,19 @@ public:
     /// carries the provider's own metadata, while a declared one has only its
     /// declared labels and what its checkpoint suggests. An entry that
     /// validate_declared_models() would refuse is skipped, as is one whose
-    /// public name a listed model already holds or that the provider itself
-    /// lists as something other than a chat model.
+    /// public name a listed model already holds. The chat-only filter a
+    /// listing goes through is not applied: a declared id is registered
+    /// whatever it looks like and however the provider lists it.
     static void append_declared_models(
         const std::string& provider,
         const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
-        std::vector<ModelInfo>& models,
-        const std::vector<std::string>& non_chat_ids = {});
+        std::vector<ModelInfo>& models);
 
-    /// The checks that need to know how an entry becomes a model: a checkpoint
-    /// the chat-only filter would drop from a listing, labels that name a mode
-    /// the cloud backend does not serve, and two checkpoints that clean up to
-    /// one public name ("foo" and "accounts/acme/models/foo"), of which only
-    /// the first would be reachable. Returns "" when the list is usable.
+    /// The checks that need to know how an entry becomes a model: labels that
+    /// name a mode the cloud backend does not serve, and two checkpoints that
+    /// clean up to one public name ("foo" and "accounts/acme/models/foo"), of
+    /// which only the first would be reachable. Returns "" when the list is
+    /// usable.
     static std::string validate_declared_models(
         const std::string& provider,
         const std::vector<CloudProviderRegistry::DeclaredModel>& declared);

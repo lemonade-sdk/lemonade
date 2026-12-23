@@ -3247,7 +3247,6 @@ class EndpointTests(ServerTestBase):
                 [{"checkpoint": "has space"}],
                 [{"checkpoint": "foo"}, {"checkpoint": f"{provider}/foo"}],
                 [{"checkpoint": "foo"}, {"checkpoint": "foo"}],
-                [{"checkpoint": "text-embedding-3-small"}],
                 [{"checkpoint": "foo", "labels": ["embeddings"]}],
                 [{"checkpoint": "foo", "labels": ["two words"]}],
                 [{"checkpoint": "foo", "labels": [f"label-{i}" for i in range(33)]}],
@@ -3367,12 +3366,19 @@ class EndpointTests(ServerTestBase):
         )
 
     def test_012z_cloud_listing_overrules_declared_models(self):
-        """What a provider's own listing says wins over a declared id. A listing
-        that rejects the API key registers nothing, so `models_discovered` is 0
-        for a key the provider refused, with or without declared models. An id
-        the provider lists as something other than a chat model stays out."""
+        """A listing that rejects the API key registers nothing, so
+        `models_discovered` is 0 for a key the provider refused, with or
+        without declared models. What a listing or an id says about a model
+        does not overrule the operator: an id the provider lists as something
+        other than a chat model, and ids that do not look like a chat
+        model's, are registered."""
         provider = "overruled"
-        declared = [{"checkpoint": "vendor.model-a"}, {"checkpoint": "vendor.model-b"}]
+        declared = [
+            {"checkpoint": "vendor.model-a"},
+            {"checkpoint": "vendor.model-b"},
+            {"checkpoint": "openai/gpt-4o-audio-preview"},
+            {"checkpoint": "acme/lsd-chat-7b"},
+        ]
 
         rejecting_url, stop_rejecting = self._start_mock_cloud_provider(
             [], models_status=401
@@ -3405,15 +3411,16 @@ class EndpointTests(ServerTestBase):
             resp = self._install_declaring_provider(provider, listing_url)
             self.assertEqual(resp.status_code, 200, resp.text)
             self.assertEqual(resp.json()["declared_models"], declared)
-            self.assertEqual(resp.json()["models_discovered"], 1)
-            self.assertEqual(
-                self._registered_cloud_ids(provider), [f"{provider}.vendor.model-b"]
-            )
+            self.assertEqual(resp.json()["models_discovered"], len(declared))
+            registered = self._registered_cloud_ids(provider)
+            self.assertEqual(len(registered), len(declared), registered)
+            self.assertIn(f"{provider}.vendor.model-a", registered)
+            self.assertIn(f"{provider}.vendor.model-b", registered)
         finally:
             stop_rejecting()
             stop_listing()
             self._remove_cloud_provider(provider)
-        print("[OK] A provider's listing overrules its declared models")
+        print("[OK] A listing overrules declared models on the key only")
 
     def test_012za_cloud_redeclared_id_reaches_a_loaded_model(self):
         """`foo` and `<provider>/foo` register under one name. Replacing one
