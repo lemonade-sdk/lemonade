@@ -423,17 +423,25 @@ bool WrappedServer::has_backend_process_exited() const {
     return process_ && !process_->running();
 }
 
+void WrappedServer::apply_common_gpu_visibility(ServerCommand& command) const {
+    if (!descriptor_ || !descriptor_->common_gpu_visibility) {
+        return;
+    }
+    const std::string& recipe = descriptor_->recipe;
+    std::string backend = recipe_options_.get_option(recipe + "_backend");
+    if (backend.empty()) {
+        backend = active_backend_;
+    }
+    const std::string device = recipe_options_.get_option(recipe + "_device");
+    const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
+    backends::BackendUtils::apply_accelerator_device_env_vars(
+        command.env, server_name_, runtime, device);
+}
+
 void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
                                  const ServerCommand& command, long timeout_seconds) {
     ServerCommand launch = command;
-    if (descriptor_ && descriptor_->common_gpu_visibility) {
-        const std::string& recipe = descriptor_->recipe;
-        const std::string backend = recipe_options_.get_option(recipe + "_backend");
-        const std::string device = recipe_options_.get_option(recipe + "_device");
-        const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
-        backends::BackendUtils::apply_accelerator_device_env_vars(
-            launch.env, server_name_, runtime, device);
-    }
+    apply_common_gpu_visibility(launch);
     const std::string host = process->start(launch);
     std::unique_ptr<ServerProcess> previous;
     {

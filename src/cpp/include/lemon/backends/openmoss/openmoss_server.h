@@ -45,6 +45,9 @@ public:
     }
     AudioFormatMetadata audio_format_metadata(const std::string& response_format) const override;
 
+protected:
+    ServerCommand build_voice_design_command(const std::string& model_path) const;
+
 private:
     std::string resolve_binary_path(const std::string& backend);
     ServerCommand server_command(const std::string& model_path) const;
