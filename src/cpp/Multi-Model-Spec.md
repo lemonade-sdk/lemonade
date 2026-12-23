@@ -38,12 +38,14 @@ Each WrappedServer maintains a timestamp of its most recent access. The followin
 
 If a WrappedServer load fails (with exceptions noted below), the WrappedServers of every type that are neither pinned nor answering a request are evicted, and the load is re-attempted once.
 
-**Exceptions:** Nothing is evicted and the load is not re-attempted when:
+**Exceptions:** Nothing more is evicted and the load is not re-attempted when:
 - a file was not found on disk;
 - the configuration is wrong for what was asked;
 - the backend can never run on this machine: it exited with 126, 127 or 132 (cannot be executed, program or shared library not found, illegal instruction), or the Windows equivalents.
 
 When no WrappedServer could be evicted, the load is not re-attempted, because it would have no more memory than before.
+
+These rules start when the load fails. A full slot (see above) or an exclusive device is cleared before the backend starts, so that eviction has already happened and is not undone.
 
 ### NPU Exclusivity
 

@@ -1454,7 +1454,7 @@ void Router::load_model(const std::string& model_name,
             }
 
             if (cannot_start) {
-                LOG(ERROR, "Router") << "Backend cannot run on this machine, NOT evicting other models"
+                LOG(ERROR, "Router") << "Backend cannot run on this machine, NOT evicting more models or retrying"
                                      << std::endl;
                 throw std::runtime_error(error_message);
             }
