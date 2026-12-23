@@ -370,8 +370,10 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                 error_msg << "\n\n[INFO] Partial download preserved at: " << partial_path;
                 error_msg << "\n[INFO] Partial size: " << std::fixed << std::setprecision(1)
                           << (partial_size / (1024.0 * 1024.0)) << " MB";
-                error_msg
-                    << "\n[INFO] Run the command again to resume from where it left off.";
+                const bool restarts = lower_ascii(file.url).rfind(kFileScheme, 0) == 0;
+                error_msg << (restarts
+                                  ? "\n[INFO] Run the command again to restart the copy."
+                                  : "\n[INFO] Run the command again to resume from where it left off.");
             }
             throw std::runtime_error(error_msg.str());
         }
@@ -403,7 +405,15 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         const std::string expected_path = target_dir + "/" + file.name;
         const std::string partial_path = expected_path + ".partial";
 
-        if (safe_exists(path_from_utf8(partial_path))) {
+        std::error_code partial_ec;
+        const bool partial_exists = fs::exists(path_from_utf8(partial_path), partial_ec);
+        if (partial_ec) {
+            all_valid = false;
+            LOG(ERROR, "ModelManager") << "Could not check partial file: " << file.name
+                                       << ".partial (" << partial_ec.message() << ")" << std::endl;
+            continue;
+        }
+        if (partial_exists) {
             if (safe_exists(path_from_utf8(expected_path))) {
                 LOG(INFO, "ModelManager")
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;

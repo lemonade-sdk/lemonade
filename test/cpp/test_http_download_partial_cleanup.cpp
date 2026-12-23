@@ -150,18 +150,22 @@ int main() {
     DownloadOptions slow_retry = options;
     slow_retry.initial_retry_delay_ms = 5000;
     slow_retry.max_retry_delay_ms = 5000;
-    const auto cancel_after = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    lemon::utils::CancelToken cancel_in_backoff;
-    cancel_in_backoff.should_cancel = [cancel_after] {
-        return std::chrono::steady_clock::now() >= cancel_after;
-    };
     for (const bool resume : {false, true}) {
         slow_retry.resume_partial = resume;
         const std::string target = (dir / (resume ? "keep.bin" : "drop.bin")).string();
+        const auto started = std::chrono::steady_clock::now();
+        lemon::utils::CancelToken cancel_in_backoff;
+        cancel_in_backoff.should_cancel = [started] {
+            return std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(500);
+        };
         const auto cancelled = HttpClient::download_file(
             url, target, nullptr, {}, slow_retry, HttpSecurityPolicy::AllowInsecureHttp,
             cancel_in_backoff);
         check(cancelled.cancelled, "a cancelled download reports the cancellation");
+        check(std::chrono::steady_clock::now() - started < std::chrono::seconds(4),
+              "a cancel does not wait out the retry backoff");
+        check(fs::exists(target + ".partial") == resume,
+              "the cancelled partial stays only when it can be resumed");
         check(cancelled.can_resume == resume,
               "a cancelled download offers a resume only when partials are kept");
     }
