@@ -2825,6 +2825,26 @@ if(BUILD_TESTING AND EXISTS "${_LATEST_FALLBACK_TEST_SRC}")
     add_cpp_ci_test(LatestVersionFallbackTest CI ON COMMAND test_latest_version_fallback)
 endif()
 
+# Pure container-version policy test (lemon::resolve_container_pin). Header-only
+# logic, so the test links nothing beyond the standard library: it decides which
+# "<tag>@<digest>" a container backend runs on from the flag, the *_bin value,
+# backend_versions.json, version.txt and the registry's answer.
+set(_CONTAINER_VERSION_POLICY_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_container_version_policy.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_CONTAINER_VERSION_POLICY_TEST_SRC}")
+    add_executable(test_container_version_policy
+        test/cpp/test_container_version_policy.cpp
+    )
+    target_include_directories(test_container_version_policy PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+
+    include(CTest)
+    add_cpp_ci_test(ContainerVersionPolicyTest CI ON COMMAND test_container_version_policy)
+endif()
+
 # Label-to-deployment-mode mapping (lemon::get_model_type_from_labels). Header-only,
 # so the test links nothing beyond the standard library.
 set(_MODEL_TYPE_CLASSIFIER_TEST_SRC

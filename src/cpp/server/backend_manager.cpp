@@ -11,6 +11,7 @@
 #include "lemon/server/download_manager.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/container_manager.h"
+#include "lemon/utils/container_registry.h"
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
@@ -216,7 +217,7 @@ void install_container_backend(const std::string& recipe, const std::string& bac
                                  ", which is not one Lemonade pulls container backends from");
     }
 
-    const std::string pin = backends::BackendUtils::get_backend_version(recipe, backend);
+    const std::string pin = backends::BackendUtils::get_effective_container_pin(recipe, backend);
     const std::string image = backends::BackendUtils::get_backend_image(recipe, backend);
     const fs::path version_file = container_version_file(recipe, backend);
     const std::string installed_pin = read_version_file(version_file);
@@ -741,6 +742,30 @@ std::string BackendManager::get_or_resolve_latest_tag(const std::string& recipe,
                                                        const std::string& backend) {
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
+        // A container backend publishes versions as image tags in its registry.
+        if (auto* policy = backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
+            // Cached like a GitHub "latest": resolved once per process, so a
+            // status poll does not page through the registry every time.
+            const std::string cache_key = "image:" + policy->image;
+            {
+                std::lock_guard<std::mutex> lock(latest_version_cache_mutex_);
+                const auto it = latest_version_cache_.find(cache_key);
+                if (it != latest_version_cache_.end()) return it->second;
+            }
+            try {
+                const auto image = utils::ContainerRegistry::parse_image(policy->image);
+                if (!image) return "";
+                const std::string tag = utils::ContainerRegistry::newest_tag(
+                    utils::ContainerRegistry().list_tags(*image));
+                std::lock_guard<std::mutex> lock(latest_version_cache_mutex_);
+                latest_version_cache_[cache_key] = tag;
+                return tag;
+            } catch (const std::exception& e) {
+                LOG(WARNING, "BackendManager") << "latest tag for " << recipe << ":"
+                                               << resolved_backend << ": " << e.what() << std::endl;
+                return "";
+            }
+        }
         auto* spec = backends::try_get_spec_for_recipe(recipe);
         if (!spec || !spec->install_params_fn) return "";
         std::string pinned = get_version_from_config(recipe, resolved_backend);

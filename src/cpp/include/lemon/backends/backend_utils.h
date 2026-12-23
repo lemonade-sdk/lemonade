@@ -328,8 +328,27 @@ namespace lemon::backends {
         /** The backend's container policy, or nullptr when it does not run from an image. */
         static const ContainerPolicy* get_container_policy(const std::string& recipe, const std::string& backend);
 
-        /** "<image>@<digest>" for a container backend: its descriptor's image and the digest its backend_versions.json pin names. Throws when the backend has no container policy or no valid pin. */
+        /** "<image>@<digest>" for a container backend: its descriptor's image and the digest of its pin in effect. See get_effective_container_pin(). Throws when the backend has no container policy or no usable pin. */
         static std::string get_backend_image(const std::string& recipe, const std::string& backend);
+
+        /**
+         * The container pin in effect: the digest pin in backend_versions.json,
+         * or — only while custom_backend_versions is on — the user's *_bin
+         * selection ("latest" or an image tag) resolved to "<tag>@<digest>"
+         * through the registry. A selection is resolved once per lemond
+         * process, like a native backend's "latest"; a registry that cannot be
+         * reached falls back to an installed pin naming the same tag. Throws
+         * for a non-container backend, a path selection, or an unresolvable
+         * selection with nothing installed.
+         */
+        static std::string get_effective_container_pin(const std::string& recipe,
+                                                       const std::string& backend);
+
+        /** The tags the container backend's registry image publishes, newest first.
+         *  Throws when the backend has no container policy or the registry cannot
+         *  be read. */
+        static std::vector<std::string> list_container_versions(const std::string& recipe,
+                                                                const std::string& backend);
 
         /** The image get_backend_image() gave at install time, or "" when none is installed. */
         static std::string get_installed_backend_image(const std::string& recipe, const std::string& backend);

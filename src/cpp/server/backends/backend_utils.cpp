@@ -1,4 +1,5 @@
 #include "lemon/backends/backend_utils.h"
+#include "lemon/backend_version_policy.h"
 #include "lemon/backends/install_staging.h"
 #include "lemon/error_types.h"
 #include "lemon/runtime_config.h"
@@ -9,6 +10,7 @@
 #include "lemon/models/download_progress.h"
 
 #include "lemon/utils/archive_platform.h"
+#include "lemon/utils/container_registry.h"
 #include "lemon/utils/github_api.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
@@ -789,13 +791,120 @@ namespace lemon::backends {
         if (!policy) {
             throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
         }
-        const std::string pin = get_backend_version(recipe, backend);
+        const std::string pin = get_effective_container_pin(recipe, backend);
         const auto parsed = parse_container_pin(pin);
         if (!parsed) {
             throw std::runtime_error("backend_versions.json pins " + recipe + ":" + backend +
                                      " to '" + pin + "', which is not <tag>@sha256:<digest>");
         }
         return policy->image + "@" + parsed->digest;
+    }
+
+    namespace {
+
+    // A custom container version is resolved once per lemond process, mirroring
+    // how a native backend resolves "latest" once; restart to re-resolve.
+    std::mutex custom_pin_cache_mutex;
+    std::map<std::string, std::string> custom_pin_cache;  // "<image>|<selection>" -> pin
+
+    std::string installed_container_pin(const std::string& recipe, const std::string& backend) {
+        std::ifstream file(fs::path(BackendUtils::get_install_directory(recipe, backend)) /
+                           "version.txt");
+        std::string pin;
+        std::getline(file, pin);
+        return pin.substr(0, pin.find_last_not_of(" \t\r\n") + 1);
+    }
+
+    }  // namespace
+
+    std::string BackendUtils::get_effective_container_pin(const std::string& recipe,
+                                                          const std::string& backend) {
+        const ContainerPolicy* policy = get_container_policy(recipe, backend);
+        if (!policy) {
+            throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
+        }
+        const std::string builtin = get_backend_version(recipe, backend);
+        auto* cfg = RuntimeConfig::global();
+        const bool custom_allowed = cfg && cfg->custom_backend_versions();
+        const std::string selection =
+            custom_allowed ? get_bin_config_value(recipe, backend) : "";
+        if (!custom_allowed || selection.empty() || selection == "builtin") {
+            return builtin;  // The default pin: no registry round trip.
+        }
+
+        const bool is_path = utils::looks_like_path(selection);
+        const std::string cache_key = policy->image + "|" + selection;
+        if (!is_path) {
+            std::lock_guard<std::mutex> lock(custom_pin_cache_mutex);
+            const auto cached = custom_pin_cache.find(cache_key);
+            if (cached != custom_pin_cache.end()) {
+                return cached->second;
+            }
+        }
+
+        // Gather what the registry says about the requested tag; a selection of
+        // "latest" names the newest published tag.
+        std::string resolved;
+        std::string resolution_error;
+        if (is_path) {
+            // The policy reports the path error; nothing to resolve.
+        } else if (cfg->offline() || cfg->no_fetch_executables()) {
+            resolution_error = cfg->offline() ? "offline mode"
+                                              : "fetching executable artifacts is disabled";
+        } else {
+            try {
+                utils::ContainerRegistry registry;
+                const auto image = utils::ContainerRegistry::parse_image(policy->image);
+                if (!image) {
+                    throw std::runtime_error(policy->image + " is not a <registry>/<repository> "
+                                             "reference");
+                }
+                std::string tag = selection;
+                if (tag == "latest") {
+                    tag = utils::ContainerRegistry::newest_tag(registry.list_tags(*image));
+                    if (tag.empty()) {
+                        throw std::runtime_error("the registry publishes no tags for " +
+                                                 policy->image);
+                    }
+                }
+                resolved = tag + "@" + registry.digest(*image, tag);
+            } catch (const std::exception& e) {
+                resolution_error = e.what();
+            }
+        }
+
+        const std::string installed = installed_container_pin(recipe, backend);
+        const ContainerPinResolution resolution = resolve_container_pin(
+            recipe, backend, custom_allowed, selection, is_path, builtin, installed, resolved,
+            resolution_error);
+        if (!resolution.error.empty()) {
+            throw std::runtime_error(resolution.error);
+        }
+        if (resolution.used_installed_fallback) {
+            LOG(WARNING, "BackendUtils") << "could not resolve " << recipe << ":" << backend
+                                         << " version '" << selection << "' (" << resolution_error
+                                         << "); using installed version "
+                                         << container_pin_tag(installed) << std::endl;
+        } else {
+            // Only a live digest is cached, so a later run can retry a registry
+            // that was briefly unreachable.
+            std::lock_guard<std::mutex> lock(custom_pin_cache_mutex);
+            custom_pin_cache[cache_key] = resolution.pin;
+        }
+        return resolution.pin;
+    }
+
+    std::vector<std::string> BackendUtils::list_container_versions(const std::string& recipe,
+                                                                   const std::string& backend) {
+        const ContainerPolicy* policy = get_container_policy(recipe, backend);
+        if (!policy) {
+            throw std::runtime_error(recipe + ":" + backend + " is not a container backend");
+        }
+        const auto image = utils::ContainerRegistry::parse_image(policy->image);
+        if (!image) {
+            throw std::runtime_error(policy->image + " is not a <registry>/<repository> reference");
+        }
+        return utils::ContainerRegistry().list_tags(*image);
     }
 
     std::string BackendUtils::get_installed_backend_image(const std::string& recipe,
