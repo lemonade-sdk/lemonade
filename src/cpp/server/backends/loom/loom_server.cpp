@@ -585,15 +585,20 @@ InstallParams LoomServer::get_install_params(const std::string& backend, const s
     }
     const std::string wheel_version = version.rfind('v', 0) == 0 ? version.substr(1) : version;
     InstallParams params;
+#if defined(__APPLE__) && defined(__aarch64__)
+    params.repo = "lemonade-sdk/loom-serve-mac";
+    params.filename = "loom-serve-" + wheel_version + "-darwin_arm64.zip";
+#elif defined(_WIN32)
     params.repo = "ROCm/hrx-system";
-#if defined(_WIN32)
     params.filename = "hrx_loom-" + wheel_version + "-py3-none-win_amd64.whl";
-#elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
-    params.filename = "hrx_loom-" + wheel_version + "-py3-none-manylinux_2_39_x86_64.whl";
-#else
-    throw std::runtime_error("Loom is available on Windows and Linux x86-64 only");
-#endif
     params.archive_subdir = "hrx_loom-" + wheel_version + ".data/scripts";
+#elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
+    params.repo = "ROCm/hrx-system";
+    params.filename = "hrx_loom-" + wheel_version + "-py3-none-manylinux_2_39_x86_64.whl";
+    params.archive_subdir = "hrx_loom-" + wheel_version + ".data/scripts";
+#else
+    throw std::runtime_error("Loom is available on Windows, Linux x86-64, and macOS Apple Silicon only");
+#endif
     return params;
 }
 
@@ -811,6 +816,16 @@ void LoomServer::load(const std::string& model_name, const ModelInfo& model_info
         LOG(INFO, "Loom") << "Binding loom-serve to " << selection.target << " via "
                           << gpu_assignment.assignment << std::endl;
     }
+#ifdef __APPLE__
+    {
+        std::string fallback_path = "/Library/MacAMDGPU/runtime:/usr/local/lib";
+        if (const char* existing = std::getenv("DYLD_FALLBACK_LIBRARY_PATH");
+            existing != nullptr && existing[0] != '\0') {
+            fallback_path += std::string(":") + existing;
+        }
+        command.env.push_back({"DYLD_FALLBACK_LIBRARY_PATH", std::move(fallback_path)});
+    }
+#endif
     command.args = loom::build_server_argv(utils::path_to_utf8(dir), port_, quick_start.preset,
                                            serve_args, loom_args, quick_start.device_query);
     // parallel_requests runs a deployment that references the bundle's card

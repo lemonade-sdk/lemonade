@@ -4206,13 +4206,6 @@ GPUInfo MacOSSystemInfo::get_amd_igpu_device() {
     return gpu;
 }
 
-std::vector<GPUInfo> MacOSSystemInfo::get_amd_dgpu_devices() {
-    GPUInfo gpu;
-    gpu.available = false;
-    gpu.error = "AMD discrete GPUs not detected on macOS";
-    return {gpu};
-}
-
 std::vector<GPUInfo> MacOSSystemInfo::get_nvidia_gpu_devices() {
     GPUInfo gpu;
     gpu.available = false;

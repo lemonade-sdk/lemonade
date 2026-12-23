@@ -1455,6 +1455,7 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(lemonade-server-core PUBLIC
         "-framework Metal"
+        "-framework IOKit"
         "-framework Foundation"
         "-framework CoreServices"
         "-lobjc"
