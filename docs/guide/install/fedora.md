@@ -1,6 +1,6 @@
 ## Fedora Installation
 
-Lemonade is packaged for Fedora 43 and newer.
+Lemonade is packaged for Fedora 44 and newer.
 
 Install from [Copr](https://copr.fedorainfracloud.org/coprs/g/lemonade-server/lemonade):
 

@@ -279,16 +279,12 @@ cpack -G RPM
 **Package Output:**
 
 Creates `lemonade-server-<VERSION>.x86_64.rpm` (e.g., `lemonade-server-9.1.2.x86_64.rpm`).
-The CI release pipeline builds two variants — `-fc43` and `-fc44` — and renames them
-accordingly. Resources are installed the same as the .deb package above.
+The CI release pipeline builds the `-fc44` variant. Resources are installed the
+same as the .deb package above.
 
 **Installation:**
 
 ```bash
-# Fedora 43
-sudo dnf install ./lemonade-server-<VERSION>-fc43.x86_64.rpm
-
-# Fedora 44
 sudo dnf install ./lemonade-server-<VERSION>-fc44.x86_64.rpm
 ```
 

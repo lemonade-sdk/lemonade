@@ -31,7 +31,7 @@ On tag push, `.github/workflows/copr-rpm.yml` builds and uploads packages:
 2. The workflow renders `contrib/rpm/lemonade.spec.in` into `dist/lemonade.spec`,
    substituting the tag version and build date for `@@RPM_VERSION@@` and
    `@@RPM_DATE@@`.
-3. One source RPM is built per distro family (Fedora 43/44/45, Fedora rawhide,
+3. One source RPM is built per distro family (Fedora 44/45, Fedora rawhide,
    EPEL 10) so each carries the correct dist tag.
 4. Each source RPM is submitted to the `@lemonade-server/lemonade` project for
    the matching x86_64 and aarch64 chroots, with a 12-hour build timeout.
