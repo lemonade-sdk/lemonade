@@ -298,6 +298,8 @@ const ZH_CN: Record<string, string> = {
   'Resume': '继续',
   'Something went wrong': '出现问题',
   'Send': '发送',
+  'Interrupt and continue': '中断并继续',
+  'Interrupted': '已中断',
   'Copy': '复制',
   'Save': '保存',
   'Save & resend': '保存并重新发送',
