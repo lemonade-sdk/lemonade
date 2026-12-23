@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
+#include <string>
 #include <utility>
 
 namespace lemon {
@@ -42,7 +44,7 @@ std::size_t CloudRows::refresh(const std::string& provider,
     std::lock_guard<std::mutex> lock(refresh_mutex_);
     if (latest_refresh_[provider] != ticket) {
         LOG(INFO, "CloudRows") << "Dropped a listing for provider '" << provider
-                               << "' that a later refresh overtook" << std::endl;
+                               << "' that a later refresh or an eviction overtook" << std::endl;
         return count(provider);
     }
 
@@ -54,8 +56,8 @@ std::size_t CloudRows::refresh(const std::string& provider,
     for (auto it = write.draft().begin(); it != write.draft().end();) {
         if (it->second.recipe == kCloudRecipe && it->second.cloud_provider == provider) {
             // A row a build published, such as the one a restart brings back, was never
-            // seen by a refresh. An id already remembered is the older one and stays.
-            last_checkpoints_.try_emplace(it->first, it->second.checkpoint());
+            // seen by a refresh, and a model may have been loaded under either id.
+            bound_checkpoints_[it->first].insert(it->second.checkpoint());
             it = write.draft().erase(it);
         } else {
             ++it;
@@ -85,13 +87,14 @@ std::size_t CloudRows::refresh(const std::string& provider,
             continue;
         }
         ++added;
-        const auto [bound, first_time] =
-            last_checkpoints_.try_emplace(it->first, it->second.checkpoint());
-        if (!first_time && bound->second != it->second.checkpoint()) {
-            bound->second = it->second.checkpoint();
-            if (rebound != nullptr) {
-                rebound->push_back(it->first);
-            }
+        const std::string checkpoint = it->second.checkpoint();
+        std::set<std::string>& bound = bound_checkpoints_[it->first];
+        const bool moved = std::any_of(bound.begin(), bound.end(), [&](const std::string& id) {
+            return id != checkpoint;
+        });
+        bound = {checkpoint};
+        if (moved && rebound != nullptr) {
+            rebound->push_back(it->first);
         }
     }
 
@@ -105,11 +108,14 @@ std::size_t CloudRows::evict(const std::string& provider) {
     if (provider.empty()) return 0;
     // Same order as refresh(): the remembered ids first, then the store.
     std::lock_guard<std::mutex> lock(refresh_mutex_);
+    // A listing asked for before the eviction saw the provider as it was, and must not
+    // bring the rows back when it returns.
+    ++latest_refresh_[provider];
     ModelStore::Write write(store_);
     size_t removed = 0;
     for (auto it = write.draft().begin(); it != write.draft().end();) {
         if (it->second.recipe == kCloudRecipe && it->second.cloud_provider == provider) {
-            last_checkpoints_.try_emplace(it->first, it->second.checkpoint());
+            bound_checkpoints_[it->first].insert(it->second.checkpoint());
             it = write.draft().erase(it);
             ++removed;
         } else {

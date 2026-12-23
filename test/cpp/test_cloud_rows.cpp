@@ -256,6 +256,50 @@ static void test_a_changed_upstream_id_is_named_after_a_build() {
     }
 }
 
+// A build can publish another id between two refreshes that agree with each other, and
+// a model loaded in between forwards the build's id.
+static void test_a_build_between_two_refreshes_is_not_forgotten() {
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows rows(store, [](const std::string&) {
+        return std::vector<ModelInfo>{listed_as("kept", "p1", "kept-id"),
+                                      listed_as("moved", "p1", "first-id")};
+    });
+
+    rows.refresh("p1");
+    publish(store, {{"kept", listed_as("kept", "p1", "kept-id")},
+                    {"moved", listed_as("moved", "p1", "build-id")}});
+
+    std::vector<std::string> rebound;
+    rows.refresh("p1", &rebound);
+    check("an id a build published in between is compared too",
+          rebound == std::vector<std::string>{"moved"});
+
+    rebound.clear();
+    rows.refresh("p1", &rebound);
+    check("and once reported it is not reported again", rebound.empty());
+}
+
+// Clearing a key evicts; a listing asked for with the old key can still be on its way.
+static void test_a_listing_that_returns_after_an_eviction_publishes_nothing() {
+    lemon::models::AliasManager aliases{""};
+    ModelStore store{aliases};
+    CloudRows* self = nullptr;
+    size_t calls = 0;
+    CloudRows rows(store, [&self, &calls](const std::string& provider) {
+        if (calls++ == 0) {
+            self->evict(provider);
+        }
+        return std::vector<ModelInfo>{listed("stale", "p1")};
+    });
+    self = &rows;
+
+    check("a listing an eviction overtook publishes nothing",
+          rows.refresh("p1") == 0 && store.read()->find("stale") == nullptr);
+    check("the refresh after the eviction publishes as usual",
+          rows.refresh("p1") == 1 && store.read()->find("stale") != nullptr);
+}
+
 int main() {
     test_refresh_reseeds_one_provider();
     test_refresh_leaves_everyone_else_alone();
@@ -267,6 +311,8 @@ int main() {
     test_refresh_names_what_changed_upstream_id();
     test_a_changed_upstream_id_is_named_across_an_eviction();
     test_a_changed_upstream_id_is_named_after_a_build();
+    test_a_build_between_two_refreshes_is_not_forgotten();
+    test_a_listing_that_returns_after_an_eviction_publishes_nothing();
 
     if (g_failures != 0) {
         std::printf("\n%d check(s) failed\n", g_failures);
