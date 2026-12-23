@@ -37,6 +37,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -534,7 +535,10 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         manifest["files"].push_back(std::move(entry));
     }
 
-    if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
+    if (!refreshing) {
+        std::lock_guard<std::mutex> guard(manifest_mutex_);
+        save_json_atomic(path_to_utf8(manifest_path), manifest);
+    }
     bool client_gone = false;
     DownloadProgressCallback tracked_progress;
     if (progress_callback) {
@@ -603,13 +607,16 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             }
             // A collection refresh writes this path outside the pull lock; its marker
             // is not this pull's to clear.
-            if (planned_files_intact &&
-                load_optional_json(path_to_utf8(manifest_path)) == manifest) {
-                std::error_code manifest_ec;
-                if (fs::remove(manifest_path, manifest_ec); !manifest_ec) {
-                    deps_.store->invalidate();
+            bool manifest_cleared = false;
+            if (planned_files_intact) {
+                std::lock_guard<std::mutex> guard(manifest_mutex_);
+                if (load_optional_json(path_to_utf8(manifest_path)) == manifest) {
+                    std::error_code manifest_ec;
+                    fs::remove(manifest_path, manifest_ec);
+                    manifest_cleared = !manifest_ec;
                 }
             }
+            if (manifest_cleared) deps_.store->invalidate();
         }
         throw;
     }
