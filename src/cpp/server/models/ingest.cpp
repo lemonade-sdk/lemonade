@@ -28,13 +28,16 @@
 #include <lemon/system_info.h>
 #include <lemon/utils/aixlog.hpp>
 #include <lemon/utils/backend_args.h>
+#include <lemon/utils/http_client.h>
 #include <lemon/utils/json_file.h>
+#include <lemon/utils/json_utils.h>
 #include <lemon/utils/path_utils.h>
 #include <lemon/utils/safe_fs.h>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
@@ -47,6 +50,103 @@ using namespace lemon::utils;
 
 namespace lemon {
 namespace models {
+
+namespace {
+
+// The cached attestation is only an optimization for an already hashed file.
+// A missing/changed metadata entry always falls back to a full digest check.
+bool verified_file_metadata(const fs::path& path, std::uintmax_t& size,
+                            std::string& mtime_ticks) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) return false;
+    size = fs::file_size(path, ec);
+    if (ec) return false;
+    const auto mtime = fs::last_write_time(path, ec);
+    if (ec) return false;
+    // Preserve subsecond precision without overflowing an epoch-relative int64.
+    mtime_ticks = file_time_cache_stamp(mtime);
+    return true;
+}
+
+// Null when the file cannot be attested.
+json verified_file_entry(const fs::path& path, const std::string& algorithm,
+                         const std::string& hash) {
+    std::uintmax_t size = 0;
+    std::string mtime_ticks;
+    if (safe_exists(path_from_utf8(path_to_utf8(path) + ".partial")) ||
+        !verified_file_metadata(path, size, mtime_ticks)) {
+        return nullptr;
+    }
+    return {
+        {"path", path_to_utf8(path.lexically_normal())},
+        {"algorithm", algorithm},
+        {"hash", hash},
+        {"size", size},
+        {"mtime_ticks", mtime_ticks},
+    };
+}
+
+constexpr char kRegistryProvenance[] = ".lemonade_registry.json";
+// A self-managed bundle has no registry provenance to keep its attestations in.
+constexpr char kBundleVerification[] = ".lemonade_verified.json";
+
+json verified_registry_files(const fs::path& cache, const char* file_name) {
+    const fs::path provenance = cache / file_name;
+    if (!safe_exists(provenance)) return json::object();
+    try {
+        const json state = JsonUtils::load_from_file(path_to_utf8(provenance));
+        if (state.contains("verified_files") && state["verified_files"].is_object()) {
+            return state["verified_files"];
+        }
+    } catch (const std::exception&) {
+        // Fail closed: a missing/corrupt cache merely costs one hash scan.
+    }
+    return json::object();
+}
+
+bool registry_verification_matches(const fs::path& path, const std::string& name,
+                                   const std::string& algorithm, const std::string& hash,
+                                   const json& verified_files) {
+    const auto it = verified_files.find(name);
+    if (it == verified_files.end() || !it->is_object()) return false;
+    const json& prior = *it;
+    auto equals_string = [&](const char* key, const std::string& expected) {
+        const auto field = prior.find(key);
+        return field != prior.end() && field->is_string() &&
+               field->get<std::string>() == expected;
+    };
+    if (!equals_string("algorithm", algorithm) || !equals_string("hash", hash) ||
+        !equals_string("path", path_to_utf8(path.lexically_normal()))) return false;
+    if (!prior.contains("size") || !prior["size"].is_number_unsigned() ||
+        !prior.contains("mtime_ticks") || !prior["mtime_ticks"].is_string()) return false;
+    if (safe_exists(path_from_utf8(path_to_utf8(path) + ".partial"))) return false;
+    std::uintmax_t size = 0;
+    std::string mtime_ticks;
+    return verified_file_metadata(path, size, mtime_ticks) &&
+           size == prior["size"].get<std::uintmax_t>() &&
+           mtime_ticks == prior["mtime_ticks"].get<std::string>();
+}
+
+bool is_http_download(const std::string& url) {
+    return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
+}
+
+// A pull plans every file of its bundle, so the new attestations replace the old ones.
+void record_bundle_verification(const fs::path& cache, const json& updates) {
+    json files = json::object();
+    for (const auto& [name, entry] : updates.items()) {
+        if (!entry.is_null()) files[name] = entry;
+    }
+    try {
+        save_json_atomic(path_to_utf8(cache / kBundleVerification),
+                         {{"verified_files", std::move(files)}});
+    } catch (const std::exception& error) {
+        LOG(DEBUG, "ModelManager") << "The next pull verifies this bundle again: " << error.what()
+                                   << std::endl;
+    }
+}
+
+}  // namespace
 
 ModelIngest::ModelIngest(Deps deps) : deps_(std::move(deps)) {
     collections_ = std::make_unique<IngestCollections>(deps_, *this);
@@ -383,6 +483,33 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         repo_download_paths[repo_id] = snapshot;
     }
 
+    std::map<std::string, json> verified_by_repo;
+    std::map<std::string, json> verified_updates_by_repo;
+    for (const auto& repo_id : repo_ids) {
+        verified_by_repo.emplace(repo_id, verified_registry_files(
+            repo_cache_paths.at(repo_id), provider ? kBundleVerification : kRegistryProvenance));
+        verified_updates_by_repo.emplace(repo_id, json::object());
+    }
+    const DigestCheck verify_digest = [&](const std::string& name, const fs::path& path,
+                                          const std::string& algorithm, const std::string& hash,
+                                          std::string& error, bool* mismatch) {
+        json& updates = verified_updates_by_repo.at(main_repo_id);
+        const json& prior = verified_by_repo.at(main_repo_id);
+        if (registry_verification_matches(path, name, algorithm, hash, updates)) return true;
+        if (registry_verification_matches(path, name, algorithm, hash, prior)) {
+            updates[name] = prior.at(name);
+            return true;
+        }
+        const json before = verified_file_entry(path, algorithm, hash);
+        if (!HttpClient::verify_file_digest(path_to_utf8(path), algorithm, hash, error, cancel,
+                                            mismatch)) {
+            return false;
+        }
+        // A file written to while it was read keeps no attestation.
+        updates[name] = verified_file_entry(path, algorithm, hash) == before ? before : json();
+        return true;
+    };
+
     const auto& snapshot = repo_snapshot_paths.at(main_repo_id);
     const fs::path target = path_from_utf8(snapshot);
     const fs::path manifest_path = target / kDownloadManifest;
@@ -395,7 +522,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             repository, listings.at(main_repo_id), snapshot,
             info.resolved_path(),
             repo_cache_paths.at(main_repo_id) == cache_root / repository.cache_dir_name(main_repo_id),
-            cancel};
+            cancel, verify_digest};
         const auto reserve_target = [&](const DownloadFile& file) {
             auto root = file.name.substr(0, file.name.find_first_of("/\\"));
             std::transform(root.begin(), root.end(), root.begin(),
@@ -529,15 +656,53 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 {"algorithm", planned.file.expected_hash_algorithm},
                 {"value", planned.file.expected_hash}
             };
+            // A snapshot with unchanged remote artifacts is NOT evidence that
+            // the local bytes were ever verified. Only attested files skip.
+            const fs::path existing = path_from_utf8(planned.file.download_path) /
+                                      path_from_utf8(planned.file.name);
+            if (is_http_download(planned.file.url) &&
+                registry_verification_matches(existing, planned.file.name,
+                    planned.file.expected_hash_algorithm, planned.file.expected_hash,
+                    verified_by_repo.at(planned.repo_id))) {
+                entry["verify_existing_hash"] = false;
+                const json& cached = verified_by_repo.at(planned.repo_id).at(planned.file.name);
+                entry["verified_existing_size"] = cached.at("size");
+                entry["verified_existing_mtime_ticks"] = cached.at("mtime_ticks");
+                LOG(DEBUG, "ModelManager") << "Skipping repeat hash scan for: "
+                                            << planned.file.name << std::endl;
+            }
         }
         manifest["files"].push_back(std::move(entry));
     }
 
+    // Capture the file's verified state before the next transfer can change it.
+    const auto file_completed = [&](const DownloadFile& file, std::size_t index,
+                                    std::uint64_t bytes_moved) {
+        const PlannedFile& planned = selected.at(index);
+        if (planned.file.name != file.name ||
+            planned.file.download_path != file.download_path ||
+            planned.file.expected_hash != file.expected_hash) {
+            throw std::logic_error("Download plan changed during verification");
+        }
+        json& updates = verified_updates_by_repo.at(planned.repo_id);
+        const fs::path path = path_from_utf8(file.download_path) / path_from_utf8(file.name);
+        // HTTP checks the digest of a file it finds in place. A local copy does not.
+        const bool digest_checked = !file.expected_hash.empty() &&
+                                    (is_http_download(file.url) || bytes_moved > 0);
+        if (digest_checked) {
+            updates[file.name] =
+                verified_file_entry(path, file.expected_hash_algorithm, file.expected_hash);
+        } else if (!registry_verification_matches(path, file.name, file.expected_hash_algorithm,
+                                                  file.expected_hash, updates)) {
+            updates[file.name] = nullptr;
+        }
+    };
+
     if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
-    download_from_manifest(manifest, headers, progress_callback, cancel);
+    download_from_manifest(manifest, headers, progress_callback, cancel, file_completed);
     if (provider) {
         try {
-            provider->verify(snapshot, cancel);
+            provider->verify(snapshot, verify_digest);
         } catch (const ArtifactIntegrityError&) {
             if (refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
             throw;
@@ -561,7 +726,10 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         }
 
         // For self-managed bundles the active snapshot already identifies the processed revision.
-        if (provider) continue;
+        if (provider) {
+            record_bundle_verification(cache_path, verified_updates_by_repo.at(repo_id));
+            continue;
+        }
 
         const RepoListing& listing = listings.at(repo_id);
         std::string checkpoint_type = "main";
@@ -579,6 +747,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             listing.download_revision,
             active_snapshot_id,
             snapshot_id,
+            verified_updates_by_repo.at(repo_id),
         }, checkpoint_type);
     }
 
@@ -636,10 +805,11 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
 void ModelIngest::download_from_manifest(const json& manifest,
                                          std::map<std::string, std::string>& headers,
                                          DownloadProgressCallback progress_callback,
-                                         const utils::CancelToken& cancel) const {
+                                         const utils::CancelToken& cancel,
+                                         const FileCompletedCallback& file_completed) const {
     const DownloadPlan plan = download_plan_from_manifest(manifest);
     ArtifactTransfer transfer = ArtifactTransfer::with_default_transfers();
-    transfer.execute(plan, headers, progress_callback, cancel);
+    transfer.execute(plan, headers, progress_callback, cancel, file_completed);
 }
 
 
