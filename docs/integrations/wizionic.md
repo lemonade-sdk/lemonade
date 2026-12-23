@@ -45,7 +45,7 @@ Wizionic can install Lemonade during first-run setup, or connect to a server you
 2. Select **Run setup wizard**.
 3. Under **Lemonade**, keep **Install Lemonade and configure Wizionic to use it** selected. If Lemonade is already installed, the checkbox reads **Configure Wizionic to use the existing Lemonade server**.
 4. Choose the models to pull. By default some smaller models are selected that will run on most computers.
-5. Scroll down and click Finish
+5. Scroll down and select **Finish**.
 
 ![Wizionic setup wizard showing the Local AI step with Home Assistant and Lemonade options](https://raw.githubusercontent.com/Wizionic/wizionic/main/wwwroot/screenshots/LemonadeSetup.png)
 
@@ -73,7 +73,7 @@ A model profile selects which model handles each modality. In **Settings → Cha
 | Profile Field | Example |
 |---------------|---------|
 | Routing (optional override) | `Wizionic3.5-0.8B-router-Q5_K_M` |
-| Chat | `NemoChonk-Nano-95B-A7B-Preview-Loom` |
+| Chat | `Mistral-5-Nano-95B-A7B-Loom` |
 | Vision | None - only the chat model's vision |
 | Image generation | `Flux-2-Klein-9B-GGUF` |
 | Image edit | `Flux-2-Klein-9B-GGUF` |
@@ -89,14 +89,14 @@ The **Voice** list includes selectable voices.
 
 ## Verify
 
-1. Open **Chat**, select the **Lemonade** profile at the top of the chat input menu, select the sparkle menu next to that to see what the Profile supports.
+1. Open **Chat**, select the **Lemonade** profile in the chat composer, then select the sparkle (**Profile supports**) button next to it.
 ![Profile supports menu showing Tools, image, 3D, video, music & SFX, TTS, and STT](https://raw.githubusercontent.com/Wizionic/wizionic/main/wwwroot/screenshots/ChatDialogModalities.png)
 
 2. Ask a simple question in chat to verify you receive a response.
 3. Use the sparkle (Profile supports) menu to edit an image, Generate music, sound effects, text to speech or other modalities the Lemonade profile supports.
 4. Ask directly in Chat to generate videos or use the other modalities that the Lemonade profile supports.
 
-![Wizionic Lemonade profile showing model selections for chat, vision, image, 3D, music, sound effects, video, speech, and voice](https://raw.githubusercontent.com/Wizionic/wizionic/main/wwwroot/screenshots/Chat.png)
+![Wizionic Chat showing a generated video and a Home Assistant reply](https://raw.githubusercontent.com/Wizionic/wizionic/main/wwwroot/screenshots/Chat.png)
 
 
 ## Optional: Home Assistant
@@ -111,7 +111,7 @@ If you have a Home Assistant install, enable the Home Assistant tool in **Tools*
 
 **A modality is unavailable.** Install a model that supports the modality in Lemonade, select **Refresh Models from Lemonade**, and choose it in the Lemonade profile.
 
-**The web app (PWA) cannot reach Lemonade.**  This only applies to web app at wizionic.com, not the desktop app.  Chrome asks for local network access before an HTTPS page can call `http://localhost`; select **Allow** when prompted. Safari blocks the request as mixed content before any server check, so the origin setting also cannot resolve it there. If Lemonade returns `403 Origin not allowed`, add the Wizionic origin to the running server:
+**The web app (PWA) cannot reach Lemonade.** This applies only to the web app at wizionic.com, not the desktop app. Chrome asks for local network access before an HTTPS page can call `http://localhost`; select **Allow** when prompted. Safari blocks the request as mixed content before any server check, so the origin setting also cannot resolve it there. If Lemonade returns `403 Origin not allowed`, add the Wizionic origin to the running server:
 
 ```bash
 lemonade config set allowed_origins="https://wizionic.com"
