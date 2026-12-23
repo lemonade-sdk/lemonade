@@ -912,26 +912,31 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect.poll(() => loads[0]?.model_name).toBe('Flux-2-Klein-4B-TheNoise');
   });
 
-  test('13c2 — Gufo engine variant retains the vision projector', async ({ page }) => {
+  test('13c2 — engine variants preserve declared companion checkpoints', async ({ page }) => {
     const main = 'org/Qwen4-GGUF:UD-Q4_K_XL';
     const mmproj = 'org/Qwen4-GGUF:mmproj-BF16.gguf';
+    const draft = 'org/Qwen4-Draft-GGUF:Q4_K_M';
     const model = {
       id: 'user.Qwen4-Vision', name: 'user.Qwen4-Vision', recipe: 'llamacpp',
-      checkpoint: main, mmproj, checkpoints: { main, mmproj }, labels: ['chat', 'vision'],
+      checkpoint: main, mmproj, checkpoints: { main, mmproj, draft }, labels: ['chat', 'vision'],
       source: 'huggingface', registry_source: 'huggingface', downloaded: true, user_registered: true,
     };
     const registrations: Record<string, unknown>[] = [];
     await page.route('**/api/v1/health**', route => route.fulfill({
       json: { status: 'ok', version: 'test', all_models_loaded: [] },
     }));
+    const roles = (optional_checkpoints: string[]) => ({ required_checkpoints: ['main'], optional_checkpoints });
+    const chatRecipe = (optional: string[]) => ({
+      default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
+      supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
+      options: [], ...roles(optional),
+    });
     await page.route('**/api/v1/system-info**', route => route.fulfill({
       json: { recipes: {
-        llamacpp: llamacppRecipe(),
-        gufo: {
-          default_backend: 'rocm', selectable_backend: false, uses_ctx_size: true,
-          supported_modes: ['chat'], backends: { rocm: { state: 'installed', version: 'test' } },
-          options: [],
-        },
+        llamacpp: { ...llamacppRecipe(), ...roles(['mmproj', 'draft', 'lora']) },
+        gufo: chatRecipe(['mmproj', 'draft']),
+        rocmfpx: chatRecipe(['mmproj', 'draft']),
+        vllm: chatRecipe([]),
       } },
     }));
     await page.route('**/api/v1/models**', async route => {
@@ -952,13 +957,36 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await page.getByRole('tab', { name: 'Configuration', exact: true }).click();
     await page.getByRole('button', { name: 'Add engine variant', exact: true }).click();
     const form = page.locator('#custom-model-editor-form');
-    const projector = form.getByLabel(/Vision projector \(mmproj\)/);
+    const projector = form.locator('[data-checkpoint-role="mmproj"] input');
+    const drafter = form.locator('[data-checkpoint-role="draft"] input');
+    const recipe = form.getByLabel('Recipe/backend');
+    const save = page.locator('button[form="custom-model-editor-form"]');
     await expect(projector).toHaveValue(mmproj);
-    await form.getByLabel('Recipe/backend').selectOption('gufo');
+    await expect(drafter).toHaveValue(draft);
+    const lora = form.locator('[data-checkpoint-role="lora"] input');
+    await lora.fill('org/Qwen4-Adapter:adapter.gguf');
+    await recipe.selectOption('gufo');
+    await expect(lora).toHaveValue('org/Qwen4-Adapter:adapter.gguf');
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('lora');
+    expect(registrations).toHaveLength(0);
+    await lora.clear();
+    await expect(lora).toHaveCount(0);
+    await recipe.selectOption('vllm');
     await expect(projector).toHaveValue(mmproj);
-    await page.locator('button[form="custom-model-editor-form"]').click();
+    await expect(drafter).toHaveValue(draft);
+    await save.click();
+    await expect(form.locator('#custom-model-editor-error')).toContainText('Selected recipe does not support checkpoint roles:');
+    expect(registrations).toHaveLength(0);
+    for (const target of ['rocmfpx', 'gufo']) {
+      await recipe.selectOption(target);
+      await expect(projector).toHaveValue(mmproj);
+      await expect(drafter).toHaveValue(draft);
+      await expect(projector).toHaveAttribute('aria-invalid', 'false');
+    }
+    await save.click();
     await expect.poll(() => registrations[0]).toMatchObject({
-      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj },
+      recipe: 'gufo', source: 'huggingface', checkpoints: { main, mmproj, draft },
       labels: expect.arrayContaining(['vision']), vision: true,
     });
   });
@@ -1137,6 +1165,65 @@ test.describe('Lemonade UI — Feature Parity', () => {
     await expect(notice).toContainText('External Directory Model is managed in your external models folder. Delete it directly from that folder.');
     await expect(page.getByRole('button', { name: 'Open external models folder for External Directory Model' })).toHaveCount(0);
     expect(deleteRequested).toBe(false);
+  });
+
+  test('Models shows the server’s reason when it refuses to delete a moved Loom bundle', async ({ page }) => {
+    const model = { id: 'Qwen-Loom', name: 'Qwen-Loom', recipe: 'loom', downloaded: true };
+    const reason = 'Cannot delete the Loom bundle for Qwen-Loom: it is stored in extra_models_dir. Delete it manually.';
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/delete', route => route.fulfill({ status: 500, json: { error: reason } }));
+    page.on('dialog', dialog => dialog.accept());
+
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.name }).click();
+    const remove = page.getByRole('button', { name: 'Delete downloaded files for Qwen-Loom' });
+    await remove.click();
+    const error = page.locator('.model-detail-panel__error');
+    await expect(error).toHaveText(reason);
+    await expect(remove).toBeEnabled();
+
+    await page.route('**/api/v1/delete', route => route.fulfill({ status: 403, body: '<html>Forbidden</html>' }));
+    await remove.click();
+    await expect(error).toHaveText('Could not delete Qwen-Loom (HTTP 403). Check the server log.');
+
+    await page.route('**/api/v1/delete', route => route.fulfill({ json: { status: 'success' } }));
+    await remove.click();
+    await expect(remove).toBeEnabled();
+    await expect(error).toHaveCount(0);
+  });
+
+  test('A pending delete and its error belong to the connection that started it', async ({ page }) => {
+    const model = { id: 'user.X', name: 'user.X', recipe: 'llamacpp', custom: true, downloaded: true };
+    const requests: Route[] = [];
+    await page.route('**/api/v1/health**', route => route.fulfill({ json: { status: 'ok', all_models_loaded: [] } }));
+    await page.route(/\/api\/v1\/models(?:\?.*)?$/, route => route.fulfill({ json: { data: [model] } }));
+    await page.route('**/api/v1/delete', route => { requests.push(route); });
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto('/');
+    await page.locator('.titlebar__nav').getByText('Models').click();
+    await page.locator('.model-list-panel__list .workspace-list-row').filter({ hasText: model.name }).click();
+    const remove = page.getByRole('button', { name: 'Delete custom model definition for user.X' });
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(remove).toBeDisabled();
+    await page.evaluate(() => {
+      const api = (window as any).apiClient;
+      const original = api.baseUrl;
+      api.baseUrl = 'http://127.0.0.1:55443';
+      api.baseUrl = original;
+    });
+    await expect(remove).toBeEnabled();
+    await remove.click();
+    await expect.poll(() => requests.length).toBe(2);
+    await requests[0].fulfill({ status: 500, json: { error: 'Old connection' } });
+    await expect(remove).toBeDisabled();
+    await requests[1].fulfill({ status: 500, json: { error: 'Current connection' } });
+    const error = page.locator('.model-detail-panel__error');
+    await expect(error).toHaveText('Current connection');
+    await page.evaluate(() => (window as any).apiClient.setSessionApiKey('replacement'));
+    await expect(error).toHaveCount(0);
   });
 
   test('13d — Detail header links the model source and Load applies unsaved settings', async ({ page }) => {

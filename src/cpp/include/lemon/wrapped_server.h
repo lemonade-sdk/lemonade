@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
+#include <vector>
 #include <memory>
 #include <functional>
 #include <chrono>
@@ -83,6 +85,8 @@ struct Telemetry {
 
 class WrappedServer : public ICompletionServer {
 public:
+    // Startup has a deadline; inference does not inherit it.
+    static constexpr long kDefaultStartupTimeoutSeconds = 600;
     WrappedServer(const std::string& server_name, const std::string& log_level,
                   ModelManager* model_manager = nullptr, BackendManager* backend_manager = nullptr)
         : server_name_(server_name), port_(0), log_level_(log_level),
@@ -388,6 +392,10 @@ public:
 
     std::string get_model_name() const { return model_name_; }
     std::string get_checkpoint() const { return checkpoint_; }
+    std::vector<std::string> get_reasoning_effort_levels() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return reasoning_effort_levels_;
+    }
     ModelType get_model_type() const { return model_type_; }
     ResidencyClass get_residency_class() const { return residency_class_; }
     void set_residency_class(ResidencyClass residency_class) { residency_class_ = residency_class; }
@@ -408,6 +416,17 @@ public:
         std::lock_guard<std::mutex> lock(state_mutex_);
         return ctx_size_auto_;
     }
+
+    // Backend variant actually launched, when load() can fall back from an
+    // automatic preference (e.g. loom:system -> loom:hrx).
+    void set_active_backend(std::string backend) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        active_backend_ = std::move(backend);
+    }
+    std::string get_active_backend() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return active_backend_;
+    }
     int get_process_id() const;
     std::vector<std::string> get_launch_command() const;
     int get_backend_port() const;
@@ -415,6 +434,7 @@ public:
     struct ProcessInfo {
         int pid = 0;
         std::vector<std::string> launch_command;
+        bool in_container = false;
     };
     ProcessInfo get_process_info() const;
 
@@ -519,8 +539,14 @@ public:
                                            const std::string& request_body,
                                            httplib::DataSink& sink,
                                            bool sse = true,
-                                           long timeout_seconds = 0,
+                                           long timeout_seconds = utils::HttpClient::kNoTimeout,
                                            TelemetryCallback telemetry_callback = nullptr);
+
+    // Loaded context limit (per sequence/slot where applicable). Zero means unknown.
+    std::int64_t chat_context_capacity() const { return chat_context_capacity_; }
+
+    // parallel::Report::to_json() from the last load; empty when unknown.
+    nlohmann::json parallel_report() const { return parallel_report_; }
 
     // Get the server address
     std::string get_address() const {
@@ -596,7 +622,7 @@ protected:
     // then starts the watchdog. Throws, with the server stopped, when it exits,
     // the load is cancelled or `timeout_seconds` passes first.
     void start_server(std::unique_ptr<ServerProcess> process, const ServerCommand& command,
-                      long timeout_seconds = 600);
+                      long timeout_seconds = kDefaultStartupTimeoutSeconds);
     // Stops the watchdog and the server. Safe to call when nothing is running.
     void stop_server();
 
@@ -619,20 +645,30 @@ protected:
     // Common method to forward requests to the wrapped server (non-streaming)
     json forward_request(const std::string& endpoint,
                          const json& request,
-                         long timeout_seconds = 0);
+                         long timeout_seconds = utils::HttpClient::kNoTimeout);
 
     nlohmann::ordered_json forward_ordered_request(const std::string& endpoint,
                                                    const nlohmann::ordered_json& request,
-                                                   long timeout_seconds = 0);
+                                                   long timeout_seconds = utils::HttpClient::kNoTimeout);
 
     json forward_get_request(const std::string& endpoint, long timeout_seconds = 0);
+
+    // Optional metadata: never initiate watchdog recovery or fail a model load.
+    json read_context_metadata(const std::string& endpoint) const;
 
     // Forward multipart form data to the wrapped server
     json forward_multipart_request(const std::string& endpoint,
                                    const std::vector<utils::MultipartField>& fields,
-                                   long timeout_seconds = 0);
+                                   long timeout_seconds = utils::HttpClient::kNoTimeout);
 
     std::string get_base_url() const;
+
+    // Optional backend metadata is probed once at load, never during health polling.
+    json read_reasoning_metadata(const std::string& path) const;
+    void set_reasoning_effort_levels(std::vector<std::string> levels) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        reasoning_effort_levels_ = std::move(levels);
+    }
 
     json create_watchdog_reset_response() const;
 
@@ -655,7 +691,11 @@ protected:
     DeviceType device_type_ = DEVICE_NONE;
     std::chrono::steady_clock::time_point last_access_time_;
     RecipeOptions recipe_options_;
+    std::vector<std::string> reasoning_effort_levels_;
     bool ctx_size_auto_ = false;
+    std::string active_backend_;
+    std::int64_t chat_context_capacity_ = 0;
+    nlohmann::json parallel_report_ = nlohmann::json::object();
 
     // Busy state tracking (for safe eviction)
     mutable std::mutex state_mutex_;

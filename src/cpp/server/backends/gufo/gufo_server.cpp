@@ -1,11 +1,15 @@
 #include "lemon/backends/gufo/gufo_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
+#include "lemon/error_types.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/gufo/gufo.h"
 #include "lemon/backends/llamacpp/llamacpp_server.h"
 #include "lemon/gguf_reader.h"
+#include "lemon/backends/gufo/reasoning_efforts.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
@@ -26,6 +30,9 @@ namespace {
 
 constexpr const char* kBackend = "rocm";
 
+// gufo serve rerank caps one query/document pair, prompt included, at 8k tokens.
+constexpr int kRerankPairTokenLimit = 8192;
+
 // Each speculative mode takes its draft through its own flag.
 const std::map<std::string, std::string>& draft_flags() {
     static const std::map<std::string, std::string> kFlags = {
@@ -43,6 +50,10 @@ public:
     // --speculative mtp without --mtp-model. So the mtp label that load() acts on
     // comes from the registry, never from the GGUF.
     void populate_metadata(ModelInfo& info, const BackendOpsContext& ctx) const override {
+        if (info.type == ModelType::RERANKING) {
+            info.max_context_window = kRerankPairTokenLimit;
+            return;
+        }
         const bool declared_mtp = has_label(info.labels, "mtp");
         llamacpp::ops()->populate_metadata(info, ctx);
         if (!declared_mtp) {
@@ -53,6 +64,9 @@ public:
 
     std::string resolve_checkpoint_path(const ModelInfo& info,
                                         const CheckpointResolveContext& ctx) const override {
+        if (info.type == ModelType::RERANKING) {
+            return BackendOps::resolve_checkpoint_path(info, ctx);
+        }
         return llamacpp::ops()->resolve_checkpoint_path(info, ctx);
     }
 
@@ -107,6 +121,21 @@ std::string installed_version(const std::string& file_version, const std::string
     return follows_pin && file_version == release_tag(pin) ? pin : file_version;
 }
 
+namespace {
+
+void append_custom_args(std::vector<std::string>& argv, const std::string& gufo_args) {
+    if (gufo_args.empty()) return;
+    const std::string validation_error =
+        utils::validate_custom_args(gufo_args, reserved_custom_arg_flags());
+    if (!validation_error.empty()) {
+        throw std::invalid_argument("Invalid custom gufo arguments:\n" + validation_error);
+    }
+    const std::vector<std::string> custom_args = utils::parse_custom_args(gufo_args);
+    argv.insert(argv.end(), custom_args.begin(), custom_args.end());
+}
+
+}  // namespace
+
 std::vector<std::string> build_server_argv(const std::string& model_name,
                                            const std::string& gguf_path,
                                            const std::string& mmproj_path,
@@ -136,15 +165,23 @@ std::vector<std::string> build_server_argv(const std::string& model_name,
         argv.insert(argv.end(), {draft_flags().at(speculative), draft_path});
     }
 
-    if (!gufo_args.empty()) {
-        const std::string validation_error =
-            utils::validate_custom_args(gufo_args, reserved_custom_arg_flags());
-        if (!validation_error.empty()) {
-            throw std::invalid_argument("Invalid custom gufo arguments:\n" + validation_error);
-        }
-        const std::vector<std::string> custom_args = utils::parse_custom_args(gufo_args);
-        argv.insert(argv.end(), custom_args.begin(), custom_args.end());
-    }
+    append_custom_args(argv, gufo_args);
+    return argv;
+}
+
+std::vector<std::string> build_rerank_argv(const std::string& model_name,
+                                          const std::string& model_dir,
+                                          const std::string& host,
+                                          int port,
+                                          const std::string& gufo_args) {
+    std::vector<std::string> argv = {
+        "serve", "rerank",
+        "--model", model_dir,
+        "--served-model-name", model_name,
+        "--host", host,
+        "--port", std::to_string(port),
+    };
+    append_custom_args(argv, gufo_args);
     return argv;
 }
 
@@ -165,7 +202,7 @@ InstallParams GufoServer::get_install_params(const std::string& backend,
 
 GufoServer::GufoServer(const std::string& log_level, ModelManager* model_manager,
                        BackendManager* backend_manager)
-    : WrappedServer("gufo", log_level, model_manager, backend_manager) {}
+    : OpenAIProxyServer("gufo", log_level, model_manager, backend_manager) {}
 
 GufoServer::~GufoServer() {
     unload();
@@ -174,9 +211,16 @@ GufoServer::~GufoServer() {
 void GufoServer::load(const std::string& model_name, const ModelInfo& model_info,
                       const RecipeOptions& options, bool do_not_upgrade) {
     (void)do_not_upgrade;  // install_backend() is a no-op once the pinned image or build is present
+    chat_context_capacity_ = 0;
     LOG(INFO, "Gufo") << "Loading model: " << model_name << std::endl;
 
     backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
+
+    reranker_ = model_info.type == ModelType::RERANKING;
+    if (reranker_) {
+        load_rerank(model_name, model_info, options);
+        return;
+    }
 
     const std::string gguf_path = model_info.resolved_path();
     if (gguf_path.empty()) {
@@ -199,6 +243,7 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
 
     const int ctx_size = options.get_option("ctx_size");
     const std::string gufo_args = options.get_option("gufo_args");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
     const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
     device_type_ = DEVICE_GPU;
     port_ = choose_port();
@@ -212,6 +257,10 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
                                            speculative, ctx_size,
                                            container ? "0.0.0.0" : "127.0.0.1", port_,
                                            gufo_args);
+    // Each gufo session reserves a full --context, which is per request.
+    const auto sessions =
+        parallel::gufo_session_args(parallel_requests, utils::parse_custom_args(gufo_args));
+    command.args.insert(command.args.end(), sessions.begin(), sessions.end());
     if (container) {
         for (const std::string& path : {gguf_path, mmproj_path, draft_path}) {
             if (!path.empty()) {
@@ -233,49 +282,89 @@ void GufoServer::load(const std::string& model_name, const ModelInfo& model_info
     } else {
         process = std::make_unique<NativeProcess>(output);
     }
-    start_server(std::move(process), command, utils::HttpClient::get_default_timeout());
+    start_server(std::move(process), command);
+    chat_context_capacity_ = chat_context::model_capacity(
+        read_context_metadata("/v1/models"), model_name, "context_length");
+    const json props = read_context_metadata("/props");
+    if (parallel_requests > 0) {
+        const std::string problem = parallel::gufo_props_problem(props, parallel_requests);
+        if (!problem.empty()) {
+            stop_server();
+            // The same arguments start the same sessions on every attempt.
+            throw ConfigurationException("gufo did not start " + std::to_string(parallel_requests) +
+                                         " parallel requests: " + problem);
+        }
+    }
+    parallel_report_ =
+        parallel::gufo_report(props, get_launch_command(), chat_context_capacity_).to_json();
+    auto levels = reasoning::from_models(read_reasoning_metadata("/v1/models"), model_name);
+    if (!levels) {
+        const auto& architecture = model_info.gguf.architecture;
+        bool qwen38 = false;
+        // Only ambiguous Qwen architectures need another header scan.
+        if (gufo::needs_qwen_template(architecture)) {
+            GgufMetadata parsed;
+            bool matched = false;
+            if (parse_gguf_metadata(parsed, gguf_path, [&](const std::string& value) {
+                    matched = matched || gufo::is_qwen38_template(gguf_reader_detail::to_lower(value));
+                }) && parsed.architecture == architecture) {
+                qwen38 = matched;
+            }
+        }
+        levels = gufo::fallback_efforts(architecture, qwen38);
+    }
+    set_reasoning_effort_levels(std::move(*levels));
     LOG(DEBUG, "Gufo") << "Model loaded on port " << get_backend_port() << std::endl;
+}
+
+void GufoServer::load_rerank(const std::string& model_name, const ModelInfo& model_info,
+                             const RecipeOptions& options) {
+    const std::string model_dir = model_info.resolved_path();
+    if (model_dir.empty()) {
+        throw std::runtime_error("Reranking model directory not found for checkpoint: " +
+                                 model_info.checkpoint());
+    }
+    const std::string gufo_args = options.get_option("gufo_args");
+    const ContainerPolicy* container = gufo::descriptor.container_for(kBackend);
+    device_type_ = DEVICE_GPU;
+    port_ = choose_port();
+
+    ServerCommand command;
+    command.program = container
+                          ? gufo::descriptor.binary
+                          : BackendUtils::get_backend_binary_path(*gufo::spec(), kBackend);
+    command.args = gufo::build_rerank_argv(model_name, model_dir,
+                                          container ? "0.0.0.0" : "127.0.0.1", port_,
+                                          gufo_args);
+    if (container) {
+        command.model_files = {model_dir};
+    }
+    command.port = port_;
+    command.ready_endpoint = "/ready";
+
+    const ProcessOutput output{(log_level_ == "info") || is_debug(), true};
+    std::unique_ptr<ServerProcess> process;
+    if (container) {
+        process = std::make_unique<ContainerProcess>(
+            output, gufo::descriptor.recipe, kBackend, model_name, *container,
+            BackendUtils::get_backend_image(gufo::descriptor.recipe, kBackend));
+    } else {
+        process = std::make_unique<NativeProcess>(output);
+    }
+    start_server(std::move(process), command);
+    LOG(DEBUG, "Gufo") << "Reranker loaded on port " << get_backend_port() << std::endl;
 }
 
 void GufoServer::unload() {
     stop_server();
 }
 
-// gufo answers 404 to a request naming any model but its --served-model-name.
-// Clients may name the model by its public ID (a registration without its
-// "user." prefix), so forward the canonical name gufo was started with.
-json GufoServer::with_served_model_name(const json& request) const {
-    json modified_request = request;
-    modified_request["model"] = get_model_name();
-    return modified_request;
-}
-
-json GufoServer::chat_completion(const json& request) {
-    return forward_request("/v1/chat/completions", with_served_model_name(request));
-}
-
-json GufoServer::completion(const json& request) {
-    return forward_request("/v1/completions", with_served_model_name(request));
-}
-
-json GufoServer::responses(const json& request) {
-    return forward_request("/v1/responses", with_served_model_name(request));
-}
-
-void GufoServer::forward_streaming_request(const std::string& endpoint,
-                                           const std::string& request_body,
-                                           httplib::DataSink& sink,
-                                           bool sse,
-                                           long timeout_seconds,
-                                           TelemetryCallback telemetry_callback) {
-    std::string body = request_body;
-    try {
-        body = with_served_model_name(json::parse(request_body)).dump();
-    } catch (const json::exception&) {
-        // If JSON parsing fails, forward original request
+json GufoServer::reranking(const json& request) {
+    if (!reranker_) {
+        return ErrorResponse::from_exception(UnsupportedOperationException(
+            "Reranking", "gufo model '" + get_model_name() + "', which is not a reranker"));
     }
-    WrappedServer::forward_streaming_request(endpoint, body, sink, sse,
-                                             timeout_seconds, telemetry_callback);
+    return forward_request("/v1/rerank", with_served_model_name(request));
 }
 
 namespace gufo {

@@ -146,9 +146,13 @@ void test_success() {
         {"prompt", "a cat"}, {"video_frames", 33}, {"duration", 2}, {"cfg_scale", 1.0},
         {"sampling_method", "euler"}, {"seed", -7}, {"fps", 24}, {"output_format", "mp4"}});
     const auto body = backend.body();
-    check("request maps only video fields", body == json({{"prompt", "a cat"}, {"frames", 33},
-        {"guidance_scale", 1.0}, {"sampler", "euler"}, {"seed", -1}, {"fps", 24},
-        {"upscale", false}, {"output_format", "mp4"}}));
+    auto mapped = body;
+    mapped.erase("seed");
+    check("request maps only video fields", mapped == json({{"prompt", "a cat"}, {"duration", 2},
+        {"frames", 33}, {"guidance_scale", 1.0}, {"sampler", "euler"}, {"fps", 24},
+        {"output_format", "mp4"}}) &&
+        body["seed"].is_number_integer() && body["seed"].get<int>() >= 0 &&
+        !body.contains("model") && !body.contains("clip_file"));
     check("transient poll failure retried, submit not repeated", backend.polls == 2 && backend.submits == 1);
     check("resolved metadata and MIME", result.value("frame_count", 0) == 33 &&
         result.value("fps", 0.0) == 24 && result.value("mime_type", "") == "video/mp4");
@@ -157,7 +161,7 @@ void test_success() {
     const auto next = model.video_generations({{"prompt", "another cat"}, {"duration", 2.0},
         {"image", "aW1hZ2U="}});
     check("duration and start image forwarded, no image defaults", backend.body() == json({{"prompt", "another cat"},
-        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"upscale", false}, {"output_format", "webm"}}));
+        {"duration", 2.0}, {"image", "aW1hZ2U="}, {"output_format", "webm"}}));
     check("WebM content", next.value("mime_type", "") == "video/webm");
 
     model.options({{"video_frames", 65}, {"fps", 16}, {"width", 832}, {"height", 480},
@@ -167,13 +171,56 @@ void test_success() {
     check("explicit duration and steps override stored defaults", backend.body() == json({
         {"prompt", "recipe"}, {"duration", 2}, {"fps", 16}, {"width", 832}, {"height", 480},
         {"steps", 4}, {"guidance_scale", 1.0}, {"sampler", "unipc"}, {"flow_shift", 5.0},
-        {"upscale", false}, {"output_format", "webm"}}));
+        {"output_format", "webm"}}));
 
     model.video_generations({{"prompt", "bigger"}, {"upscale", true}});
     check("explicit upscale forwarded", backend.body().value("upscale", false) == true);
     model.video_generations({{"prompt", "model answer"}, {"upscale", nullptr}});
-    check("explicit null asks the model", backend.body().contains("upscale") &&
-          backend.body()["upscale"].is_null());
+    check("explicit null asks the model", !backend.body().contains("upscale"));
+
+    model.video_generations({{"prompt", "opt"}});
+    check("unstated optimizations ask the model", !backend.body().contains("optimizations"));
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "none"}});
+    check("\"none\" disables every optimization", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", json::array()}});
+    check("an empty array disables every optimization", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "int8_attention, kv_cache"}});
+    check("a comma string lists the permitted optimizations",
+          backend.body()["optimizations"] == json({"int8_attention", "kv_cache"}));
+    model.options({{"optimizations", "none"}});
+    model.video_generations({{"prompt", "opt"}});
+    check("stored optimizations are forwarded", backend.body()["optimizations"] == json::array());
+    model.video_generations({{"prompt", "opt"}, {"optimizations", "kv_cache"}});
+    check("request optimizations override the stored ones",
+          backend.body()["optimizations"] == json({"kv_cache"}));
+    model.video_generations({{"prompt", "wide"}, {"seed", 9223372036854775808ULL}});
+    check("a seed above INT64_MAX is forwarded unchanged, not read as negative",
+          backend.body()["seed"].is_number_unsigned() &&
+              backend.body()["seed"].get<uint64_t>() == 9223372036854775808ULL);
+    model.video_generations({{"prompt", "integral float"}, {"seed", 42.0}});
+    check("an integer-valued float seed is normalized to an integer",
+          backend.body()["seed"].is_number_integer() &&
+              !backend.body()["seed"].is_number_float() &&
+              backend.body()["seed"].get<int>() == 42);
+    model.video_generations({{"prompt", "fractional"}, {"seed", 42.5}});
+    check("a fractional seed is forwarded for the native schema to refuse",
+          backend.body()["seed"].is_number_float());
+    model.video_generations({{"prompt", "negative float"}, {"seed", -1.0}});
+    check("a negative float seed requests random noise",
+          backend.body()["seed"].is_number_integer() &&
+              !backend.body()["seed"].is_number_float() &&
+              backend.body()["seed"].get<int>() >= 0);
+}
+
+void test_references() {
+    FakeBackend backend;
+    FakeTheNoise model(backend.port);
+    model.video_generations({{"prompt", "a cat"}, {"image", "AAAA"}, {"end_image", "BBBB"},
+        {"control_video", "CCCC"}, {"reference_media", {{{"media", "DDDD"}, {"frame", -1}}, {{"media", "EEEE"}}}}});
+    const auto body = backend.body();
+    check("references: start and end frames are passed on", body["image"] == "AAAA" && body["end_image"] == "BBBB");
+    check("references: a control video comes first", !body.contains("control_video") && body["references"] ==
+        json::array({{{"media", "CCCC"}}, {{"media", "DDDD"}, {"frame", -1}}, {{"media", "EEEE"}}}));
 }
 
 void test_progress() {
@@ -246,6 +293,7 @@ void test_cancel_content() {
 int main() {
     test_shared_recipe_defaults();
     test_success();
+    test_references();
     test_progress();
     test_cancel(false, false);
     test_cancel(true, false);

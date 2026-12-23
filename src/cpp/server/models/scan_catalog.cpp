@@ -2,6 +2,7 @@
 
 #include "lemon/backends/backend_descriptor_registry.h"
 #include "lemon/backends/hf_cache_util.h"
+#include "lemon/backends/loom/loom_bundle.h"
 #include "lemon/gguf_reader.h"
 #include "lemon/gguf_shard_utils.h"
 #include "lemon/hf_variants.h"
@@ -208,6 +209,26 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
     std::map<fs::path, std::vector<fs::path>> category_files;
     std::vector<fs::path> standalone_files;  // GGUF files not in subdirectories
 
+    // A Loom bundle ships its weights as payload: a GGUF beside the bundle's card
+    // and lock is part of that bundle, which llama.cpp cannot run.
+    std::map<fs::path, bool> bundle_dirs;
+    const auto inside_bundle = [&bundle_dirs, &search_path](const fs::path& file) {
+        for (fs::path dir = file.parent_path(); dir != dir.parent_path();
+             dir = dir.parent_path()) {
+            auto cached = bundle_dirs.find(dir);
+            if (cached == bundle_dirs.end()) {
+                std::error_code ec;
+                const bool bundle =
+                    fs::is_regular_file(dir / backends::loom::kCardFile, ec) &&
+                    fs::is_regular_file(dir / backends::loom::kLockFile, ec);
+                cached = bundle_dirs.emplace(dir, bundle).first;
+            }
+            if (cached->second) return true;
+            if (dir == search_path) break;
+        }
+        return false;
+    };
+
     // Recursively find all .gguf files
     try {
         for (const auto& entry : fs::recursive_directory_iterator(
@@ -233,6 +254,7 @@ std::map<std::string, ModelInfo> ScanCatalog::enumerate(
                 if (path == search_path) break;
             }
             if (registered) continue;
+            if (inside_bundle(entry.path())) continue;
 
             fs::path parent_dir = entry.path().parent_path();
             const std::string deployment_label =

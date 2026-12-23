@@ -2,6 +2,9 @@
 #include "lemon/backends/llamacpp/llamacpp.h"
 #include "lemon/backends/llamacpp/llamacpp_gguf.h"
 #include "lemon/backends/llamacpp/llamacpp_request.h"
+#include "lemon/chat_context.h"
+#include "lemon/parallel_requests.h"
+#include "lemon/reasoning_efforts.h"
 #include "lemon/backends/llamacpp/llamacpp_rulehead.h"
 #include "lemon/backends/llamacpp/llamacpp_systemone.h"
 #include "llamacpp_system_utils.h"
@@ -50,6 +53,8 @@
 #endif
 
 #ifdef _WIN32
+    #include "../../system_info_utils.h"
+    #include "../../utils/wmi_helper.h"
     #include <windows.h>
 #elif defined(__APPLE__)
     #include <mach-o/dyld.h>
@@ -111,6 +116,40 @@ static bool is_llamacpp_rocm_backend(const std::string& backend) {
     return backend == "rocm-stable" || backend == "rocm-nightly";
 }
 
+#ifdef _WIN32
+static std::string resolve_windows_rocm_pci_pin(
+        const std::string& selection, const fs::path& backend_dir,
+        const std::vector<std::pair<std::string, std::string>>& env_vars) {
+    system_info_detail::validate_windows_rocm_pci_selector(selection);
+    const auto windows_pci_ids = wmi::present_amd_pci_bus_ids();
+    if (!windows_pci_ids) {
+        throw std::runtime_error("Cannot verify the selected AMD GPU in the Windows PCI inventory; "
+                                 "use a llama.cpp ROCm device name instead");
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        throw std::runtime_error("Cannot locate the HIP probe for the selected ROCm device");
+    }
+    const fs::path probe = fs::path(path).parent_path() / L"lemonade-hip-probe.exe";
+    const auto directory = path_to_utf8(backend_dir);
+    // Append a dot to drive roots so the final separator cannot escape the closing quote.
+    const auto probe_directory = path_to_utf8(
+        backend_dir.has_filename() ? backend_dir : backend_dir / ".");
+    std::string output;
+    const int rc = ProcessManager::run_process_with_output(
+        path_to_utf8(probe), {"--backend-dir", probe_directory},
+        [&output](const std::string& line) { output += line + "\n"; return true; },
+        directory, 30, /*capture_stderr=*/false, env_vars);
+    if (rc != 0) {
+        throw std::runtime_error("The HIP probe could not enumerate devices for this llama.cpp "
+                                 "ROCm runtime (exit " + std::to_string(rc) + ")");
+    }
+    return system_info_detail::llamacpp_rocm_device_for_pci(
+        system_info_detail::parse_hip_probe_output(output), *windows_pci_ids, selection);
+}
+#endif
+
 static bool is_llamacpp_cuda_backend(const std::string& backend) {
     return backend == "cuda";
 }
@@ -156,10 +195,6 @@ static std::string resolve_llamacpp_runtime_args(const ModelInfo& model_info,
         defaults.push_back({"--spec-type draft-mtp", "--spec-type"});
     }
 
-    // An auto slot count also enables the unified KV buffer, which advertises the
-    // full ctx_size to every slot instead of dividing it. Pinning the count keeps
-    // ctx_size the context a request actually gets.
-    defaults.push_back({"--parallel 1", "--parallel", {"-np"}});
 
     // llama-server's 512-token ubatch costs the Strix Halo forks a fifth or more
     // of their prefill; nathanw's author measures, and recommends, 2048.
@@ -299,11 +334,13 @@ void LlamaCppServer::load(const std::string& model_name,
                          const ModelInfo& model_info,
                          const RecipeOptions& options,
                          bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     LOG(INFO, "LlamaCpp") << "Loading model: " << model_name << std::endl;
 
     LOG(DEBUG, "LlamaCpp") << "Per-model settings: " << options.to_log_string() << std::endl;
 
     int ctx_size = options.get_option("ctx_size");
+    const int parallel_requests = parallel::requested(options.get_option(parallel::kOption));
 
     std::string llamacpp_device = options.get_option("llamacpp_device");
     // "auto" is kept by the option layers so it can override an inherited device;
@@ -334,6 +371,30 @@ void LlamaCppServer::load(const std::string& model_name,
 
     // Install llama-server if needed (use per-model backend)
     backend_manager_->install_backend(llamacpp::spec()->recipe, llamacpp_backend);
+
+    // The Router sized an auto context before this install. The split depends on
+    // the installed build (for CUDA, its SM set) and on current free memory, so
+    // resolve it again from a fresh baseline whenever a split is known.
+    if (llamacpp_gpu_api(llamacpp_backend) != LlamacppGpuApi::None && ctx_size_is_auto()) {
+        RecipeOptions auto_options = options;
+        auto_options.set_option("ctx_size", -1);
+        const auto fresh = resolve_auto_ctx_size_detailed(auto_options, model_info);
+        // A deferred first CUDA load must pass the minimum even if no split materialized.
+        const bool refresh = fresh.split.has_value() || ctx_size == -1;
+        const int64_t target = refresh
+            ? parallel::per_request_auto_context(fresh.value(), parallel_requests)
+            : fresh.value();
+        if (refresh && target > 0 && target != ctx_size) {
+            ctx_size = static_cast<int>((std::min)(target,
+                static_cast<int64_t>((std::numeric_limits<int>::max)())));
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                recipe_options_.set_option("ctx_size", ctx_size);
+            }
+            LOG(INFO, "LlamaCpp") << "Auto-tune ctx_size re-resolved to " << ctx_size
+                                 << " after backend installation" << std::endl;
+        }
+    }
 
     // Use pre-resolved GGUF path. Skipped for hf_load models because llama-server
     // sources the weights itself via -hf; those models may not have local files.
@@ -432,8 +493,43 @@ void LlamaCppServer::load(const std::string& model_name,
     } else {
         push_arg(args, reserved_flags, "-m", gguf_path, std::vector<std::string>{"--model"});
     }
-    push_arg(args, reserved_flags, "--ctx-size", std::to_string(ctx_size), std::vector<std::string>{"-c"});
+    push_arg(args, reserved_flags, "--ctx-size",
+             std::to_string(parallel::total_llama_context(ctx_size, parallel_requests)),
+             std::vector<std::string>{"-c"});
+    if (parallel_requests >= 1) {
+        // An explicit count is applied even when it is one, so a custom -np in
+        // llamacpp_args cannot silently replace it and the slot check below can
+        // verify what actually started. Zero keeps llama-server's own default.
+        push_arg(args, reserved_flags, "--parallel", std::to_string(parallel_requests),
+                 std::vector<std::string>{"-np"});
+    } else {
+        const json merge_args_value = options.get_option("merge_args");
+        const bool merge_args =
+            merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
+        if (merge_args && !custom_args_has_flag(parse_custom_args(llamacpp_args), "--parallel") &&
+            !custom_args_has_flag(parse_custom_args(llamacpp_args), "-np")) {
+            // Keep the generated default out of editable llamacpp_args.
+            push_arg(args, reserved_flags, "--parallel", "1", std::vector<std::string>{"-np"});
+        }
+    }
+    if (parallel_requests > 1) {
+        if (model_info.type != ModelType::LLM || supports_embeddings || supports_reranking ||
+            decision_model_ || encoder_decision_model) {
+            throw std::invalid_argument(std::string(parallel::kOption) +
+                                        " is only available for chat models");
+        }
+        // A separate KV cache per slot gives every request the whole ctx_size.
+        // In a unified buffer, requests that together outgrow it all fail.
+        push_arg(args, reserved_flags, "--no-kv-unified",
+                 std::vector<std::string>{"-no-kvu", "--kv-unified", "-kvu"});
+        push_reserved(reserved_flags, "--slots", std::vector<std::string>{"--no-slots"});
+    }
 
+    bool resolve_rocm_pci = false;
+#ifdef _WIN32
+    resolve_rocm_pci = !container && is_llamacpp_rocm_backend(llamacpp_backend) &&
+                      llamacpp_device.find(':') != std::string::npos;
+#endif
     std::optional<CudaUuidSelection> cuda_uuid_selection;
     if (is_llamacpp_cuda_backend(llamacpp_backend) && has_cuda_uuid_selection(llamacpp_device)) {
         const auto gpus = create_system_info()->get_nvidia_gpu_devices();
@@ -454,7 +550,7 @@ void LlamaCppServer::load(const std::string& model_name,
             }
         }
         push_arg(args, reserved_flags, "--device", cuda_uuid_selection->llama_devices);
-    } else if (!llamacpp_device.empty()) {
+    } else if (!llamacpp_device.empty() && !resolve_rocm_pci) {
         BackendUtils::validate_device_backend_match(device_api(llamacpp_backend), llamacpp_device);
         push_arg(args, reserved_flags, "--device", llamacpp_device);
     }
@@ -575,9 +671,8 @@ void LlamaCppServer::load(const std::string& model_name,
         args.insert(args.end(), custom_args_vec.begin(), custom_args_vec.end());
     }
 
-    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
-
     if (container) {
+        LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
         ServerCommand command;
         command.program = llamacpp::descriptor.binary;
         command.args = std::move(args);
@@ -598,6 +693,13 @@ void LlamaCppServer::load(const std::string& model_name,
                          BackendUtils::get_backend_image(llamacpp::descriptor.recipe,
                                                          llamacpp_backend)),
                      command);
+        if (!supports_embeddings && !supports_reranking && !decision_model_) {
+            chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+            report_parallel_requests(parallel_requests, ctx_size);
+        }
+        if (model_info.type == ModelType::LLM) {
+            set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+        }
         LOG(DEBUG, "LlamaCpp") << "Model loaded on port " << get_backend_port() << std::endl;
         return;
     }
@@ -771,6 +873,17 @@ void LlamaCppServer::load(const std::string& model_name,
 #ifdef _WIN32
     // Avoid inheriting a protected launcher cwd while keeping Linux/macOS behavior unchanged.
     fs::path executable_path = fs::absolute(fs::path(executable));
+    if (resolve_rocm_pci) {
+        try {
+            const auto runtime_device = resolve_windows_rocm_pci_pin(
+                llamacpp_device, executable_path.parent_path(), env_vars);
+            LOG(INFO, "LlamaCpp") << "Resolved ROCm PCI device " << llamacpp_device
+                                 << " to " << runtime_device << std::endl;
+            push_arg(args, reserved_flags, "--device", runtime_device);
+        } catch (const std::exception& e) {
+            throw ConfigurationException(std::string("Windows ROCm PCI resolution failed: ") + e.what());
+        }
+    }
     process_executable = path_to_utf8(executable_path);
     working_dir = path_to_utf8(executable_path.parent_path());
 #endif
@@ -781,10 +894,40 @@ void LlamaCppServer::load(const std::string& model_name,
     command.env = std::move(env_vars);
     command.port = port_;
 
+    LOG(INFO, "LlamaCpp") << "Starting llama-server..." << std::endl;
     bool inherit_llama_output = (log_level_ == "info") || is_debug();
     start_server(
         std::make_unique<NativeProcess>(ProcessOutput{inherit_llama_output, true}, working_dir),
         command);
+    if (!supports_embeddings && !supports_reranking && !decision_model_) {
+        chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
+        report_parallel_requests(parallel_requests, ctx_size);
+    }
+    if (model_info.type == ModelType::LLM) {
+        set_reasoning_effort_levels(reasoning::from_llamacpp_props(read_reasoning_metadata("/props")));
+    }
+}
+
+void LlamaCppServer::report_parallel_requests(int requests, int ctx_size) {
+    const json slots = read_context_metadata("/slots");
+    if (requests >= 1) {
+        const std::string problem = parallel::llama_slots_problem(slots, requests, ctx_size);
+        if (!problem.empty()) {
+            stop_server();
+            const std::string message =
+                "llama.cpp did not start " + std::to_string(requests) + " parallel requests of " +
+                std::to_string(ctx_size) + " tokens each: " + problem +
+                ". Check the llama.cpp backend version, llamacpp_args and memory.";
+            // A wrong slot count repeats on every attempt, so it must not evict
+            // other models. Slots that are too small may be short of memory.
+            if (!slots.is_array() || slots.size() != static_cast<std::size_t>(requests)) {
+                throw ConfigurationException(message);
+            }
+            throw std::runtime_error(message);
+        }
+    }
+    parallel_report_ =
+        parallel::llama_report(slots, get_launch_command(), chat_context_capacity_).to_json();
 }
 
 json LlamaCppServer::normalize_response_model(json response, const json& request) const {
@@ -1080,11 +1223,11 @@ json LlamaCppServer::get_slots() {
 }
 
 json LlamaCppServer::slots_action(int slot_id, const std::string& action, const json& request_body) {
-    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body);
+    return forward_request("/slots/" + std::to_string(slot_id) + "?action=" + action, request_body, 0);
 }
 
 json LlamaCppServer::tokenize(const json& request_body) {
-    return forward_request("/tokenize", request_body);
+    return forward_request("/tokenize", request_body, 0);
 }
 
 json LlamaCppServer::responses(const json& request) {
@@ -1241,8 +1384,14 @@ public:
         const bool merge_args =
             merge_args_value.is_boolean() ? merge_args_value.get<bool>() : true;
         const json custom_args_value = options.get_option("llamacpp_args");
-        const std::string custom_args =
+        std::string custom_args =
             custom_args_value.is_string() ? custom_args_value.get<std::string>() : "";
+        // Covers loads and the settings the app shows, so a saved legacy pin
+        // neither blocks an explicit count nor stays on display.
+        const json parallel_value = options.get_option(parallel::kOption);
+        if (parallel_value.is_number_integer() && parallel_value.get<std::int64_t>() >= 1) {
+            custom_args = parallel::drop_legacy_parallel_pin(custom_args);
+        }
         const json backend_value = options.get_option("llamacpp_backend");
         const std::string backend =
             backend_value.is_string() ? backend_value.get<std::string>() : "";
@@ -1318,6 +1467,11 @@ public:
     }
 
     std::string validate_load(const ModelInfo& info) const override {
+        if (is_dflash_draft_checkpoint(info.checkpoint("draft")) &&
+            !has_label(info.labels, "dflash")) {
+            return "model '" + info.model_name + "' has a DFlash draft checkpoint but no "
+                   "'dflash' label. Add the label or remove the draft checkpoint.";
+        }
         if (is_rule_head_router_model(info) &&
             (info.type != ModelType::CLASSIFICATION || has_label(info.labels, "systemone"))) {
             return "model '" + info.model_name + "' has a 'rulehead' checkpoint, which lemond "

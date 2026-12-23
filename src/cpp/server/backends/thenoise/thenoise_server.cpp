@@ -10,11 +10,13 @@
 #include "lemon/model_types.h"
 #include "lemon/system_info.h"
 #include "lemon/utils/aixlog.hpp"
+#include "lemon/utils/custom_args.h"
 #include "lemon/utils/http_client.h"
 #include "lemon/utils/json_utils.h"
 #include "lemon/utils/path_utils.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -140,9 +142,9 @@ int generate_random_seed() {
     return static_cast<int>(std::random_device{}() & 0x7fffffffU);
 }
 
-// Split a comma-separated LoRA spec string ("style:0.8,sub/detail:0.5") into an
-// array of trimmed entries. Empty input yields an empty array.
-json split_lora_specs(const std::string& specs) {
+// Split a comma-separated list ("style:0.8,sub/detail:0.5") into an array of
+// trimmed entries. Empty input yields an empty array.
+json split_comma_list(const std::string& specs) {
     json result = json::array();
     std::istringstream ss(specs);
     std::string item;
@@ -167,9 +169,10 @@ std::string resolve_thenoise_backend(const std::string& requested) {
 #ifdef _WIN32
 void launch_bundled_python(std::string& exe_path,
                            std::vector<std::string>& args,
-                           std::vector<std::pair<std::string, std::string>>& env_vars) {
+                           std::vector<std::pair<std::string, std::string>>& env_vars,
+                           const std::string& backend) {
     const thenoise_bundle::Launch launch = thenoise_bundle::make_launch(
-        exe_path, get_environment_variable_utf8("PATH"));
+        exe_path, get_environment_variable_utf8("PATH"), backend);
     exe_path = launch.executable;
     args.insert(args.begin(), launch.args.begin(), launch.args.end());
     env_vars = launch.env_vars;
@@ -183,13 +186,15 @@ InstallParams TheNoiseServer::get_install_params(const std::string& backend, con
     if (backend == "cuda") {
 #if defined(__linux__) && defined(__x86_64__)
         params.filename = version + "-cuda-x64.tar.gz";
-        return params;
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+        params.filename = version + "-cuda-win-x64.zip";
 #else
-        throw std::runtime_error("TheNoise CUDA is supported on Linux x86_64 only");
+        throw std::runtime_error("TheNoise CUDA is supported on Linux and Windows x86_64 only");
 #endif
+        return params;
     }
     if (backend != "rocm") {
-        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda (Linux)");
+        throw std::runtime_error("TheNoise backend '" + backend + "' is not supported. Supported: rocm, cuda");
     }
 
     std::string target_arch = SystemInfo::rocm_asset_family(SystemInfo::get_rocm_arch());
@@ -217,6 +222,12 @@ void TheNoiseServer::load(const std::string& model_name,
 
     RuntimeConfig::validate_backend_choice("thenoise", backend);
     const std::string selected_device = options.get_option("thenoise_device");
+    const std::string custom_args = options.string_option("thenoise_args").value_or("");
+    const std::string args_error = utils::validate_custom_args(
+        custom_args, thenoise::reserved_custom_arg_flags(), /*abbreviations*/ true);
+    if (!args_error.empty()) {
+        throw std::invalid_argument("Invalid custom thenoise arguments:\n" + args_error);
+    }
 
     device_type_ = DEVICE_GPU;
 
@@ -311,9 +322,15 @@ void TheNoiseServer::load(const std::string& model_name,
     auto process = std::make_unique<TheNoiseProcess>(ProcessOutput{is_debug(), false});
     args.insert(args.end(), {"--cache-dir", process->cache_dir()});
 
+    if (!custom_args.empty()) {
+        LOG(DEBUG, "TheNoise") << "Adding custom arguments: " << custom_args << std::endl;
+        const std::vector<std::string> tokens = utils::parse_custom_args(custom_args);
+        args.insert(args.end(), tokens.begin(), tokens.end());
+    }
+
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
     LOG(DEBUG, "TheNoise") << "Launching bundled interpreter: " << exe_path << std::endl;
 #endif
     BackendUtils::apply_accelerator_device_env_vars(env_vars, "TheNoise", backend, selected_device);
@@ -347,153 +364,202 @@ json TheNoiseServer::responses(const json& /* request */) {
     );
 }
 
-std::string TheNoiseServer::resolve_size(const json& request) const {
-    if (request.contains("size") && request["size"].is_string()) {
-        return request["size"].get<std::string>();
-    }
-    if (request.contains("width") && request.contains("height") &&
-        request["width"].is_number_integer() && request["height"].is_number_integer()) {
-        return std::to_string(request["width"].get<int>()) + "x"
-             + std::to_string(request["height"].get<int>());
-    }
-    const auto w = recipe_options_.stored_int_option("width");
-    const auto h = recipe_options_.stored_int_option("height");
-    if (!w || !h || *w <= 0 || *h <= 0) return "";
-    return std::to_string(*w) + "x" + std::to_string(*h);
-}
-
-json TheNoiseServer::build_request(const json& request) const {
-    // thenoise /text2image accepts the shared model-agnostic params directly.
+json TheNoiseServer::build_request(const std::string& kind, const json& request) const {
     json body;
-
-    body["prompt"] = request.value("prompt", "");
-
-    auto resolve_int = [&](const std::string& key, int fallback) -> int {
-        if (request.contains(key) && request[key].is_number_integer()) {
-            return request[key].get<int>();
-        }
-        return fallback;
-    };
-    auto resolve_float = [&](const std::string& key, float fallback) -> float {
-        if (request.contains(key) && request[key].is_number()) {
-            return request[key].get<float>();
-        }
-        return fallback;
-    };
-    auto resolve_string = [&](const std::string& key, const std::string& fallback) -> std::string {
-        if (request.contains(key) && request[key].is_string()) {
-            return request[key].get<std::string>();
-        }
-        return fallback;
-    };
-    auto resolve_bool = [&](const std::string& key, bool fallback) -> bool {
-        if (request.contains(key) && request[key].is_boolean()) {
-            return request[key].get<bool>();
-        }
-        return fallback;
+    const auto supplied = [&](const char* key) {
+        return request.contains(key) && !request[key].is_null();
     };
 
-    // size -> width / height
-    std::string size = resolve_size(request);
-    if (!size.empty()) {
-        size_t x = size.find('x');
+    if (supplied("prompt")) body["prompt"] = request["prompt"];
+    if (supplied("negative_prompt")) {
+        body["negative_prompt"] = request["negative_prompt"];
+    } else if (auto stored = recipe_options_.string_option("negative_prompt"); stored && !stored->empty()) {
+        body["negative_prompt"] = *stored;
+    }
+
+    // A size string ("1024x768") wins over per-edge values, which win over the
+    // stored recipe.
+    if (supplied("size") && request["size"].is_string()) {
+        const auto size = request["size"].get<std::string>();
+        const auto x = size.find('x');
         if (x != std::string::npos) {
-            try { body["width"] = std::stoi(size.substr(0, x)); } catch (...) {}
-            try { body["height"] = std::stoi(size.substr(x + 1)); } catch (...) {}
+            try {
+                body["width"] = std::stoi(size.substr(0, x));
+                body["height"] = std::stoi(size.substr(x + 1));
+            } catch (...) {
+                body.erase("width");
+                body.erase("height");
+            }
+        }
+    } else {
+        if (supplied("width") && request["width"].is_number_integer()) {
+            body["width"] = request["width"];
+        } else if (auto w = recipe_options_.stored_int_option("width"); w && *w > 0) {
+            body["width"] = *w;
+        }
+        if (supplied("height") && request["height"].is_number_integer()) {
+            body["height"] = request["height"];
+        } else if (auto h = recipe_options_.stored_int_option("height"); h && *h > 0) {
+            body["height"] = *h;
         }
     }
 
-    // negative_prompt
-    std::string negative_prompt = resolve_string("negative_prompt",
-        recipe_options_.string_option("negative_prompt").value_or(""));
-    if (!negative_prompt.empty()) {
-        body["negative_prompt"] = negative_prompt;
+    if (supplied("steps") && request["steps"].is_number_integer()) {
+        body["steps"] = request["steps"];
+    } else if (auto steps = recipe_options_.stored_int_option("steps"); steps && *steps > 0) {
+        body["steps"] = *steps;
     }
 
-    // steps
-    int steps = resolve_int("steps", recipe_options_.int_option("steps").value_or(0));
-    if (steps > 0) {
-        body["steps"] = steps;
+    if (supplied("cfg_scale") && request["cfg_scale"].is_number()) {
+        body["guidance_scale"] = request["cfg_scale"];
+    } else if (auto cfg = recipe_options_.stored_number_option("cfg_scale"); cfg && *cfg >= 0.0) {
+        body["guidance_scale"] = *cfg;
     }
 
-    // cfg_scale -> guidance_scale
-    float cfg_scale = resolve_float("cfg_scale",
-                                    static_cast<float>(recipe_options_.number_option("cfg_scale").value_or(0.0)));
-    if (cfg_scale > 0.0f) {
-        body["guidance_scale"] = cfg_scale;
+    // Any negative seed requests random noise. Draw a concrete seed locally so
+    // the forwarded request, its log line and the backend's job record all name
+    // the seed that actually ran. The JSON "integer" schema accepts integral
+    // floats, so normalize them; a float outside the int contract is forwarded
+    // for the native schema to refuse, never dropped here. Branch on the number
+    // kind: nlohmann's mixed signed/unsigned comparison wraps past INT64_MAX.
+    if (supplied("seed") && request["seed"].is_number()) {
+        const json& seed = request["seed"];
+        if (seed.is_number_float()) {
+            const double value = seed.get<double>();
+            if (value < 0.0) {
+                body["seed"] = json(generate_random_seed());
+            } else if (std::floor(value) == value && value < 9223372036854775808.0) {
+                body["seed"] = json(static_cast<int64_t>(value));
+            } else {
+                body["seed"] = seed;
+            }
+        } else if (!seed.is_number_unsigned() && seed.get<int64_t>() < 0) {
+            body["seed"] = json(generate_random_seed());
+        } else {
+            body["seed"] = seed;
+        }
     }
 
-    // seed stays as-is; negative means "random" for thenoise. We still emit a
-    // concrete seed so a user-supplied negative never accidentally collides.
-    if (request.contains("seed") && request["seed"].is_number_integer()) {
-        int seed = request["seed"].get<int>();
-        body["seed"] = seed >= 0 ? seed : generate_random_seed();
+    // Video names its solver sampling_method, TheNoise names it sampler; both
+    // spellings arrive here.
+    if (supplied("sampler") && request["sampler"].is_string() &&
+        !request["sampler"].get_ref<const std::string&>().empty()) {
+        body["sampler"] = request["sampler"];
+    } else if (supplied("sampling_method") && request["sampling_method"].is_string() &&
+               !request["sampling_method"].get_ref<const std::string&>().empty()) {
+        body["sampler"] = request["sampling_method"];
+    } else if (auto sampler = recipe_options_.string_option("sampler"); sampler && !sampler->empty()) {
+        body["sampler"] = *sampler;
     }
 
-    // sampler
-    std::string sampler = resolve_string("sampler", recipe_options_.string_option("sampler").value_or(""));
-    if (!sampler.empty()) {
-        body["sampler"] = sampler;
+    if (supplied("flow_shift") && request["flow_shift"].is_number()) {
+        body["flow_shift"] = request["flow_shift"];
+    } else if (auto shift = recipe_options_.stored_number_option("flow_shift"); shift && *shift != 0.0) {
+        // A stored 0 means "the model's own ladder".
+        body["flow_shift"] = *shift;
     }
 
-    // qwen_vae_enhance
-    bool qwen_vae_enhance = resolve_bool("qwen_vae_enhance",
-        recipe_options_.bool_option("qwen_vae_enhance").value_or(false));
-    if (qwen_vae_enhance) {
-        body["qwen_vae_enhance"] = true;
+    if (kind == "video") {
+        if (supplied("fps") && request["fps"].is_number_integer()) {
+            body["fps"] = request["fps"];
+        } else if (auto fps = recipe_options_.stored_int_option("fps"); fps && *fps > 0) {
+            body["fps"] = *fps;
+        }
+        // Explicit frame count > explicit duration (a native field) > stored count.
+        if (supplied("video_frames") && request["video_frames"].is_number_integer()) {
+            body["frames"] = request["video_frames"];
+        } else if (!supplied("duration")) {
+            if (auto frames = recipe_options_.stored_int_option("video_frames"); frames && *frames > 0) {
+                body["frames"] = *frames;
+            }
+        }
     }
 
-    // film_grain
-    float film_grain = static_cast<float>(recipe_options_.number_option("film_grain").value_or(0.0));
-    film_grain = resolve_float("film_grain", film_grain);
-    if (film_grain > 0.0f) {
-        body["film_grain"] = film_grain;
+    if (kind == "mesh") {
+        if (supplied("octree_resolution") && request["octree_resolution"].is_number_integer()) {
+            body["octree_resolution"] = request["octree_resolution"];
+        } else if (auto octree = recipe_options_.stored_int_option("octree_resolution"); octree && *octree != 0) {
+            body["octree_resolution"] = *octree;
+        }
+        if (supplied("triangles") && request["triangles"].is_number()) {
+            body["triangles"] = request["triangles"];
+        } else if (auto triangles = recipe_options_.stored_number_option("triangles"); triangles) {
+            body["triangles"] = *triangles;
+        }
     }
 
-    // sharpening
-    float sharpening = static_cast<float>(recipe_options_.number_option("sharpening").value_or(0.0));
-    sharpening = resolve_float("sharpening", sharpening);
-    if (sharpening > 0.0f) {
-        body["sharpening"] = sharpening;
+    if (kind == "text2image" || kind == "edit") {
+        if (supplied("qwen_vae_enhance") && request["qwen_vae_enhance"].is_boolean()) {
+            body["qwen_vae_enhance"] = request["qwen_vae_enhance"];
+        } else if (recipe_options_.bool_option("qwen_vae_enhance").value_or(false)) {
+            body["qwen_vae_enhance"] = true;
+        }
+        for (const char* key : {"film_grain", "sharpening"}) {
+            if (supplied(key) && request[key].is_number()) {
+                body[key] = request[key];
+            } else if (auto stored = recipe_options_.number_option(key); stored && *stored > 0.0) {
+                body[key] = *stored;
+            }
+        }
     }
 
-    // lora_specs: config/recipe stores a comma-separated string; forward as an
-    // array. A client request may pass an array or a string directly.
-    if (request.contains("lora_specs") && request["lora_specs"].is_array()) {
-        body["lora_specs"] = request["lora_specs"];
-    } else if (request.contains("lora_specs") && request["lora_specs"].is_string()) {
-        json specs = split_lora_specs(request["lora_specs"].get<std::string>());
-        if (!specs.empty()) body["lora_specs"] = specs;
-    } else {
-        std::string specs = recipe_options_.string_option("lora_specs").value_or("");
-        if (!specs.empty()) body["lora_specs"] = split_lora_specs(specs);
+    if (supplied("upscale")) body["upscale"] = request["upscale"];
+
+    // A request may pass an array or an "a:0.8,b" string; the recipe stores a string.
+    if (supplied("lora_specs")) {
+        body["lora_specs"] = request["lora_specs"].is_string()
+            ? split_comma_list(request["lora_specs"].get<std::string>())
+            : request["lora_specs"];
+    } else if (auto specs = recipe_options_.string_option("lora_specs"); specs && !specs->empty()) {
+        body["lora_specs"] = split_comma_list(*specs);
     }
 
-    // Pass through any request parameters this adapter does not map so they
-    // reach the backend untouched. Skip every key the adapter handles (derived
-    // from the descriptor options) plus the ones it consumes/transforms that
-    // are not descriptor options, so raw forms are never re-forwarded.
-    std::set<std::string> handled;
+    // The recipe string is comma-separated; "none" requests the empty list,
+    // which computes everything exactly. Omission or an empty string takes the
+    // model's default set. A request may also pass an array directly, where
+    // [] likewise disables every optimization.
+    const auto optimization_list = [](const std::string& value) {
+        return value == "none" ? json::array() : split_comma_list(value);
+    };
+    if (supplied("optimizations")) {
+        if (request["optimizations"].is_string()) {
+            if (!request["optimizations"].get_ref<const std::string&>().empty()) {
+                body["optimizations"] = optimization_list(request["optimizations"].get<std::string>());
+            }
+        } else {
+            body["optimizations"] = request["optimizations"];
+        }
+    } else if (auto stored = recipe_options_.string_option("optimizations"); stored && !stored->empty()) {
+        body["optimizations"] = optimization_list(*stored);
+    }
+
+    // Pass through every parameter this adapter does not map so native knobs
+    // reach the backend untouched. Skip keys mapped above under a Lemonade or
+    // native name, recipe-only keys whose raw form means nothing to this
+    // medium, Lemonade routing and job bookkeeping, and per-medium fields the
+    // handler owns.
+    std::set<std::string> handled{
+        "prompt", "negative_prompt", "width", "height", "size",
+        "steps", "cfg_scale", "seed", "sampler",
+        "sampling_method", "flow_shift", "lora_specs", "optimizations", "upscale",
+        "model", "ctx_size", "n",
+    };
     for (const auto& opt : thenoise::descriptor.options) {
-        // These new video recipe options are not consumed by this image adapter.
-        if (opt.name == std::string("video_frames") || opt.name == std::string("fps") ||
-            opt.name == std::string("flow_shift")) continue;
         handled.insert(opt.name);
     }
-    for (const char* key : {
-        "prompt", "seed", "size", "model", "n"
-    }) {
-        handled.insert(key);
+    if (kind == "text2image" || kind == "edit") {
+        handled.insert({"image", "image_files", "image_data", "image_filename", "image_content_type"});
+    }
+    if (kind == "video") {
+        handled.insert({"references", "control_video", "reference_media", "conditioning_strength",
+                        "output_format", "clip_file"});
+    }
+    if (kind == "mesh") {
+        handled.insert({"image", "output_format", "response_format", "resolution", "bg_removal", "uv"});
     }
     for (auto& [key, value] : request.items()) {
-        if (handled.count(key)) continue;
+        if (handled.count(key) || value.is_null()) continue;
         body[key] = value;
-    }
-
-    // Disable upscale unless explicitly enabled by either of the available fields.
-    if (!body.contains("upscale") && !body.contains("refine_steps") &&
-        !body.contains("refine_denoise") && !body.contains("refine_sigmas")) {
-        body["upscale"] = false;
     }
 
     return body;
@@ -509,7 +575,7 @@ json TheNoiseServer::image_generations(const json& request) {
 
     json data = json::array();
     for (int i = 0; i < n; ++i) {
-        json body = build_request(request);
+        json body = build_request("text2image", request);
         LOG(DEBUG, "TheNoise") << "Forwarding request to thenoise: " << body.dump(2) << std::endl;
 
         json resp = image_job("text2image", std::move(body));
@@ -531,12 +597,7 @@ json TheNoiseServer::image_edits(const json& request) {
 
     json data = json::array();
     for (int i = 0; i < n; ++i) {
-        json body = build_request(request);
-        // build_request passes unknown fields through; strip internal upload data.
-        body.erase("image_files");
-        body.erase("image_data");
-        body.erase("image_filename");
-        body.erase("image_content_type");
+        json body = build_request("edit", request);
         if (request.contains("image_files") && request["image_files"].is_array()
             && !request["image_files"].empty()) {
             json references = json::array();
@@ -547,6 +608,11 @@ json TheNoiseServer::image_edits(const json& request) {
             body["image"] = references.size() == 1 ? references[0] : references;
         } else if (request.contains("image_data") && !request["image_data"].is_null()) {
             body["image"] = request["image_data"];
+        } else if (request.contains("image") && !request["image"].is_null()) {
+            // The native representation (a base64 string or an array of them),
+            // for JSON callers that did not go through the multipart upload
+            // fields. TheNoise refuses any representation it cannot decode.
+            body["image"] = request["image"];
         }
 
         LOG(DEBUG, "TheNoise") << "Forwarding image edit to thenoise: " << body.dump(2) << std::endl;
@@ -794,20 +860,22 @@ json TheNoiseServer::run_job(const std::string& kind, const json& body,
 }
 
 json TheNoiseServer::image_job(const std::string& kind, json body) {
-    // The queued endpoint returns PNG bytes, not the synchronous JSON wrapper.
-    body.erase("out");
     json status;
     HttpResponse content;
-    // Preserve the synchronous image request's configurable HTTP deadline.
-    const auto timeout = HttpClient::get_default_timeout();
-    auto result = run_job(kind, body, current_request_cancel_context(), status, content,
-                          120, std::chrono::seconds(timeout > 0 ? timeout : 300));
+    // Like video jobs, image jobs have no total render deadline. The bounded
+    // control/content requests and explicit cancellation still apply.
+    auto result = run_job(kind, body, current_request_cancel_context(), status, content);
     if (!result.is_null()) return result;
-    const auto type = content.headers.find("content-type");
-    if (type == content.headers.end() ||
-        (type->second != "image/png" && type->second != "image/x-png") ||
-        content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
-        return BackendException("thenoise", "invalid image job content").to_json();
+    // PNG is Lemonade's image response contract; an explicit native
+    // output_format (webp, avif) is delivered verbatim to a caller that asked
+    // for it by name.
+    if (body.value("output_format", std::string("png")) == "png") {
+        const auto type = content.headers.find("content-type");
+        if (type == content.headers.end() ||
+            (type->second != "image/png" && type->second != "image/x-png") ||
+            content.body.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) {
+            return BackendException("thenoise", "invalid image job content").to_json();
+        }
     }
     return {{"b64_json", JsonUtils::base64_encode(content.body)}};
 }
@@ -825,65 +893,20 @@ json TheNoiseServer::video_generations(const json& request, std::atomic<bool>* c
         return result;
     }
 
-    // VideoSpec is strict: do not forward the image request, Lemonade's model
-    // alias, ctx_size, clip_file or other job bookkeeping. Only explicit recipe
-    // values override native video defaults (the descriptor's image defaults
-    // are not appropriate for video).
-    const auto options = get_recipe_options();
-    json body = {{"prompt", request.value("prompt", std::string())}};
+    // build_request maps the shared vocabulary and passes native knobs
+    // through; only Lemonade's reference roles and the container choice need
+    // video-specific handling here.
+    json body = build_request("video", request);
+    json references = json::array();
     const auto supplied = [&](const char* key) {
         return request.contains(key) && !request[key].is_null();
     };
-    if (supplied("image")) body["image"] = request["image"];
-    const auto option = [&](const char* key, const char* target, bool zero_is_unset = false) {
-        if (supplied(key)) {
-            body[target] = request[key];
-        } else if (options.has_option(key)) {
-            const auto value = options.get_option(key);
-            if (!value.is_null() && !(zero_is_unset && value.is_number() && value == 0)) {
-                body[target] = value;
-            }
-        }
-    };
-    for (const char* key : {"width", "height", "steps", "negative_prompt"}) {
-        option(key, key);
+    if (supplied("control_video")) references.push_back({{"media", request["control_video"]}});
+    if (supplied("reference_media")) {
+        for (const auto& item : request["reference_media"]) references.push_back(item);
     }
-    option("fps", "fps", true);
-    option("flow_shift", "flow_shift", true);
-    option("cfg_scale", "guidance_scale");
-    // Explicit frame count > explicit duration > stored frame count > native default.
-    if (supplied("video_frames")) {
-        body["frames"] = request["video_frames"];
-    } else if (supplied("duration")) {
-        body["duration"] = request["duration"];
-    } else {
-        option("video_frames", "frames", true);
-    }
-    if (supplied("sampling_method")) {
-        body["sampler"] = request["sampling_method"];
-    } else {
-        option("sampler", "sampler");
-        if (body.contains("sampler") && body["sampler"] == "") body.erase("sampler");
-    }
+    if (!references.empty()) body["references"] = std::move(references);
 
-    // Disable upscale unless explicitly enabled to ensure output size match the request
-    if (request.contains("upscale")) {
-        body["upscale"] = request["upscale"];
-    } else {
-        body["upscale"] = false;
-    }
-
-    if (supplied("seed")) {
-        // Lemonade accepts any negative seed to request random noise.
-        body["seed"] = request["seed"] < 0 ? json(-1) : request["seed"];
-    }
-    if (supplied("lora_specs")) {
-        body["lora_specs"] = request["lora_specs"].is_string()
-            ? split_lora_specs(request["lora_specs"].get<std::string>()) : request["lora_specs"];
-    } else if (options.has_option("lora_specs")) {
-        const auto specs = options.string_option("lora_specs");
-        if (specs && !specs->empty()) body["lora_specs"] = split_lora_specs(*specs);
-    }
     const auto format = supplied("output_format") && request["output_format"].is_string()
         ? request["output_format"].get<std::string>() : std::string("webm");
     if ((supplied("output_format") && !request["output_format"].is_string()) ||
@@ -941,7 +964,7 @@ void TheNoiseServer::model_3d_generations(const json& request, httplib::DataSink
     }
 
     // Lemonade accepts data URLs and line-wrapped base64; TheNoise's mesh
-    // endpoint expects strict base64. Only forward backend request fields.
+    // endpoint expects strict base64.
     std::string image = request.at("image").get<std::string>();
     if (image.rfind("data:", 0) == 0) {
         image = image.substr(image.find(',') + 1);
@@ -949,43 +972,9 @@ void TheNoiseServer::model_3d_generations(const json& request, httplib::DataSink
     image.erase(std::remove(image.begin(), image.end(), '\r'), image.end());
     image.erase(std::remove(image.begin(), image.end(), '\n'), image.end());
 
-    json body = {{"image", std::move(image)}, {"output_format", format}};
-    // Pass through native mesh knobs, including future options, without
-    // forwarding Lemonade routing fields or TRELLIS-only controls.
-    for (const auto& [key, value] : request.items()) {
-        if (key == "model" || key == "image" || key == "ctx_size" ||
-            key == "response_format" || key == "output_format" || key == "cfg_scale" ||
-            key == "resolution" || key == "bg_removal" || key == "uv") {
-            continue;
-        }
-        if (!value.is_null()) body[key] = value;
-    }
-    if (!body.contains("triangles")) {
-        body["triangles"] = recipe_options_.number_option("triangles").value_or(0.05);
-    }
-    if (!body.contains("octree_resolution")) {
-        if (auto octree = recipe_options_.stored_int_option("octree_resolution"); octree && *octree != 0) {
-            body["octree_resolution"] = *octree;
-        }
-    }
-    // Do not inherit the image recipe's default steps/CFG for a mesh model.
-    if (!body.contains("steps")) {
-        if (auto steps = recipe_options_.stored_int_option("steps"); steps && *steps > 0) {
-            body["steps"] = *steps;
-        }
-    }
-    if (!body.contains("guidance_scale")) {
-        if (request.contains("cfg_scale") && !request["cfg_scale"].is_null()) {
-            body["guidance_scale"] = request["cfg_scale"];
-        } else if (auto cfg = recipe_options_.stored_number_option("cfg_scale"); cfg && *cfg >= 0.0) {
-            body["guidance_scale"] = *cfg;
-        }
-    }
-    if (!body.contains("sampler")) {
-        if (auto sampler = recipe_options_.string_option("sampler"); sampler && !sampler->empty()) {
-            body["sampler"] = *sampler;
-        }
-    }
+    json body = build_request("mesh", request);
+    body["image"] = std::move(image);
+    body["output_format"] = format;
 
     // Keep mesh requests serialized, including exceptional backend shutdown.
     std::lock_guard<std::mutex> mesh_lock(mesh_request_mutex_);
@@ -1122,7 +1111,7 @@ std::string TheNoiseServer::upscale_via_cli(
 
     std::vector<std::pair<std::string, std::string>> env_vars;
 #ifdef _WIN32
-    launch_bundled_python(exe_path, args, env_vars);
+    launch_bundled_python(exe_path, args, env_vars, backend);
 #endif
     const std::string selected_device = recipe_options_.has_option("thenoise_device")
         ? recipe_options_.get_option("thenoise_device").get<std::string>() : "";

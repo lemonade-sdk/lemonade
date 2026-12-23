@@ -10,7 +10,7 @@ namespace models {
 struct RecipeAvailability {
     // Empty when the recipe's backend can run here.
     std::string unsupported_reason;
-    // Empty when a guest backend is installed or none is required.
+    // Empty when a supported core backend exists or an optional backend is installed.
     std::string guest_backend_missing_reason;
 // The backend reads from disk, so only the resident working set must fit.
     bool streams_model_from_storage = false;
@@ -31,6 +31,8 @@ struct BackendAvailability {
     std::string os_version = "Unknown";
 
     std::map<std::string, RecipeAvailability> recipes;
+    std::map<std::string, std::string> model_unsupported_reasons;
+    std::map<std::string, double> model_memory_pools;
 
 // An unknown recipe counts as supported.
     const RecipeAvailability& recipe(const std::string& name) const {

@@ -24,6 +24,7 @@ const MarkdownMessage: React.FC<React.ComponentProps<typeof LazyMarkdownMessage>
   </Suspense>
 );
 import { useChatStreaming, ToolCallEntry, ChatToolRuntime, ToolArtifact, type ChatThinkingMode } from '../hooks/useChatStreaming';
+import { chatThinkingModesForModel, resolveChatThinkingMode, chatThinkingLabel, chatThinkingDescription } from '../features/chat/thinkingMode';
 import { useAudioCapture } from '../hooks/useAudioCapture';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
@@ -116,6 +117,7 @@ interface Message {
   toolCalls?: ToolCallEntry[];
   model?: ModelSnapshot | null;
   isError?: boolean;
+  completionWarning?: string;
   fromBrowserPrompt?: boolean;
 }
 
@@ -265,17 +267,18 @@ function saveScopedStringArray(key: string, values: string[] | null): void {
   }
 }
 
-function loadChatThinkingMode(): ChatThinkingMode {
+function loadChatThinkingMode(modelName: string): string {
   try {
-    return localStorage.getItem(scopedKey(CHAT_THINKING_MODE_KEY)) === 'off' ? 'off' : 'normal';
+    return localStorage.getItem(scopedKey(CHAT_THINKING_MODE_KEY + ':' + modelName))
+      ?? localStorage.getItem(scopedKey(CHAT_THINKING_MODE_KEY)) ?? 'normal';
   } catch {
     return 'normal';
   }
 }
 
-function saveChatThinkingMode(mode: ChatThinkingMode): void {
+function saveChatThinkingMode(modelName: string, mode: ChatThinkingMode): void {
   try {
-    localStorage.setItem(scopedKey(CHAT_THINKING_MODE_KEY), mode);
+    localStorage.setItem(scopedKey(CHAT_THINKING_MODE_KEY + ':' + modelName), mode);
   } catch {
     // Non-critical UI preference persistence.
   }
@@ -342,7 +345,8 @@ function normalizeConversation(raw: unknown, stableId?: string): Conversation | 
       toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls as ToolCallEntry[] : undefined,
       model: normalizeSnapshot(m.model),
       videoJob: parseVideoJobRef(m.videoJob),
-      isError: m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content)),
+      isError: !m.completionWarning && (m.isError === true || (typeof m.content === 'string' && /^Error:/i.test(m.content))),
+      completionWarning: typeof m.completionWarning === 'string' ? m.completionWarning : undefined,
       fromBrowserPrompt: m.fromBrowserPrompt === true || undefined,
     }));
   return {
@@ -574,7 +578,7 @@ function createConversationBranch(source: Conversation, messageIndex: number, t:
 }
 
 function isPersistableAssistantMessage(m: Message): boolean {
-  return !(m.isError || /^Error:/i.test(m.content));
+  return !m.isError && (Boolean(m.completionWarning) || !/^Error:/i.test(m.content));
 }
 
 
@@ -1127,8 +1131,9 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
   const [mcpPickerTab, setMcpPickerTab] = useState<'lemonade' | 'external'>('lemonade');
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [thinkingMode, setThinkingMode] = useState<ChatThinkingMode>(() => loadChatThinkingMode());
+  const [thinkingPreferences, setThinkingPreferences] = useState(() => new Map<string, ChatThinkingMode>());
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
+  const thinkingMenuDescriptionId = React.useId();
   const [mcpOptions, setMcpOptions] = useState<McpServerToolOption[]>([]);
   const [mcpPickerLoading, setMcpPickerLoading] = useState(false);
   const [mcpPickerError, setMcpPickerError] = useState('');
@@ -1400,6 +1405,15 @@ const ChatView: React.FC<ChatViewProps> = ({
     () => findModelInfoByName(knownModelInfos, currentModel) || null,
     [knownModelInfos, currentModel],
   );
+  // An Omni collection advertises its primary chat component's native levels.
+  const thinkingModelName = isCollectionModel(currentKnownModelInfo)
+    ? getPrimaryChatComponent(currentKnownModelInfo, knownModelInfos) || currentModel
+    : currentModel;
+  const thinkingModes = chatThinkingModesForModel(thinkingModelName, loadedModels);
+  const hasNativeThinkingEfforts = thinkingModes.includes('default');
+  const thinkingPreferenceKey = scopedKey(CHAT_THINKING_MODE_KEY + ':' + currentModel);
+  const thinkingPreference = thinkingPreferences.get(thinkingPreferenceKey) ?? loadChatThinkingMode(currentModel);
+  const thinkingMode = resolveChatThinkingMode(thinkingPreference, thinkingModes);
   const currentModelSnapshot = useMemo(() => {
     const loadedSnapshot = snapshotFromLoaded(currentLoadedModel);
     if (currentCustomModelInfo) {
@@ -1914,11 +1928,11 @@ const ChatView: React.FC<ChatViewProps> = ({
   }, [thinkingMenuOpen]);
 
   const selectThinkingMode = useCallback((mode: ChatThinkingMode) => {
-    setThinkingMode(mode);
-    saveChatThinkingMode(mode);
+    setThinkingPreferences(prev => new Map(prev).set(thinkingPreferenceKey, mode));
+    saveChatThinkingMode(currentModel, mode);
     setThinkingMenuOpen(false);
     requestAnimationFrame(() => thinkingTriggerRef.current?.focus());
-  }, []);
+  }, [currentModel, thinkingPreferenceKey]);
 
   const resetMcpSelection = useCallback(() => {
     const nextIds = DEFAULT_MCP_SERVER_IDS;
@@ -2174,7 +2188,7 @@ const ChatView: React.FC<ChatViewProps> = ({
     modelName: string,
     initialInfo: ModelInfo | null,
     convoId: string,
-  ): Promise<ModelSnapshot> => {
+  ): Promise<{ snapshot: ModelSnapshot; loadedModels: LoadedModel[] }> => {
     const [{ downloadStore }, api] = await Promise.all([getDownloadStoreModule(), getApiClient()]);
     const loadedFrom = (models: LoadedModel[], info: ModelInfo | null = initialInfo) => (
       models.find(
@@ -2187,7 +2201,10 @@ const ChatView: React.FC<ChatViewProps> = ({
     if (loaded) {
       saveLastReadyModelName(loaded.model_name);
       setLastReadyModelName(loaded.model_name);
-      return snapshotFromLoaded(loaded) || snapshotFromModelInfo(initialInfo) || snapshotFromName(modelName, [loaded])!;
+      return {
+        snapshot: snapshotFromLoaded(loaded) || snapshotFromModelInfo(initialInfo) || snapshotFromName(modelName, [loaded])!,
+        loadedModels: health.all_models_loaded || [],
+      };
     }
 
     setModelPreparations(prev => ({ ...prev, [convoId]: { modelName, phase: 'waiting' } }));
@@ -2205,7 +2222,10 @@ const ChatView: React.FC<ChatViewProps> = ({
       setLastReadyModelName(modelName);
       setFallbackModelOverride(null);
       onModelSelect(modelName);
-      return snapshotFromModelInfo(info) || snapshotFromName(modelName, health.all_models_loaded || [])!;
+      return {
+        snapshot: snapshotFromModelInfo(info) || snapshotFromName(modelName, health.all_models_loaded || [])!,
+        loadedModels: health.all_models_loaded || [],
+      };
     }
 
     const existingFinished = await waitForExistingModelDownload(modelName);
@@ -2251,9 +2271,12 @@ const ChatView: React.FC<ChatViewProps> = ({
     setLastReadyModelName(loaded.model_name);
     setFallbackModelOverride(null);
     onModelSelect(loaded.model_name);
-    return snapshotFromLoaded(loaded)
-      || snapshotFromModelInfo(info || initialInfo)
-      || snapshotFromName(modelName, [loaded])!;
+    return {
+      snapshot: snapshotFromLoaded(loaded)
+        || snapshotFromModelInfo(info || initialInfo)
+        || snapshotFromName(modelName, [loaded])!,
+      loadedModels: health.all_models_loaded || [],
+    };
   }, [knownModelInfos, loadModelForChat, onModelSelect, onRefresh, waitForExistingModelDownload]);
 
   const speakWithPinnedTts = useCallback(async (text: string, source: 'assistant' | 'user', force = false) => {
@@ -2296,7 +2319,7 @@ const ChatView: React.FC<ChatViewProps> = ({
   }, [knownModelInfos, loadModelForChat, loadedModels, stopAutoSpeech, ttsPlaybackSettings.modelName, ttsPlaybackSettings.playbackMode, ttsPlaybackSettings.speakUserText]);
 
   // Streaming hook — owns token buffer, flush interval, abort controllers
-  const handleStreamDone = useCallback((convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[]) => {
+  const handleStreamDone = useCallback((convoId: string, stats: ChatCompletionStats, toolCalls?: ToolCallEntry[], warning?: string) => {
     const model = streamModelsRef.current[convoId] || null;
     delete streamModelsRef.current[convoId];
     const artifacts = collectToolArtifacts(toolCalls);
@@ -2315,13 +2338,14 @@ const ChatView: React.FC<ChatViewProps> = ({
         : generatedAudio
           ? t('Generated speech audio from your text.')
           : '';
-    const assistantContent = stats.content || mediaFallback || summarizeToolOnlyResponse(toolCalls);
+    const assistantContent = (stats.content.trim() ? stats.content : mediaFallback) || summarizeToolOnlyResponse(toolCalls);
     updateConversation(convoId, c => ({
       ...c,
       messages: [...c.messages, {
         role: 'assistant',
         content: assistantContent,
         thinking: stats.reasoning || undefined,
+        completionWarning: warning,
         toolCalls,
         stats,
         model,
@@ -2334,7 +2358,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       }],
       updatedAt: Date.now(),
     }));
-    if (!generatedAudio && !generated3d && !generatedImages.length) void speakWithPinnedTts(assistantContent, 'assistant');
+    if (!warning && !generatedAudio && !generated3d && !generatedImages.length) void speakWithPinnedTts(assistantContent, 'assistant');
   }, [speakWithPinnedTts, trackGeneratedMediaUrl, updateConversation]);
 
   const handleStreamError = useCallback((convoId: string, message: string) => {
@@ -3412,6 +3436,7 @@ ${finalText}`
     priorMessages: Message[],
     audioFiles: File[],
     appendUserToConversation: boolean,
+    requestLoadedModels: LoadedModel[] = loadedModels,
   ) => {
     const api = await getApiClient();
     const text = userMessage.content.trim();
@@ -3463,7 +3488,7 @@ ${finalText}`
       ? getPrimaryChatComponent(collectionInfo, knownModelInfos) || requestModelName
       : requestModelName;
     const chatTargetInfo = findModelInfoByName(knownModelInfos, chatTargetName);
-    const chatTargetLoaded = loadedModels.find(item => item.model_name.toLowerCase() === chatTargetName.toLowerCase());
+    const chatTargetLoaded = requestLoadedModels.find(item => item.model_name.toLowerCase() === chatTargetName.toLowerCase());
     const chatVisionModel = !isRouterRecipe(currentRecipe)
       && modelSupportsChatImageInput(chatTargetInfo, chatTargetLoaded) ? chatTargetName : undefined;
 
@@ -3642,7 +3667,12 @@ ${index}`;
     }
 
     streamModelsRef.current[convoId] = modelSnapshot;
-    await streaming.send(convoId, requestModelName, chatMessages, toolRuntime, thinkingMode);
+    // Resolve the original preference using fresh preparation metadata and
+    // the actual request target, which may be a different collection component.
+    const requestThinkingMode = resolveChatThinkingMode(
+      thinkingPreference, chatThinkingModesForModel(requestModelName, requestLoadedModels),
+    );
+    await streaming.send(convoId, requestModelName, chatMessages, toolRuntime, requestThinkingMode);
   }, [
     appendAssistantMessage,
     currentCapability,
@@ -3659,7 +3689,7 @@ ${index}`;
     selectedMcpToolNames,
     hasImageTools,
     supportsChatImageInput,
-    thinkingMode,
+    thinkingPreference,
     runCapabilityRequest,
     speakWithPinnedTts,
     streaming,
@@ -3757,7 +3787,8 @@ ${index}`;
     }
 
     try {
-      const preparedSnapshot = await ensureChatModelReady(currentModel, currentKnownModelInfo, convoId);
+      const { snapshot: preparedSnapshot, loadedModels: preparedLoadedModels } =
+        await ensureChatModelReady(currentModel, currentKnownModelInfo, convoId);
       updateConversation(convoId, conversation => ({
         ...conversation,
         model: preparedSnapshot,
@@ -3776,6 +3807,7 @@ ${index}`;
         currentMessages,
         audioFiles,
         false,
+        preparedLoadedModels,
       );
     } catch (error) {
       const errorMessage = friendlyErrorMessage(error);
@@ -5558,11 +5590,11 @@ ${index}`;
                   setThinkingMenuOpen(open => !open);
                 }}
                 disabled={isBusy}
-                aria-label={t('Thinking: {state}', { state: thinkingMode === 'off' ? t('Off') : t('On') })}
+                aria-label={t('Thinking: {state}', { state: t(chatThinkingLabel(thinkingMode)) })}
                 aria-haspopup="menu"
                 aria-expanded={thinkingMenuOpen}
               >
-                <span>{t('Thinking: {state}', { state: thinkingMode === 'off' ? t('Off') : t('On') })}</span>
+                <span>{t('Thinking: {state}', { state: t(chatThinkingLabel(thinkingMode)) })}</span>
                 <Icon name="chevron-down" size={12} aria-hidden="true" />
               </button>
               {!thinkingMenuOpen && (
@@ -5572,29 +5604,44 @@ ${index}`;
                 </div>
               )}
               {thinkingMenuOpen && (
-                <div className="composer__thinking-menu" role="menu" aria-label={t('Reasoning')}>
-                  {(['normal', 'off'] as const).map(mode => {
-                    const selected = thinkingMode === mode;
-                    const enabled = mode !== 'off';
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        className={`composer__thinking-option${selected ? ' is-selected' : ''}`}
-                        onClick={() => selectThinkingMode(mode)}
-                      >
-                        <span className="composer__thinking-option-copy">
-                          <span className="composer__thinking-option-label">{enabled ? t('Thinking') : t('Off')}</span>
-                          <span className="composer__thinking-option-description">
-                            {enabled ? t('Model thinks before answering') : t('Direct answer')}
+                <div className="composer__thinking-menu">
+                  {hasNativeThinkingEfforts && (
+                    <div className="composer__thinking-menu-header">
+                      <span className="composer__thinking-option-label">{t('Reasoning effort')}</span>
+                      <span className="composer__thinking-option-description" id={thinkingMenuDescriptionId}>
+                        {t("Controls the model's reasoning effort.")}
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    className="composer__thinking-menu-items"
+                    role="menu"
+                    aria-label={t('Reasoning')}
+                    aria-describedby={hasNativeThinkingEfforts ? thinkingMenuDescriptionId : undefined}
+                  >
+                    {thinkingModes.map(mode => {
+                      const selected = thinkingMode === mode;
+                      const description = chatThinkingDescription(mode);
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`composer__thinking-option${description ? ' has-description' : ''}${selected ? ' is-selected' : ''}`}
+                          onClick={() => selectThinkingMode(mode)}
+                        >
+                          <span className="composer__thinking-option-copy">
+                            <span className="composer__thinking-option-label">{mode === 'normal' ? t('Thinking') : t(chatThinkingLabel(mode))}</span>
+                            {description && (
+                              <span className="composer__thinking-option-description">{t(description)}</span>
+                            )}
                           </span>
-                        </span>
-                        {selected && <Icon name="check" size={13} aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
+                          {selected && <Icon name="check" size={13} aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -6104,6 +6151,7 @@ const MessageBubble: React.FC<{ message: Message; activeModel: ModelSnapshot | n
         )}
         {message.toolCalls && <ToolCallsDisplay calls={message.toolCalls} onOptionSelect={onOptionSelect} />}
         {message.content && <MarkdownMessage content={message.content} onOptionSelect={onOptionSelect} />}
+        {message.completionWarning && <p role="alert">{message.completionWarning}</p>}
         {message.generatedImages && message.generatedImages.length > 0 && (
           <div className="message__images message__images--generated">
             {message.generatedImages.map((src, i) => (

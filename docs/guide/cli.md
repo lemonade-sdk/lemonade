@@ -381,6 +381,7 @@ The following options are available depending on the recipe being used:
 | `--llamacpp BACKEND` | LlamaCpp backend to use | Auto-detected |
 | `--llamacpp-device DEVICES` | Comma-separated list of accelerator devices to use (e.g. Vulkan0) | `""` |
 | `--llamacpp-args ARGS` | Custom arguments to pass to llama-server | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### HRX GPU (`llamacpp-hrx` recipe)
 
@@ -393,7 +394,18 @@ The following options are available depending on the recipe being used:
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--loom BACKEND` | Loom backend to use | Auto-detected |
 | `--loom-args ARGS` | Custom arguments to pass to loom-serve | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, on an elastic KV pool (1-8; 0 = the card's setting); reload required | `0` |
+
+#### Strata (`strata` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--strata BACKEND` | Strata backend to use | Auto-detected |
+| `--strata-parallel SIZE` | Concurrent Strata slots (1-8); each slot allocates its own context | `1` |
+| `--strata-args ARGS` | Additional Strata engine arguments; model, context and serving mode are managed by Lemonade | `""` |
 
 #### Whisper.cpp (`whispercpp` recipe)
 
@@ -443,6 +455,7 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--thenoise BACKEND` | TheNoise backend to use | Auto-detected |
 | `--thenoise-device DEVICES` | GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
+| `--thenoise-args ARGS` | Custom arguments to pass to thenoise serve (must not conflict with managed args) | `""` |
 
 #### DwarfStar4 (`ds4` recipe)
 
@@ -469,7 +482,8 @@ The following options are available depending on the recipe being used:
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--ctx-size SIZE` | Context size for the model | auto |
-| `--gufo-args ARGS` | Custom arguments to pass to gufo serve llm | `""` |
+| `--gufo-args ARGS` | Custom arguments to pass to gufo serve | `""` |
+| `--parallel-requests SIZE` | Chat requests that run at the same time in total, each with the full context size (1-8; 0 = backend default, usually one); reload required | `0` |
 
 #### ThinkSound (`thinksound` recipe)
 
@@ -505,6 +519,15 @@ The following options are available depending on the recipe being used:
 |--------|-------------|---------|
 | `--openmoss-device DEVICES` | GPU to use: CUDA0, CUDA1, ... or a GPU's uuid from system-info; auto selects automatically | `""` |
 | `--openmoss BACKEND` | OpenMOSS TTS backend to use | Auto-detected |
+
+#### SGLang ROCm (`sglang` recipe)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--ctx-size SIZE` | Context size for the model | auto |
+| `--sglang BACKEND` | SGLang backend to use | Auto-detected |
+| `--sglang-args ARGS` | Custom arguments to pass to sglang.launch_server | `""` |
+| `--sglang-device DEVICES` | GPU to use: ROCm0, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically | `""` |
 <!-- END GENERATED: cli-recipe-options -->
 **Notes:**
 - Unspecified options will use the backend's default values

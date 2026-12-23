@@ -223,6 +223,58 @@ int main() {
               "a ROCr UUID resolves to its HIP index");
     }
 
+    // Test 2a3: one ROCm selection for every backend, with the GPU it names.
+    {
+        using Env = std::vector<std::pair<std::string, std::string>>;
+        const auto gpus = BackendUtils::available_rocm_gpus(lemon::json{{"devices", {{"amd_gpu", {
+            {{"available", true}, {"hip_index", 1}, {"family", "gfx1151"},
+             {"uuid", "GPU-00000000000000aa"}, {"pci_bus_id", "0000:c3:00.0"}},
+            {{"available", false}, {"hip_index", 2}, {"family", "gfx1100"}},
+            {{"available", true}, {"hip_index", 0}, {"family", "gfx1100"},
+             {"uuid", "GPU-00000000000000bb"}, {"pci_bus_id", "0000:03:00.0"}}}}}}});
+        check(gpus.size() == 2 && gpus[0].family == "gfx1151" && gpus[1].hip_index == 0,
+              "system-info's available AMD GPUs are listed with their family");
+        check(BackendUtils::available_rocm_gpus(lemon::json{{"devices", lemon::json::object()}}).empty(),
+              "a payload without AMD GPUs lists none");
+
+        auto chosen = BackendUtils::select_rocm_gpu("0000:C3:00.0", gpus);
+        check(chosen.selection == "rocm1" && chosen.gpu.family == "gfx1151" &&
+                  chosen.env == Env{{"ROCR_VISIBLE_DEVICES", "GPU-00000000000000aa"},
+                                    {"HIP_VISIBLE_DEVICES", "0"}},
+              "a PCI address selects its GPU through its ROCr UUID");
+        chosen = BackendUtils::select_rocm_gpu("ROCm0", gpus);
+        check(chosen.selection == "rocm0" && chosen.gpu.family == "gfx1100",
+              "an index selects the GPU with that HIP number");
+        bool rejected = false;
+        try { (void)BackendUtils::select_rocm_gpu("ROCm2", gpus); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "an unavailable GPU is not selected");
+
+        BackendUtils::RocmGpu unnumbered;
+        unnumbered.family = "gfx1151";
+        chosen = BackendUtils::select_rocm_gpu("rocm0", {unnumbered});
+        check(chosen.gpu.family == "gfx1151" && chosen.env == Env{{"HIP_VISIBLE_DEVICES", "0"}},
+              "a sole GPU without a HIP index is device 0");
+
+        clear_env_var("ROCR_VISIBLE_DEVICES");
+        clear_env_var("HIP_VISIBLE_DEVICES");
+        clear_env_var("CUDA_VISIBLE_DEVICES");
+        clear_env_var("GPU_DEVICE_ORDINAL");
+        set_env_var("ROCR_VISIBLE_DEVICES", "0");
+        set_env_var("CUDA_VISIBLE_DEVICES", "1");
+        check(BackendUtils::inherited_rocm_visibility() ==
+                  std::vector<std::string>{"ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"},
+              "inherited visibility variables are listed");
+        check(BackendUtils::inherited_rocm_visibility(chosen.env) ==
+                  std::vector<std::string>{"ROCR_VISIBLE_DEVICES"},
+              "HIP_VISIBLE_DEVICES overrides an inherited CUDA_VISIBLE_DEVICES, not ROCR's mask");
+        check(BackendUtils::inherited_rocm_visibility(
+                  BackendUtils::select_rocm_gpu("rocm1", gpus).env).empty(),
+              "a UUID selection overrides both inherited masks");
+        clear_env_var("ROCR_VISIBLE_DEVICES");
+        clear_env_var("CUDA_VISIBLE_DEVICES");
+    }
+
     // Test 2b2: ggml backends map a selection through their own device list,
     // so an iGPU-first SystemInfo order cannot shift the index.
     {

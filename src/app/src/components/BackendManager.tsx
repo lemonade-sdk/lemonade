@@ -72,6 +72,7 @@ interface SystemInfoData {
 /** User-facing labels for recipes */
 const RECIPE_LABELS: Record<string, string> = {
   llamacpp:       'llama.cpp',
+  strata:         'Strata',
   onnxruntime:    'ONNX Runtime',
   whispercpp:     'whisper.cpp',
   moonshine:      'Moonshine',
@@ -80,6 +81,7 @@ const RECIPE_LABELS: Record<string, string> = {
   flm:            'FastFlowLM',
   'ryzenai-llm':  'RyzenAI',
   vllm:           'vLLM',
+  sglang:         'SGLang',
   acestep:         'ACE-Step',
   thinksound:      'ThinkSound',
   openmoss:        'OpenMOSS TTS',
