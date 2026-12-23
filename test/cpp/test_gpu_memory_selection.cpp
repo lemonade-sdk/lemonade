@@ -761,11 +761,18 @@ int main() {
     check(intel_dgpus_from_vulkan({vk_device(0x8086, true, "Arc", 8.0, -1.0)})[0].vram_used_gb < 0.0,
           "a driver without a memory budget leaves the usage unknown");
 
+    check(vulkan_shows_other_dgpu({geforce, intel_igpu, arc}) &&
+          vulkan_shows_other_dgpu({geforce, intel_igpu, arc}, "0,2") &&
+          !vulkan_shows_other_dgpu({geforce, intel_igpu, arc}, "1,2") &&
+          !vulkan_shows_other_dgpu({arc_d3d12, intel_igpu, arc}),
+          "inherited GGML_VK_VISIBLE_DEVICES decides whether another dGPU is in use");
+
     const auto intel_pool = [&](const GPUInfo& igpu, const std::vector<GPUInfo>& amd_gpus,
                                 const std::vector<GPUInfo>& nvidia_gpus,
-                                const std::vector<GPUInfo>& intel, const std::string& device = "") {
+                                const std::vector<GPUInfo>& intel, const std::string& device = "",
+                                bool other_dgpu = true) {
         return select_gpu_memory_pool(GpuMemoryVendor::Any, igpu, amd_gpus, nvidia_gpus,
-                                      unavailable, device, std::nullopt, intel);
+                                      unavailable, device, std::nullopt, intel, other_dgpu);
     };
     const auto arc_pool = intel_pool(amd_igpu, {}, {}, arcs);
     check(arc_pool.vendor == GpuMemoryVendor::Intel && arc_pool.total_gb == 12.0 &&
@@ -776,6 +783,13 @@ int main() {
     check(intel_pool(unavailable, two_amd, {}, arcs).vendor == GpuMemoryVendor::Amd &&
           intel_pool(unavailable, {}, nvidia, arcs).vendor == GpuMemoryVendor::Nvidia,
           "an Intel dGPU does not replace another dGPU");
+    check(intel_pool(unavailable, two_amd, {}, arcs, "", false).vendor == GpuMemoryVendor::Intel &&
+          intel_pool(unavailable, {}, nvidia, arcs, "", false).vendor == GpuMemoryVendor::Intel,
+          "an Intel dGPU is sized when Vulkan does not show the other dGPU");
+    check(intel_pool(unavailable, {}, nvidia, arcs, "Vulkan1").vendor == GpuMemoryVendor::Intel &&
+          intel_pool(unavailable, {}, nvidia, arcs, "Vulkan0,Vulkan1").vendor ==
+              GpuMemoryVendor::Nvidia,
+          "an explicit Intel dGPU is sized next to another dGPU");
     check(intel_pool(amd_igpu, {}, {}, arcs, "Vulkan1").vendor == GpuMemoryVendor::Intel &&
           intel_pool(amd_igpu, {}, {}, arcs, "Vulkan0").vendor == GpuMemoryVendor::Amd,
           "an explicit Vulkan ordinal is sized from the Intel dGPU only when it names it");

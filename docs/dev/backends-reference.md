@@ -41,7 +41,7 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | Recipe | Backend | Tier | Format | OS | Device families |
 |--------|---------|------|--------|----|-----------------|
 | `acestep` | cuda | experimental | native | linux, windows | nvidia_gpu |
-| `acestep` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc); nvidia_gpu |
+| `acestep` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `acestep` | rocm | experimental | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `ds4` | rocm | guest | container | linux | amd_gpu (gfx1151) |
 | `flm` | npu | core | native | linux, windows | amd_npu (XDNA2) |
@@ -68,12 +68,12 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `onnxruntime` | cpu | experimental | native | linux | cpu (arm64, x86_64) |
 | `onnxruntime` | cpu | experimental | native | macos | cpu (arm64) |
 | `openmoss` | cuda | experimental | native | linux, windows | nvidia_gpu |
-| `openmoss` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc); nvidia_gpu |
+| `openmoss` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `rocmfpx` | rocm | guest | container | linux | amd_gpu (gfx1151) |
 | `ryzenai-llm` | npu | core | native | windows | amd_npu (XDNA2) |
 | `sd-cpp` | metal | core | native | macos | metal |
 | `sd-cpp` | cuda | core | native | linux, windows | nvidia_gpu (sm_100, sm_120, sm_121, sm_75, sm_80, sm_86, sm_89, sm_90) |
-| `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc); nvidia_gpu |
+| `sd-cpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `sd-cpp` | rocm | core | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `sd-cpp` | cpu | core | native | linux, windows | cpu (x86_64) |
 | `sglang` | rocm | experimental | python | linux | amd_gpu (gfx1151) |
@@ -85,16 +85,16 @@ Each backend has a tier and a format; see [Backend Tiers and Formats](../api/lem
 | `thenoise` | rocm | core | python | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `thenoise` | cuda | experimental | python | linux, windows | nvidia_gpu |
 | `thinksound` | cuda | experimental | native | linux, windows | nvidia_gpu |
-| `thinksound` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc); nvidia_gpu |
+| `thinksound` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `thinksound` | rocm | experimental | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `trellis` | cuda12 | experimental | native | linux, windows | nvidia_gpu (sm_60, sm_61, sm_62, sm_70, sm_72) |
 | `trellis` | cuda | experimental | native | linux, windows | nvidia_gpu |
-| `trellis` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc); nvidia_gpu |
+| `trellis` | vulkan | experimental | native | linux, windows | amd_gpu; cpu (x86_64); nvidia_gpu |
 | `trellis` | rocm | experimental | native | linux, windows | amd_gpu (gfx103X, gfx110X, gfx1150, gfx1151, gfx1152, gfx120X) |
 | `vllm` | rocm | experimental | python | linux | amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X, gfx942, gfx950) |
 | `whispercpp` | npu | core | native | windows | amd_npu (XDNA2) |
 | `whispercpp` | metal | core | native | macos | metal |
-| `whispercpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64); intel_gpu (arc) |
+| `whispercpp` | vulkan | core | native | linux, windows | amd_gpu; cpu (x86_64) |
 | `whispercpp` | rocm | core | native | linux, windows | amd_gpu (gfx110X, gfx1150, gfx1151, gfx120X) |
 | `whispercpp` | cpu | core | native | linux, windows | cpu (x86_64) |
 <!-- END GENERATED: backends-matrix -->

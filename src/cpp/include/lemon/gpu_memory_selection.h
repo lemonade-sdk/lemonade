@@ -125,7 +125,8 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
                                              const std::string& device = "",
                                              const std::optional<std::string>& cuda_visible_devices =
                                                  std::nullopt,
-                                             const std::vector<GPUInfo>& intel_dgpus = {}) {
+                                             const std::vector<GPUInfo>& intel_dgpus = {},
+                                             bool other_vulkan_dgpu = true) {
     auto pool_for = [](const GPUInfo& gpu, const std::string& label,
                        GpuMemoryVendor vendor, bool unified = false) {
         double used_gb = gpu.vram_used_gb;
@@ -326,10 +327,12 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
             }
         }
     }
-    // An Intel dGPU stands in for integrated or host memory, never for another dGPU.
+    // An Intel dGPU stands in for integrated or host memory, and for another dGPU only
+    // when Vulkan does not show that one or the device selection names the Intel dGPU.
     const auto has_vram = [](const GPUInfo& gpu) { return gpu.available && gpu.vram_gb > 0; };
-    if (std::none_of(amd_dgpus.begin(), amd_dgpus.end(), has_vram) &&
-        std::none_of(nvidia_gpus.begin(), nvidia_gpus.end(), has_vram)) {
+    if (!other_vulkan_dgpu || !gpu_indices_for_target(device, "Vulkan").indices.empty() ||
+        (std::none_of(amd_dgpus.begin(), amd_dgpus.end(), has_vram) &&
+         std::none_of(nvidia_gpus.begin(), nvidia_gpus.end(), has_vram))) {
         const auto intel = select_intel();
         if (intel.total_gb > 0) return intel;
     }

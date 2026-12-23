@@ -41,12 +41,10 @@ inline bool is_intel_dgpu(const VulkanDevice& device) {
     return device.discrete && device.vendor_id == kIntelVendorId && !is_d3d12_duplicate(device);
 }
 
-}  // namespace vulkan_devices_detail
-
-// Intel dGPUs with their ggml ordinal ("Vulkan<index>") and memory. `visible_env`
-// is the inherited GGML_VK_VISIBLE_DEVICES, which renumbers the devices.
-inline std::vector<GPUInfo> intel_dgpus_from_vulkan(const std::vector<VulkanDevice>& devices,
-                                                    const char* visible_env = nullptr) {
+// Positions in `devices` of the ones ggml lists, in ggml's order. `visible_env` is
+// the inherited GGML_VK_VISIBLE_DEVICES, which renumbers the devices.
+inline std::vector<std::size_t> visible_devices(const std::vector<VulkanDevice>& devices,
+                                                const char* visible_env) {
     std::vector<std::size_t> visible;
     if (visible_env) {
         std::string list = visible_env;
@@ -59,10 +57,18 @@ inline std::vector<GPUInfo> intel_dgpus_from_vulkan(const std::vector<VulkanDevi
     } else {
         for (std::size_t i = 0; i < devices.size(); ++i) {
             if ((devices[i].discrete || devices[i].integrated) &&
-                !vulkan_devices_detail::is_d3d12_duplicate(devices[i])) visible.push_back(i);
+                !is_d3d12_duplicate(devices[i])) visible.push_back(i);
         }
     }
+    return visible;
+}
 
+}  // namespace vulkan_devices_detail
+
+// Intel dGPUs with their ggml ordinal ("Vulkan<index>") and memory.
+inline std::vector<GPUInfo> intel_dgpus_from_vulkan(const std::vector<VulkanDevice>& devices,
+                                                    const char* visible_env = nullptr) {
+    const auto visible = vulkan_devices_detail::visible_devices(devices, visible_env);
     std::vector<GPUInfo> gpus;
     for (std::size_t ordinal = 0; ordinal < visible.size(); ++ordinal) {
         const VulkanDevice& device = devices[visible[ordinal]];
@@ -77,6 +83,14 @@ inline std::vector<GPUInfo> intel_dgpus_from_vulkan(const std::vector<VulkanDevi
         gpus.push_back(gpu);
     }
     return gpus;
+}
+
+inline bool vulkan_shows_other_dgpu(const std::vector<VulkanDevice>& devices,
+                                    const char* visible_env = nullptr) {
+    const auto visible = vulkan_devices_detail::visible_devices(devices, visible_env);
+    return std::any_of(visible.begin(), visible.end(), [&](std::size_t i) {
+        return devices[i].discrete && !vulkan_devices_detail::is_intel_dgpu(devices[i]);
+    });
 }
 
 // GGML_VK_VISIBLE_DEVICES that hides the integrated GPUs next to an Intel dGPU, or

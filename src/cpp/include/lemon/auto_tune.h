@@ -128,19 +128,24 @@ inline double get_available_memory_gb(DeviceType device_type,
                 ? std::optional<std::string>(cuda_visible_devices_env)
                 : std::nullopt;
         std::vector<GPUInfo> intel_dgpus;
+        bool other_vulkan_dgpu = true;
         if (gpu_memory_target_is_vulkan(gpu_backend, gpu_device)) {
-            intel_dgpus = intel_dgpus_from_vulkan(query_intel_dgpu_host_vulkan_devices(),
-                                                  std::getenv("GGML_VK_VISIBLE_DEVICES"));
+            const auto vulkan_devices = query_intel_dgpu_host_vulkan_devices();
+            const char* visible_env = std::getenv("GGML_VK_VISIBLE_DEVICES");
+            intel_dgpus = intel_dgpus_from_vulkan(vulkan_devices, visible_env);
+            other_vulkan_dgpu = vulkan_shows_other_dgpu(vulkan_devices, visible_env);
         }
         auto pool = select_gpu_memory_pool(gpu_vendor,
                                            amd_igpu, amd_dgpus, nvidia_gpus, apple_gpu,
                                            gpu_device,
                                            cuda_visible_devices,
-                                           intel_dgpus);
+                                           intel_dgpus,
+                                           other_vulkan_dgpu);
         if (pool.total_gb > 0) {
             if (unified_gpu_out) *unified_gpu_out = pool.unified;
             double gpu_used_gb = pool.used_gb;
-            if (!pool.unified &&
+            // The metrics only cover AMD and NVIDIA GPUs.
+            if (!pool.unified && pool.vendor != GpuMemoryVendor::Intel &&
                 (!std::isfinite(gpu_used_gb) || gpu_used_gb < 0.0)) {
                 auto metrics = create_metrics_platform();
                 if (metrics) gpu_used_gb = metrics->get_vram_usage_gb();
