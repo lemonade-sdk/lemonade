@@ -2,6 +2,7 @@
 #include <lemon/runtime_config.h>
 #include <lemon/backends/backend_utils.h>
 #include <lemon/utils/container_manager.h>
+#include <lemon/utils/custom_args.h>
 #include <lemon/utils/process_manager.h>
 #include <lemon/utils/url_utils.h>
 #include <lemon/utils/http_client.h>
@@ -431,8 +432,14 @@ void WrappedServer::start_server(std::unique_ptr<ServerProcess> process,
         const std::string backend = recipe_options_.get_option(recipe + "_backend");
         const std::string device = recipe_options_.get_option(recipe + "_device");
         const std::string runtime = backend.rfind("cuda", 0) == 0 ? "cuda" : backend;
-        backends::BackendUtils::apply_accelerator_device_env_vars(
-            launch.env, server_name_, runtime, device);
+        // trellis_args can name a device by its position in the unfiltered Vulkan list.
+        const bool vulkan_device_in_args = runtime == "vulkan" && (device.empty() || device == "auto") &&
+            (utils::custom_args_has_flag(launch.args, "--gpu") ||
+             utils::custom_args_has_flag(launch.args, "--backend"));
+        if (!vulkan_device_in_args) {
+            backends::BackendUtils::apply_accelerator_device_env_vars(
+                launch.env, server_name_, runtime, device);
+        }
     }
     const std::string host = process->start(launch);
     std::unique_ptr<ServerProcess> previous;

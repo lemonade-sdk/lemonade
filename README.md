@@ -165,7 +165,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     </tr>
     <tr>
       <td><code>vulkan</code></td>
-      <td><code>x86_64</code> CPU, AMD iGPU, AMD dGPU; ARM64 CPU/GPU (Linux)</td>
+      <td><code>x86_64</code> CPU, AMD iGPU, AMD dGPU, Intel Arc dGPU; ARM64 CPU/GPU (Linux)</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>
@@ -293,7 +293,7 @@ Lemonade supports multiple inference engines for LLM, speech, TTS, and image gen
     </tr>
     <tr>
       <td><code>vulkan</code></td>
-      <td><code>x86_64</code> CPU</td>
+      <td><code>x86_64</code> CPU, AMD GPU, Intel Arc dGPU</td>
       <td>Windows, Linux</td>
     </tr>
     <tr>

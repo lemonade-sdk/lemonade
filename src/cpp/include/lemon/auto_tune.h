@@ -27,6 +27,7 @@
 #include <lemon/utils/aixlog.hpp>
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/path_utils.h>
+#include <lemon/vulkan_devices.h>
 
 namespace lemon {
 
@@ -126,10 +127,16 @@ inline double get_available_memory_gb(DeviceType device_type,
             cuda_visible_devices_env
                 ? std::optional<std::string>(cuda_visible_devices_env)
                 : std::nullopt;
+        std::vector<GPUInfo> intel_dgpus;
+        if (gpu_memory_target_is_vulkan(gpu_backend, gpu_device)) {
+            intel_dgpus = intel_dgpus_from_vulkan(query_intel_dgpu_host_vulkan_devices(),
+                                                  std::getenv("GGML_VK_VISIBLE_DEVICES"));
+        }
         auto pool = select_gpu_memory_pool(gpu_vendor,
                                            amd_igpu, amd_dgpus, nvidia_gpus, apple_gpu,
                                            gpu_device,
-                                           cuda_visible_devices);
+                                           cuda_visible_devices,
+                                           intel_dgpus);
         if (pool.total_gb > 0) {
             if (unified_gpu_out) *unified_gpu_out = pool.unified;
             double gpu_used_gb = pool.used_gb;
@@ -720,7 +727,7 @@ inline std::optional<LlamacppSplitMemory> auto_context_llamacpp_split(
                 info["devices"]["intel_gpu"].is_array())
                 inventory.other_discrete = info["devices"]["intel_gpu"].size();
 #ifndef __linux__
-            // Intel discrete GPUs are only detected on Linux.
+            // Windows lists an Intel iGPU as a Vulkan device too, and it is not detected.
             inventory.other_discrete = (std::max)(inventory.other_discrete, std::size_t{1});
 #endif
         }

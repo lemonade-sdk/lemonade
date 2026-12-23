@@ -12,7 +12,7 @@
 
 namespace lemon {
 
-enum class GpuMemoryVendor { Any, Amd, Nvidia, Metal };
+enum class GpuMemoryVendor { Any, Amd, Nvidia, Metal, Intel };
 
 struct GpuMemoryPool {
     double total_gb = 0.0;
@@ -89,12 +89,18 @@ inline GpuMemoryVendor gpu_memory_vendor_for_target(const std::string& backend,
     return GpuMemoryVendor::Any;
 }
 
+inline bool gpu_memory_target_is_vulkan(const std::string& backend, const std::string& device) {
+    const std::string lower_backend = gpu_memory_ascii_lower(backend);
+    return lower_backend == "vulkan" ||
+        (lower_backend == "system" && gpu_memory_ascii_lower(device).rfind("vulkan", 0) == 0);
+}
+
 inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
                                        const std::string& device,
                                        const std::vector<GPUInfo>& nvidia_gpus) {
     const std::string lower_backend = gpu_memory_ascii_lower(backend);
-    const std::string lower_device = gpu_memory_ascii_lower(device);
 #ifdef _WIN32
+    const std::string lower_device = gpu_memory_ascii_lower(device);
     // On Windows, HIP allocates from dedicated and shared memory like Vulkan
     // (WDDM manages both); on Linux, ROCm sees only the KFD pool. HIP lists
     // only AMD GPUs, so an NVIDIA GPU cannot take a ROCm load.
@@ -103,9 +109,7 @@ inline bool gpu_memory_spans_amd_heaps(const std::string& backend,
         return true;
     }
 #endif
-    const bool vulkan = lower_backend == "vulkan" || lower_backend == "nathanw" ||
-        (lower_backend == "system" && lower_device.rfind("vulkan", 0) == 0);
-    if (!vulkan) return false;
+    if (lower_backend != "nathanw" && !gpu_memory_target_is_vulkan(backend, device)) return false;
     // llama.cpp prefers a discrete GPU, and GPUInfo has no Vulkan ordinal to match.
     for (const auto& gpu : nvidia_gpus) {
         if (gpu.available) return false;
@@ -120,7 +124,8 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
                                              const GPUInfo& apple,
                                              const std::string& device = "",
                                              const std::optional<std::string>& cuda_visible_devices =
-                                                 std::nullopt) {
+                                                 std::nullopt,
+                                             const std::vector<GPUInfo>& intel_dgpus = {}) {
     auto pool_for = [](const GPUInfo& gpu, const std::string& label,
                        GpuMemoryVendor vendor, bool unified = false) {
         double used_gb = gpu.vram_used_gb;
@@ -284,6 +289,29 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
         return {};
     };
 
+    auto select_intel = [&]() -> GpuMemoryPool {
+        const auto target = gpu_indices_for_target(device, "Vulkan");
+        if (target.targets_vendor && !target.valid) return {};
+        for (int index : target.indices) {
+            if (std::none_of(intel_dgpus.begin(), intel_dgpus.end(),
+                             [&](const GPUInfo& gpu) { return gpu.index == index; })) return {};
+        }
+        // llama.cpp splits layers over the selected GPUs, so together they hold at
+        // least what the roomiest one does.
+        const GPUInfo* roomiest = nullptr;
+        const auto free_gb = [](const GPUInfo& gpu) {
+            return gpu.vram_used_gb < 0.0 ? 0.0 : gpu.vram_gb - gpu.vram_used_gb;
+        };
+        for (const auto& gpu : intel_dgpus) {
+            if (!gpu.available || gpu.vram_gb <= 0.0) continue;
+            if (!target.indices.empty() &&
+                std::find(target.indices.begin(), target.indices.end(), gpu.index) ==
+                    target.indices.end()) continue;
+            if (!roomiest || free_gb(gpu) > free_gb(*roomiest)) roomiest = &gpu;
+        }
+        return roomiest ? pool_for(*roomiest, "Intel dGPU", GpuMemoryVendor::Intel) : GpuMemoryPool{};
+    };
+
     if (vendor == GpuMemoryVendor::Amd) return select_amd();
     if (vendor == GpuMemoryVendor::Nvidia) return select_nvidia(true);
     if (vendor == GpuMemoryVendor::Metal) return select_metal();
@@ -297,6 +325,13 @@ inline GpuMemoryPool select_gpu_memory_pool(GpuMemoryVendor vendor,
                 return select_nvidia(true);
             }
         }
+    }
+    // An Intel dGPU stands in for integrated or host memory, never for another dGPU.
+    const auto has_vram = [](const GPUInfo& gpu) { return gpu.available && gpu.vram_gb > 0; };
+    if (std::none_of(amd_dgpus.begin(), amd_dgpus.end(), has_vram) &&
+        std::none_of(nvidia_gpus.begin(), nvidia_gpus.end(), has_vram)) {
+        const auto intel = select_intel();
+        if (intel.total_gb > 0) return intel;
     }
     auto pool = select_amd();
     if (pool.total_gb > 0) return pool;

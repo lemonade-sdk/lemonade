@@ -21,7 +21,7 @@ Lemonade uses [llama.cpp](https://github.com/ggerganov/llama.cpp) as its primary
 - **Use Case**: Cross-vendor GPU acceleration
 - **Performance**: Good performance across all GPU vendors
 - **Installation**: Automatically available via upstream llama.cpp releases
-- **Notes**: Recommended for most GPU users; on ARM64 Linux (e.g., Qualcomm X Elite), Vulkan is the default backend
+- **Notes**: Recommended for most GPU users; on ARM64 Linux (e.g., Qualcomm X Elite), Vulkan is the default backend. With an Intel Arc dGPU, integrated GPUs are not used and the automatic context size is based on the Arc's VRAM
 
 ### ROCm
 - **Platform**: Windows, Linux
