@@ -535,8 +535,16 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
     }
 
     if (!refreshing) save_json_atomic(path_to_utf8(manifest_path), manifest);
+    bool client_gone = false;
+    DownloadProgressCallback tracked_progress;
+    if (progress_callback) {
+        tracked_progress = [&](const DownloadProgress& progress) {
+            if (!progress_callback(progress)) client_gone = true;
+            return !client_gone;
+        };
+    }
     try {
-        download_from_manifest(manifest, headers, progress_callback, cancel);
+        download_from_manifest(manifest, headers, tracked_progress, cancel);
         if (provider) {
             try {
                 provider->verify(snapshot, cancel);
@@ -554,8 +562,9 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         // files, so a missing or rejected file makes the model unusable.
         if (!refreshing &&
             repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
-            bool planned_files_intact = true;
+            bool planned_files_intact = !client_gone;
             for (const auto& planned : selected) {
+                if (!planned_files_intact) break;
                 const std::string& target_dir = repo_download_paths.at(planned.repo_id);
                 try {
                     require_safe_placement(target_dir, planned.file.name);
@@ -592,7 +601,10 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                     planned_files_intact = false;
                 }
             }
-            if (planned_files_intact) {
+            // A collection refresh writes this path outside the pull lock; its marker
+            // is not this pull's to clear.
+            if (planned_files_intact &&
+                load_optional_json(path_to_utf8(manifest_path)) == manifest) {
                 std::error_code manifest_ec;
                 if (fs::remove(manifest_path, manifest_ec); !manifest_ec) {
                     deps_.store->invalidate();
