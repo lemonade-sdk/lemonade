@@ -87,6 +87,13 @@ public:
         return query_adapter(luid, KMTQAITYPE_ADAPTERADDRESS, address);
     }
 
+    bool physical_adapter_count(const LUID& luid, ULONG& count) const {
+        D3DKMT_PHYSICAL_ADAPTER_COUNT info{};
+        if (!query_adapter(luid, KMTQAITYPE_PHYSICALADAPTERCOUNT, info)) return false;
+        count = info.Count;
+        return true;
+    }
+
     // NPUs are MCDM compute-only adapters, which neither DXGI nor
     // D3DKMTEnumAdapters2 enumerates.
     std::vector<LUID> compute_only_hardware_adapters() const {

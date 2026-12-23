@@ -61,6 +61,10 @@ namespace lemon::backends {
 
         using InstallParamsFn = InstallParams(*)(const std::string& backend, const std::string& version);
         InstallParamsFn install_params_fn;  // nullptr for backends with no auto-install
+        using ResolveAssetFn = std::string(*)(const std::string& backend,
+                                              const std::string& version,
+                                              const std::string& asset_pattern);
+        ResolveAssetFn resolve_asset_fn = nullptr;
         using AdditionalAssetsFn = std::vector<BackendAsset>(*)(const std::string& backend,
                                                                const std::string& version);
         AdditionalAssetsFn additional_assets_fn = nullptr;

@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -376,6 +378,16 @@ void SGLangServer::load(const std::string& model_name,
     }
 }
 
+namespace {
+
+bool drafts_with_mtp(const ModelInfo& info, const RecipeOptions& options) {
+    const json merge_args = options.get_option("merge_args");
+    return has_label(info.labels, "mtp") &&
+           (!merge_args.is_boolean() || merge_args.get<bool>());
+}
+
+}  // namespace
+
 SGLangServer::PreparedLaunch SGLangServer::prepare_launch(const std::string& model_name,
                                                           const ModelInfo& model_info,
                                                           const RecipeOptions& options) {
@@ -433,11 +445,10 @@ SGLangServer::PreparedLaunch SGLangServer::prepare_launch(const std::string& mod
     inputs.served_model_name = model_name;
     inputs.port = choose_port();
     inputs.ctx_size = ctx_size;
+    inputs.ctx_size_auto = ctx_size_is_auto();
     inputs.target = device.target;
     inputs.user_args = user_args;
-    const json merge_args = options.get_option("merge_args");
-    inputs.mtp = has_label(model_info.labels, "mtp") &&
-                 (!merge_args.is_boolean() || merge_args.get<bool>());
+    inputs.mtp = drafts_with_mtp(model_info, options);
 
     PreparedLaunch prepared;
     prepared.plan = sglang::build_launch_plan(inputs, device.env);
@@ -456,18 +467,61 @@ void SGLangServer::launch(const sglang::LaunchPlan& plan, int port, long timeout
     command.ready_endpoint = "/health";
 
     const bool inherit_output = log_level_ == "info" || is_debug();
+    keep_special_tokens_ = plan.keep_special_tokens;
     start_server(std::make_unique<SGLangProcess>(ProcessOutput{inherit_output, true}, plan.working_dir),
                  command, timeout_seconds);
     chat_context_capacity_ = chat_context::model_capacity(read_context_metadata("/v1/models"),
                                                           get_model_name(), "max_model_len");
+    // max_model_len ignores the size of the KV pool.
+    const json limits = read_context_metadata("/get_server_info");
+    const json max_req_len = limits.is_object() ? limits.value("max_req_len", json()) : json();
+    const bool limit_known = max_req_len.is_number_integer() && max_req_len.get<int64_t>() > 0;
+    if (limit_known &&
+        (chat_context_capacity_ <= 0 || max_req_len.get<int64_t>() < chat_context_capacity_)) {
+        chat_context_capacity_ = max_req_len.get<int64_t>();
+    }
+    if (ctx_size_is_auto() && limit_known) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        recipe_options_.set_option("ctx_size", chat_context_capacity_);
+    }
 }
 
 void SGLangServer::unload() {
     stop_server();
 }
 
+namespace {
+
+bool turns_thinking_off(const json& request) {
+    const auto effort_is_off = [](const json& section) {
+        const json effort = section.value("reasoning_effort", json());
+        return effort == "none" || effort == "off";
+    };
+    if (effort_is_off(request)) return true;
+    const json kwargs = request.value("chat_template_kwargs", json());
+    return kwargs.is_object() &&
+           (effort_is_off(kwargs) || kwargs.value("enable_thinking", json()) == false);
+}
+
+}  // namespace
+
 json SGLangServer::prepare_completion_request(const json& request) {
-    return JsonUtils::with_legacy_max_tokens_alias(request);
+    json prepared = JsonUtils::with_legacy_max_tokens_alias(request);
+    if (!keep_special_tokens_ || !prepared.is_object() || !prepared.contains("messages")) {
+        return prepared;
+    }
+    if (!prepared.contains("skip_special_tokens")) prepared["skip_special_tokens"] = false;
+    if (turns_thinking_off(prepared)) {
+        // Qwen4's template refuses OpenAI's effort "none", and SGLang's parser
+        // takes an answer without a reasoning block for reasoning.
+        prepared.erase("reasoning_effort");
+        json& kwargs = prepared["chat_template_kwargs"];
+        if (!kwargs.is_object()) kwargs = json::object();
+        kwargs.erase("reasoning_effort");
+        kwargs["enable_thinking"] = false;
+        if (!prepared.contains("separate_reasoning")) prepared["separate_reasoning"] = false;
+    }
+    return prepared;
 }
 
 }  // namespace backends
@@ -500,6 +554,31 @@ public:
                                 const std::string& file_version) const override {
         const auto active = read_active_env(layout_for(backend));
         return active ? active->id : file_version;
+    }
+
+    void populate_metadata(ModelInfo& info, const BackendOpsContext&) const override {
+        const std::string path = info.resolved_path();
+        if (path.empty()) return;
+        if (const int64_t window = sglang::context_window(path_from_utf8(path)); window > 0) {
+            info.max_context_window = window;
+        }
+    }
+
+    std::optional<int64_t> auto_context_tokens(const ModelInfo& info, const RecipeOptions& options,
+                                               double gpu_free_gib,
+                                               double ram_free_gib) const override {
+        const std::string path = info.resolved_path();
+        if (path.empty()) return std::nullopt;
+        AutoContextInputs inputs;
+        inputs.model_dir = path_from_utf8(path);
+        const json args = options.get_option("sglang_args");
+        if (args.is_string()) inputs.user_args = args.get<std::string>();
+        inputs.mtp = drafts_with_mtp(info, options);
+        inputs.weights_gib = info.size;
+        inputs.gpu_free_gib = gpu_free_gib;
+        inputs.ram_free_gib = ram_free_gib;
+        const int64_t tokens = auto_context_size(inputs);
+        return tokens > 0 ? std::optional<int64_t>(tokens) : std::nullopt;
     }
 
     // Only asked once the host has passed the gfx1151 support check, so the

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,7 +40,9 @@ struct LaunchInputs {
     std::string model_path;
     std::string served_model_name;
     int port = 0;
-    int ctx_size = 0;
+    // 0 leaves it to SGLang.
+    int64_t ctx_size = 0;
+    bool ctx_size_auto = false;
     std::string target;
     std::string user_args;
     // The model drafts with its own MTP head unless user_args choose an algorithm.
@@ -49,11 +53,34 @@ struct LaunchInputs {
 // (Gated DeltaNet in Qwen3.5 and Qwen4) with full attention.
 bool has_linear_attention(const std::filesystem::path& model_dir);
 
+// 0 when config.json states none.
+int64_t context_window(const std::filesystem::path& model_dir);
+
+struct AutoContextInputs {
+    std::filesystem::path model_dir;
+    std::string user_args;
+    bool mtp = false;
+    double weights_gib = 0.0;
+    // 0 or less: unknown.
+    double gpu_free_gib = 0.0;
+    double ram_free_gib = 0.0;
+};
+
+// 0 when the checkpoint states no window; the whole window when the free memory
+// or the cache layout is unknown.
+int64_t auto_context_size(const AutoContextInputs& inputs);
+
+// Qwen4 ships its template in tokenizer-compat/, where transformers does not look.
+std::optional<std::filesystem::path> fallback_chat_template(
+    const std::filesystem::path& model_dir);
+
 struct LaunchPlan {
     std::string program;
     std::vector<std::string> args;
     EnvVars env;
     std::filesystem::path working_dir;
+    // The reasoning parser needs an end marker that the tokenizer declares special.
+    bool keep_special_tokens = false;
 };
 
 // Environment of every SGLang Python process in `env_dir`: the GPU selection,

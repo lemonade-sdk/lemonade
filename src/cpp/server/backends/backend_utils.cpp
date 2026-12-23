@@ -949,7 +949,11 @@ namespace lemon::backends {
             // version in sd-cpp's Darwin asset) to the concrete published name
             // before building any download URL. No-op when there is no wildcard.
             const std::string filename = url.empty()
-                ? resolve_asset_wildcard(repo, expected_version, asset_pattern, spec)
+                ? (spec.resolve_asset_fn
+                       ? (asset_pattern.find('*') != std::string::npos
+                              ? spec.resolve_asset_fn(backend, expected_version, asset_pattern)
+                              : asset_pattern)
+                       : resolve_asset_wildcard(repo, expected_version, asset_pattern, spec))
                 : asset_pattern;
 
             // Stage the new install in a sibling directory so the currently

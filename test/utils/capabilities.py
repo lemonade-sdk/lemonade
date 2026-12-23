@@ -213,9 +213,11 @@ CAPABILITIES = {
                 "multi_model": True,
                 "stop_parameter": True,
                 "static_max_context_window": True,
+                "reranking": True,
             },
             "test_models": {
                 "llm": "Qwen3.8-27B-Gufo",
+                "reranking": "Qwen3-Reranker-0.6B-Gufo",
             },
             "chat_extra_body": {"enable_thinking": False},
             "responses_extra_body": {"reasoning": {"effort": "none"}},
