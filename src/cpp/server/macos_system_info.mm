@@ -127,13 +127,17 @@ std::vector<GPUInfo> MacOSSystemInfo::get_amd_dgpu_devices() {
                     if (prop) {
                         if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
                             NSDictionary* dev = (__bridge NSDictionary*)prop;
-                            NSNumber* probed = [dev objectForKey:@"DriverProbed"];
+                            NSNumber* vendorId = [dev objectForKey:@"VendorID"];
                             NSString* productName = [dev objectForKey:@"Name"];
                             NSString* gfxTarget = [dev objectForKey:@"GFXTarget"];
                             NSNumber* vramBytes = [dev objectForKey:@"VRAMBytes"];
 
-                            if ((!probed || [probed boolValue]) &&
-                                (productName.length > 0 || gfxTarget.length > 0)) {
+                            // MacLinuxGPUDevice is published at dext Start() from PCI config
+                            // registers before any client calls InitDevice (when DriverProbed is
+                            // still false). Report cold GPUs too so loom-serve can open the
+                            // device and trigger lazy initialization via libmlg_drm.
+                            bool isAmd = (!vendorId || [vendorId unsignedIntValue] == 0x1002u);
+                            if (isAmd && (vendorId || productName.length > 0 || gfxTarget.length > 0)) {
                                 GPUInfo gpu;
                                 gpu.available = true;
                                 gpu.unified_memory = false;
