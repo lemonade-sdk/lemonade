@@ -960,6 +960,21 @@ void test_installed_images() {
                                                      "rocm")
               .empty());
 
+    fs::create_directories(cache / "bin" / "loom" / "gufo");
+    const auto mark_loom = [&](const std::string& loom_digest) {
+        std::ofstream(cache / "bin" / "loom" / "gufo" / "version.txt") << "0.44.0@" << loom_digest
+                                                                       << "\n";
+    };
+    mark_loom(digest);
+    check("an image loom:gufo and gufo:rocm both installed is not removed with either one",
+          BackendUtils::get_unshared_installed_images("gufo", "rocm") ==
+                  std::vector<std::string>{former} &&
+              BackendUtils::get_unshared_installed_images("loom", "gufo").empty());
+    mark_loom("sha256:" + std::string(64, 'a'));
+    check("an image only one backend installed is removed with it",
+          BackendUtils::get_unshared_installed_images("gufo", "rocm") ==
+              std::vector<std::string>{current, former});
+
     lemon::utils::set_cache_dir(previous_cache);
     fs::remove_all(cache);
 }

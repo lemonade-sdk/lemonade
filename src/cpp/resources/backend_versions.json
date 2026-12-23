@@ -590,6 +590,9 @@
   "gufo": {
     "rocm": "0.44.0@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1"
   },
+  "loom": {
+    "gufo": "0.44.0@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1"
+  },
   "ds4": {
     "rocm": "rocm-10.0@sha256:e395685296f6f1597ec6c8cbbd3eb201fde5d82a2afd3099d1fda3939e32b662"
   },

@@ -11,7 +11,7 @@ namespace lemon {
 namespace backends {
 
 // Serves a Loom bundle (a model card with its compiled programs and the GGUFs it
-// pins) through loom-serve from ROCm/hrx-system.
+// pins) through loom-serve from ROCm/hrx-system, or through gufo's container.
 class LoomServer : public WrappedServer {
 public:
     LoomServer(const std::string& log_level, ModelManager* model_manager,
@@ -30,6 +30,8 @@ public:
 
 private:
     void wait_for_bundle(const std::string& model_name);
+    void start_gufo(const std::string& model_name, const std::string& bundle_dir,
+                    const RecipeOptions& options);
 
     std::string served_model_id_;
 };

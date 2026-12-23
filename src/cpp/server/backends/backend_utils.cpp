@@ -825,6 +825,20 @@ namespace lemon::backends {
         return images;
     }
 
+    std::vector<std::string> BackendUtils::get_unshared_installed_images(const std::string& recipe,
+                                                                         const std::string& backend) {
+        std::vector<std::string> images = get_installed_backend_images(recipe, backend);
+        for (const auto* descriptor : all_descriptors()) {
+            for (const auto& [other, policy] : descriptor->containers) {
+                if (descriptor->recipe == recipe && other == backend) continue;
+                for (const auto& shared : get_installed_backend_images(descriptor->recipe, other)) {
+                    images.erase(std::remove(images.begin(), images.end(), shared), images.end());
+                }
+            }
+        }
+        return images;
+    }
+
     std::vector<std::string> BackendUtils::get_present_installed_images(
         const utils::ContainerManager& manager, const std::string& recipe, const std::string& backend) {
         std::vector<std::string> present;

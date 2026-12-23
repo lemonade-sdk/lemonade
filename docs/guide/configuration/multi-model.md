@@ -150,7 +150,7 @@ Each request gets the whole `ctx_size`, so memory for the context grows with the
 |---|---|
 | `llamacpp` (every backend, including the `nathanw` and `halobox` containers) | `llama-server --parallel N --no-kv-unified` with a context of N × `ctx_size`, so every slot has its own KV cache. Lemonade reads `/slots` after the start and refuses the load unless N slots of at least `ctx_size` each are there. |
 | `gufo` | `gufo serve llm --sessions N`. gufo's `--context` is already per request. Lemonade checks the session count in `/props`. |
-| `loom` | A deployment of the bundle's card with N rows on an elastic KV pool (Loom SDK 0.2 or later). The bundle's context limit holds per session, but the pool may not hold every session at full length at once. |
+| `loom` | A deployment of the bundle's card with N rows on an elastic KV pool (Loom SDK 0.2 or later). The bundle's context limit holds per session, but the pool may not hold every session at full length at once. On `loom:gufo`, the same as `gufo`. |
 
 Lemonade sets `--parallel` itself when `parallel_requests` is 1 or more. A `--parallel 1` that earlier versions saved into a model's `llamacpp_args` gives way to it; any other `--parallel` or `-np` there is refused.
 

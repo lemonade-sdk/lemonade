@@ -1805,6 +1805,9 @@ json SystemInfo::build_recipes_info(const json& devices) {
         // Note: release_url and download_size_mb are added by the system-info route
         // using BackendManager as the single source of truth for repo/version mappings.
 
+        // Set before the container setup state replaces it: finishing the setup
+        // cannot install an image while downloads are disabled.
+        const bool install_disabled = backend.value("state", "") == "unsupported";
         if (supported && container_backend) {
             if (!container_setup) container_setup = backends::container_setup_failure();
             mark_container_setup(backend, backends::container_setup_failure(
@@ -1868,7 +1871,8 @@ json SystemInfo::build_recipes_info(const json& devices) {
         if (supported && !skip_as_default) {
             const std::string effective_state =
                 recipes[def.recipe]["backends"][def.backend].value("state", "unsupported");
-            if (effective_state == "unsupported") {
+            if (effective_state == "unsupported" ||
+                (install_disabled && def_desc && def_desc->selectable_backend)) {
                 continue;
             }
             const bool locally_installed = is_installed_state(effective_state);
