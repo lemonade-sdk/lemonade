@@ -135,7 +135,7 @@ Lemonade LLM server.
 
 %package web
 Summary:        Web browser launcher for Lemonade
-Requires:       (lemonade-server%{?_isa} = %{version}-%{release} or lemonade-server-embedded%{?_isa} = %{version}-%{release})
+Requires:       lemonade-server%{?_isa} = %{version}-%{release}
 Requires:       xdg-utils
 Requires:       jq
 
