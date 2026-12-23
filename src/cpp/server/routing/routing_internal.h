@@ -6,7 +6,9 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <initializer_list>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,12 +42,39 @@ using SemanticConcept = std::pair<std::string, std::vector<std::string>>;
 
 void trace_leaf(EvalContext& ctx, const char* name, bool result);
 std::size_t non_negative_bound(const json& value, const char* op);
-void add_keywords_factories(NamedLeafFactories& factories);
-void add_regex_factories(NamedLeafFactories& factories);
-void add_chars_factories(NamedLeafFactories& factories);
-void add_turns_factories(NamedLeafFactories& factories);
-void add_request_features_factories(NamedLeafFactories& factories);
-void add_metadata_factories(NamedLeafFactories& factories);
+std::string path_index(const std::string& path, std::size_t i);
+void require_object(const json& value, const std::string& path);
+void reject_unknown_keys(const json& value,
+                         const std::set<std::string>& accepted,
+                         const std::string& path);
+const json& required_field(const json& value,
+                           const std::string& key,
+                           const std::string& path);
+std::string required_string(const json& value,
+                            const std::string& key,
+                            const std::string& path);
+void validate_non_negative_integers(const json& leaf,
+                                    std::initializer_list<const char*> keys,
+                                    const std::string& path);
+void validate_string_array(const json& value,
+                           const std::string& path,
+                           bool require_non_empty);
+
+// One family of model-free conditions, for example min_turns and max_turns.
+// `validate` is the parser check of its keys; `factories` builds each key.
+struct ConditionFamily {
+    std::vector<std::string> keys;
+    std::function<void(const json& leaf, const std::string& path)> validate;
+    NamedLeafFactories factories;
+};
+
+const std::vector<ConditionFamily>& condition_families();
+ConditionFamily keywords_condition_family();
+ConditionFamily regex_condition_family();
+ConditionFamily chars_condition_family();
+ConditionFamily turns_condition_family();
+ConditionFamily request_features_condition_family();
+ConditionFamily metadata_condition_family();
 
 // The fields make_classifier() reads for every type, before it knows the type.
 struct ClassifierCommon {

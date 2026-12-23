@@ -1,4 +1,5 @@
 #include "lemon/routing_policy.h"
+#include "lemon/routing_policy_parser.h"
 #include "../routing_internal.h"
 
 #include <cmath>
@@ -233,14 +234,62 @@ ConditionPtr build_metadata(const json& spec) {
         std::set<std::string>{}, spec["exists"].get<bool>());
 }
 
+void validate_metadata_match(const json& spec, const std::string& path) {
+    reject_unknown_keys(spec, routing_metadata_match_keys(), path);
+    required_string(spec, "key", path);
+    const int comparators = static_cast<int>(spec.contains("equals")) +
+                            static_cast<int>(spec.contains("any")) +
+                            static_cast<int>(spec.contains("exists")) +
+                            static_cast<int>(spec.contains("gte")) +
+                            static_cast<int>(spec.contains("lte"));
+    if (comparators != 1) {
+        throw std::invalid_argument(
+            path + " must contain exactly one comparator: equals, any, exists, gte, or lte");
+    }
+    if (spec.contains("equals") && !spec.at("equals").is_string()) {
+        throw std::invalid_argument(path + ".equals must be a string");
+    }
+    if (spec.contains("any")) {
+        validate_string_array(spec.at("any"), path + ".any", true);
+    }
+    if (spec.contains("exists") && !spec.at("exists").is_boolean()) {
+        throw std::invalid_argument(path + ".exists must be a boolean");
+    }
+    for (const char* op : {"gte", "lte"}) {
+        if (!spec.contains(op)) {
+            continue;
+        }
+        if (!spec.at(op).is_number()) {
+            throw std::invalid_argument(path + "." + op + " must be a number");
+        }
+        if (!std::isfinite(spec.at(op).get<double>())) {
+            throw std::invalid_argument(path + "." + op + " must be a finite number");
+        }
+    }
+}
+
 } // namespace
+
+const std::set<std::string>& routing_metadata_match_keys() {
+    static const std::set<std::string> keys = {"key", "equals", "any", "exists", "gte", "lte"};
+    return keys;
+}
 
 namespace routing_internal {
 
-void add_metadata_factories(NamedLeafFactories& factories) {
+ConditionFamily metadata_condition_family() {
+    ConditionFamily family;
+    family.keys = {"metadata"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        if (leaf.contains("metadata")) {
+            validate_metadata_match(leaf.at("metadata"), path + ".metadata");
+        }
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["metadata"] = [](const json& leaf) -> ConditionPtr {
         return build_metadata(leaf.at("metadata"));
     };
+    return family;
 }
 
 } // namespace routing_internal

@@ -40,17 +40,36 @@ std::size_t non_negative_bound(const json& value, const char* op) {
     return static_cast<std::size_t>(value.get<std::uint64_t>());
 }
 
-} // namespace routing_internal
-
-NamedLeafFactories make_deterministic_leaf_factories() {
-    NamedLeafFactories factories;
-    add_keywords_factories(factories);
-    add_regex_factories(factories);
-    add_chars_factories(factories);
-    add_turns_factories(factories);
-    add_request_features_factories(factories);
-    add_metadata_factories(factories);
-    return factories;
+void validate_non_negative_integers(const json& leaf,
+                                    std::initializer_list<const char*> keys,
+                                    const std::string& path) {
+    for (const char* op : keys) {
+        if (leaf.contains(op)) {
+            const json& bound = leaf.at(op);
+            const bool non_negative = bound.is_number_unsigned() ||
+                                      (bound.is_number_integer() && bound.get<long long>() >= 0);
+            if (!non_negative) {
+                throw std::invalid_argument(path + "." + op +
+                                            " must be a non-negative integer");
+            }
+        }
+    }
 }
+
+void validate_string_array(const json& value,
+                           const std::string& path,
+                           bool require_non_empty) {
+    if (!value.is_array() || (require_non_empty && value.empty())) {
+        throw std::invalid_argument(path + " must be a non-empty array");
+    }
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        if (!value[i].is_string() || value[i].get<std::string>().empty()) {
+            throw std::invalid_argument(path_index(path, i) +
+                                        " must be a non-empty string");
+        }
+    }
+}
+
+} // namespace routing_internal
 
 } // namespace lemon

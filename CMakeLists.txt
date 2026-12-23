@@ -1048,6 +1048,7 @@ set(LEMON_ROUTING_ENGINE_SOURCES
     src/cpp/server/routing/classifier_factory.cpp
     src/cpp/server/routing/classifier_registry.cpp
     src/cpp/server/routing/classifier_support.cpp
+    src/cpp/server/routing/condition_registry.cpp
     src/cpp/server/routing/classifiers/cost.cpp
     src/cpp/server/routing/classifiers/llm.cpp
     src/cpp/server/routing/classifiers/model.cpp
@@ -1062,6 +1063,7 @@ set(LEMON_ROUTING_ENGINE_SOURCES
     src/cpp/server/routing/conditions/request_features.cpp
     src/cpp/server/routing/conditions/turns.cpp
     src/cpp/server/routing/engine.cpp
+    src/cpp/server/routing/json_checks.cpp
     src/cpp/server/routing/match_compile.cpp
 )
 

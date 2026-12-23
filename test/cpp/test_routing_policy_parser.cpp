@@ -778,7 +778,114 @@ static void test_classifier_model_check_messages_are_stable() {
     }
 }
 
+// Each condition leaf and the exact message it gets, from the parser or from the
+// build of its condition. "<accepted>" means the policy parses and compiles. Moving
+// the condition checks must keep every message and the order of checks in a leaf.
+static void test_condition_leaf_messages_are_stable() {
+    const json cases = json::parse(R"json([
+        ["keywords_any not an array", {"keywords_any": "x"}, "routing.rules[0].match.keywords_any must be a non-empty array"],
+        ["keywords_any empty", {"keywords_any": []}, "routing.rules[0].match.keywords_any must be a non-empty array"],
+        ["keywords_any empty string", {"keywords_any": [""]}, "routing.rules[0].match.keywords_any[0] must be a non-empty string"],
+        ["keywords_all not strings", {"keywords_all": [1]}, "routing.rules[0].match.keywords_all[0] must be a non-empty string"],
+        ["keywords_any valid", {"keywords_any": ["def "]}, "<accepted>"],
+        ["regex not a string", {"regex": 5}, "routing.rules[0].match.regex must be a non-empty string"],
+        ["regex empty", {"regex": ""}, "routing.rules[0].match.regex must be a non-empty string"],
+        ["regex invalid ECMAScript", {"regex": "("}, "regex pattern is not valid ECMAScript: *"],
+        ["regex catastrophic", {"regex": "(a+)+$"}, "regex pattern is prone to catastrophic backtracking (nested unbounded quantifier such as (X+)+); rewrite to avoid the nesting"],
+        ["regex valid", {"regex": "\\bssn\\b"}, "<accepted>"],
+        ["min_chars negative", {"min_chars": -1}, "routing.rules[0].match.min_chars must be a non-negative integer"],
+        ["max_chars fraction", {"max_chars": 1.5}, "routing.rules[0].match.max_chars must be a non-negative integer"],
+        ["min_total_chars string", {"min_total_chars": "3"}, "routing.rules[0].match.min_total_chars must be a non-negative integer"],
+        ["max_total_chars boolean", {"max_total_chars": true}, "routing.rules[0].match.max_total_chars must be a non-negative integer"],
+        ["min_chars above max_chars", {"min_chars": 9, "max_chars": 2}, "<accepted>"],
+        ["min_turns negative", {"min_turns": -1}, "routing.rules[0].match.min_turns must be a non-negative integer"],
+        ["max_turns string", {"max_turns": "x"}, "routing.rules[0].match.max_turns must be a non-negative integer"],
+        ["min_turns above max_turns", {"min_turns": 5, "max_turns": 2}, "routing.rules[0].match has min_turns greater than max_turns"],
+        ["min_turns valid", {"min_turns": 3}, "<accepted>"],
+        ["has_tools string", {"has_tools": "yes"}, "routing.rules[0].match.has_tools must be a boolean"],
+        ["has_images number", {"has_images": 1}, "routing.rules[0].match.has_images must be a boolean"],
+        ["metadata not an object", {"metadata": "x"}, "routing.rules[0].match.metadata must be an object"],
+        ["metadata unknown key", {"metadata": {"key": "k", "equals": "v", "foo": 1}}, "routing.rules[0].match.metadata contains unknown key 'foo'"],
+        ["metadata no key", {"metadata": {"equals": "v"}}, "routing.rules[0].match.metadata is missing required key 'key'"],
+        ["metadata no comparator", {"metadata": {"key": "k"}}, "routing.rules[0].match.metadata must contain exactly one comparator: equals, any, exists, gte, or lte"],
+        ["metadata two comparators", {"metadata": {"key": "k", "equals": "v", "exists": true}}, "routing.rules[0].match.metadata must contain exactly one comparator: equals, any, exists, gte, or lte"],
+        ["metadata equals number", {"metadata": {"key": "k", "equals": 5}}, "routing.rules[0].match.metadata.equals must be a string"],
+        ["metadata any empty", {"metadata": {"key": "k", "any": []}}, "routing.rules[0].match.metadata.any must be a non-empty array"],
+        ["metadata any empty string", {"metadata": {"key": "k", "any": [""]}}, "routing.rules[0].match.metadata.any[0] must be a non-empty string"],
+        ["metadata exists string", {"metadata": {"key": "k", "exists": "y"}}, "routing.rules[0].match.metadata.exists must be a boolean"],
+        ["metadata gte string", {"metadata": {"key": "k", "gte": "1"}}, "routing.rules[0].match.metadata.gte must be a number"],
+        ["metadata valid", {"metadata": {"key": "k", "gte": 2}}, "<accepted>"],
+        ["unknown leaf key", {"nope": 1}, "routing.rules[0].match contains unknown key 'nope'"],
+        ["empty leaf", {}, "routing.rules[0].match must contain at least one leaf condition"],
+        ["label without classifier", {"label": "x"}, "routing.rules[0].match.label requires a classifier condition"],
+        ["two bad keys: regex and min_chars", {"regex": "", "min_chars": -1}, "routing.rules[0].match.regex must be a non-empty string"],
+        ["two bad keys: min_chars and max_chars", {"min_chars": -1, "max_chars": -2}, "routing.rules[0].match.min_chars must be a non-negative integer"],
+        ["two bad keys: has_tools and metadata", {"has_tools": "yes", "metadata": "x"}, "routing.rules[0].match.has_tools must be a boolean"],
+        ["two conditions in one leaf", {"min_chars": 5, "has_tools": true}, "<accepted>"]
+    ])json");
+    for (const auto& c : cases) {
+        const std::string name = c[0].get<std::string>();
+        const std::string expected = c[2].get<std::string>();
+        const json doc = {
+            {"version", "1"},
+            {"recipe", "collection.router"},
+            {"components", {"small", "big"}},
+            {"routing", {
+                {"candidates", {"small", "big"}},
+                {"default_model", "small"},
+                {"rules", {{{"id", "r"}, {"match", c[1]}, {"route_to", "big"}}}},
+            }},
+        };
+        std::string actual = "<accepted>";
+        try {
+            RoutePolicy policy = lemon::parse_route_policy_collection(doc);
+            RoutingPolicyEngine engine(std::move(policy), lemon::ClassifierServices{});
+        } catch (const std::exception& e) {
+            actual = e.what();
+        }
+        if (expected.empty()) {
+            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
+            continue;
+        }
+        // A trailing '*' matches a prefix: the rest is the standard library's own
+        // regex error text, which differs between MSVC, libstdc++ and libc++.
+        const bool prefix = expected.back() == '*';
+        const bool same = prefix ? actual.rfind(expected.substr(0, expected.size() - 1), 0) == 0
+                                 : actual == expected;
+        check(("condition leaf message: " + name).c_str(), same);
+        if (!same) {
+            std::printf("    expected: %s\n    actual:   %s\n", expected.c_str(), actual.c_str());
+        }
+    }
+}
+
+// Each condition key belongs to one family, and each family builds exactly the
+// keys it validates, so the parser and the engine accept the same keys.
+static void test_condition_families_are_consistent() {
+    std::map<std::string, int> owners;
+    bool factories_match_keys = true;
+    for (const auto& family : lemon::routing_internal::condition_families()) {
+        std::set<std::string> keys(family.keys.begin(), family.keys.end());
+        std::set<std::string> built;
+        for (const auto& [key, factory] : family.factories) {
+            built.insert(key);
+        }
+        factories_match_keys = factories_match_keys && keys == built && family.validate;
+        for (const auto& key : family.keys) {
+            ++owners[key];
+        }
+    }
+    bool one_owner = !owners.empty();
+    for (const auto& [key, count] : owners) {
+        one_owner = one_owner && count == 1 && lemon::routing_match_expr_keys().count(key) == 1;
+    }
+    check("each condition key belongs to exactly one family", one_owner);
+    check("each family validates and builds the same keys", factories_match_keys);
+}
+
 int main() {
+    test_condition_families_are_consistent();
+    test_condition_leaf_messages_are_stable();
     test_classifier_model_check_messages_are_stable();
     test_router_only_keys_are_root_keys_and_read_back();
     test_parse_keywords_fixture_and_route();

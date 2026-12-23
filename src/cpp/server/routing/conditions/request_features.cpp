@@ -43,7 +43,19 @@ ConditionPtr build_bool_feature(const json& value, BoolFeatureCondition::Feature
 
 namespace routing_internal {
 
-void add_request_features_factories(NamedLeafFactories& factories) {
+ConditionFamily request_features_condition_family() {
+    ConditionFamily family;
+    family.keys = {"has_tools", "has_images"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        for (const char* op : {"has_tools", "has_images"}) {
+            if (leaf.contains(op)) {
+                if (!leaf.at(op).is_boolean()) {
+                    throw std::invalid_argument(path + "." + op + " must be a boolean");
+                }
+            }
+        }
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["has_tools"] = [](const json& leaf) -> ConditionPtr {
         return build_bool_feature(leaf.at("has_tools"), BoolFeatureCondition::Feature::Tools,
                                   "has_tools");
@@ -52,6 +64,7 @@ void add_request_features_factories(NamedLeafFactories& factories) {
         return build_bool_feature(leaf.at("has_images"), BoolFeatureCondition::Feature::Images,
                                   "has_images");
     };
+    return family;
 }
 
 } // namespace routing_internal

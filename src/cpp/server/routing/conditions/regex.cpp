@@ -133,7 +133,17 @@ void reject_catastrophic_regex(const std::string& pattern) {
 
 namespace routing_internal {
 
-void add_regex_factories(NamedLeafFactories& factories) {
+ConditionFamily regex_condition_family() {
+    ConditionFamily family;
+    family.keys = {"regex"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        if (leaf.contains("regex")) {
+            if (!leaf.at("regex").is_string() || leaf.at("regex").get<std::string>().empty()) {
+                throw std::invalid_argument(path + ".regex must be a non-empty string");
+            }
+        }
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["regex"] = [](const json& leaf) -> ConditionPtr {
         const json& value = leaf.at("regex");
         if (!value.is_string()) {
@@ -152,6 +162,7 @@ void add_regex_factories(NamedLeafFactories& factories) {
                 std::string("regex pattern is not valid ECMAScript: ") + e.what());
         }
     };
+    return family;
 }
 
 } // namespace routing_internal

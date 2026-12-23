@@ -83,13 +83,24 @@ ConditionPtr build_keywords(const json& arr, bool require_all, const char* op) {
 
 namespace routing_internal {
 
-void add_keywords_factories(NamedLeafFactories& factories) {
+ConditionFamily keywords_condition_family() {
+    ConditionFamily family;
+    family.keys = {"keywords_any", "keywords_all"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        for (const char* op : {"keywords_any", "keywords_all"}) {
+            if (leaf.contains(op)) {
+                validate_string_array(leaf.at(op), path + "." + op, true);
+            }
+        }
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["keywords_any"] = [](const json& leaf) -> ConditionPtr {
         return build_keywords(leaf.at("keywords_any"), /*require_all=*/false, "keywords_any");
     };
     factories["keywords_all"] = [](const json& leaf) -> ConditionPtr {
         return build_keywords(leaf.at("keywords_all"), /*require_all=*/true, "keywords_all");
     };
+    return family;
 }
 
 } // namespace routing_internal

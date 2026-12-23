@@ -2,6 +2,9 @@
 #include "../routing_internal.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
 
 namespace lemon {
 
@@ -39,13 +42,25 @@ ConditionPtr build_turns(const json& value, TurnCountCondition::Bound bound, con
 
 namespace routing_internal {
 
-void add_turns_factories(NamedLeafFactories& factories) {
+ConditionFamily turns_condition_family() {
+    ConditionFamily family;
+    family.keys = {"min_turns", "max_turns"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        validate_non_negative_integers(leaf, {"min_turns", "max_turns"}, path);
+
+        if (leaf.contains("min_turns") && leaf.contains("max_turns") &&
+            leaf.at("min_turns").get<std::uint64_t>() > leaf.at("max_turns").get<std::uint64_t>()) {
+            throw std::invalid_argument(path + " has min_turns greater than max_turns");
+        }
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["min_turns"] = [](const json& leaf) -> ConditionPtr {
         return build_turns(leaf.at("min_turns"), TurnCountCondition::Bound::Min, "min_turns");
     };
     factories["max_turns"] = [](const json& leaf) -> ConditionPtr {
         return build_turns(leaf.at("max_turns"), TurnCountCondition::Bound::Max, "max_turns");
     };
+    return family;
 }
 
 } // namespace routing_internal

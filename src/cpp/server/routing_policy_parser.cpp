@@ -4,54 +4,15 @@
 #include "routing/routing_internal.h"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <set>
 #include <stdexcept>
 #include <utility>
 
 namespace lemon {
+
+using namespace routing_internal;
+
 namespace {
-
-std::string path_index(const std::string& path, std::size_t i) {
-    return path + "[" + std::to_string(i) + "]";
-}
-
-void require_object(const json& value, const std::string& path) {
-    if (!value.is_object()) {
-        throw std::invalid_argument(path + " must be an object");
-    }
-}
-
-void reject_unknown_keys(const json& value,
-                         const std::set<std::string>& accepted,
-                         const std::string& path) {
-    require_object(value, path);
-    for (const auto& [key, _] : value.items()) {
-        if (accepted.count(key) == 0) {
-            throw std::invalid_argument(path + " contains unknown key '" + key + "'");
-        }
-    }
-}
-
-const json& required_field(const json& value,
-                           const std::string& key,
-                           const std::string& path) {
-    if (!value.contains(key)) {
-        throw std::invalid_argument(path + " is missing required key '" + key + "'");
-    }
-    return value.at(key);
-}
-
-std::string required_string(const json& value,
-                            const std::string& key,
-                            const std::string& path) {
-    const json& field = required_field(value, key, path);
-    if (!field.is_string() || field.get<std::string>().empty()) {
-        throw std::invalid_argument(path + "." + key + " must be a non-empty string");
-    }
-    return field.get<std::string>();
-}
 
 std::string optional_string(const json& value,
                             const std::string& key,
@@ -215,54 +176,6 @@ void validate_score_bound(const json& leaf,
     out = value;
 }
 
-void validate_string_array(const json& value,
-                           const std::string& path,
-                           bool require_non_empty) {
-    if (!value.is_array() || (require_non_empty && value.empty())) {
-        throw std::invalid_argument(path + " must be a non-empty array");
-    }
-    for (std::size_t i = 0; i < value.size(); ++i) {
-        if (!value[i].is_string() || value[i].get<std::string>().empty()) {
-            throw std::invalid_argument(path_index(path, i) +
-                                        " must be a non-empty string");
-        }
-    }
-}
-
-void validate_metadata_match(const json& spec, const std::string& path) {
-    reject_unknown_keys(spec, routing_metadata_match_keys(), path);
-    required_string(spec, "key", path);
-    const int comparators = static_cast<int>(spec.contains("equals")) +
-                            static_cast<int>(spec.contains("any")) +
-                            static_cast<int>(spec.contains("exists")) +
-                            static_cast<int>(spec.contains("gte")) +
-                            static_cast<int>(spec.contains("lte"));
-    if (comparators != 1) {
-        throw std::invalid_argument(
-            path + " must contain exactly one comparator: equals, any, exists, gte, or lte");
-    }
-    if (spec.contains("equals") && !spec.at("equals").is_string()) {
-        throw std::invalid_argument(path + ".equals must be a string");
-    }
-    if (spec.contains("any")) {
-        validate_string_array(spec.at("any"), path + ".any", true);
-    }
-    if (spec.contains("exists") && !spec.at("exists").is_boolean()) {
-        throw std::invalid_argument(path + ".exists must be a boolean");
-    }
-    for (const char* op : {"gte", "lte"}) {
-        if (!spec.contains(op)) {
-            continue;
-        }
-        if (!spec.at(op).is_number()) {
-            throw std::invalid_argument(path + "." + op + " must be a number");
-        }
-        if (!std::isfinite(spec.at(op).get<double>())) {
-            throw std::invalid_argument(path + "." + op + " must be a finite number");
-        }
-    }
-}
-
 void validate_leaf(const json& leaf,
                    const std::map<std::string, ClassifierPtr>& classifiers,
                    const std::string& path) {
@@ -310,50 +223,17 @@ void validate_leaf(const json& leaf,
         }
     }
 
-    for (const char* op : {"keywords_any", "keywords_all"}) {
-        if (leaf.contains(op)) {
-            ++condition_count;
-            validate_string_array(leaf.at(op), path + "." + op, true);
-        }
-    }
-    if (leaf.contains("regex")) {
-        ++condition_count;
-        if (!leaf.at("regex").is_string() || leaf.at("regex").get<std::string>().empty()) {
-            throw std::invalid_argument(path + ".regex must be a non-empty string");
-        }
-    }
-    for (const char* op : {"min_chars", "max_chars", "min_total_chars", "max_total_chars",
-                           "min_turns", "max_turns"}) {
-        if (leaf.contains(op)) {
-            ++condition_count;
-            const json& bound = leaf.at(op);
-            const bool non_negative = bound.is_number_unsigned() ||
-                                      (bound.is_number_integer() && bound.get<long long>() >= 0);
-            if (!non_negative) {
-                throw std::invalid_argument(path + "." + op +
-                                            " must be a non-negative integer");
+    for (const auto& family : condition_families()) {
+        bool present = false;
+        for (const auto& key : family.keys) {
+            if (leaf.contains(key)) {
+                ++condition_count;
+                present = true;
             }
         }
-    }
-    // A new pair gets the min_score/max_score cross-check from day one, unlike
-    // the pre-existing min_chars/max_chars and min_total_chars/max_total_chars,
-    // which parse min > max without complaint and just never match — changing
-    // that now would reject an already-shipped (if pathological) policy.
-    if (leaf.contains("min_turns") && leaf.contains("max_turns") &&
-        leaf.at("min_turns").get<std::uint64_t>() > leaf.at("max_turns").get<std::uint64_t>()) {
-        throw std::invalid_argument(path + " has min_turns greater than max_turns");
-    }
-    for (const char* op : {"has_tools", "has_images"}) {
-        if (leaf.contains(op)) {
-            ++condition_count;
-            if (!leaf.at(op).is_boolean()) {
-                throw std::invalid_argument(path + "." + op + " must be a boolean");
-            }
+        if (present) {
+            family.validate(leaf, path);
         }
-    }
-    if (leaf.contains("metadata")) {
-        ++condition_count;
-        validate_metadata_match(leaf.at("metadata"), path + ".metadata");
     }
 
     if (condition_count == 0) {
@@ -628,16 +508,14 @@ const std::set<std::string>& routing_rule_keys() {
 }
 
 const std::set<std::string>& routing_match_expr_keys() {
-    static const std::set<std::string> keys = {
-        "any", "all", "not", "classifier", "label", "min_score", "max_score",
-        "keywords_any", "keywords_all", "regex", "min_chars", "max_chars",
-        "min_total_chars", "max_total_chars", "min_turns", "max_turns",
-        "has_tools", "has_images", "metadata"};
-    return keys;
-}
-
-const std::set<std::string>& routing_metadata_match_keys() {
-    static const std::set<std::string> keys = {"key", "equals", "any", "exists", "gte", "lte"};
+    static const std::set<std::string> keys = [] {
+        std::set<std::string> all = {"any", "all", "not", "classifier", "label",
+                                     "min_score", "max_score"};
+        for (const auto& family : condition_families()) {
+            all.insert(family.keys.begin(), family.keys.end());
+        }
+        return all;
+    }();
     return keys;
 }
 

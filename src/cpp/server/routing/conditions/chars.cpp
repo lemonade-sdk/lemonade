@@ -51,7 +51,14 @@ ConditionPtr build_chars(const json& value, CharsCondition::Bound bound,
 
 namespace routing_internal {
 
-void add_chars_factories(NamedLeafFactories& factories) {
+ConditionFamily chars_condition_family() {
+    ConditionFamily family;
+    family.keys = {"min_chars", "max_chars", "min_total_chars", "max_total_chars"};
+    family.validate = [](const json& leaf, const std::string& path) {
+        validate_non_negative_integers(
+            leaf, {"min_chars", "max_chars", "min_total_chars", "max_total_chars"}, path);
+    };
+    NamedLeafFactories& factories = family.factories;
     factories["min_chars"] = [](const json& leaf) -> ConditionPtr {
         return build_chars(leaf.at("min_chars"), CharsCondition::Bound::Min,
                            CharsCondition::Source::Input, "min_chars");
@@ -68,6 +75,7 @@ void add_chars_factories(NamedLeafFactories& factories) {
         return build_chars(leaf.at("max_total_chars"), CharsCondition::Bound::Max,
                            CharsCondition::Source::Total, "max_total_chars");
     };
+    return family;
 }
 
 } // namespace routing_internal
