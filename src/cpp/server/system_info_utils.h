@@ -490,6 +490,61 @@ inline std::string rocm_uuid(uint64_t unique_id) {
     return text;
 }
 
+inline std::string parse_linux_device_assignment(const std::string& dev_text) {
+    size_t end = dev_text.size();
+    while (end > 0 && (dev_text[end - 1] == '\n' || dev_text[end - 1] == '\r')) {
+        --end;
+    }
+    const std::string trimmed = dev_text.substr(0, end);
+    const size_t colon = trimmed.find(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 == trimmed.size() ||
+        trimmed.find(':', colon + 1) != std::string::npos) {
+        return "";
+    }
+    auto parse_u32 = [](const std::string& s, uint32_t& out) -> bool {
+        uint64_t value = 0;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + static_cast<uint64_t>(c - '0');
+            if (value > UINT32_MAX) return false;
+        }
+        out = static_cast<uint32_t>(value);
+        return true;
+    };
+    uint32_t major_num = 0;
+    uint32_t minor_num = 0;
+    if (!parse_u32(trimmed.substr(0, colon), major_num) ||
+        !parse_u32(trimmed.substr(colon + 1), minor_num)) {
+        return "";
+    }
+    return "linux_device:" + std::to_string(major_num) + ":" + std::to_string(minor_num);
+}
+
+inline std::string linux_drm_device_assignment(const std::filesystem::path& drm_class_dir,
+                                               const std::string& drm_render_minor) {
+    if (drm_render_minor.empty() ||
+        !std::all_of(drm_render_minor.begin(), drm_render_minor.end(),
+                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return "";
+    }
+    std::ifstream dev_file(drm_class_dir / ("renderD" + drm_render_minor) / "dev");
+    if (!dev_file) return "";
+    const std::string content((std::istreambuf_iterator<char>(dev_file)),
+                              std::istreambuf_iterator<char>());
+    return parse_linux_device_assignment(content);
+}
+
+inline std::string windows_adapter_assignment(int32_t high_part, uint32_t low_part,
+                                              uint32_t physical_adapter_index = 0) {
+    const uint64_t encoded =
+        (static_cast<uint64_t>(static_cast<uint32_t>(high_part)) << 32) |
+        static_cast<uint64_t>(low_part);
+    char text[64];
+    std::snprintf(text, sizeof(text), "windows_adapter:%016llx:%u",
+                  static_cast<unsigned long long>(encoded), physical_adapter_index);
+    return text;
+}
+
 struct HipProbeDevice {
     int hip_index = -1;
     std::string pci_bus_id;

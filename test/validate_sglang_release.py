@@ -174,7 +174,8 @@ def stream_decode_rate(index, max_tokens):
             chunk = json.loads(value)
             usage = chunk.get("usage") or usage
             for choice in chunk.get("choices") or []:
-                if (choice.get("delta") or {}).get("content"):
+                delta = choice.get("delta") or {}
+                if delta.get("content") or delta.get("reasoning_content"):
                     last = time.perf_counter()
                     first = first or last
     tokens = usage.get("completion_tokens") or 0

@@ -1,10 +1,22 @@
 #pragma once
 
+#include <set>
+#include <string>
+
 #include "lemon/backends/backend_descriptor.h"
 
 namespace lemon {
 namespace backends {
 namespace thenoise {
+
+// Flags that thenoise_args may not carry, because Lemonade sets them itself.
+inline const std::set<std::string>& reserved_custom_arg_flags() {
+    static const std::set<std::string> flags = {
+        "--dit", "--dit-low", "--text-encoder", "--vae", "--audio-vae", "--spatial-upscaler",
+        "--text-projection", "--host", "--port", "--cache-dir", "--lora-dir", "--upscaler-dir",
+    };
+    return flags;
+}
 
 // The thenoise backend descriptor (plain data). Header-only `inline const` so it
 // links into both the lemonade CLI and lemond without a separate source file.
@@ -27,6 +39,8 @@ inline const BackendDescriptor descriptor = {
          "TheNoise backend to use", "TheNoise Options"},
         {"thenoise_device", "--thenoise-device", "", "DEVICES",
          "GPU to use: ROCm0, CUDA1, ... or a GPU's uuid or pci_bus_id from system-info; empty selects automatically", "TheNoise Options"},
+        {"thenoise_args", "--thenoise-args", "", "ARGS",
+         "Custom arguments to pass to thenoise serve (must not conflict with managed args)", "TheNoise Options"},
         // Image generation defaults (recipe-level only, not CLI flags).
         {"steps", "", 20, "SIZE", "Number of denoising steps", "TheNoise Options"},
         {"cfg_scale", "", 7.0, "SIZE", "CFG scale (<= 1.0 disables CFG)", "TheNoise Options"},
@@ -73,8 +87,8 @@ inline const BackendDescriptor descriptor = {
     /*rocm_requires_cwsr_fix*/ true,
     /*version_policy*/  VersionPolicy::Exact,
     /*self_manages_downloads*/ false,
-    /*takes_args*/      false,
-    /*arg_variants*/    {},
+    /*takes_args*/      true,
+    /*arg_variants*/    {"rocm", "cuda"},
     /*bin_variants*/    {"rocm", "cuda"},
     /*config_extra*/    {{"lora_dir", ""}, {"upscaler_dir", ""}},
 };

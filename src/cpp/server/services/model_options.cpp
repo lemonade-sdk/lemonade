@@ -104,6 +104,17 @@ void respond_with_model_options(ServerContext& ctx, const std::string& id,
             } catch (const std::invalid_argument&) {
                 // The load reports why; the options view shows the context as unresolved.
             }
+            // The estimate counts the running model's memory as taken; a reload frees it.
+            if (auto_ctx != -2) {
+                if (const auto running = ctx.router->running_auto_context(model_key, effective)) {
+                    if (running->kept) {
+                        auto_ctx = running->tokens;
+                    } else if (const auto limit = backends::ops_for(info.recipe)->auto_context_tokens(
+                                   info, effective, 0.0, 0.0)) {
+                        auto_ctx = std::max(auto_ctx, std::min(*limit, running->tokens));
+                    }
+                }
+            }
             const json effective_ctx = effective.get_option("ctx_size");
             resolved_ctx = auto_ctx != -2 ? auto_ctx
                 : (effective_ctx.is_number() ? effective_ctx.get<int64_t>() : -1);

@@ -45,16 +45,11 @@ inline const BackendDescriptor descriptor = {
     },
     /*support*/ {
         {"system", BackendTier::Experimental, BackendFormat::Native, {"linux"},
-         {{"amd_gpu", {"gfx1151", "gfx1201"}}},
-         "AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)"},
-        // gfx120X because Windows names the R9700 and RX 9070 by family only; load() turns
-        // away the gfx1200 parts the family also covers.
+         {{"amd_gpu", {}}},
+         "AMD GPUs"},
         {"hrx", BackendTier::Experimental, BackendFormat::Native, {"windows", "linux"},
-         {{"amd_gpu", {"gfx1150", "gfx1151", "gfx120X"}}},
-         "AMD Strix Point (gfx1150), AMD Strix Halo (gfx1151), Radeon gfx1201 32 GB (AI PRO R9700), Radeon gfx1201 16 GB (RX 9070 XT, RX 9070)",
-         {{"gfx1150", {/*os*/ {"windows", "linux"}, /*channels*/ {}}},
-          {"gfx1151", {/*os*/ {"windows", "linux"}, /*channels*/ {}}},
-          {"gfx120X", {/*os*/ {"windows", "linux"}, /*channels*/ {}}}}},
+         {{"amd_gpu", {}}},
+         "AMD GPUs"},
     },
     /*about*/ {
         {"system", {"The loom-serve already installed on this Linux system, from a distribution package or your own build.",
