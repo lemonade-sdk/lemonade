@@ -348,10 +348,11 @@ public:
             if (stderr_read) CloseHandle(stderr_read);
             if (nul_input && nul_input != INVALID_HANDLE_VALUE) CloseHandle(nul_input);
 
-            std::string full_error = "Failed to start process '" + executable +
-                                    "': " + error_msg + " (Error code: " + std::to_string(error) + ")";
+            const int exit_code = lemon::spawn_failure_exit_code(error);
+            std::string full_error = lemon::BackendStartException::describe(executable, exit_code) +
+                                    ": " + error_msg + " (Error code: " + std::to_string(error) + ")";
             LOG(ERROR, "ProcessManager") << full_error << std::endl;
-            throw lemon::BackendStartException(full_error, lemon::spawn_failure_exit_code(error));
+            throw lemon::BackendStartException(full_error, exit_code);
         }
 
         if (nul_input && nul_input != INVALID_HANDLE_VALUE) {

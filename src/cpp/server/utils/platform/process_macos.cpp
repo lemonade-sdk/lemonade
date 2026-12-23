@@ -253,8 +253,10 @@ ProcessHandle MacOSProcessPlatform::spawn(
             close(stderr_pipe[0]);
             close(stderr_pipe[1]);
         }
-        throw lemon::BackendStartException(std::string("posix_spawn failed: ") + strerror(spawn_rc),
-                                           lemon::spawn_failure_exit_code(spawn_rc));
+        const int exit_code = lemon::spawn_failure_exit_code(spawn_rc);
+        throw lemon::BackendStartException(lemon::BackendStartException::describe(executable, exit_code) +
+                                               ": posix_spawn failed: " + strerror(spawn_rc),
+                                           exit_code);
     }
 
     handle.pid = pid;
