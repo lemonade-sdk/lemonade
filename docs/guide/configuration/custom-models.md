@@ -592,6 +592,7 @@ Supported checkpoint keys:
 | `text_encoder` | sd-cpp | LLM-style text encoder (e.g. Qwen for Flux/Qwen-Image), passed as `--llm` |
 | `t5xxl` | sd-cpp | T5-family text encoder (e.g. umt5 for Wan), passed as `--t5xxl`. Independent of `text_encoder` -- set whichever slots the model expects, or both; sd-server rejects an encoder in the wrong slot |
 | `vae` | sd-cpp | VAE for image and video generation models |
+| `audio_vae` | sd-cpp, thenoise | Audio VAE for video models that generate sound (e.g. MiniMax-H3), passed as `--audio-vae` |
 
 ### Collections
 
