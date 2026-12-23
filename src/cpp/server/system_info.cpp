@@ -5,6 +5,7 @@
 #include "lemon/runtime_config.h"
 #include "lemon/version.h"
 #include "lemon/backend_manager.h"
+#include "lemon/backend_version_policy.h"
 #include "lemon/utils/container_manager.h"
 #include "lemon/utils/path_utils.h"
 #include "lemon/utils/version_utils.h"
@@ -894,8 +895,15 @@ static int version_compare(const std::string& a, const std::string& b) {
 }
 
 // True if the user's *_bin config value for this (recipe, backend) is "latest".
+// A container backend ignores its *_bin while custom_backend_versions is off,
+// so its ignored value says nothing about what should be installed.
 static bool is_bin_pinned_to_latest(const std::string& recipe, const std::string& backend) {
-    return BackendUtils::get_bin_config_value(recipe, backend) == "latest";
+    if (BackendUtils::get_bin_config_value(recipe, backend) != "latest") return false;
+    if (BackendUtils::get_container_policy(recipe, backend)) {
+        auto* cfg = RuntimeConfig::global();
+        return cfg && cfg->custom_backend_versions();
+    }
+    return true;
 }
 
 static std::string get_expected_backend_version(const std::string& recipe, const std::string& backend) {
@@ -1696,6 +1704,14 @@ json SystemInfo::build_recipes_info(const json& devices) {
             // differs, and a path pin would do the same with no version.txt.
             {
                 std::string user_pin = BackendUtils::get_bin_config_value(def.recipe, def.backend);
+                // A container backend ignores its *_bin while
+                // custom_backend_versions is off; the ignored value must not
+                // stand in for the pinned image this release actually runs.
+                if (user_pin != "builtin" && !user_pin.empty() &&
+                    BackendUtils::get_container_policy(def.recipe, def.backend)) {
+                    auto* cfg = RuntimeConfig::global();
+                    if (!cfg || !cfg->custom_backend_versions()) user_pin.clear();
+                }
                 if (!user_pin.empty() && user_pin != "builtin" && user_pin != "latest") {
                     if (utils::looks_like_path(user_pin)) {
                         // User-managed binary; lemonade doesn't track its version.
@@ -1749,8 +1765,16 @@ json SystemInfo::build_recipes_info(const json& devices) {
                     && (!version_known
                         || version_compare(installed_version, expected_version) < 0);
             } else {
+                // A container's installed version carries its digest while a
+                // chosen *_bin names the bare tag; compare tag against tag so
+                // a chosen version matches its own install.
+                std::string installed_for_match = installed_version;
+                if (backends::BackendUtils::get_container_policy(def.recipe, def.backend) &&
+                    expected_version.find('@') == std::string::npos) {
+                    installed_for_match = container_pin_tag(installed_for_match);
+                }
                 needs_update = has_expected
-                    && (!version_known || !versions_match(installed_version, expected_version));
+                    && (!version_known || !versions_match(installed_for_match, expected_version));
             }
 
             // A locked environment is named by its pin and a digest of its profile,

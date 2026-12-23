@@ -68,6 +68,32 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
   const [directoryNotice, setDirectoryNotice] = useState<string | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
 
+  const [customVersions, setCustomVersions] = useState(false);
+  const [customVersionsBusy, setCustomVersionsBusy] = useState(false);
+  const [customVersionsError, setCustomVersionsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isActive || status !== 'connected') return;
+    let cancelled = false;
+    api.getRuntimeConfig()
+      .then(config => { if (!cancelled) setCustomVersions(config.custom_backend_versions === true); })
+      .catch(() => { /* the toggle stays off when the config cannot be read */ });
+    return () => { cancelled = true; };
+  }, [isActive, status]);
+
+  const handleCustomVersionsChange = async (enabled: boolean) => {
+    setCustomVersionsBusy(true);
+    setCustomVersionsError(null);
+    try {
+      await api.setRuntimeConfig({ custom_backend_versions: enabled });
+      setCustomVersions(enabled);
+    } catch (err) {
+      setCustomVersionsError(friendlyErrorMessage(err));
+    } finally {
+      setCustomVersionsBusy(false);
+    }
+  };
+
   const loadCloudProviders = useCallback(async () => {
     if (!api.isConnected) {
       setProviders([]);
@@ -394,6 +420,22 @@ const ConnectView: React.FC<ConnectViewProps> = ({ status, isActive, activeSecti
                   <span>{t('Remember API key')}</span>
                 </label>
               )}
+            </div>
+
+            <div className="form-field">
+              <label className="connect__checkbox">
+                <input
+                  type="checkbox"
+                  checked={customVersions}
+                  disabled={customVersionsBusy}
+                  onChange={e => void handleCustomVersionsChange(e.target.checked)}
+                />
+                <span>{t('Custom backend versions')}</span>
+              </label>
+              <span className="form-field__hint">
+                {t('Power users only: lets a backend run a published version other than the one this Lemonade release pins. Pick the version on the Backends tab. Turning it off goes back to pinned versions.')}
+              </span>
+              {customVersionsError && <div className="connect__error">{customVersionsError}</div>}
             </div>
 
             {error && <div className="connect__error">{t('Warning')}: {error}</div>}

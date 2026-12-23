@@ -1121,6 +1121,7 @@ set(SOURCES_CORE
     src/cpp/server/api_docs.cpp
     src/cpp/server/prometheus_metrics.cpp
     src/cpp/server/utils/container_manager.cpp
+    src/cpp/server/utils/container_registry.cpp
     src/cpp/server/utils/http_client.cpp
     src/cpp/server/utils/json_file.cpp
     src/cpp/server/utils/json_utils.cpp
@@ -2824,6 +2825,26 @@ if(BUILD_TESTING AND EXISTS "${_LATEST_FALLBACK_TEST_SRC}")
     add_cpp_ci_test(LatestVersionFallbackTest CI ON COMMAND test_latest_version_fallback)
 endif()
 
+# Pure container-version policy test (lemon::resolve_container_pin). Header-only
+# logic, so the test links nothing beyond the standard library: it decides which
+# "<tag>@<digest>" a container backend runs on from the flag, the *_bin value,
+# backend_versions.json, version.txt and the registry's answer.
+set(_CONTAINER_VERSION_POLICY_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_container_version_policy.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_CONTAINER_VERSION_POLICY_TEST_SRC}")
+    add_executable(test_container_version_policy
+        test/cpp/test_container_version_policy.cpp
+    )
+    target_include_directories(test_container_version_policy PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
+        ${CMAKE_CURRENT_BINARY_DIR}/include
+    )
+
+    include(CTest)
+    add_cpp_ci_test(ContainerVersionPolicyTest CI ON COMMAND test_container_version_policy)
+endif()
+
 # Label-to-deployment-mode mapping (lemon::get_model_type_from_labels). Header-only,
 # so the test links nothing beyond the standard library.
 set(_MODEL_TYPE_CLASSIFIER_TEST_SRC
@@ -2899,6 +2920,15 @@ if(BUILD_TESTING AND EXISTS "${_CONTAINER_MANAGER_TEST_SRC}")
         BACKEND_VERSIONS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/resources/backend_versions.json"
     )
     add_cpp_ci_test(ContainerManagerTest CI ON COMMAND test_container_manager)
+endif()
+
+# The container registry client's tag listing, digest resolution and Bearer
+# challenge handling, against a fake HTTP host.
+set(_CONTAINER_REGISTRY_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_container_registry.cpp")
+if(BUILD_TESTING AND EXISTS "${_CONTAINER_REGISTRY_TEST_SRC}")
+    add_executable(test_container_registry test/cpp/test_container_registry.cpp)
+    target_link_libraries(test_container_registry PRIVATE lemonade-server-core)
+    add_cpp_ci_test(ContainerRegistryTest CI ON COMMAND test_container_registry)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_strata_contract.cpp")

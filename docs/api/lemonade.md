@@ -37,6 +37,7 @@ We have designed a set of Lemonade-specific endpoints to enable client applicati
 | `POST` | [`/v1/install`](#post-v1install) | Install or update a backend, or register a cloud provider |
 | `POST` | [`/v1/install/dry-run`](#post-v1installdry-run) | Resolve backend install metadata without downloading the backend asset |
 | `POST` | [`/v1/uninstall`](#post-v1uninstall) | Remove a backend or cloud provider |
+| `GET` | [`/v1/backends/versions`](#get-v1backendsversions) | List the published versions of a backend |
 | `POST` | [`/v1/cloud/auth`](#post-v1cloudauth) | Set an in-memory API key for a cloud provider |
 | `DELETE` | [`/v1/cloud/auth/{provider}`](#delete-v1cloudauthprovider) | Clear the in-memory API key for a cloud provider |
 | `WS` | [`/logs/stream`](#log-streaming-api-websocket) | Log Streaming |
@@ -2948,6 +2949,75 @@ A cloud provider removed.
 | `404` |  | `provider` was not installed with [`POST /v1/install`](#post-v1install) |
 | `500` |  | The request fails unexpectedly |
 <!-- END GENERATED: lemonade.uninstall -->
+
+<!-- BEGIN GENERATED: lemonade.backend_versions -->
+## `GET /v1/backends/versions`
+<sub>![Status](https://img.shields.io/badge/status-experimental-orange)</sub>
+
+Lists the versions a person can select by setting the backend's `*_bin` config key. A container backend lists the tags its registry image publishes, newest first, so the list includes versions newer than the one this Lemonade release pins. Listing needs `custom_backend_versions` on; with it off, or for a backend that is not a container, `available` is `false` and only `pinned` is meaningful.
+
+Requires `LEMONADE_API_KEY` when it is set.
+
+### Parameters
+
+| Parameter | Required | Description | Status |
+|-----------|----------|-------------|--------|
+| `recipe` (query) | Yes | The recipe to list versions for, e.g. `gufo`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `backend` (query) | Yes | The backend to list versions for, e.g. `rocm`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+
+### Example
+
+=== "PowerShell"
+
+    ```powershell
+    Invoke-WebRequest -Uri "http://localhost:13305/v1/backends/versions?recipe=gufo&backend=rocm"
+    ```
+
+=== "Bash"
+
+    ```bash
+    curl "http://localhost:13305/v1/backends/versions?recipe=gufo&backend=rocm"
+    ```
+
+**Response:** `200 OK`
+
+```json
+{
+  "recipe": "gufo",
+  "backend": "rocm",
+  "format": "container",
+  "custom_allowed": false,
+  "selected": "",
+  "pinned": "0.44.0@c8700c98daa1",
+  "latest": "0.44.0@c8700c98daa1",
+  "available": false,
+  "versions": [],
+  "error": "set custom_backend_versions to choose a version"
+}
+```
+
+### Response format
+
+- `recipe` - The recipe from the request.
+- `backend` - The backend from the request.
+- `format` - How the backend runs: `native`, `python`, `container`, or `""` when the recipe/backend is unknown.
+- `custom_allowed` - Whether `custom_backend_versions` is on, so a `*_bin` other than `builtin` is honored.
+- `selected` - The backend's current `*_bin` value: `""`/`builtin`, `latest`, or a version tag.
+- `pinned` - The version this Lemonade release pins, `tag@digest` shortened for a container.
+- `latest` - The newest published version, or `pinned` when none could be listed.
+- `available` - Whether `versions` was populated from the registry.
+- `versions` - Published version tags, newest first; empty when `available` is `false` or the backend is not a container backend.
+- `error` - Why `versions` is empty, present only when `available` is `false` and a reason is known.
+
+### Errors
+
+| Status | Code | When |
+|--------|------|------|
+| `400` | `invalid_json` | The body is not a JSON object |
+| `400` | `missing_argument` | A required argument is missing |
+| `400` | `invalid_argument` | An argument or a value nested in it has the wrong JSON type, or a value its schema does not list |
+| `500` |  | The request fails unexpectedly |
+<!-- END GENERATED: lemonade.backend_versions -->
 
 <!-- BEGIN GENERATED: lemonade.cloud_auth -->
 ## `POST /v1/cloud/auth`

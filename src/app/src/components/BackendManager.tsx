@@ -231,6 +231,14 @@ const BACKEND_VIEW_FILTERS: Array<[BackendViewFilter, string, string, IconName]>
 ];
 
 type BackendRuntimeConfig = Record<string, unknown>;
+
+/** GET /api/v1/backends/versions state for one `recipe:backend`, cached per panel. */
+interface BackendVersionsState {
+  loading: boolean;
+  pinned?: string;
+  versions?: string[];
+  error?: string;
+}
 type BackendArgsTarget = { flatKey: string; effectiveValue: unknown };
 
 const BACKEND_CONFIG_SECTION_BY_RECIPE: Record<string, string> = {
@@ -278,6 +286,22 @@ function backendArgsTarget(config: BackendRuntimeConfig, backendKeyValue: string
   if (!field) return null;
 
   return { flatKey: `${sectionName}_${field}`, effectiveValue: section[field] };
+}
+
+/** The backend's `*_bin` version selection: the flat config key to write and
+ *  the current value, normalized so an unset selection reads as 'builtin'. */
+function backendBinTarget(
+  config: BackendRuntimeConfig,
+  recipe: string,
+  backend: string,
+): { flatKey: string; field: string; value: string } | null {
+  const sectionName = backendConfigSectionForRecipe(recipe);
+  // A section absent from the config is an empty one: the server accepts the
+  // backend's *_bin key and creates the section on the first write.
+  const section = backendRuntimeRecord(config[sectionName]) ?? {};
+  const field = `${normalizeBackendConfigField(backend)}_bin`;
+  const value = typeof section[field] === 'string' ? (section[field] as string).trim() : '';
+  return { flatKey: `${sectionName}_${field}`, field, value: value || 'builtin' };
 }
 
 function backendTuningsFromServerConfig(
@@ -826,6 +850,9 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [runtimeConfig, setRuntimeConfig] = useState<Record<string, unknown>>({});
   const [savingFlmBuild, setSavingFlmBuild] = useState(false);
+  const [customVersionSaving, setCustomVersionSaving] = useState<string | null>(null);
+  const [backendVersions, setBackendVersions] = useState<Record<string, BackendVersionsState>>({});
+  const versionsFetchGuardRef = useRef<Set<string>>(new Set());
   const backendTunings = useMemo<Record<string, BackendTuning>>(
     () => backendTuningsFromServerConfig(runtimeConfig, sysInfo),
     [runtimeConfig, sysInfo],
@@ -1083,6 +1110,32 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     }
   }, [fetchInfo, toast]);
 
+  const handleVersionChange = useCallback(async (recipe: string, backend: string, selection: string) => {
+    const key = backendKey(recipe, backend);
+    const sectionName = backendConfigSectionForRecipe(recipe);
+    const target = backendBinTarget(runtimeConfig, recipe, backend);
+    if (!target) return;
+    setCustomVersionSaving(key);
+    try {
+      // The server pulls the chosen image inside this request, so it can run
+      // for minutes on a first switch; the select stays disabled until it lands.
+      await api.setRuntimeConfig({ [target.flatKey]: selection });
+      setRuntimeConfig(current => ({
+        ...current,
+        [sectionName]: { ...backendRuntimeRecord(current[sectionName]), [target.field]: selection },
+      }));
+      toast(`${RECIPE_LABELS[recipe] || recipe} · ${backend} → ${
+        selection === 'builtin' ? t('the pinned version') : selection
+      }`);
+      await fetchInfo(false);
+    } catch (err) {
+      toast(friendlyErrorMessage(err));
+      void fetchInfo(false);
+    } finally {
+      setCustomVersionSaving(null);
+    }
+  }, [fetchInfo, runtimeConfig, t, toast]);
+
   const handleUninstall = useCallback(async (recipe: string, backend: string) => {
     const key = backendKey(recipe, backend);
     try {
@@ -1169,6 +1222,53 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
     }
     return cells;
   }, [showUnsupported, sysInfo]);
+
+  /* ── Custom container versions (danger mode) ──────────────── */
+
+  const customBackendVersions = runtimeConfig.custom_backend_versions === true;
+
+  // Listing a backend's tags costs a registry round trip, so ask only for the
+  // container backends the matrix actually shows, not every one the machine
+  // knows about.
+  const containerBackendKeys = useMemo(() => {
+    if (!customBackendVersions) return [] as string[];
+    const keys = new Set<string>();
+    for (const entries of matrixCells.values()) {
+      for (const entry of entries) {
+        if (entry.info.format === 'container') keys.add(backendKey(entry.recipe, entry.backend));
+      }
+    }
+    return [...keys];
+  }, [customBackendVersions, matrixCells]);
+
+  useEffect(() => {
+    for (const key of containerBackendKeys) {
+      if (versionsFetchGuardRef.current.has(key)) continue;
+      versionsFetchGuardRef.current.add(key);
+      const separator = key.indexOf(':');
+      const recipe = key.slice(0, separator);
+      const backend = key.slice(separator + 1);
+      // The guard doubles as a loaded marker: a key is fetched once while the
+      // panel is open; only a failed lookup is retried on a later refresh.
+      api.getBackendVersions(recipe, backend)
+        .then(res => {
+          // A failed lookup (registry down, unknown backend) is not a loaded
+          // one: release the guard so a later refresh retries it.
+          if (!res.available) versionsFetchGuardRef.current.delete(key);
+          setBackendVersions(current => ({
+            ...current,
+            [key]: { loading: false, pinned: res.pinned, versions: res.versions, error: res.error },
+          }));
+        })
+        .catch(err => {
+          versionsFetchGuardRef.current.delete(key);
+          setBackendVersions(current => ({
+            ...current,
+            [key]: { loading: false, error: friendlyErrorMessage(err) },
+          }));
+        });
+    }
+  }, [containerBackendKeys]);
 
   const backendCatalog = useMemo(() => buildBackendCatalog(matrixCells), [matrixCells]);
 
@@ -1377,6 +1477,39 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
                     </select>
                   </label>
                 )}
+                {info.format === 'container' && customBackendVersions && (() => {
+                  const target = backendBinTarget(runtimeConfig, recipe, backend);
+                  const state = backendVersions[cellKey];
+                  const selection = target?.value ?? 'builtin';
+                  const saving = customVersionSaving === cellKey;
+                  const options = ['builtin', 'latest', ...(state?.versions ?? [])];
+                  if (!options.includes(selection)) options.push(selection);
+                  const optionLabel = (value: string) => value === 'builtin'
+                    ? (state?.pinned ? t('Lemonade default ({version})', { version: state.pinned }) : t('Lemonade default'))
+                    : value;
+                  return (
+                    <label
+                      className="backend-card__variant-meta"
+                      title={state?.error
+                        ? t('Version list unavailable: {error}', { error: state.error })
+                        : t('Switching starts pulling that version right away and can interrupt loaded models. Turn off Custom backend versions to go back to the pinned one.')}
+                    >
+                      <span>{t('Version')}</span>
+                      <select
+                        className="select"
+                        aria-label={`${name} version`}
+                        value={selection}
+                        disabled={saving || !target}
+                        onChange={event => void handleVersionChange(recipe, backend, event.target.value)}
+                      >
+                        {options.map(value => (
+                          <option key={value} value={value}>{optionLabel(value)}</option>
+                        ))}
+                        {state === undefined && <option disabled>{t('Loading versions…')}</option>}
+                      </select>
+                    </label>
+                  );
+                })()}
                 {description && <p className="backend-card__description">{description}</p>}
                 {provenance && <p className="backend-card__provenance">{provenance}</p>}
 
@@ -1478,7 +1611,7 @@ const BackendManager: React.FC<BackendManagerProps> = ({ isActive = true }) => {
         </div>
       </article>
     );
-  }, [backendTunings, downloadItems, handleAction, handleFlmBuildChange, handleInstall, handleUninstall, installing, runtimeConfig, savingFlmBuild, showLogos, showTech, sysInfo]);
+  }, [backendTunings, backendVersions, customBackendVersions, customVersionSaving, downloadItems, handleAction, handleFlmBuildChange, handleInstall, handleUninstall, handleVersionChange, installing, runtimeConfig, savingFlmBuild, showLogos, showTech, sysInfo]);
 
 
   const isUpdatesView = viewFilter === 'updates';

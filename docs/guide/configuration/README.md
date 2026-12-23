@@ -55,6 +55,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
   "cloud_providers": [],
   "config_version": 2,
   "ctx_size": -1,
+  "custom_backend_versions": false,
   "default_model_source": "huggingface",
   "disable_model_filtering": false,
   "download_rate_limit": "",
@@ -267,6 +268,7 @@ When `lemond` starts, effective configuration is resolved by deep-merging settin
 | `auto_check_model_updates` | bool | true | Check downloaded Hugging Face-backed models for updates during server startup. Set to `false` to check only with `lemonade check-updates` or `POST /v1/models/check-updates`. Manual downloads and updates remain enabled. |
 | `auto_update_models` | bool | false | Automatically download model updates when available. Can be overridden per model via `auto_update` in model options. |
 | `no_fetch_executables` | bool | false | Prevent downloading backend executable artifacts; backends must already be installed or use the system backend |
+| `custom_backend_versions` | bool | false | Danger mode: let container backends run published image versions other than the one this lemonade release pins, chosen through their `*_bin` key. See [Container backends](#container-backends-custom_backend_versions). |
 | `disable_model_filtering` | bool | false | Show all models regardless of hardware capabilities |
 | `inhibit_suspend` | bool | true | Prevent the OS from suspending while inference is active. Linux only (uses systemd-logind); no-op on Windows/macOS/non-systemd environments. |
 | `enable_dgpu_gtt` | bool | false | Include GTT for hardware-based model filtering |
@@ -497,6 +499,31 @@ Backends pinned to a specific tag (e.g. `b8664`) do not get either signal — th
 
 - `offline: true` blocks the GitHub call for `"latest"`. If a previously-installed `version.txt` exists in the install directory, lemonade reuses that version with a warning. Otherwise the install fails.
 - `no_fetch_executables: true` blocks all downloads, including resolving and installing `"latest"` and any version-tag pin. Existing installs continue to work.
+
+#### Container backends (`custom_backend_versions`)
+
+Container backends — the recipes that run as a container image through podman, such as `gufo:rocm` and `llamacpp:nathanw` on Linux — ignore `*_bin` by default and always run the image version this lemonade release pins. Upstream container engines publish new image tags on their own schedule, so waiting for a lemonade release to pick them up can be slow. The `custom_backend_versions` setting — a danger-mode switch in the app's Settings or `lemonade config set custom_backend_versions=true` — lets a power user choose the version instead:
+
+| `*_bin` value (with the flag on) | Meaning |
+|---|---|
+| `"builtin"` *(default)* / `""` | Run the pinned image version, exactly as with the flag off. |
+| `"latest"` | Resolve to the newest tag the image's registry publishes, then run it. |
+| `"0.45.0"` / etc. | Run that exact published image tag. |
+
+Resolution always lands on a digest: lemonade asks the registry for the tag's `sha256` digest before pulling, and records `<tag>@<digest>` in `version.txt` like any pinned install, so pulls stay reproducible. A selection is resolved once per `lemond` process, like `"latest"` for a native backend — restart `lemond` to re-resolve. If the registry cannot be reached, an already-installed image naming the requested tag keeps working; a fresh install reports the failure. A path value is rejected: a container backend's `*_bin` names an image tag, not a directory.
+
+Turning `custom_backend_versions` off returns every container backend to its pinned version on the next load, which re-downloads the pinned image if the chosen one replaced it.
+
+```bash
+# Let container backends follow their registry
+lemonade config set custom_backend_versions=true
+lemonade config set gufo.rocm_bin=latest
+
+# Back to the versions this lemonade release pins
+lemonade config set custom_backend_versions=false
+```
+
+`GET /api/v1/backends/versions?recipe=gufo&backend=rocm` lists the tags a container backend publishes (newest first) while the flag is on, for clients that offer the choice in a picker.
 
 ## Editing Configuration
 

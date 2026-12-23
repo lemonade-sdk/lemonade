@@ -216,8 +216,16 @@ void install_container_backend(const std::string& recipe, const std::string& bac
                                  ", which is not one Lemonade pulls container backends from");
     }
 
-    const std::string pin = backends::BackendUtils::get_backend_version(recipe, backend);
-    const std::string image = backends::BackendUtils::get_backend_image(recipe, backend);
+    const std::string pin = backends::BackendUtils::get_effective_container_pin(recipe, backend);
+    const auto pin_parts = backends::parse_container_pin(pin);
+    if (!pin_parts) {
+        throw std::runtime_error(recipe + ":" + backend + " resolved to '" + pin +
+                                 "', which is not <tag>@sha256:<digest>");
+    }
+    // The image comes from the resolved pin itself: resolving twice could pair
+    // a registry answer with a fallback pin and pull one image while recording
+    // another.
+    const std::string image = policy->image + "@" + pin_parts->digest;
     const fs::path version_file = container_version_file(recipe, backend);
     const std::string installed_pin = read_version_file(version_file);
 
@@ -741,6 +749,20 @@ std::string BackendManager::get_or_resolve_latest_tag(const std::string& recipe,
                                                        const std::string& backend) {
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
+        // A container backend publishes versions as image tags in its registry.
+        if (backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
+            // Answer through the same once-per-process resolution an install
+            // performs, so the version a status poll offers is the version a
+            // load fetches, and offline settings keep the registry quiet.
+            try {
+                return container_pin_tag(
+                    backends::BackendUtils::get_effective_container_pin(recipe, resolved_backend));
+            } catch (const std::exception& e) {
+                LOG(WARNING, "BackendManager") << "latest tag for " << recipe << ":"
+                                               << resolved_backend << ": " << e.what() << std::endl;
+                return "";
+            }
+        }
         auto* spec = backends::try_get_spec_for_recipe(recipe);
         if (!spec || !spec->install_params_fn) return "";
         std::string pinned = get_version_from_config(recipe, resolved_backend);
@@ -1328,11 +1350,23 @@ BackendManager::BackendEnrichment BackendManager::get_backend_enrichment(const s
     try {
         std::string resolved_backend = normalize_backend_name(recipe, backend);
         if (const ContainerPolicy* policy = backends::BackendUtils::get_container_policy(recipe, resolved_backend)) {
-            result.version = backends::short_container_pin(
-                backends::BackendUtils::get_backend_version(recipe, resolved_backend));
-            result.download_filename =
-                backends::BackendUtils::get_backend_image(recipe, resolved_backend);
             result.release_url = container_registry_url(policy->image);
+            try {
+                // An uninstalled row advertises the pin a pull would fetch —
+                // the user's choice once custom versions are on — and version
+                // and image must name the same pin.
+                const std::string pin = backends::BackendUtils::get_effective_container_pin(
+                    recipe, resolved_backend);
+                result.version = backends::short_container_pin(pin);
+                if (auto parsed = backends::parse_container_pin(pin)) {
+                    result.download_filename = policy->image + "@" + parsed->digest;
+                }
+            } catch (const std::exception&) {
+                // An unresolvable selection names no image; the built-in pin
+                // still describes the release's own page.
+                result.version = backends::short_container_pin(
+                    backends::BackendUtils::get_backend_version(recipe, resolved_backend));
+            }
             return result;
         }
         // All standard recipes (including ryzenai-llm): one get_install_params() call gives us everything
