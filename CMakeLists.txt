@@ -2848,14 +2848,12 @@ set(_DOCS_ENDPOINT_TEST_SRC
 if(BUILD_TESTING AND EXISTS "${_DOCS_ENDPOINT_TEST_SRC}")
     add_executable(test_docs_endpoint
         test/cpp/test_docs_endpoint.cpp
-        src/cpp/server/api_docs.cpp
     )
     target_include_directories(test_docs_endpoint PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/cpp/include
         ${CMAKE_CURRENT_BINARY_DIR}/include
     )
-    find_package(Threads REQUIRED)
-    target_link_libraries(test_docs_endpoint PRIVATE Threads::Threads)
+    target_link_libraries(test_docs_endpoint PRIVATE lemonade-server-core)
 
     include(CTest)
     add_cpp_ci_test(DocsEndpointTest CI ON COMMAND test_docs_endpoint)
@@ -3044,6 +3042,30 @@ if(BUILD_TESTING AND EXISTS "${_LONG_PATH_TEST_SRC}")
 
     include(CTest)
     add_cpp_ci_test(LongPathTest CI ON COMMAND test_long_path)
+endif()
+
+set(_PATH_UTF8_TEST_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_path_utf8.cpp"
+)
+if(BUILD_TESTING AND EXISTS "${_PATH_UTF8_TEST_SRC}")
+    add_executable(test_path_utf8
+        test/cpp/test_path_utf8.cpp
+    )
+    target_link_libraries(test_path_utf8 PRIVATE lemonade-server-core)
+    add_dependencies(test_path_utf8 copy_resources)
+
+    # Multi-config generators put the test binary in build/<Config> while
+    # copy_resources stages resources in build/resources; mirror them next to
+    # the test binary so get_resource_path() finds them there too.
+    if(CMAKE_CONFIGURATION_TYPES)
+        add_custom_command(TARGET test_path_utf8 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_BINARY_DIR}/resources" "$<TARGET_FILE_DIR:test_path_utf8>/resources"
+            COMMENT "Copying resources next to test_path_utf8")
+    endif()
+
+    include(CTest)
+    add_cpp_ci_test(PathUtf8Test CI ON COMMAND test_path_utf8)
 endif()
 
 # Routing engine contract surface (issue #2407). Header-only foundation: the

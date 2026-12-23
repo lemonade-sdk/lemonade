@@ -10,12 +10,14 @@ namespace utils {
  * Get the directory where the executable is located.
  * This allows us to find resources relative to the executable,
  * regardless of the current working directory.
+ * Returns a UTF-8 encoded path.
  */
 std::string get_executable_dir();
 
 /**
  * Get the path to a resource file relative to the executable directory.
- * @param relative_path Path relative to executable (e.g., "resources/server_models.json")
+ * @param relative_path UTF-8 encoded path relative to executable (e.g., "resources/server_models.json")
+ * @return UTF-8 encoded path.
  */
 std::string get_resource_path(const std::string& relative_path);
 
@@ -133,7 +135,7 @@ std::string get_hf_cache_dir();
  * On Unix, uses $XDG_RUNTIME_DIR/lemonade when $XDG_RUNTIME_DIR is set,
  * exists, and is writable (creates the subdirectory if needed); otherwise
  * throws.
- * On Windows, returns the system temp directory.
+ * On Windows, returns the system temp directory as a UTF-8 encoded path.
  */
 std::string get_runtime_dir();
 

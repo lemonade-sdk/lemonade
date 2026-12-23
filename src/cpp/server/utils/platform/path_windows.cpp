@@ -1,6 +1,7 @@
 #include <lemon/utils/path_platform.h>
 #include <windows.h>
 #include <stdexcept>
+#include <vector>
 
 namespace lemon::utils {
 
@@ -78,10 +79,18 @@ public:
     }
 
     std::string get_executable_dir() override {
-        char buffer[MAX_PATH];
-        GetModuleFileNameA(NULL, buffer, MAX_PATH);
-        fs::path exe_path(buffer);
-        return exe_path.parent_path().string();
+        std::vector<wchar_t> buffer(MAX_PATH);
+        while (true) {
+            DWORD len = GetModuleFileNameW(NULL, buffer.data(),
+                                           static_cast<DWORD>(buffer.size()));
+            if (len == 0) {
+                throw std::runtime_error("Unable to resolve executable directory");
+            }
+            if (len < static_cast<DWORD>(buffer.size())) {
+                return path_to_utf8(fs::path(std::wstring(buffer.data(), len)).parent_path());
+            }
+            buffer.resize(buffer.size() * 2);
+        }
     }
 
     std::string get_cache_dir(const std::string& g_cache_dir) override {
@@ -113,9 +122,19 @@ public:
     }
 
     std::string get_runtime_dir() override {
-        char temp_path[MAX_PATH];
-        GetTempPathA(MAX_PATH, temp_path);
-        return std::string(temp_path);
+        std::vector<wchar_t> buffer(MAX_PATH);
+        DWORD len = GetTempPathW(static_cast<DWORD>(buffer.size()), buffer.data());
+        if (len == 0) {
+            throw std::runtime_error("Unable to resolve temporary directory");
+        }
+        if (len >= static_cast<DWORD>(buffer.size())) {
+            buffer.resize(len);
+            len = GetTempPathW(static_cast<DWORD>(buffer.size()), buffer.data());
+            if (len == 0 || len >= static_cast<DWORD>(buffer.size())) {
+                throw std::runtime_error("Unable to resolve temporary directory");
+            }
+        }
+        return path_to_utf8(fs::path(std::wstring(buffer.data(), len)));
     }
 
     std::vector<std::string> get_install_prefixes() override {

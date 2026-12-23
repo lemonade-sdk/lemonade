@@ -1,6 +1,7 @@
 #include "lemon/api_docs.h"
 
 #include <lemon/utils/aixlog.hpp>
+#include <lemon/utils/path_utils.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -76,7 +77,7 @@ std::vector<ApiDoc> list_api_docs(const std::string& docs_dir) {
     std::vector<ApiDoc> docs;
 
     std::error_code ec;
-    fs::path base = fs::weakly_canonical(fs::path(docs_dir), ec);
+    fs::path base = fs::weakly_canonical(utils::path_from_utf8(docs_dir), ec);
     if (ec || !fs::is_directory(base, ec)) {
         LOG(WARNING, "Server") << "API docs directory not found: " << docs_dir << std::endl;
         return docs;
@@ -112,7 +113,7 @@ std::vector<ApiDoc> list_api_docs(const std::string& docs_dir) {
 
 bool read_api_doc(const std::string& docs_dir, const std::string& id, std::string& content) {
     std::error_code ec;
-    fs::path base = fs::weakly_canonical(fs::path(docs_dir), ec);
+    fs::path base = fs::weakly_canonical(utils::path_from_utf8(docs_dir), ec);
     if (ec) {
         return false;
     }

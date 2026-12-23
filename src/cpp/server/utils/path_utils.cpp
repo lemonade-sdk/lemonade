@@ -84,25 +84,26 @@ std::string get_executable_dir() {
 }
 
 std::string get_resource_path(const std::string& relative_path) {
-    fs::path exe_dir = get_executable_dir();
-    fs::path resource_path = exe_dir / relative_path;
+    fs::path exe_dir = path_from_utf8(get_executable_dir());
+    const fs::path relative = path_from_utf8(relative_path);
+    fs::path resource_path = exe_dir / relative;
 
     // Check if resource exists next to executable (for dev builds)
     if (fs::exists(resource_path)) {
-        return resource_path.string();
+        return path_to_utf8(resource_path);
     }
 
     // Check platform-specific install locations
     std::vector<std::string> install_prefixes = platform()->get_install_prefixes();
     for (const auto& prefix : install_prefixes) {
-        fs::path installed_path = fs::path(prefix) / relative_path;
+        fs::path installed_path = fs::path(prefix) / relative;
         if (fs::exists(installed_path)) {
-            return installed_path.string();
+            return path_to_utf8(installed_path);
         }
     }
 
     // Fallback: return original path (will fail but with clear error)
-    return resource_path.string();
+    return path_to_utf8(resource_path);
 }
 
 bool is_safe_executable_path(const std::string& path) {
