@@ -418,7 +418,7 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
                 LOG(INFO, "ModelManager")
                     << "Removing stale partial file: " << file.name << ".partial" << std::endl;
                 std::error_code ec;
-                fs::remove(partial_path, ec);
+                fs::remove(path_from_utf8(partial_path), ec);
                 if (ec) {
                     all_valid = false;
                     LOG(ERROR, "ModelManager")
@@ -444,7 +444,7 @@ void ArtifactTransfer::execute(const DownloadPlan& plan,
         // so a mismatch is noted rather than fatal.
         if (file.size > 0) {
             std::error_code size_ec;
-            const std::uintmax_t actual_size = fs::file_size(expected_path, size_ec);
+            const std::uintmax_t actual_size = fs::file_size(path_from_utf8(expected_path), size_ec);
             if (size_ec) {
                 all_valid = false;
                 LOG(ERROR, "ModelManager") << "Could not read file size: " << file.name
