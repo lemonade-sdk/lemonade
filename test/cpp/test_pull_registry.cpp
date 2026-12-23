@@ -1199,41 +1199,65 @@ void test_failed_repull_keeps_manifest_when_checkpoint_links_outside() {
           "a checkpoint linked outside the cache is not reported downloaded");
 }
 
-void test_failed_repull_keeps_manifest_it_should_not_clear(bool client_cancels) {
+enum class Interruption { ForeignWriter, ClientGone, TokenCancelled, InvalidGguf };
+
+void test_failed_repull_keeps_manifest_it_should_not_clear(Interruption kind) {
     Fixture fx;
     fx.stage = lemon::test::make_scratch_dir("pull_marker_stage");
     add_repo_fixture(fx, "vendor/marker", "snap-marker-1",
-                     {{"model.gguf", staged_gguf("repull")}, {"tokenizer.model", "tok"}},
-                     {{"model.gguf", kRepullSha256}});
+                     {{"model.gguf", staged_gguf("repull")}, {"tokenizer.model", "tok"}}, {});
 
     ModelManager mm = fx.make_manager();
     mm.download_model("user.Marker-Active", single_repo_definition("vendor/marker"), false,
                       nullptr, lemon::utils::CancelToken(), /*allow_backend_args=*/true);
 
-    const fs::path manifest = repo_cache(mm, "vendor/marker") / "snapshots" / "snap-marker-1" /
-                              ".download_manifest.json";
+    const fs::path snapshot = repo_cache(mm, "vendor/marker") / "snapshots" / "snap-marker-1";
+    const fs::path manifest = snapshot / ".download_manifest.json";
     const std::string foreign = "{\"model_name\":\"another-writer\"}";
-    if (!client_cancels) fs::remove(fx.stage / "vendor-marker" / "tokenizer.model");
+    if (kind == Interruption::ForeignWriter || kind == Interruption::InvalidGguf) {
+        fs::remove(fx.stage / "vendor-marker" / "tokenizer.model");
+    }
     bool reported = false;
-    auto during_repull = [&](const auto&) -> bool {
-        if (!client_cancels && !reported) stage(manifest, foreign);
+    bool token_cancelled = false;
+    lemon::utils::CancelToken token;
+    token.should_cancel = [&] { return token_cancelled; };
+    auto during_repull = [&](const auto& progress) -> bool {
+        // Past model.gguf's own check, so nothing re-downloads it.
+        if (kind == Interruption::InvalidGguf && progress.file == "tokenizer.model") {
+            stage(snapshot / "model.gguf", "<html>");
+        }
+        if (!reported) {
+            if (kind == Interruption::ForeignWriter) stage(manifest, foreign);
+            token_cancelled = kind == Interruption::TokenCancelled;
+        }
         reported = true;
-        return !client_cancels;
+        return kind != Interruption::ClientGone;
     };
 
     bool threw = false;
     try {
         mm.download_model("user.Marker-Active", nlohmann::json::object(), false, during_repull,
-                          lemon::utils::CancelToken(), /*allow_backend_args=*/true);
+                          token, /*allow_backend_args=*/true);
     } catch (const std::exception&) {
         threw = true;
     }
     check(threw && reported, "the interrupted re-pull throws after reporting progress");
-    if (client_cancels) {
-        check(fs::exists(manifest), "a client cancel leaves the manifest without verifying");
-    } else {
-        check(fs::exists(manifest) && read_file(manifest) == foreign,
-              "a failed re-pull leaves another writer's manifest alone");
+    switch (kind) {
+        case Interruption::ForeignWriter:
+            check(fs::exists(manifest) && read_file(manifest) == foreign,
+                  "a failed re-pull leaves another writer's manifest alone");
+            break;
+        case Interruption::ClientGone:
+            check(fs::exists(manifest), "a client cancel leaves the manifest without verifying");
+            break;
+        case Interruption::TokenCancelled:
+            check(fs::exists(manifest), "a token cancel leaves the manifest of a hashless plan");
+            break;
+        case Interruption::InvalidGguf:
+            check(fs::exists(manifest), "an invalid hashless GGUF keeps the manifest");
+            check(read_file(snapshot / "model.gguf") == "<html>",
+                  "the invalid GGUF is still in place");
+            break;
     }
 }
 
@@ -1263,8 +1287,10 @@ int main() {
     test_failed_repull_keeps_manifest_when_shard_missing();
     test_failed_repull_keeps_manifest_when_support_file_missing();
     test_failed_repull_keeps_manifest_when_checkpoint_links_outside();
-    test_failed_repull_keeps_manifest_it_should_not_clear(false);
-    test_failed_repull_keeps_manifest_it_should_not_clear(true);
+    for (const auto kind : {Interruption::ForeignWriter, Interruption::ClientGone,
+                            Interruption::TokenCancelled, Interruption::InvalidGguf}) {
+        test_failed_repull_keeps_manifest_it_should_not_clear(kind);
+    }
 
     if (!g_failures.empty()) {
         std::cerr << g_failures.size() << " failure(s)" << std::endl;

@@ -7,6 +7,7 @@
 #include <lemon/routing_policy_parser.h>
 #include <lemon/canonical_id.h>
 #include <lemon/cost_metadata.h>
+#include <lemon/gguf_reader.h>
 #include <lemon/models/model_errors.h>
 #include <lemon/models/model_info.h>
 #include <lemon/models/registry_types.h>
@@ -566,7 +567,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
         // files, so a missing or rejected file makes the model unusable.
         if (!refreshing &&
             repo_previous_refs.at(main_repo_id) == repo_snapshot_ids.at(main_repo_id)) {
-            bool planned_files_intact = !client_gone;
+            bool planned_files_intact = !client_gone && !cancel.cancelled();
             for (const auto& planned : selected) {
                 if (!planned_files_intact) break;
                 const std::string& target_dir = repo_download_paths.at(planned.repo_id);
@@ -580,6 +581,11 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
                 const fs::path path = path_from_utf8(target_dir) /
                                       path_from_utf8(planned.file.name);
                 if (!fs::exists(path, exists_ec) || exists_ec) {
+                    planned_files_intact = false;
+                    break;
+                }
+                if (gguf_reader_detail::ends_with_ignore_case(planned.file.name, ".gguf") &&
+                    !gguf_reader_detail::has_gguf_magic(path_to_utf8(path))) {
                     planned_files_intact = false;
                     break;
                 }
@@ -608,7 +614,7 @@ void ModelIngest::download_from_registry(const ModelInfo& info,
             // A collection refresh writes this path outside the pull lock; its marker
             // is not this pull's to clear.
             bool manifest_cleared = false;
-            if (planned_files_intact) {
+            if (planned_files_intact && !cancel.cancelled()) {
                 std::lock_guard<std::mutex> guard(manifest_mutex_);
                 if (load_optional_json(path_to_utf8(manifest_path)) == manifest) {
                     std::error_code manifest_ec;
