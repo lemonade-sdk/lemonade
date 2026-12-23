@@ -179,7 +179,7 @@ inline bool contains_ignore_case(const std::string& str, const std::string& subs
 }
 
 inline bool has_gguf_magic(const std::string& path) {
-    std::ifstream in(utils::path_from_utf8(path), std::ios::binary);
+    std::ifstream in(utils::download_io_path(path), std::ios::binary);
     if (!in.is_open()) return false;
     char magic[4] = {};
     in.read(magic, sizeof(magic));

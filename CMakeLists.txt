@@ -3371,6 +3371,13 @@ if(BUILD_TESTING AND EXISTS "${_HTTP_CLIENT_TIMEOUT_TEST_SRC}")
     add_cpp_ci_test(HttpClientTimeoutTest CI ON COMMAND test_http_client_timeout)
 endif()
 
+set(_DOWNLOAD_PATH_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_download_paths.cpp")
+if(BUILD_TESTING AND EXISTS "${_DOWNLOAD_PATH_TEST_SRC}")
+    add_executable(test_download_paths test/cpp/test_download_paths.cpp)
+    target_link_libraries(test_download_paths PRIVATE lemonade-server-core)
+    add_cpp_ci_test(DownloadPathsTest CI ON COMMAND test_download_paths)
+endif()
+
 set(_REQUEST_CANCELLATION_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/test_request_cancellation.cpp")
 if(BUILD_TESTING AND EXISTS "${_REQUEST_CANCELLATION_TEST_SRC}")
     add_executable(test_request_cancellation test/cpp/test_request_cancellation.cpp)

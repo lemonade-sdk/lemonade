@@ -75,6 +75,33 @@ fs::path path_from_utf8(const std::string& path) {
     return platform()->path_from_utf8(path);
 }
 
+fs::path download_io_path(const std::string& path) {
+    fs::path result = path_from_utf8(path);
+#ifdef _WIN32
+    if (result.empty()) return result;
+    result.make_preferred();
+    const auto& native = result.native();
+    if (native.rfind(L"\\\\?\\", 0) == 0 || native.rfind(L"\\\\.\\", 0) == 0) {
+        return result;
+    }
+
+    // Directory creation reserves 12 characters for an 8.3 filename. The
+    // extended namespace requires absolute paths with no '/' or dot segments.
+    auto absolute = result.is_absolute() ? result : fs::absolute(result);
+    if (absolute.native().size() >= MAX_PATH - 12) {
+        absolute = absolute.lexically_normal().make_preferred();
+        const auto& name = absolute.native();
+        if (name.rfind(L"\\\\", 0) == 0) {
+            return L"\\\\?\\UNC\\" + name.substr(2);
+        }
+        if (absolute.is_absolute() && name.size() >= 3 && name[1] == L':') {
+            return L"\\\\?\\" + name;
+        }
+    }
+#endif
+    return result;
+}
+
 std::string path_to_utf8(const fs::path& path) {
     return platform()->path_to_utf8(path);
 }

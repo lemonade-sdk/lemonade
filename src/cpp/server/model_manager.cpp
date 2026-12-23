@@ -272,7 +272,7 @@ static std::string repo_id_to_cache_dir_name(const std::string& repo_id,
 }
 
 static std::string read_hf_ref_main(const fs::path& model_cache_path) {
-    fs::path refs_main_path = model_cache_path / "refs" / "main";
+    const auto refs_main_path = download_io_path(path_to_utf8(model_cache_path / "refs" / "main"));
     std::ifstream refs_file(refs_main_path);
     if (!refs_file.is_open()) {
         return "";
@@ -302,7 +302,7 @@ static std::string read_processed_registry_snapshot_id(
     const fs::path& model_cache_path,
     const std::string& model_name,
     const std::string& selection) {
-    const fs::path provenance_path = model_cache_path / ".lemonade_registry.json";
+    const auto provenance_path = download_io_path(path_to_utf8(model_cache_path / ".lemonade_registry.json"));
     if (!safe_exists(provenance_path)) {
         return "";
     }
@@ -344,9 +344,9 @@ static void write_hf_ref_main(const fs::path& model_cache_path, const std::strin
         return;
     }
 
-    fs::path refs_dir = model_cache_path / "refs";
-    ensure_create_directories(refs_dir);
-    std::ofstream refs_file(refs_dir / "main");
+    const auto refs_main_path = download_io_path(path_to_utf8(model_cache_path / "refs" / "main"));
+    ensure_create_directories(refs_main_path.parent_path());
+    std::ofstream refs_file(refs_main_path);
     if (refs_file.is_open()) {
         refs_file << commit_hash;
     }
@@ -5882,8 +5882,9 @@ bool can_reuse_previous_hf_snapshot(
             return false;
         }
 
-        fs::path previous_file = previous_snapshot / path_from_utf8(filename);
-        fs::path previous_partial = path_from_utf8(path_to_utf8(previous_file) + ".partial");
+        const auto file_path = path_to_utf8(previous_snapshot / path_from_utf8(filename));
+        const auto previous_file = download_io_path(file_path);
+        const auto previous_partial = download_io_path(file_path + ".partial");
         std::error_code ec;
         if (!fs::is_regular_file(previous_file, ec) || safe_exists(previous_partial)) {
             return false;
@@ -6081,8 +6082,8 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
             std::string file_download_path = file_desc.value("download_path", download_path);
             std::string output_path = file_download_path + "/" + filename;
             std::string partial_path = output_path + ".partial";
-            fs::path output_path_fs = path_from_utf8(output_path);
-            fs::path partial_path_fs = path_from_utf8(partial_path);
+            const auto output_path_fs = download_io_path(output_path);
+            const auto partial_path_fs = download_io_path(partial_path);
             size_t bytes_needed_for_file = file_size;
             if (safe_exists(output_path_fs) && !safe_exists(partial_path_fs)) {
                 bytes_needed_for_file = 0;
@@ -6105,7 +6106,7 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
         std::map<SpaceSignature, std::pair<size_t, std::string>> bytes_needed_by_filesystem;
         for (const auto& [target_path, bytes_needed] : bytes_needed_by_target_path) {
             std::error_code ec;
-            auto si = fs::space(path_from_utf8(target_path), ec);
+            auto si = fs::space(download_io_path(target_path), ec);
             if (ec) {
                 continue;
             }
@@ -6144,9 +6145,11 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
         // Per-file download_path for multi-repo models; fall back to top-level for old manifests
         std::string file_download_path = file_desc.value("download_path", download_path);
         std::string output_path = file_download_path + "/" + filename;
+        const auto output_path_fs = download_io_path(output_path);
+        const auto partial_path = download_io_path(output_path + ".partial");
 
         // Create parent directory for file (handles folders in filenames)
-        ensure_create_directories(fs::path(output_path).parent_path());
+        ensure_create_directories(output_path_fs.parent_path());
 
         LOG(INFO, "ModelManager") << "Downloading: " << filename << "..." << std::endl;
 
@@ -6168,7 +6171,6 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
 
         // Detect bytes already on disk before downloading (for resume/skip tracking)
         size_t bytes_on_disk = 0;
-        std::string partial_path = output_path + ".partial";
 
         // GGUF models are consumed directly by llama-server. If a previous
         // download accidentally saved an HTML/error/pointer file, the backend
@@ -6177,12 +6179,12 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
         // as already complete. SHA validation still remains the primary check
         // when Hugging Face exposes an LFS object id.
         if (gguf_reader_detail::ends_with_ignore_case(filename, ".gguf") &&
-            fs::exists(output_path) && !fs::exists(partial_path) &&
+            fs::exists(output_path_fs) && !fs::exists(partial_path) &&
             !gguf_reader_detail::has_gguf_magic(output_path)) {
             LOG(WARNING, "ModelManager") << "Removing invalid GGUF cache file before download: "
                                          << filename << std::endl;
             std::error_code remove_ec;
-            fs::remove(path_from_utf8(output_path), remove_ec);
+            fs::remove(output_path_fs, remove_ec);
             if (remove_ec) {
                 throw std::runtime_error(
                     "Invalid GGUF cache file could not be removed: " + output_path +
@@ -6190,7 +6192,7 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
             }
         }
 
-        if (fs::exists(output_path) && !fs::exists(partial_path)) {
+        if (fs::exists(output_path_fs) && !fs::exists(partial_path)) {
             bytes_on_disk = file_size;  // File already complete
         } else if (fs::exists(partial_path)) {
             bytes_on_disk = fs::file_size(partial_path);  // Partial download
@@ -6276,17 +6278,6 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
             error_msg << "URL: " << file_url << "\n";
             error_msg << result.error_message;
 
-            // If there's a partial file, provide helpful information
-            if (fs::exists(output_path)) {
-                size_t partial_size = fs::file_size(output_path);
-                if (partial_size > 0) {
-                    error_msg << "\n\n[INFO] Partial download preserved at: " << output_path;
-                    error_msg << "\n[INFO] Partial size: " << std::fixed << std::setprecision(1)
-                                << (partial_size / (1024.0 * 1024.0)) << " MB";
-                    error_msg << "\n[INFO] Run the command again to resume from where it left off.";
-                }
-            }
-
             throw std::runtime_error(error_msg.str());
         }
     }
@@ -6300,11 +6291,12 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
 
         std::string file_download_path = file_desc.value("download_path", download_path);
         std::string expected_path = file_download_path + "/" + filename;
-        std::string partial_path = expected_path + ".partial";
+        const auto expected_path_fs = download_io_path(expected_path);
+        const auto partial_path = download_io_path(expected_path + ".partial");
 
         // Check for .partial file (incomplete download)
         if (fs::exists(partial_path)) {
-            if (fs::exists(expected_path)) {
+            if (fs::exists(expected_path_fs)) {
                 // Final file exists alongside stale .partial - clean up the leftover
                 LOG(INFO, "ModelManager") << "Removing stale partial file: " << filename << ".partial" << std::endl;
                 std::error_code ec;
@@ -6316,7 +6308,7 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
             }
         }
 
-        if (!fs::exists(expected_path)) {
+        if (!fs::exists(expected_path_fs)) {
             all_valid = false;
             LOG(ERROR, "ModelManager") << "Missing file: " << filename << std::endl;
             continue;
@@ -6324,7 +6316,7 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
 
         // Verify file size if we have expected size from tree API
         if (expected_size > 0) {
-            size_t actual_size = fs::file_size(expected_path);
+            size_t actual_size = fs::file_size(expected_path_fs);
             if (actual_size != expected_size) {
                 // Log mismatch but don't fail - tree API sizes can differ from
                 // actual LFS object sizes in some edge cases
@@ -6343,7 +6335,7 @@ void ModelManager::download_from_manifest(const json& manifest, std::map<std::st
             LOG(ERROR, "ModelManager") << "Invalid GGUF file: " << filename
                                        << " (missing GGUF magic header)" << std::endl;
             std::error_code remove_ec;
-            fs::remove(path_from_utf8(expected_path), remove_ec);
+            fs::remove(expected_path_fs, remove_ec);
             if (remove_ec) {
                 LOG(ERROR, "ModelManager") << "Failed to remove invalid GGUF file: "
                                            << remove_ec.message() << std::endl;
@@ -6387,8 +6379,9 @@ void ModelManager::download_from_registry(const ModelInfo& info,
     const std::string source_display = remote_registry_display_name(source);
     std::map<std::string, std::string> headers = registry.auth_headers();
 
-    const fs::path cache_root = path_from_utf8(get_hf_cache_dir());
-    ensure_create_directories(cache_root);
+    const std::string cache_dir = get_hf_cache_dir();
+    const fs::path cache_root = path_from_utf8(cache_dir);
+    ensure_create_directories(download_io_path(cache_dir));
 
     LOG(INFO, "ModelManager") << "Fetching repository file list from "
                                << source_display << ": " << main_repo_id << std::endl;
@@ -6473,10 +6466,10 @@ void ModelManager::download_from_registry(const ModelInfo& info,
         if (files.empty()) continue;
         const auto& repo = repositories.at(repo_id);
         fs::path repo_cache = cache_root / repo_id_to_cache_dir_name(repo_id, source_name);
-        ensure_create_directories(repo_cache);
+        ensure_create_directories(download_io_path(path_to_utf8(repo_cache)));
         const std::string previous_ref = read_hf_ref_main(repo_cache);
         fs::path snapshot = repo_cache / "snapshots" / repo.snapshot_id;
-        ensure_create_directories(snapshot);
+        ensure_create_directories(download_io_path(path_to_utf8(snapshot)));
 
         repo_cache_paths[repo_id] = repo_cache;
         repo_previous_refs[repo_id] = previous_ref;
@@ -6576,8 +6569,8 @@ void ModelManager::download_from_registry(const ModelInfo& info,
         }
     }
 
-    const fs::path manifest_path =
-        path_from_utf8(repo_snapshot_paths.at(main_repo_id)) / ".download_manifest.json";
+    const auto manifest_path =
+        download_io_path(repo_snapshot_paths.at(main_repo_id) + "/.download_manifest.json");
     JsonUtils::save_to_file(manifest, path_to_utf8(manifest_path));
     download_from_manifest(manifest, headers, progress_callback);
     std::error_code manifest_ec;
@@ -6597,7 +6590,7 @@ void ModelManager::download_from_registry(const ModelInfo& info,
                 cache_path, repo_snapshot_paths.at(repo_id), active_snapshot_id);
         }
 
-        const fs::path provenance_path = cache_path / ".lemonade_registry.json";
+        const auto provenance_path = download_io_path(path_to_utf8(cache_path / ".lemonade_registry.json"));
         json processed_models = json::object();
         if (safe_exists(provenance_path)) {
             try {
