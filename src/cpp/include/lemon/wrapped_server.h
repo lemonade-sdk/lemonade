@@ -618,6 +618,9 @@ protected:
         }}};
     }
 
+    // Resolve `<recipe>_backend` before falling back to `active_backend_`.
+    virtual std::string resolve_common_gpu_visibility_backend(const std::string& recipe) const;
+
     // Apply configured `<recipe>_device` accelerator visibility env vars to
     // `command.env` when the backend descriptor enables `common_gpu_visibility`.
     void apply_common_gpu_visibility(ServerCommand& command) const;

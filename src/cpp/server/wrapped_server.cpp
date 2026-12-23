@@ -423,12 +423,16 @@ bool WrappedServer::has_backend_process_exited() const {
     return process_ && !process_->running();
 }
 
+std::string WrappedServer::resolve_common_gpu_visibility_backend(const std::string& recipe) const {
+    return recipe_options_.get_option(recipe + "_backend");
+}
+
 void WrappedServer::apply_common_gpu_visibility(ServerCommand& command) const {
     if (!descriptor_ || !descriptor_->common_gpu_visibility) {
         return;
     }
     const std::string& recipe = descriptor_->recipe;
-    std::string backend = recipe_options_.get_option(recipe + "_backend");
+    std::string backend = resolve_common_gpu_visibility_backend(recipe);
     if (backend.empty()) {
         backend = active_backend_;
     }

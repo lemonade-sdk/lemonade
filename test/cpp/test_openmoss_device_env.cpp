@@ -39,7 +39,9 @@ public:
     }
 
     void configure(const lemon::RecipeOptions& options,
-                   const std::string& active_backend = "") {
+                   const std::string& active_backend = "",
+                   bool force_empty_backend_option = false) {
+        force_empty_backend_option_ = force_empty_backend_option;
         set_model_metadata(
             "test-openmoss",
             "test/openmoss",
@@ -54,6 +56,17 @@ public:
     lemon::ServerCommand voice_design_cmd(const std::string& model_path) const {
         return build_voice_design_command(model_path);
     }
+
+protected:
+    std::string resolve_common_gpu_visibility_backend(const std::string& recipe) const override {
+        if (force_empty_backend_option_) {
+            return "";
+        }
+        return lemon::backends::OpenMossServer::resolve_common_gpu_visibility_backend(recipe);
+    }
+
+private:
+    bool force_empty_backend_option_ = false;
 };
 
 void test_voice_design_vulkan_device_selection() {
@@ -79,9 +92,10 @@ void test_voice_design_active_backend_fallback() {
     TestOpenMossServer server;
     server.configure(
         lemon::RecipeOptions("openmoss", lemon::json{{"openmoss_device", "vulkan1"}}),
-        "vulkan");
+        "vulkan",
+        /*force_empty_backend_option=*/true);
     const auto cmd = server.voice_design_cmd("/tmp/voicegen-model");
-    check("voice design uses active_backend_ fallback when openmoss_backend option is unset",
+    check("voice design uses active_backend_ fallback when openmoss_backend resolves empty",
           find_env(cmd.env, "GGML_VK_VISIBLE_DEVICES") == std::optional<std::string>("1"));
 }
 
