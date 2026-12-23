@@ -117,7 +117,7 @@ If you have a Home Assistant install, enable the Home Assistant tool in **Tools*
 lemonade config set allowed_origins="https://wizionic.com"
 ```
 
-`allowed_origins` replaces the full origin list; include any other origins separated by commas, for example `"https://wizionic.com,http://localhost:3000"`. The origin setting resolves only CORS rejections.
+`allowed_origins` is the complete list; include any other origins you use, including the Lemonade web UI on your LAN (`http://192.168.1.50:13305`), because setting the list disables the automatic LAN origin access. The command targets `127.0.0.1:13305` by default; for a server on another machine, add `--host 192.168.1.50 --port 13305`. If the server sets `LEMONADE_ALLOWED_ORIGINS`, include its origins in the list and remove that environment variable so the list survives a restart. The origin setting resolves only CORS rejections.
 
 **Authentication fails.** Set `LEMONADE_API_KEY` on the server and enter the same value in Wizionic.
 
