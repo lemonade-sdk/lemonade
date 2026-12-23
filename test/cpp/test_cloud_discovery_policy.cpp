@@ -1418,18 +1418,23 @@ int main() {
         r.check(wrapped.size() == 1 && wrapped[0].checkpoint() == "accounts/acme/models/foo",
                 "declared: an id whose public name a listed model holds is skipped");
 
-        // The same chat-only rule a listing goes through.
-        std::vector<lemon::ModelInfo> not_chat;
-        CloudServer::append_declared_models("acme", declare({"text-embedding-3-small"}), not_chat);
-        r.check(not_chat.empty(), "declared: an id that is not a chat model's is skipped");
-        r.check(!CloudServer::validate_declared_models("acme", declare({"gpt-5", "whisper-1"}))
-                     .empty(),
-                "declared: an id that is not a chat model's is refused");
-
-        std::vector<lemon::ModelInfo> ruled_out;
-        CloudServer::append_declared_models("acme", declare({"foo", "bar"}), ruled_out, {"foo"});
-        r.check(ruled_out.size() == 1 && ruled_out[0].checkpoint() == "bar",
-                "declared: an id the provider lists as not a chat model is skipped");
+        // The chat-only rule a listing goes through reads the id; a declared
+        // id is the operator's word and is not put through it.
+        const auto unusual =
+            declare({"openai/gpt-4o-audio-preview", "acme/lsd-chat-7b", "text-embedding-3-small"});
+        r.check(CloudServer::validate_declared_models("acme", unusual).empty(),
+                "declared: an id is not refused for what its name suggests");
+        std::vector<lemon::ModelInfo> by_name;
+        CloudServer::append_declared_models("acme", unusual, by_name);
+        r.check(by_name.size() == 3 &&
+                    by_name[0].checkpoint() == "openai/gpt-4o-audio-preview" &&
+                    by_name[1].checkpoint() == "acme/lsd-chat-7b" &&
+                    by_name[2].checkpoint() == "text-embedding-3-small",
+                "declared: an id is registered whatever its name suggests");
+        r.check(std::all_of(by_name.begin(), by_name.end(), [](const lemon::ModelInfo& m) {
+                    return m.type == lemon::ModelType::LLM && m.recipe == "cloud";
+                }),
+                "declared: an id with an unusual name is still a cloud chat model");
 
         r.check(CloudServer::validate_declared_models("acme", declare({"foo", "bar"})).empty(),
                 "declared: distinct public names are no conflict");
@@ -1519,7 +1524,7 @@ int main() {
         }
     }
 
-    // What the provider's own listing says overrules a declaration.
+    // A listing overrules a declaration on the key, not on what a model is.
     {
         httplib::Server svr;
         std::atomic<int> listing_status{200};
@@ -1547,9 +1552,10 @@ int main() {
             registry.set_runtime_key("listing", "test-key");
 
             auto models = CloudServer::discover_provider_models(registry, "listing");
-            r.check(models.size() == 2 && models[0].checkpoint() == "vendor.model-c" &&
-                        models[1].checkpoint() == "vendor.model-b",
-                    "declared: an id the listing marks as not a chat model stays out");
+            r.check(models.size() == 3 && models[0].checkpoint() == "vendor.model-c" &&
+                        models[1].checkpoint() == "vendor.model-a" &&
+                        models[2].checkpoint() == "vendor.model-b",
+                    "declared: an id the listing marks as not a chat model is registered");
 
             listing_status = 401;
             r.check(CloudServer::discover_provider_models(registry, "listing").empty(),
@@ -1569,7 +1575,7 @@ int main() {
             CloudServer::discover_models("listing", "test-key", base_url,
                                          /*allow_insecure_http=*/true, {}, "openai",
                                          /*listing_optional=*/true, &verdict);
-            r.check(verdict.key_rejected && verdict.non_chat_ids.empty(),
+            r.check(verdict.key_rejected,
                     "verdict: a 401 is the provider rejecting the key");
 
             svr.stop();

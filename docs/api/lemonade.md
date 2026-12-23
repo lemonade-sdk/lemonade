@@ -2764,7 +2764,7 @@ A `progress` event reports one file; a `complete` event follows the last one, an
 | `400` |  | A cloud install is missing `provider` or `base_url`, or one is empty |
 | `400` |  | `provider` is longer than 64 characters or not lowercase `[a-z0-9_-]` |
 | `400` |  | `base_url` does not start with `https://` or `http://`, has no host, or contains whitespace |
-| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character, or `declared_models` has more than 256 entries, an entry without a `checkpoint` or with a field other than `checkpoint` and `labels`, a repeated `checkpoint`, two that register under one model name, a `checkpoint` that is empty, over 256 characters, contains whitespace or a control character, or names a model that is not a chat model, or `labels` that are malformed or name a mode a cloud model cannot serve |
+| `400` |  | `auth_header_name` is empty, over 128 characters or not a valid HTTP header name, or `auth_header_prefix` is over 128 characters or contains a control character, or `declared_models` has more than 256 entries, an entry without a `checkpoint` or with a field other than `checkpoint` and `labels`, a repeated `checkpoint`, two that register under one model name, a `checkpoint` that is empty, over 256 characters, contains whitespace or a control character, or `labels` that are malformed or name a mode a cloud model cannot serve |
 | `400` | `insecure_http_requires_opt_in` | The provider's base URL is `http://`, an API key would be sent to it, and neither this request nor an earlier install sets `allow_insecure_http` |
 | `500` |  | The request fails unexpectedly |
 <!-- END GENERATED: lemonade.install -->

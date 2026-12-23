@@ -306,10 +306,10 @@ std::vector<std::string> capability_labels(const json& m) {
 }
 
 // Why a declared entry cannot become a cloud chat model; "" when it can.
+// The checkpoint is not judged: what an id looks like, or how the provider
+// lists it, says less about what the provider serves than the operator who
+// declared it.
 std::string declared_model_refusal(const CloudProviderRegistry::DeclaredModel& model) {
-    if (!is_chat_model(json{{"id", model.checkpoint}})) {
-        return "it does not look like a chat model";
-    }
     std::vector<std::string> labels = chat_labels();
     for (const auto& label : model.labels) {
         add_label_once(labels, label);
@@ -1593,25 +1593,17 @@ std::vector<ModelInfo> CloudServer::discover_provider_models(
                               << std::endl;
         return models;
     }
-    append_declared_models(provider, declared, models, verdict.non_chat_ids);
+    append_declared_models(provider, declared, models);
     return models;
 }
 
 void CloudServer::append_declared_models(
     const std::string& provider,
     const std::vector<CloudProviderRegistry::DeclaredModel>& declared,
-    std::vector<ModelInfo>& models,
-    const std::vector<std::string>& non_chat_ids) {
+    std::vector<ModelInfo>& models) {
     size_t added = 0;
     for (const auto& model : declared) {
         const std::string& upstream_id = model.checkpoint;
-        if (std::find(non_chat_ids.begin(), non_chat_ids.end(), upstream_id) !=
-            non_chat_ids.end()) {
-            LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
-                                  << provider << "' is not registered: the provider lists it "
-                                  << "as something other than a chat model" << std::endl;
-            continue;
-        }
         if (const std::string refused = declared_model_refusal(model); !refused.empty()) {
             LOG(WARNING, "Cloud") << "Declared model '" << upstream_id << "' of provider '"
                                   << provider << "' is not registered: " << refused << std::endl;
@@ -1747,9 +1739,6 @@ std::vector<ModelInfo> CloudServer::discover_models(const std::string& provider,
     for (const auto& m : *model_array) {
         if (is_chat_model(m)) {
             chat_models.push_back(&m);
-        } else if (verdict != nullptr && m.is_object() && m.contains("id") &&
-                   m["id"].is_string()) {
-            verdict->non_chat_ids.push_back(m["id"].get<std::string>());
         }
     }
 
