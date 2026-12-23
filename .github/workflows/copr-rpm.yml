@@ -7,6 +7,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,25 +15,13 @@ concurrency:
 
 jobs:
   srpm:
-    name: Build ${{ matrix.chroots }} SRPM
+    name: Build SRPM
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      image: ${{ matrix.container }}
+      image: fedora:44
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - container: fedora:44
-            chroots: fedora-44
-          - container: fedora:45
-            chroots: fedora-45
-          - container: quay.io/fedora/fedora:rawhide
-            chroots: fedora-rawhide
-          - container: almalinux:10
-            chroots: epel-10
     steps:
       - name: Install build tools
         shell: bash
@@ -82,13 +71,13 @@ jobs:
       - name: Upload source RPM
         uses: actions/upload-artifact@v7
         with:
-          name: lemonade-srpm-${{ matrix.chroots }}
+          name: lemonade-srpm
           path: dist/*.src.rpm
           retention-days: 7
           if-no-files-found: error
 
   upload:
-    name: Upload SRPMs to Copr
+    name: Upload SRPM to Copr
     needs: srpm
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -118,21 +107,24 @@ jobs:
           chmod 600 "$HOME/.config/copr"
           copr-cli whoami
 
-      - name: Download source RPMs
+      - name: Download source RPM
         uses: actions/download-artifact@v7
         with:
-          pattern: lemonade-srpm-*
+          name: lemonade-srpm
           path: dist
 
       - name: Upload to Copr
         shell: bash
         run: |
           set -euo pipefail
-          for dir in dist/lemonade-srpm-*; do
-            chroots="${dir#dist/lemonade-srpm-}"
-            copr-cli build @lemonade-server/lemonade "$dir"/*.src.rpm \
-              --chroot "${chroots}-x86_64" \
-              --chroot "${chroots}-aarch64" \
-              --timeout 43200 \
-              --nowait
-          done
+          copr-cli build @lemonade-server/lemonade dist/*.src.rpm \
+            --chroot fedora-44-x86_64 \
+            --chroot fedora-44-aarch64 \
+            --chroot fedora-45-x86_64 \
+            --chroot fedora-45-aarch64 \
+            --chroot fedora-rawhide-x86_64 \
+            --chroot fedora-rawhide-aarch64 \
+            --chroot epel-10-x86_64 \
+            --chroot epel-10-aarch64 \
+            --timeout 43200 \
+            --nowait

@@ -25,16 +25,17 @@ optional:
 ## How releases are built
 
 Releases are cut from tags of the form `vYYYY.WW.N` (see `tools/release.py`).
-On tag push, `.github/workflows/copr-rpm.yml` builds and uploads packages:
+On tag push, or when manually dispatched from a release tag,
+`.github/workflows/copr-rpm.yml` builds and uploads packages:
 
 1. `tools/source_archive.py` writes `lemonade-<version>.tar.gz` from the tag.
 2. The workflow renders `contrib/rpm/lemonade.spec.in` into `dist/lemonade.spec`,
    substituting the tag version and build date for `@@RPM_VERSION@@` and
    `@@RPM_DATE@@`.
-3. One source RPM is built per distro family (Fedora 44/45, Fedora rawhide,
-   EPEL 10) so each carries the correct dist tag.
-4. Each source RPM is submitted to the `@lemonade-server/lemonade` project for
-   the matching x86_64 and aarch64 chroots, with a 12-hour build timeout.
+3. One source RPM is built for all targets.
+4. That source RPM is submitted once to the `@lemonade-server/lemonade` project
+   for the Fedora 44, Fedora 45, Fedora rawhide, and EPEL 10 x86_64 and aarch64
+   chroots, with a 12-hour build timeout.
 
 ## Building locally
 
