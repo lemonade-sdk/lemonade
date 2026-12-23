@@ -2,6 +2,7 @@
 #include <lemon/runtime_config.h>
 #include <lemon/hf_variants.h>
 #include <lemon/model_registry.h>
+#include <lemon/npu_model_variants.h>
 #include <lemon/routing_policy_parser.h>
 #include <lemon/utils/json_utils.h>
 #include <lemon/utils/http_client.h>
@@ -1400,6 +1401,7 @@ static GGUFFiles identify_gguf_models(
 ModelManager::ModelManager(const std::string& extra_models_dir)
     : extra_models_dir_(extra_models_dir) {
     server_models_ = load_server_models();
+    select_npu_variants(server_models_, identify_npu_arch());
     user_models_ = load_optional_json(get_user_models_file());
     recipe_options_ = load_optional_json(get_recipe_options_file());
     architecture_defaults_ = load_architecture_defaults();
