@@ -80,7 +80,8 @@ Requires:       pciutils
 # Required by prebuilt upstream llama-server binaries downloaded at runtime
 Requires:       libssl.so.3()(64bit)
 Requires:       libcrypto.so.3()(64bit)
-Recommends:     (podman unless docker)
+Requires:       libgomp
+Recommends:     (podman or docker or docker-ce)
 Recommends:     crun
 Recommends:     vulkan-loader
 Recommends:     mesa-vulkan-drivers
@@ -102,6 +103,7 @@ Requires:       pciutils
 # Required by prebuilt upstream llama-server
 Requires:       libssl.so.3()(64bit)
 Requires:       libcrypto.so.3()(64bit)
+Requires:       libgomp
 
 %description server-embedded
 The Lemonade server embedded subpackage contains a portable, self-contained build of
@@ -150,11 +152,7 @@ echo "%{version}" > .version
 %build
 %cmake -G Ninja \
     -DBUILD_TESTING=OFF \
-    -DBUILD_ELECTRON_APP=OFF \
     -DBUILD_TAURI_APP=OFF \
-    -DUSE_SYSTEM_JSON=ON \
-    -DUSE_SYSTEM_CLI11=ON \
-    -DUSE_SYSTEM_HTTPLIB=ON \
     -DUSE_SYSTEM_NODEJS_MODULES=OFF \
     -DREQUIRE_LINUX_TRAY=ON
 %cmake_build
@@ -207,15 +205,6 @@ EOF
 # --- System user home directory ---
 # /var/lib/lemonade is the lemond service WorkingDirectory (StateDirectory).
 install -dm 0750 %{buildroot}%{_sharedstatedir}/lemonade
-
-# --- Systemd drop-in for Fedora FHS path enforcement ---
-install -Dpm 0644 /dev/stdin \
-    %{buildroot}%{_unitdir}/lemond.service.d/10-fhs-paths.conf << 'EOF'
-[Service]
-Environment=HF_HOME=/var/cache/huggingface
-Environment=CACHE_DIRECTORY=/var/cache/lemonade
-CacheDirectory=lemonade huggingface
-EOF
 
 # --- Embedded server subpackage installation ---
 EMBED_DIR=$(find %{_vpath_builddir} -maxdepth 1 -type d -name "lemonade-embeddable-*" | head -n 1)
@@ -301,11 +290,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lemonade-web-app.desk
 %{_datadir}/icons/hicolor/scalable/apps/ai.lemonade_server.Lemonade.svg
 %config(noreplace) %{_sysconfdir}/default/lemond
 %{_unitdir}/lemond.service
-%dir %{_unitdir}/lemond.service.d
-%{_unitdir}/lemond.service.d/10-fhs-paths.conf
 %{_userunitdir}/lemond.service
 %{_sysusersdir}/lemonade.conf
-%dir %{_sharedstatedir}/lemonade
+%attr(0750, lemonade, lemonade) %dir %{_sharedstatedir}/lemonade
 
 %files server-embedded
 %license LICENSE
