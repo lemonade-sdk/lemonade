@@ -1418,8 +1418,12 @@ json SystemInfo::build_recipes_info(const json& devices) {
                         message = "Unsupported GPU";
                     }
                 } else if (!required_families.empty()) {
-                    // Show specific family requirement for other devices (e.g., "Requires XDNA2 NPU")
-                    message = "Requires " + get_family_name(*required_families.begin()) + " " + get_device_type_name(device_type);
+                    message = "Requires ";
+                    for (const auto& family : required_families) {
+                        if (family != *required_families.begin()) message += " or ";
+                        message += get_family_name(family);
+                    }
+                    message += " " + get_device_type_name(device_type);
                 } else {
                     // No specific family required (e.g., "Requires CPU")
                     message = "Requires " + get_device_type_name(device_type);
