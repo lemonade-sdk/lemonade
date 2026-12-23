@@ -147,6 +147,25 @@ int main() {
     check(fresh.error_message.find("Partial file preserved") == std::string::npos,
           "the error does not offer a resume that cannot happen");
 
+    DownloadOptions slow_retry = options;
+    slow_retry.initial_retry_delay_ms = 5000;
+    slow_retry.max_retry_delay_ms = 5000;
+    const auto cancel_after = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    lemon::utils::CancelToken cancel_in_backoff;
+    cancel_in_backoff.should_cancel = [cancel_after] {
+        return std::chrono::steady_clock::now() >= cancel_after;
+    };
+    for (const bool resume : {false, true}) {
+        slow_retry.resume_partial = resume;
+        const std::string target = (dir / (resume ? "keep.bin" : "drop.bin")).string();
+        const auto cancelled = HttpClient::download_file(
+            url, target, nullptr, {}, slow_retry, HttpSecurityPolicy::AllowInsecureHttp,
+            cancel_in_backoff);
+        check(cancelled.cancelled, "a cancelled download reports the cancellation");
+        check(cancelled.can_resume == resume,
+              "a cancelled download offers a resume only when partials are kept");
+    }
+
 #ifdef _WIN32
     // Backends are spawned with handle inheritance on. A child that picks up the
     // open .partial keeps it locked, and the finished download can then neither

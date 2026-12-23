@@ -1535,9 +1535,11 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
         const auto err_size = fs::file_size(output_path_fs, err_size_ec);
         if (err_size_ec && !is_missing_path_error(err_size_ec)) {
             result.io_error = true;
+            result.disk_full = disk_full;
             result.can_resume = true;
-            result.error_message = "I/O error reading partial file size " + output_path + ": " +
-                                   err_size_ec.message();
+            result.error_message =
+                (disk_full ? "Disk full: not enough space to complete download; " : std::string()) +
+                "I/O error reading partial file size " + output_path + ": " + err_size_ec.message();
             return result;
         }
         const size_t current_file_size = err_size_ec ? 0 : static_cast<size_t>(err_size);
@@ -1816,7 +1818,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
     for (int attempt = 0; attempt <= options.max_retries; ++attempt) {
         if (cancel.cancelled()) {
             final_result.cancelled = true;
-            final_result.can_resume = true;
+            final_result.can_resume = options.resume_partial;
             final_result.error_message = "Download cancelled by user";
             return final_result;
         }
@@ -1827,7 +1829,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
             for (int waited = 0; waited < retry_delay_ms; waited += 100) {
                 if (cancel.cancelled()) {
                     final_result.cancelled = true;
-                    final_result.can_resume = true;
+                    final_result.can_resume = options.resume_partial;
                     final_result.error_message = "Download cancelled by user";
                     return final_result;
                 }
@@ -1892,6 +1894,9 @@ DownloadResult HttpClient::download_file(const std::string& url,
         // If cancelled by user, return immediately without retrying
         if (final_result.cancelled) {
             LOG(INFO, "Download") << " Cancelled by user" << std::endl;
+            if (!options.resume_partial) {
+                final_result.can_resume = false;
+            }
             return final_result;
         }
 
@@ -1911,7 +1916,7 @@ DownloadResult HttpClient::download_file(const std::string& url,
                     final_result.success = false;
                     if (hash_result.io_error) {
                         final_result.io_error = true;
-                        final_result.can_resume = true;
+                        final_result.can_resume = options.resume_partial;
                         final_result.error_message = "I/O error verifying downloaded file " +
                                                      partial_path + ": " + hash_result.error;
                         return final_result;
