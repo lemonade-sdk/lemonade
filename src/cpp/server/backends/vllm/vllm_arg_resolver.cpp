@@ -245,6 +245,16 @@ bool has_enforce_eager_arg(const std::vector<ParsedArg>& args) {
                        [](const ParsedArg& arg) { return arg.flag == "--enforce-eager"; });
 }
 
+std::string speculative_method(const nlohmann::json& config, const std::string& scope) {
+    const auto it = config.find("method");
+    if (it == config.end() || it->is_null()) return "";
+    if (!it->is_string()) {
+        throw std::invalid_argument(scope + " method must be a string, got " +
+                                    it->type_name());
+    }
+    return it->get<std::string>();
+}
+
 const ParsedArg* find_arg(const std::vector<ParsedArg>& args, const std::string& flag) {
     auto it = std::find_if(args.begin(), args.end(),
                            [&](const ParsedArg& arg) { return arg.flag == flag; });
@@ -336,33 +346,65 @@ VLLMArgResolution resolve_vllm_args(const std::string& model_name,
         has_enforce_eager,
         quantization_arg != nullptr,
         quantization_value,
-        speculative_config
+        speculative_config,
+        find_arg(resolved, "--speculative-config") != nullptr ||
+            find_arg(resolved, "--speculative_config") != nullptr
     };
 }
 
-std::string apply_speculative_override(const std::string& speculative_config,
-                                       const std::string& override_json) {
-    if (override_json.empty()) return speculative_config;
-    if (override_json == "off") return "";
-    const nlohmann::json patch = nlohmann::json::parse(override_json, nullptr, false);
-    if (!patch.is_object()) {
+void apply_speculative_override(VLLMArgResolution& resolution,
+                                const nlohmann::json& override_value) {
+    nlohmann::json patch;
+    if (override_value.is_null()) {
+        return;
+    } else if (override_value.is_string()) {
+        const std::string text = override_value.get<std::string>();
+        if (text.empty()) return;
+        patch = text == "off" ? nlohmann::json() : nlohmann::json::parse(text, nullptr, false);
+        if (text != "off" && !patch.is_object()) {
+            throw std::invalid_argument(
+                "vllm_speculative_config must be \"off\" or a JSON object, got: " + text);
+        }
+    } else if (override_value.is_object()) {
+        patch = override_value;
+    } else {
         throw std::invalid_argument(
-            "vllm_speculative_config must be \"off\" or a JSON object, got: " + override_json);
+            std::string("vllm_speculative_config must be a string or a JSON object, got ") +
+            override_value.type_name());
     }
-    nlohmann::json merged = speculative_config.empty()
-        ? nlohmann::json::object() : nlohmann::json::parse(speculative_config);
-    const std::string bundled_method = merged.value("method", "");
+
+    if (resolution.has_speculative_config_arg) {
+        throw std::invalid_argument(
+            "vllm_speculative_config conflicts with --speculative-config in vllm_args; "
+            "set speculative decoding through only one of them");
+    }
+    if (patch.is_null()) {
+        resolution.speculative_config.clear();
+        return;
+    }
+
+    nlohmann::json merged = resolution.speculative_config.empty()
+        ? nlohmann::json::object() : nlohmann::json::parse(resolution.speculative_config);
+    const std::string bundled_method = speculative_method(merged, "The model's speculative_config");
     merged.merge_patch(patch);
-    if (merged.empty()) return "";
+    if (merged.empty()) {
+        resolution.speculative_config.clear();
+        return;
+    }
 
     // A model supports the method it ships with, plus ngram, which needs no draft weights.
-    const std::string method = merged.value("method", "");
+    const std::string supported = bundled_method.empty() ? "ngram" : bundled_method + ", ngram";
+    const std::string method = speculative_method(merged, "vllm_speculative_config");
+    if (method.empty()) {
+        throw std::invalid_argument(
+            "vllm_speculative_config must name a method; this model supports: " + supported);
+    }
     if (method != bundled_method && method != "ngram") {
         throw std::invalid_argument(
-            "vllm_speculative_config method '" + method + "' is not supported by this model; it supports: " +
-            (bundled_method.empty() ? "ngram" : bundled_method + ", ngram"));
+            "vllm_speculative_config method '" + method +
+            "' is not supported by this model; it supports: " + supported);
     }
-    return merged.dump();
+    resolution.speculative_config = merged.dump();
 }
 
 bool is_discrete_hbm_arch(const std::string& arch) {

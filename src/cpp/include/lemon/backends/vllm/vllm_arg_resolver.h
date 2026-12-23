@@ -22,6 +22,7 @@ struct VLLMArgResolution {
     // Structured rather than a passthrough flag: the `vllm_args` tokenizer strips quotes
     // and would corrupt inline JSON. The backend re-serializes it.
     std::string speculative_config;
+    bool has_speculative_config_arg = false;
 };
 
 VLLMArgResolution resolve_vllm_args(const std::string& model_name,
@@ -29,12 +30,14 @@ VLLMArgResolution resolve_vllm_args(const std::string& model_name,
                                     const nlohmann::json& config,
                                     const std::string& user_vllm_args);
 
-// Applies the vllm_speculative_config option to the bundled speculative_config:
-// "" keeps it, "off" removes it, and a JSON object is merged in as an RFC 7386
-// merge patch (a null field removes that field). The resulting method must be the
-// bundled one or "ngram"; anything else throws. Returns "" when speculation is off.
-std::string apply_speculative_override(const std::string& speculative_config,
-                                       const std::string& override_json);
+// Applies the vllm_speculative_config option to resolution.speculative_config:
+// null or "" keeps it, "off" removes it, and a JSON object (or a string holding one)
+// is merged in as an RFC 7386 merge patch (a null field removes that field). The
+// resulting method must be the bundled one or "ngram". Throws std::invalid_argument
+// for anything else, including an override while vllm_args also passes
+// --speculative-config, since the two would reach vLLM as competing flags.
+void apply_speculative_override(VLLMArgResolution& resolution,
+                                const nlohmann::json& override_value);
 
 // Discrete-HBM datacenter GPUs (AMD Instinct, gfx9xx) get vLLM's native memory budgeting
 // and graph capture; APUs and consumer GPUs keep the conservative launch defaults. This

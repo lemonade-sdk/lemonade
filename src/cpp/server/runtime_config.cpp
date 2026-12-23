@@ -794,8 +794,9 @@ json RuntimeConfig::recipe_options(const std::string& backend) const {
     // key is the descriptor option name; the config.json key is derived from the
     // option's role (its name suffix):
     //   *_backend -> "backend"   *_args -> variant "<backend>_args" then "args"
-    //   *_device  -> "device"    everything else -> the option name verbatim
-    //                            (sd-cpp's steps/cfg_scale/width/height/…)
+    //   *_device  -> "device"    "<section>_<field>" -> "<field>", matching how
+    //                            normalization nests flat keys
+    //   everything else -> the option name verbatim (sd-cpp's steps/cfg_scale/…)
     for (const auto* desc : lemon::backends::all_descriptors()) {
         const std::string section = desc->effective_config_section();
         if (!config_.contains(section) || !config_[section].is_object()) {
@@ -814,7 +815,10 @@ json RuntimeConfig::recipe_options(const std::string& backend) const {
                     result[opt.name] = cfg["args"];
                 }
             } else {
-                const std::string ckey = ends_with(opt.name, "_device") ? "device" : opt.name;
+                const std::string prefix = section + "_";
+                const std::string ckey = ends_with(opt.name, "_device") ? "device"
+                    : opt.name.rfind(prefix, 0) == 0 ? opt.name.substr(prefix.size())
+                    : opt.name;
                 if (cfg.contains(ckey)) {
                     result[opt.name] = cfg[ckey];
                 }
@@ -1199,6 +1203,15 @@ void RuntimeConfig::validate_backend(const std::string& backend, const std::stri
             throw std::invalid_argument("'" + backend + "." + key + "' must be a string");
         }
         validate_bin_path(backend, key, value.get<std::string>());
+    }
+    else if (backend == "vllm" && key == "speculative_config") {
+        const bool valid_string = value.is_string() &&
+            (value.get<std::string>().empty() || value.get<std::string>() == "off" ||
+             json::parse(value.get<std::string>(), nullptr, false).is_object());
+        if (!valid_string && !value.is_object()) {
+            throw std::invalid_argument(
+                "'vllm.speculative_config' must be \"\", \"off\" or a JSON object");
+        }
     }
     else if (key == "prefer_system") {
         if (!value.is_boolean()) {

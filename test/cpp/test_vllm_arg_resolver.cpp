@@ -4,6 +4,7 @@
 
 #include "lemon/backends/vllm/vllm_arg_resolver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -391,38 +392,81 @@ int main() {
         gib_of(32.0), gib_of(256.0), 0.07);
 
     const std::string mtp = R"({"method":"mtp","num_speculative_tokens":1})";
+    const auto apply_spec = [](const std::string& bundled, const json& override_value,
+                               const std::string& user_args = "") {
+        VLLMArgResolution resolution = resolve_vllm_args("m", "org/m", json::object(), user_args);
+        resolution.speculative_config = bundled;
+        apply_speculative_override(resolution, override_value);
+        return resolution;
+    };
     const auto expect_spec = [&](const char* name, const std::string& got, const std::string& want) {
         const bool ok = want.empty() ? got.empty() : json::parse(got) == json::parse(want);
         std::printf("[%s] %s\n  got:  %s\n  want: %s\n", ok ? "PASS" : "FAIL", name, got.c_str(), want.c_str());
         failures += !ok;
     };
-    expect_spec("no override keeps the model's config", apply_speculative_override(mtp, ""), mtp);
+    const auto spec_of = [&](const std::string& bundled, const json& override_value) {
+        return apply_spec(bundled, override_value).speculative_config;
+    };
+    expect_spec("no override keeps the model's config", spec_of(mtp, ""), mtp);
+    expect_spec("a null override keeps the model's config", spec_of(mtp, nullptr), mtp);
     expect_spec("a field override keeps the rest",
-                apply_speculative_override(mtp, R"({"num_speculative_tokens":3})"),
+                spec_of(mtp, R"({"num_speculative_tokens":3})"),
                 R"({"method":"mtp","num_speculative_tokens":3})");
-    expect_spec("off turns speculation off", apply_speculative_override(mtp, "off"), "");
+    expect_spec("an object override is applied like its string form",
+                spec_of(mtp, json{{"num_speculative_tokens", 3}}),
+                R"({"method":"mtp","num_speculative_tokens":3})");
+    expect_spec("off turns speculation off", spec_of(mtp, "off"), "");
     expect_spec("a full config turns it on for a model without one",
-                apply_speculative_override("", R"({"method":"ngram","num_speculative_tokens":3})"),
+                spec_of("", R"({"method":"ngram","num_speculative_tokens":3})"),
+                R"({"method":"ngram","num_speculative_tokens":3})");
+    expect_spec("a full object config turns it on for a model without one",
+                spec_of("", json{{"method", "ngram"}, {"num_speculative_tokens", 3}}),
                 R"({"method":"ngram","num_speculative_tokens":3})");
     expect_spec("null removes a field",
-                apply_speculative_override(mtp, R"({"num_speculative_tokens":null})"),
+                spec_of(mtp, R"({"num_speculative_tokens":null})"),
                 R"({"method":"mtp"})");
     expect_spec("an mtp model can switch to ngram",
-                apply_speculative_override(mtp, R"({"method":"ngram"})"),
+                spec_of(mtp, R"({"method":"ngram"})"),
                 R"({"method":"ngram","num_speculative_tokens":1})");
-    const auto expect_refused = [&](const char* name, const std::string& base, const std::string& patch) {
+
+    {
+        const std::string passthrough = R"(--speculative-config {"method":"ngram"})";
+        const VLLMArgResolution kept = apply_spec(mtp, "", passthrough);
+        const bool ok = kept.has_speculative_config_arg && kept.speculative_config == mtp &&
+                        std::count(kept.args.begin(), kept.args.end(), "--speculative-config") == 1;
+        std::printf("[%s] without an override, vllm_args --speculative-config passes through unchanged\n",
+                    ok ? "PASS" : "FAIL");
+        failures += !ok;
+    }
+
+    const auto expect_refused = [&](const char* name, const std::string& base, const json& patch,
+                                    const std::string& user_args = "") {
         try {
-            (void)apply_speculative_override(base, patch);
+            (void)apply_spec(base, patch, user_args);
             expect_spec(name, "accepted", "");
         } catch (const std::invalid_argument& e) {
             std::printf("  error: %s\n", e.what());
             expect_spec(name, "", "");
+        } catch (const std::exception& e) {
+            std::printf("  error (not invalid_argument): %s\n", e.what());
+            expect_spec(name, "wrong exception type", "");
         }
     };
     expect_refused("invalid JSON is refused", mtp, "not json");
+    expect_refused("a non-object, non-string override is refused", mtp, 3);
+    expect_refused("an array override is refused", mtp, json::array({1}));
     expect_refused("an unsupported method is refused", mtp, R"({"method":"dspark"})");
     expect_refused("a model without a config cannot pick mtp", "", R"({"method":"mtp","num_speculative_tokens":1})");
     expect_refused("removing the method is refused", mtp, R"({"method":null})");
+    expect_refused("a non-string method is refused as a config error", mtp, R"({"method":3})");
+    expect_refused("a non-string method is refused without a bundled config", "", R"({"method":3})");
+    expect_refused("a model without a config needs a method", "", R"({"num_speculative_tokens":3})");
+    expect_refused("an empty method is refused", "", R"({"method":""})");
+    expect_refused("an empty method is refused for an mtp model", mtp, R"({"method":""})");
+    expect_refused("off conflicts with --speculative-config in vllm_args", mtp, "off",
+                   R"(--speculative-config {"method":"ngram"})");
+    expect_refused("a JSON override conflicts with --speculative-config in vllm_args", mtp,
+                   R"({"num_speculative_tokens":3})", R"(--speculative-config={"method":"ngram"})");
 
     std::printf("\n%d failures\n", failures);
     return failures == 0 ? 0 : 1;

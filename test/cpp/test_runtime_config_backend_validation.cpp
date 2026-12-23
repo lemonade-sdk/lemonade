@@ -169,6 +169,36 @@ int main() {
     }
 #endif
 
+    expect_accepted("vllm", "speculative_config", "");
+    expect_accepted("vllm", "speculative_config", "off");
+    expect_accepted("vllm", "speculative_config", R"({"num_speculative_tokens":3})");
+    expect_accepted("vllm", "speculative_config", json{{"method", "ngram"}});
+    expect_rejected("vllm", "speculative_config", "not json",
+                    "'vllm.speculative_config' must be");
+    expect_rejected("vllm", "speculative_config", 3, "'vllm.speculative_config' must be");
+    expect_unknown_key("llamacpp", "speculative_config", "off");
+
+    for (const json& value : {json("off"), json{{"method", "ngram"}}}) {
+        RuntimeConfig config(json::object());
+        try {
+            config.set({{"vllm_speculative_config", value}});
+            const json resolved = config.recipe_options("vllm");
+            if (resolved.contains("vllm_speculative_config") &&
+                resolved["vllm_speculative_config"] == value) {
+                std::printf("[PASS] flat vllm_speculative_config %s round-trips\n",
+                            value.dump().c_str());
+            } else {
+                std::printf("[FAIL] flat vllm_speculative_config %s resolved to %s\n",
+                            value.dump().c_str(), resolved.dump().c_str());
+                ++failures;
+            }
+        } catch (const std::exception& error) {
+            std::printf("[FAIL] flat vllm_speculative_config %s was rejected: %s\n",
+                        value.dump().c_str(), error.what());
+            ++failures;
+        }
+    }
+
     expect_rejected("llamacpp", "vulkan_bin", 1, "'llamacpp.vulkan_bin' must be a string");
     expect_rejected("llamacpp", "vulkan_args", 1, "'llamacpp.vulkan_args' must be a string");
     const std::string missing_bin =
