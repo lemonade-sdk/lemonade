@@ -76,9 +76,8 @@ RouteContext build_route_context(const json& request_json, const std::string& mo
     if (request_json.contains("messages") && request_json["messages"].is_array()) {
         const auto& messages = request_json["messages"];
         // One forward pass counts user turns, detects images, and totals every
-        // role's text (the `total_chars` proxy for prefill size) together,
-        // rather than three separate walks that could drift apart. Totalling
-        // cannot ride along with an image scan that stops at the first hit, so
+        // role's text (the `total_chars` proxy for prefill size) together.
+        // Totalling cannot ride along with an image scan that stops at the first hit, so
         // has_images is latched instead of breaking out.
         for (const auto& msg : messages) {
             if (!msg.is_object()) continue;
@@ -126,7 +125,7 @@ RouteContext build_route_context(const json& request_json, const std::string& mo
             // One forward pass counts user turns, detects images anywhere in the
             // input (mirroring how the chat path scans every message), and
             // totals every item's text — role-tagged or bare, which is more
-            // than the routing input takes — rather than separate walks.
+            // than the routing input takes.
             for (const auto& item : input) {
                 if (item.is_object() && item.value("role", std::string()) == "user") {
                     ++ctx.params.turn_count;
@@ -176,11 +175,8 @@ RouteContext build_route_context(const json& request_json, const std::string& mo
         }
     }
 
-    // Any request that reaches the engine is at least one turn — including
-    // one with no messages/prompt/input field at all, or an empty
-    // messages/input array — so min_turns/max_turns' "at least 1" invariant
-    // holds unconditionally rather than only on the branches that happened
-    // to set turn_count already.
+    // Every request is at least one turn, even one with no messages, prompt or
+    // input (see RoutingPolicyEngine::route).
     if (ctx.params.turn_count == 0) {
         ctx.params.turn_count = 1;
     }
@@ -205,7 +201,8 @@ RouteContext route_context_for_prompt(const std::string& prompt, bool has_tools,
     RouteContext ctx;
     ctx.input = prompt;
     ctx.params.chars = prompt.size();
-    // A single message with no history: the whole request is the prompt.
+    // Simulated earlier turns carry no text, so the prompt is the whole total.
+    // Leaving it at 0 would make every min_total_chars rule untestable here.
     ctx.params.total_chars = prompt.size();
     ctx.params.has_images = has_images;
     ctx.params.has_tools = has_tools;

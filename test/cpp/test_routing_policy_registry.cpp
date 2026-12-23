@@ -883,8 +883,8 @@ static void test_leaf_factory_classifier_and_deterministic_implicit_all() {
           condition->evaluate(ctx) && max_chars_calls == 1 && ctx.trace.size() == 2);
 }
 
-// Each refused classifier entry and the exact message it gets. A refactor of
-// make_classifier() must keep every message, because clients can match the text.
+// Each refused classifier entry and the exact message it gets. Clients can match
+// the text, so a change to it must be deliberate.
 static void test_classifier_refusal_messages_are_stable() {
     const json cases = json::parse(R"json([
         ["not an object", 5, "classifier entry must be an object"],
@@ -936,10 +936,6 @@ static void test_classifier_refusal_messages_are_stable() {
             lemon::make_classifier(c[1]);
         } catch (const std::exception& e) {
             actual = e.what();
-        }
-        if (expected.empty()) {
-            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
-            continue;
         }
         check(("refusal message: " + name).c_str(), actual == expected);
         if (actual != expected) {

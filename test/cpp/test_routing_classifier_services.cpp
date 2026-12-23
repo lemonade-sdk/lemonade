@@ -772,10 +772,6 @@ static void test_chat_service_is_constrained_invocation() {
           captured["messages"][0].value("content", "") == "route this");
 }
 
-// #2405 review: the llm router's history policy is "latest user turn only"
-// (the frozen v1 RouteContext contract). This pins that a multi-turn request
-// yields exactly the last user turn — earlier turns cannot affect the route
-// because they never reach the context, and therefore never reach the router.
 using lemon::routing_internal::RouteField;
 
 static const char* route_field_name(RouteField field) {
@@ -845,6 +841,10 @@ static void test_route_context_builders_set_every_field_a_condition_reads() {
     }
 }
 
+// #2405 review: the llm router's history policy is "latest user turn only"
+// (the frozen v1 RouteContext contract). This pins that a multi-turn request
+// yields exactly the last user turn — earlier turns cannot affect the route
+// because they never reach the context, and therefore never reach the router.
 static void test_build_route_context_multi_turn_latest_user_turn_only() {
     json request = {
         {"model", "router"},
@@ -1418,9 +1418,7 @@ static void test_cost_info_to_json() {
           !out.contains("cost_output_per_million") && !out.contains("latency_ms_hint"));
 }
 
-// POST /v1/routing/validate routes route_context_for_prompt() instead of a real body.
-// A request with one user message must give the same context either way, or a
-// condition that passes in /v1/routing/validate can fail on a real request.
+// A one-message request and route_context_for_prompt() give the same context.
 static void test_route_context_for_prompt_matches_a_one_message_request() {
     for (bool with_image : {false, true}) {
         json content = "Explain this stack trace";

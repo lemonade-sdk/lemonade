@@ -82,6 +82,8 @@ ConditionFamily chars_condition_family() {
     family.validate = [](const json& leaf, const std::string& path) {
         validate_non_negative_integers(
             leaf, {"min_chars", "max_chars", "min_total_chars", "max_total_chars"}, path);
+        // min above max parses and never matches. Newer pairs (min_turns, min_score)
+        // refuse it, but refusing it here would reject already-registered policies.
     };
     NamedLeafFactories& factories = family.factories;
     factories["min_chars"] = [](const json& leaf) -> ConditionPtr {

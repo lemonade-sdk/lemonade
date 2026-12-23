@@ -49,6 +49,11 @@ class RegistryDocuments {
     using Mutation = std::function<bool(json& user_document)>;
     bool update_user(const Mutation& mutation);
 
+    // True only when the published document and the file both hold exactly `row`.
+    // A hand edit made while the server runs reaches the file alone, and a write
+    // skipped on the published copy would leave that edit in place.
+    bool user_row_matches(const std::string& bare_name, const json& row);
+
   private:
     // Declared first: the constructor loads user_ from it.
     std::string user_file_;

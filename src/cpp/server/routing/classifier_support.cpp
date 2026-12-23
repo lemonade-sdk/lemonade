@@ -22,9 +22,8 @@ Score failed_score() {
 
 // Best-effort cost lookups (CostServices::cost_of is caller-injected) must
 // never spam logs when one candidate persistently fails — emit at most one
-// WARNING per candidate per process. Shared by attach_estimated_cost() and
-// the "cost" classifier, both of which treat a throwing cost_of the same way:
-// log once, then treat the candidate as having no cost data.
+// WARNING per candidate per process, then treat the candidate as having no
+// cost data.
 void log_cost_of_failure_once(const std::string& candidate, const char* detail) {
     static std::mutex logged_mu;
     static std::set<std::string> logged_candidates;

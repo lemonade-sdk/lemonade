@@ -7,7 +7,8 @@
 namespace lemon {
 namespace routing_internal {
 
-// In the order of the schema's type enum and allOf, which the schema lock hashes.
+// This order sets the generated schema's type enum and allOf, so reordering it
+// changes the schema lock.
 const std::vector<ClassifierTypeDescriptor>& classifier_types() {
     static const std::vector<ClassifierTypeDescriptor> types = {
         semantic_similarity_classifier_type(),

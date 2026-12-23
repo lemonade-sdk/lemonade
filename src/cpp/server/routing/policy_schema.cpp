@@ -14,8 +14,7 @@ namespace {
 using ojson = nlohmann::ordered_json;
 
 // The parts of route_policy.schema.json that no classifier type or condition
-// family owns. route_policy_schema() fills classifier.properties.type,
-// classifier.allOf and the leaf keys of match_expr from the registries.
+// family owns. route_policy_schema() fills in the parts the registries own.
 constexpr const char* kSkeleton = R"json({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lemonade-sdk.github.io/schemas/route_policy.schema.json",

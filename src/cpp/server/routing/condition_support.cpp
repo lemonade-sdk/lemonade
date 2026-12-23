@@ -13,15 +13,6 @@ using namespace routing_internal;
 
 namespace routing_internal {
 
-// ---------------------------------------------------------------------------
-// Deterministic leaf conditions (#2380)
-//
-// Pure CPU, no model, no tokenizer. Each implements one frozen v1 op exactly as
-// pinned in route_policy.schema.json. Config is validated when the condition is
-// built (the factory throws std::invalid_argument on malformed leaves); evaluate()
-// never throws, so the engine's fail-open contract holds.
-// ---------------------------------------------------------------------------
-
 void trace_leaf(EvalContext& ctx, const char* name, bool result) {
     if (ctx.want_trace) {
         ctx.trace.push_back(TraceEntry{name, std::nullopt, result});

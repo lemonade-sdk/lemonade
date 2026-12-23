@@ -13,7 +13,7 @@
 //
 // Compile (standalone):
 //   g++ -std=c++17 -I src/cpp/include -I build/_deps/json-src/include -I test/cpp \
-//       test/cpp/test_routing_policy_engine.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp \
+//       test/cpp/test_routing_policy_engine.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp src/cpp/server/routing/conditions/*.cpp \
 //       -o test_routing_policy_engine
 
 #include "fake_classifier_services.h"
@@ -548,7 +548,8 @@ static void test_compiled_engine_is_shared_across_threads() {
           wrong.load() == 0);
 }
 
-// Prints what compiling a policy per request cost. Reports only; it never fails.
+// Benchmark, informational only: compile then route, against route on a compiled
+// engine. It never fails.
 static void report_compile_cost() {
     RoutePolicy policy;
     policy.candidates = {"small", "big"};

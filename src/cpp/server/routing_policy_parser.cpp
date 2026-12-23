@@ -648,9 +648,8 @@ RoutePolicy parse_route_policy_collection(const json& collection_json,
         routing_eff = &desugared;
     }
 
-    // Only the routing.router sugar's synthesized classifier gets
-    // has_tools/has_images (#2789) — see LlmClassifier::effective_prompt in
-    // routing/classifiers/llm.cpp for why an author-declared classifier never does.
+    // See LlmClassifier::effective_prompt for why only the sugar's classifier
+    // sees has_tools/has_images.
     const bool expose_request_features = is_router_sugar;
 
     const json classifier_configs =

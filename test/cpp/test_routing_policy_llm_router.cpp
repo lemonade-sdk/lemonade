@@ -11,7 +11,7 @@
 // Compile (standalone):
 //   g++ -std=c++17 -I src/cpp/include -I build/_deps/json-src/include \
 //       test/cpp/test_routing_policy_llm_router.cpp \
-//       src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp src/cpp/server/routing_policy_parser.cpp \
+//       src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp src/cpp/server/routing/conditions/*.cpp src/cpp/server/routing_policy_parser.cpp \
 //       -o test_routing_policy_llm_router
 
 #include "fake_classifier_services.h"

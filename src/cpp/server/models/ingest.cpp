@@ -53,7 +53,7 @@ static std::pair<std::string, json> user_model_entry(const std::string& model_na
 
 // True when registering `model_data` would write exactly the row the user file
 // already holds, so the write, the store rebuild and its notification can be skipped.
-static bool user_entry_unchanged(const RegistryDocuments& registries,
+static bool user_entry_unchanged(RegistryDocuments& registries,
                                  const std::string& model_name, const json& model_data) {
     std::pair<std::string, json> entry;
     try {
@@ -62,9 +62,7 @@ static bool user_entry_unchanged(const RegistryDocuments& registries,
         // Registration reports the same error, so let it.
         return false;
     }
-    const RegistryDocuments::Pin pin = registries.pin();
-    const json* stored = pin.row(RegistryDocument::User, entry.first);
-    return stored != nullptr && *stored == entry.second;
+    return registries.user_row_matches(entry.first, entry.second);
 }
 
 ModelIngest::ModelIngest(Deps deps) : deps_(std::move(deps)) {
@@ -700,9 +698,11 @@ void ModelIngest::pull(const std::string& model_name,
                     throw std::runtime_error(*err);
                 }
             }
-            // A re-pull records the stored source on the row (the branch below). Writing
-            // it now too keeps a re-pull of an unchanged policy from rewriting the row.
-            if (is_router_collection_recipe(actual_recipe) &&
+            // A re-pull records the stored source on the row (the branch below), so the
+            // same value now keeps an unchanged re-pull from rewriting it. A row with a
+            // checkpoint is left out: until a source is written, the resolver reads its
+            // manifest from the configured default registry.
+            if (is_router_collection_recipe(actual_recipe) && actual_checkpoint.empty() &&
                 !registration_data.contains("source") &&
                 !registration_data.contains("registry_source")) {
                 registration_data["source"] = registry_source_of(ModelInfo{});
@@ -769,7 +769,12 @@ void ModelIngest::pull(const std::string& model_name,
                         throw std::runtime_error(*err);
                     }
                 }
-                if (user_entry_unchanged(*deps_.registries, model_name, registration_data)) {
+                // An inline `models` array re-registers its components and the row
+                // below whatever this check says.
+                const bool inline_models =
+                    model_data.contains("models") && model_data["models"].is_array();
+                if (!inline_models &&
+                    user_entry_unchanged(*deps_.registries, model_name, registration_data)) {
                     collection_unchanged = true;
                     LOG(INFO, "ModelManager") << "Collection unchanged: "
                                               << model_name << std::endl;
@@ -825,8 +830,8 @@ void ModelIngest::pull(const std::string& model_name,
         model_registered = true;
         collection_registered_this_call = true;
     } else if (collection_unchanged) {
-        // The rewrite this skips used to mark the collection as registered by this
-        // call, and a failed component resolution below rolls such a collection back.
+        // Counted as registered by this call, as a rewrite would be, so a failed
+        // component resolution below rolls it back.
         collection_registered_this_call = true;
     }
 

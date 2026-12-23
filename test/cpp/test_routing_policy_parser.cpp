@@ -555,8 +555,6 @@ static void test_schema_parser_key_parity() {
                schema_property_keys(schema["$defs"]["metadata_match"]["properties"]));
 }
 
-// The schema is written by hand until it is generated from the registry, so this
-// test is what keeps the two lists of classifier types equal.
 static std::vector<std::string> registry_schema_mismatches(const json& schema) {
     using namespace lemon::routing_internal;
     std::vector<std::string> problems;
@@ -682,8 +680,8 @@ static void test_router_only_keys_are_root_keys_and_read_back() {
 }
 
 // Each classifier entry checked against a model of each kind, and the exact parser
-// message. "<accepted>" means the policy parses. Moving the type checks must keep
-// every message, and must keep skipping a check whose resolver is not configured.
+// message. "<accepted>" means the policy parses. Clients can match the text, and a
+// check whose resolver is not configured is skipped.
 static void test_classifier_model_check_messages_are_stable() {
     using lemon::ModelType;
     struct Facts {
@@ -767,10 +765,6 @@ static void test_classifier_model_check_messages_are_stable() {
         } catch (const std::exception& e) {
             actual = e.what();
         }
-        if (expected.empty()) {
-            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
-            continue;
-        }
         check(("model check message: " + name).c_str(), actual == expected);
         if (actual != expected) {
             std::printf("    expected: %s\n    actual:   %s\n", expected.c_str(), actual.c_str());
@@ -779,8 +773,8 @@ static void test_classifier_model_check_messages_are_stable() {
 }
 
 // Each condition leaf and the exact message it gets, from the parser or from the
-// build of its condition. "<accepted>" means the policy parses and compiles. Moving
-// the condition checks must keep every message and the order of checks in a leaf.
+// build of its condition. "<accepted>" means the policy parses and compiles. Clients
+// can match the text, and a leaf with two bad keys reports the first family's.
 static void test_condition_leaf_messages_are_stable() {
     const json cases = json::parse(R"json([
         ["keywords_any not an array", {"keywords_any": "x"}, "routing.rules[0].match.keywords_any must be a non-empty array"],
@@ -842,10 +836,6 @@ static void test_condition_leaf_messages_are_stable() {
             RoutingPolicyEngine engine(std::move(policy), lemon::ClassifierServices{});
         } catch (const std::exception& e) {
             actual = e.what();
-        }
-        if (expected.empty()) {
-            std::printf("CAPTURE\t%s\t%s\n", name.c_str(), actual.c_str());
-            continue;
         }
         // A trailing '*' matches a prefix: the rest is the standard library's own
         // regex error text, which differs between MSVC, libstdc++ and libc++.

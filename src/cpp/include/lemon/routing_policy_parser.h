@@ -64,8 +64,7 @@ const std::set<std::string>& routing_rule_keys();
 const std::set<std::string>& routing_match_expr_keys();
 const std::set<std::string>& routing_metadata_match_keys();
 
-// The policy root keys a registered row keeps in its extras (`version`, `routing`),
-// copied as stored. `recipe` and `components` live in their own row fields.
+// The policy root keys a registered row keeps in its extras, copied as stored. `recipe` and `components` live in their own row fields.
 json route_policy_fields_from_extras(const std::map<std::string, json>& extras);
 
 // Parse a full collection.router document into engine-ready policy state.

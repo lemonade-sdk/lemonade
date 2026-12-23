@@ -482,29 +482,24 @@ ConditionPtr make_classifier_band_condition(ClassifierPtr classifier,
 // ops and classifier-band leaves can be registered independently.
 ConditionPtr compile_match_expr(const MatchExpr& expr, const LeafFactory& leaf_factory);
 
-// Classifier / condition registry helpers (#2379). These instantiate the
-// behavior-free contract objects from policy JSON while keeping live backend
-// access behind ClassifierServices.
+// Build classifiers from policy JSON through the classifier type registry, keeping
+// live backend access behind ClassifierServices.
 //
-// expose_request_features gates an `llm` classifier's has_tools/has_images
-// visibility (#2789) — see LlmClassifier::effective_prompt in
-// routing/classifiers/llm.cpp for which classifiers the parser passes true for. The
-// default preserves prior always-expose behavior for direct callers (tests,
-// standalone tooling).
+// expose_request_features gates an `llm` classifier's has_tools/has_images; see
+// LlmClassifier::effective_prompt in routing/classifiers/llm.cpp.
 ClassifierPtr make_classifier(const json& config, bool expose_request_features = true);
 std::map<std::string, ClassifierPtr> make_classifiers(const json& classifiers_json,
                                                        bool expose_request_features = true);
 
 // Builds the leaf factory used by compile_match_expr. Classifier leaves are
-// resolved here; deterministic leaf types are supplied by later issues.
+// resolved here; the other leaf types come in `deterministic_factories`.
 LeafFactory make_leaf_factory(const std::map<std::string, ClassifierPtr>& classifiers,
                               NamedLeafFactories deterministic_factories = {});
 
-// Deterministic leaf conditions (#2380): keywords_any/keywords_all, regex,
-// min_chars/max_chars, min_total_chars/max_total_chars, has_tools/has_images,
-// metadata. Pure CPU, no model, no tokenizer; each implements the frozen v1
-// semantics pinned in route_policy.schema.json. Pass the result as
-// make_leaf_factory's deterministic_factories so rules can use these ops.
+// The model-free leaf conditions of every family in the condition registry. Each
+// is validated when built and never throws from evaluate(), so the engine's
+// fail-open contract holds. Pass the result as make_leaf_factory's
+// deterministic_factories.
 NamedLeafFactories make_deterministic_leaf_factories();
 
 // ---------------------------------------------------------------------------
@@ -540,16 +535,17 @@ std::vector<std::string> collect_policy_helper_models(const RoutePolicy& policy)
 //
 // The engine is const after construction and therefore safe to share across
 // concurrent requests: all per-request mutable state lives in a local
-// EvalContext. Hot-reload (#2383) swaps the whole engine behind a shared_ptr
-// rather than mutating one in place.
+// EvalContext. A store rebuild swaps the whole engine behind a shared_ptr rather
+// than mutating one in place.
 class RoutingPolicyEngine {
 public:
     RoutingPolicyEngine(RoutePolicy policy, ClassifierServices services,
                         CostServices cost_services = {});
 
     // Select a candidate for `ctx`. When `want_trace` is set, the returned
-    // Decision carries a per-condition trace. Never throws: any unexpected
-    // failure fails open to default_model with default_used=true. After
+    // Decision carries a per-condition trace. Throws only
+    // RouterResidencyConflictException; any other failure fails open to
+    // default_model with default_used=true. After
     // resolving route_to, non-null CostInfo fields are merged into
     // outputs["estimated_cost"] when cost_services.cost_of is set and the
     // matched rule didn't already set that key itself; a throwing cost_of is
@@ -557,8 +553,8 @@ public:
     Decision route(const RouteContext& ctx, bool want_trace) const;
 
     // The same, with the services passed per call instead of the ones given to the
-    // constructor. One engine, compiled when the model store is built, then serves
-    // every request while each request binds the services to the live Router.
+    // constructor, so one compiled engine serves concurrent requests that each
+    // bring their own services.
     Decision route(const RouteContext& ctx, bool want_trace,
                    const ClassifierServices& services,
                    const CostServices& cost_services) const;

@@ -118,13 +118,8 @@ public:
 private:
     // Embeds every reference phrase exactly once and caches the vectors on the
     // instance, grouped by concept. Classifiers are shared across concurrent
-    // router requests, so the cache is guarded by a mutex.
-    //
-    // TODO: consider whether this should be done at construction time instead of
-    // lazily on the first evaluate() call. The constructor already has the model
-    // and reference phrases, so it could embed them immediately. The downside is
-    // that it would require the ClassifierServices to be available at
-    // construction time, which may not be the case in all contexts.
+    // router requests, so the cache is guarded by a mutex. It fills lazily
+    // because the services arrive with each route() call, not at construction.
     const ReferenceEmbeddings& reference_embeddings(
         const ClassifierServices& services) const {
         std::lock_guard<std::mutex> lock(cache_mutex_);

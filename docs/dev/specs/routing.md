@@ -84,7 +84,7 @@ This section lists each point where a policy is parsed or compiled. The parser i
 
 1. A policy that fails the store-build parse leaves `route_policy` null. The store logs `Failed to parse routing policy for '<name>'`, and dispatch [fails open](#fail-open-rules).
 2. A policy that parses but does not compile leaves `route_engine` null. Dispatch compiles it again on each request, so the reason is logged on each request.
-3. A re-pull of a collection whose registry entry is unchanged does not rewrite `user_models.json`; ingest logs `Collection unchanged: <name>`.
+3. A re-pull of a collection whose registry entry is unchanged, in the published registry and in `user_models.json` on disk, does not rewrite the file; ingest logs `Collection unchanged: <name>`. A re-pull with an inline `models` array always rewrites the row.
 4. The policy root keys that a stored row keeps are `version` and `routing`, from `route_policy_only_keys()` in `model_types.h`. `route_policy_document_from_row()` rebuilds the document from them, plus `recipe` and `components`.
 
 ## Parser
@@ -274,7 +274,7 @@ This section states how concurrent requests share the routing state.
 1. `ModelInfo::route_policy` and `ModelInfo::route_engine` are `shared_ptr<const>`. A store rebuild publishes new pointers; a request keeps the pointers it read.
 2. A `RoutingPolicyEngine` is immutable after its constructor. Many requests call `route()` at the same time.
 3. Per-request state is in `EvalContext`, on the caller's stack.
-4. A classifier object is shared by all requests of its policy. Its mutable state is guarded: the `semantic_similarity` reference-embedding cache by a mutex, and the failure and truncation counters of `classifier` and `systemone` by atomics.
+4. A classifier object is shared by all requests of its policy. Its mutable state is guarded: the `semantic_similarity` reference-embedding cache by a mutex, and the failure and truncation counters of `classifier`, `zero_shot` and `systemone` by atomics, and the once-per-candidate cost warning by a mutex.
 
 ## Source Layout
 
@@ -338,7 +338,7 @@ This section lists the files that each kind of extension changes.
 
 ## Tests
 
-This section lists the tests of the routing code. Each C++ test has the `cpp-ci` label.
+This section lists the tests of the routing code. Each C++ test has the `cpp-ci` label, except `RouteDecisionResponseTest`.
 
 | Test | Covers |
 | --- | --- |

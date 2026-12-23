@@ -59,5 +59,18 @@ bool RegistryDocuments::update_user(const Mutation& mutation) {
     return true;
 }
 
+bool RegistryDocuments::user_row_matches(const std::string& bare_name, const json& row) {
+    std::lock_guard<std::mutex> lock(write_mutex_);
+
+    const Pin published = pin();
+    const json* held = published.row(RegistryDocument::User, bare_name);
+    if (held == nullptr || *held != row) {
+        return false;
+    }
+    const json on_disk = document_or_empty(utils::load_optional_json(user_file_));
+    const auto found = on_disk.find(bare_name);
+    return found != on_disk.end() && *found == row;
+}
+
 }  // namespace models
 }  // namespace lemon

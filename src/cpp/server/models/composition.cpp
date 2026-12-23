@@ -196,7 +196,7 @@ CompositionResult ModelComposition::run() {
                     *info.route_policy, ClassifierServices{});
             } catch (const std::exception&) {
                 // Left null on purpose: dispatch compiles it again and logs the reason
-                // on each request, as it did before policies were compiled here.
+                // on each request.
             }
         }
         if (!unavailable_components.empty()) {

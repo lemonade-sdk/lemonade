@@ -9,8 +9,8 @@ using namespace routing_internal;
 
 namespace routing_internal {
 
-// In the order the parser checks a leaf, so a leaf with two bad keys reports
-// the same one as before the registry.
+// The order in which the parser checks a leaf: a leaf with two bad keys reports
+// the first family's message. Clients match on those messages.
 const std::vector<ConditionFamily>& condition_families() {
     static const std::vector<ConditionFamily> families = {
         keywords_condition_family(),

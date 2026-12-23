@@ -2,7 +2,7 @@
 //
 // Compile (standalone):
 //   g++ -std=c++17 -I src/cpp/include -I build/_deps/json-src/include \
-//       test/cpp/test_routing_policy_evaluator.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp \
+//       test/cpp/test_routing_policy_evaluator.cpp src/cpp/server/routing/*.cpp src/cpp/server/routing/classifiers/*.cpp src/cpp/server/routing/conditions/*.cpp \
 //       -o test_routing_policy_evaluator
 
 #include "lemon/routing_policy.h"

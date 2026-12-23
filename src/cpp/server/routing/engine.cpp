@@ -15,8 +15,6 @@ namespace {
 // Best-effort: cost_of is caller-injected and must never make route() throw,
 // so any exception here is logged and swallowed rather than propagated. Also
 // leaves an author-set outputs["estimated_cost"] alone rather than clobbering it.
-// WARNING for a throwing candidate is emitted at most once per process to avoid
-// hot-path log spam when one model persistently fails cost lookup.
 void attach_estimated_cost(Decision& decision, const CostServices& cost_services) {
     if (!cost_services.cost_of || decision.outputs.contains("estimated_cost")) {
         return;
@@ -46,8 +44,8 @@ RoutingPolicyEngine::RoutingPolicyEngine(RoutePolicy policy, ClassifierServices 
       cost_services_(std::move(cost_services)) {
     // Compile every rule's match expression once, at construction, so route()
     // does pure tree-walking on immutable state. Classifier leaves resolve
-    // against policy_.classifiers; deterministic leaf types (keywords/regex/
-    // min_chars/has_*/metadata) plug in via make_deterministic_leaf_factories().
+    // against policy_.classifiers; the other leaf types come from the condition
+    // registry through make_deterministic_leaf_factories().
     LeafFactory leaf_factory =
         make_leaf_factory(policy_.classifiers, make_deterministic_leaf_factories());
     compiled_rules_.reserve(policy_.rules.size());

@@ -13,8 +13,6 @@ using namespace routing_internal;
 
 namespace {
 
-// Trim leading/trailing ASCII whitespace. Used by the llm router to normalize a
-// chat reply before matching it against candidate names.
 std::string trim_copy(const std::string& s) {
     const char* ws = " \t\r\n";
     const auto begin = s.find_first_not_of(ws);
@@ -98,13 +96,10 @@ public:
 
 private:
     // The user message handed to the judge: a structured JSON view of the
-    // routing context — not just the latest text. has_tools/has_images are
-    // only present when expose_request_features_ is set (see
-    // effective_prompt below for which classifiers that is); when present, an
-    // image-only request is visible as has_images=true with empty text and a
-    // tool-bearing request as has_tools=true. chars and metadata are always
-    // present. `text` is the latest user turn only, per the frozen v1
-    // RouteContext contract, so earlier turns cannot skew routing.
+    // routing context — not just the latest text. With has_tools/has_images
+    // exposed, an image-only request is visible as has_images=true with empty
+    // text. `text` is the latest user turn only, per the frozen v1 RouteContext
+    // contract, so earlier turns cannot skew routing.
     std::string build_context_payload(const RouteContext& request) const {
         json metadata = json::object();
         for (const auto& [key, value] : request.metadata) {
@@ -115,10 +110,7 @@ private:
             {"chars", request.params.chars},
             {"metadata", std::move(metadata)},
         };
-        // Withheld entirely (not just disclaimed) unless expose_request_features_
-        // is set. When constructed through the policy parser this is only the
-        // routing.router sugar's synthesized classifier; the make_classifier(s)
-        // helpers default it to true for direct callers.
+        // Withheld entirely, not just disclaimed.
         if (expose_request_features_) {
             payload["has_tools"] = request.params.has_tools;
             payload["has_images"] = request.params.has_images;
@@ -191,9 +183,8 @@ private:
         return parsed.is_discarded() ? json(nullptr) : parsed;
     }
 
-    // Which candidate did the model name? Exact match only, against the
-    // structured "model" field. A substring fallback was rejected in review:
-    // it can turn contradictory or negated answers into a valid route and
+    // Exact match only, against the structured "model" field: a substring
+    // fallback turns contradictory or negated answers into a valid route and
     // weakens the required invalid-choice fallback.
     const std::string* match_label(const std::string& chosen) const {
         for (const auto& label : labels()) {

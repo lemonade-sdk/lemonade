@@ -821,6 +821,22 @@ static void test_router_repull_writes_only_a_changed_policy() {
     check("a changed router re-pull is written and announced", notifications == 2 &&
           registries.pin().user->at("SameRouter").at("routing").at("default_model") == "remote");
 
+    json hand_edited = *registries.pin().user;
+    hand_edited["SameRouter"]["routing"]["default_model"] = "local";
+    {
+        std::ofstream out(file);
+        out << hand_edited.dump(2);
+    }
+    ingest.register_model("user.SameRouter", changed, false, false, true);
+    json on_disk;
+    {
+        std::ifstream in(file);
+        on_disk = json::parse(in);
+    }
+    check("a re-pull over a hand-edited user file restores the pulled policy",
+          notifications == 3 &&
+          on_disk.at("SameRouter").at("routing").at("default_model") == "remote");
+
     bool refused = false;
     json invalid = doc;
     invalid["routing"]["default_model"] = "not-a-candidate";
@@ -829,7 +845,7 @@ static void test_router_repull_writes_only_a_changed_policy() {
     } catch (const std::exception&) {
         refused = true;
     }
-    check("an invalid router re-pull is still refused", refused && notifications == 2);
+    check("an invalid router re-pull is still refused", refused && notifications == 3);
     std::filesystem::remove_all(root);
 }
 
