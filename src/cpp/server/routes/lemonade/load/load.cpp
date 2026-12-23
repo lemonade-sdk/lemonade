@@ -7,6 +7,7 @@
 #include "lemon/backends/backend_source.h"
 #include "lemon/model_manager.h"
 #include "lemon/model_types.h"
+#include "lemon/parallel_requests.h"
 #include "lemon/recipe_options.h"
 #include "lemon/router.h"
 #include "lemon/server/api_route.h"
@@ -92,6 +93,14 @@ const RouteArg kBackendSource{"backend_source", ArgIn::JsonBody, {{"enum", json:
                               false, Support::Available,
                               "Where to download the model's backend from if this load installs it, `github` or "
                               "`modelscope`, for this load only. Defaults to the server's `backend_source`."};
+const RouteArg kParallelRequests{"parallel_requests", ArgIn::JsonBody,
+    {{"type", json::array({"integer", "null"})}, {"minimum", 0}, {"maximum", lemon::parallel::kMaxRequests}},
+    false, Support::Available,
+    "Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets "
+    "the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` "
+    "that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` "
+    "is shared among the requests. Takes effect on load. See `parallel` in "
+    "[`GET /v1/health`](#get-v1health)."};
 const RouteArg kMergeArgs{"merge_args", ArgIn::JsonBody, {{"type", json::array({"boolean", "null"})}}, false, Support::Available,
                           "If `true`, server-wide `*_args` still apply when the request sends `*_args`. If "
                           "`false`, the request's `*_args` are the only arguments passed: server-wide, saved "
@@ -155,7 +164,7 @@ public:
         s.args = {
             kModelName, kPinned, kSaveOptions, model_options::kCtxSize, kLlamacppBackend,
             kLlamacppArgs, kWhispercppBackend, kWhispercppArgs, kSteps, kCfgScale, kWidth, kHeight,
-            kMergeArgs, kBackendSource
+            kMergeArgs, kBackendSource, kParallelRequests
         };
 
         RouteResponse response;
@@ -206,6 +215,14 @@ public:
             }
 
             auto info = model_manager.get_model_info(model_name);
+            if (const auto parallel = request_json.find(lemon::parallel::kOption);
+                parallel != request_json.end() && !parallel->is_null() && *parallel != 0 &&
+                !lemon::parallel::recipe_supported(info.recipe)) {
+                write_openai_error(res, kArgInvalid,
+                                   "parallel_requests is available for llamacpp, gufo and loom chat models. "
+                                   "vLLM batches requests on its own; see --max-num-seqs.");
+                return;
+            }
             if (!is_router_collection_recipe(info.recipe) &&
                 has_label(info.labels, "on-demand")) {
                 write_openai_error(res, kOnDemandCannotLoad,

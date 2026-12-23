@@ -1,5 +1,7 @@
-// Unit tests for the CloudServer statics that address an outbound provider
-// request: discovery_policy(), upstream_headers(), and upstream_url().
+// Unit tests for the CloudServer discovery statics: discovery_policy(),
+// upstream_headers(), upstream_url(), and the listing/model-info parsers
+// (limits, reasoning effort tiers, modalities, temperature, capability
+// labels via build_discovered_model()).
 //
 // The invariant worth guarding: the AllowInsecureHttp opt-in must apply only to
 // plaintext http:// providers. An https:// provider stays HTTPS-only even when
@@ -11,13 +13,19 @@
 
 #include <cstdio>
 #include <map>
+#include <atomic>
 #include <string>
+#include <thread>
+
+#include <httplib.h>
 
 #include <lemon/backends/cloud/cloud_server.h>
+#include <lemon/model_types.h>
 #include <lemon/utils/http_client.h>
 
 using lemon::CloudProviderRegistry;
 using lemon::backends::CloudServer;
+using lemon::has_label;
 using lemon::utils::HttpSecurityPolicy;
 
 struct TestResult {
@@ -251,10 +259,1095 @@ int main() {
     }
 
     {
+        // LiteLLM-style max_input_tokens is read as the context window.
+        nlohmann::json litellm_entry = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"max_output_tokens", 32768}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(litellm_entry);
+        r.check(limits.first == 1015808, "LiteLLM: reads max_input_tokens as context");
+        r.check(limits.second == 32768, "LiteLLM: reads max_output_tokens");
+    }
+
+    {
+        // max_input_tokens is lower priority than explicit context keys.
+        nlohmann::json explicit_ctx = {
+            {"id", "provider/model"},
+            {"context_window", 262144},
+            {"max_input_tokens", 229376}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(explicit_ctx);
+        r.check(limits.first == 262144, "explicit context_window beats max_input_tokens");
+    }
+
+    {
+        // max_input_tokens is the last fallback: max_model_len wins over it.
+        nlohmann::json model_len_wins = {
+            {"id", "omlx/model"},
+            {"max_model_len", 1048576},
+            {"max_input_tokens", 1015808}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(model_len_wins);
+        r.check(limits.first == 1048576, "max_model_len beats max_input_tokens");
+    }
+
+    {
+        // max_input_tokens is the last fallback: nested top_provider context_length wins.
+        nlohmann::json nested_wins = {
+            {"id", "provider/model"},
+            {"max_input_tokens", 1015808},
+            {"top_provider", {
+                {"context_length", 262144}
+            }}
+        };
+        const auto limits = CloudServer::parse_cloud_limits(nested_wins);
+        r.check(limits.first == 262144, "nested top_provider context_length beats max_input_tokens");
+    }
+
+    {
         // Empty / missing limits default to 0
         nlohmann::json bare = {{"id", "bare/model"}};
         const auto limits = CloudServer::parse_cloud_limits(bare);
         r.check(limits.first == 0 && limits.second == 0, "missing limits -> 0, 0");
+    }
+
+    {
+        // OpenRouter-style reasoning.supported_efforts.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning", {{"supported_efforts", nlohmann::json::array({"low", "medium", "high"})}}}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "medium" && efforts[2] == "high",
+                "OpenRouter: reads reasoning.supported_efforts");
+    }
+
+    {
+        // Flat supported_efforts, case-insensitive, deduped.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supported_efforts", nlohmann::json::array({"Low", "HIGH", "low", "bogus"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "flat supported_efforts: normalises case, dedupes, drops unknown tiers");
+    }
+
+    {
+        // LiteLLM-style supports_<tier>_reasoning_effort flags.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"supports_reasoning", true},
+            {"supports_low_reasoning_effort", true},
+            {"supports_high_reasoning_effort", true},
+            {"supports_none_reasoning_effort", false}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 2 && efforts[0] == "low" && efforts[1] == "high",
+                "LiteLLM: reads supports_<tier>_reasoning_effort flags (canonical order, booleans only)");
+    }
+
+    {
+        // LiteLLM-style reasoning_effort_levels array.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})}
+        };
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.size() == 3 && efforts[0] == "low" && efforts[1] == "high" && efforts[2] == "max",
+                "LiteLLM: reads reasoning_effort_levels array");
+    }
+
+    {
+        // No reasoning metadata -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto efforts = CloudServer::parse_cloud_reasoning_efforts(entry);
+        r.check(efforts.empty(), "missing reasoning metadata -> empty");
+    }
+
+    {
+        // OpenRouter-style architecture modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})},
+                              {"output_modalities", nlohmann::json::array({"text"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[0] == "text" && modalities.first[1] == "image" &&
+                    modalities.second.size() == 1 && modalities.second[0] == "text",
+                "OpenRouter: reads architecture.input/output_modalities");
+    }
+
+    {
+        // LiteLLM-style modalities.input/output, with speech normalised to audio.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"modalities", {{"input", nlohmann::json::array({"text", "speech"})},
+                             {"output", nlohmann::json::array({"audio"})}}}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "audio" &&
+                    modalities.second.size() == 1,
+                "LiteLLM: reads modalities.input/output, normalises speech -> audio");
+    }
+
+    {
+        // Top-level input_modalities/output_modalities.
+        nlohmann::json entry = {
+            {"id", "provider/model"},
+            {"input_modalities", nlohmann::json::array({"text", "video"})},
+            {"output_modalities", nlohmann::json::array({"text"})}
+        };
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.size() == 2 && modalities.first[1] == "video" &&
+                    modalities.second.size() == 1,
+                "top-level input/output_modalities");
+    }
+
+    {
+        // Missing modalities -> empty.
+        nlohmann::json entry = {{"id", "provider/model"}};
+        const auto modalities = CloudServer::parse_cloud_modalities(entry);
+        r.check(modalities.first.empty() && modalities.second.empty(), "missing modalities -> empty");
+    }
+
+    {
+        // Temperature support from supported_parameters / supported_openai_params.
+        nlohmann::json with_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"temperature", "top_p"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp), "supported_parameters with temperature -> true");
+
+        nlohmann::json with_temp2 = {
+            {"id", "provider/model"},
+            {"supported_openai_params", nlohmann::json::array({"temperature"})}
+        };
+        r.check(CloudServer::parse_cloud_temperature(with_temp2), "supported_openai_params with temperature -> true");
+
+        nlohmann::json without_temp = {
+            {"id", "provider/model"},
+            {"supported_parameters", nlohmann::json::array({"top_p"})}
+        };
+        r.check(!CloudServer::parse_cloud_temperature(without_temp), "supported_parameters without temperature -> false");
+
+        nlohmann::json bare = {{"id", "provider/model"}};
+        r.check(!CloudServer::parse_cloud_temperature(bare), "missing supported_parameters -> false");
+    }
+
+    {
+        // /v1/model/info envelope: data array with model_name + model_info.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {
+                    {"model_name", "Inkling-2-Mini"},
+                    {"litellm_params", {{"model", "openai/Inkling-2-Mini-Prime-oQ4e-mtp"}}},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "high", "max"})},
+                        {"context_window", 1048576},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                },
+                {
+                    {"model_name", "Qwen3.8-Flash-Next"},
+                    {"model_info", {
+                        {"supports_reasoning", true},
+                        {"reasoning_effort_levels", nlohmann::json::array({"low", "medium", "xhigh"})},
+                        {"context_window", 262144},
+                        {"max_output_tokens", 32768},
+                        {"supports_vision", true}
+                    }}
+                }
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 2, "model/info: indexes 2 entries");
+        r.check(index.count("Inkling-2-Mini") == 1, "model/info: indexes by model_name");
+        r.check(index.at("Inkling-2-Mini").at("context_window").get<int>() == 1048576,
+                "model/info: carries model_info fields");
+        r.check(index.at("Qwen3.8-Flash-Next").at("context_window").get<int>() == 262144,
+                "model/info: second entry carries its own fields");
+    }
+
+    {
+        // Bare top-level array shape.
+        nlohmann::json body = nlohmann::json::array({
+            {{"model_name", "m1"}, {"model_info", {{"context_window", 100}}}}
+        });
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("m1") == 1, "model/info: accepts bare array");
+    }
+
+    {
+        // Entries missing model_name or model_info are skipped.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "ok"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "no-info"}},
+                {{"model_info", {{"context_window", 100}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("ok") == 1,
+                "model/info: skips entries missing model_name or model_info");
+    }
+
+    {
+        // Shape mismatch -> empty map.
+        nlohmann::json body = {{"object", "list"}};
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.empty(), "model/info: shape mismatch -> empty map");
+    }
+
+    {
+        // Duplicate model_name entries conflict: the name is dropped so
+        // discovery falls back to listing metadata.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 100}}}},
+                {{"model_name", "dup"}, {"model_info", {{"context_window", 200}}}},
+                {{"model_name", "unique"}, {"model_info", {{"context_window", 300}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("unique") == 1,
+                "model/info: duplicate model_name is dropped, unique entry kept");
+        r.check(index.at("unique").at("context_window").get<int>() == 300,
+                "model/info: unique entry carries its own fields");
+    }
+
+    {
+        // Every string model_name counts toward the duplicate check, even
+        // when a row's model_info is missing or malformed: one deployment
+        // with metadata and one without must not apply the first row's
+        // metadata to the shared name.
+        nlohmann::json body = {
+            {"data", nlohmann::json::array({
+                {{"model_name", "m1"}, {"model_info", {{"context_window", 4096}}}},
+                {{"model_name", "m1"}, {"model_info", nullptr}},
+                {{"model_name", "m1"}, {{"other", 1}}},
+                {{"model_name", "clean"}, {"model_info", {{"context_window", 8192}}}}
+            })}
+        };
+        const auto index = CloudServer::parse_model_info_index(body);
+        r.check(index.size() == 1 && index.count("clean") == 1,
+                "model/info: a name repeated with missing model_info is still dropped");
+    }
+
+    // Integration test: successful enrichment and listing-only fallback.
+    // A local httplib server stands in for the provider.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"model_name": "test-model", "model_info": {
+                        "context_window": 262144,
+                        "max_output_tokens": 8192,
+                        "supports_vision": true,
+                        "reasoning_effort_levels": ["low", "medium", "high"]
+                    }}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 262144,
+                        "integration: enriched context_window from model/info");
+                r.check(info.max_output_tokens == 8192,
+                        "integration: model/info max_output_tokens replaces the listing value");
+                r.check(has_label(info.labels, "vision"),
+                        "integration: enriched vision label from model/info");
+                r.check(info.reasoning_effort_levels.size() == 3,
+                        "integration: enriched reasoning efforts from model/info");
+            }
+        }
+    }
+
+    // Listing-only fallback: /v1/model/info fails, discovery proceeds unenriched.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration fallback: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                res.status = 404;
+                res.set_content("not found", "text/plain");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration fallback: discovers 1 model");
+            if (models.size() == 1) {
+                const auto& info = models[0];
+                r.check(info.max_context_window == 100000,
+                        "integration fallback: listing max_input_tokens used when model/info fails");
+                r.check(info.max_output_tokens == 4096,
+                        "integration fallback: listing max_output_tokens used when model/info fails");
+            }
+        }
+    }
+
+    // A redirect on /v1/model/info is not followed: the request carries the
+    // provider's auth headers, so only the original origin sees them. The
+    // provider keeps its listing-only discovery.
+    {
+        httplib::Server svr;
+        std::atomic<int> redirect_target_hits{0};
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration redirect: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [&port](const httplib::Request&, httplib::Response& res) {
+                res.set_redirect("http://127.0.0.1:" + std::to_string(port) + "/v1/enriched");
+            });
+            svr.Get("/v1/enriched", [&redirect_target_hits](const httplib::Request&,
+                                                             httplib::Response& res) {
+                ++redirect_target_hits;
+                res.set_content(R"json({"data": [
+                    {"model_name": "test-model", "model_info": {"context_window": 262144}}
+                ]})json", "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration redirect: discovers 1 model");
+            if (models.size() == 1) {
+                r.check(models[0].max_context_window == 100000,
+                        "integration redirect: listing context kept when model/info redirects");
+                r.check(redirect_target_hits.load() == 0,
+                        "integration redirect: the redirect target was never contacted");
+            }
+        }
+    }
+
+    // A model-info response past the size cap aborts the fetch and discovery
+    // falls back to the listing.
+    {
+        httplib::Server svr;
+        const int port = svr.bind_to_any_port("127.0.0.1");
+        if (port <= 0) {
+            r.check(false, "integration size cap: failed to bind loopback test server");
+        } else {
+            svr.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
+                res.set_content(R"json({"data": [
+                    {"id": "test-model", "owned_by": "test", "supports_chat": true,
+                     "max_input_tokens": 100000, "max_output_tokens": 4096}
+                ]})json", "application/json");
+            });
+            svr.Get("/v1/model/info", [](const httplib::Request&, httplib::Response& res) {
+                // Valid JSON padded with whitespace past the cap: with the
+                // cap the fetch throws into the listing fallback; without it
+                // the parse would succeed and the enriched context window
+                // would fail the listing-window assertion below.
+                std::string body =
+                    R"json({"data": [{"model_name": "test-model", "model_info": {"context_window": 262144}},)json";
+                body.append(9 * 1024 * 1024, ' ');
+                body += R"json({"model_name": "pad", "model_info": {}}]})json";
+                res.set_content(body, "application/json");
+            });
+            std::thread server_thread([&svr]() { svr.listen_after_bind(); });
+            svr.wait_until_ready();
+
+            const std::string base_url = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+            auto models = CloudServer::discover_models("test", "test-key", base_url,
+                                                       /*allow_insecure_http=*/true);
+            svr.stop();
+            server_thread.join();
+
+            r.check(models.size() == 1, "integration size cap: discovers 1 model");
+            if (models.size() == 1) {
+                r.check(models[0].max_context_window == 100000,
+                        "integration size cap: listing context kept when model/info overshoots");
+            }
+        }
+    }
+
+    // Capability precedence and merge rules as unit tests: the enrichment is
+    // JSON in / ModelInfo out, so these scenarios need no loopback server.
+    // One happy-path and one 404 loopback test above cover the fetch itself.
+    {
+        auto discover = [](const nlohmann::json& listing,
+                           const nlohmann::json& model_info) {
+            return CloudServer::build_discovered_model(
+                "test", listing, model_info.is_null() ? nullptr : &model_info);
+        };
+        auto has_image_input = [](const lemon::ModelInfo& info) {
+            return std::find(info.input_modalities.begin(),
+                             info.input_modalities.end(), "image") !=
+                   info.input_modalities.end();
+        };
+
+        // 1. An explicit supports_vision:false from model-info wins over the
+        //    retained image modalities: the label drops and the image input
+        //    modality is stripped.
+        {
+            nlohmann::json listing = {
+                {"id", "neg-vision"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {
+                {"supports_vision", false},
+                {"output_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: supports_vision:false drops the vision label");
+            r.check(!has_image_input(info),
+                    "merge: supports_vision:false strips the image input modality");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: model-info output modalities are merged in");
+        }
+
+        // 2. Model-info without reasoning metadata leaves a listing reasoning
+        //    label intact; temperature support from the same entry is read.
+        {
+            nlohmann::json listing = {
+                {"id", "reason-model"}, {"supports_chat", true},
+                {"supports_reasoning", true}};
+            nlohmann::json mi = {
+                {"supported_parameters", nlohmann::json::array({"temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "reasoning"),
+                    "merge: missing reasoning metadata keeps the listing label");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "merge: temperature support read from model-info parameter metadata");
+        }
+
+        // 3. A reasoning object carrying effort tiers is not a false flag: the
+        //    tiers are parsed and imply the reasoning label.
+        {
+            nlohmann::json listing = {{"id", "reason-object"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"reasoning", {{"supported_efforts", nlohmann::json::array({"low", "high"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.size() == 2 &&
+                        info.reasoning_effort_levels[0] == "low" &&
+                        info.reasoning_effort_levels[1] == "high",
+                    "merge: reasoning object preserves parsed effort tiers");
+            r.check(has_label(info.labels, "reasoning"),
+                    "merge: reasoning object implies the reasoning label");
+        }
+
+        // 4. An explicit reasoning:false clears the effort tiers the listing
+        //    reports and suppresses the reasoning label.
+        {
+            nlohmann::json listing = {
+                {"id", "no-reason"}, {"supports_chat", true},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"supports_reasoning", false}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: explicit reasoning:false clears the effort tiers");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: explicit reasoning:false suppresses the reasoning label");
+        }
+
+        // 5. Uppercase modalities from model-info are matched
+        //    case-insensitively and normalised to lowercase.
+        {
+            nlohmann::json listing = {{"id", "uppercase-vision"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"input_modalities", nlohmann::json::array({"TEXT", "IMAGE"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: uppercase IMAGE modality implies the vision label");
+            r.check(info.input_modalities.size() == 2 &&
+                        info.input_modalities[0] == "text" &&
+                        info.input_modalities[1] == "image",
+                    "merge: uppercase modalities normalise to lowercase");
+        }
+
+        // 6. A negative vision also strips an image vector refilled from
+        //    model-info itself.
+        {
+            nlohmann::json listing = {{"id", "neg-vision-refill"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"supports_vision", false},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: negative vision drops the label even when model-info refills image");
+            r.check(!has_image_input(info),
+                    "merge: negative vision strips the refilled image input modality");
+        }
+
+        // 7. A listing-only model with generic `capabilities` gets no vision
+        //    via ID-inference (conservative, as on main), and without any
+        //    parameter metadata temperature support stays not-reported.
+        {
+            nlohmann::json listing = {
+                {"id", "gpt-4o-compatible"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat", "tools"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: generic capabilities suppress vision ID-inference");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: capabilities list still reads as tool-calling");
+            r.check(!info.supports_temperature.has_value(),
+                    "merge: no parameter metadata leaves temperature not-reported");
+        }
+
+        // 8. Parameter metadata from model-info counts the same way it does in
+        //    the listing: supported_openai_params ["tools"] reads as
+        //    tool-calling through the merged view.
+        {
+            nlohmann::json listing = {{"id", "openai-params"}, {"supports_chat", true}};
+            nlohmann::json mi = {
+                {"supported_openai_params", nlohmann::json::array({"tools", "temperature"})}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: model-info supported_openai_params counts for tool-calling");
+            r.check(info.supports_temperature.has_value() && *info.supports_temperature,
+                    "merge: model-info supported_openai_params counts for temperature");
+        }
+
+        // 9. Null flag keys are skipped in the overlay, so the listing's
+        //    capabilities survive; non-boolean string values decide nothing.
+        {
+            nlohmann::json listing = {
+                {"id", "null-flags"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})},
+                {"supported_parameters", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {
+                {"supports_vision", nullptr}, {"supports_image_input", nullptr},
+                {"vision", nullptr}, {"supports_tools", nullptr},
+                {"function_calling", nullptr},
+                {"supports_function_calling", nullptr}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: null vision flags keep the listing label");
+            r.check(has_label(info.labels, "tool-calling"),
+                    "merge: null tools flags keep the listing label");
+            r.check(has_image_input(info),
+                    "merge: null vision flags keep the image input modality");
+        }
+        {
+            nlohmann::json listing = {{"id", "string-flags"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"supports_vision", "true"}, {"supports_tools", "true"}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a string 'true' flag adds no vision label");
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "merge: a string 'true' flag adds no tool-calling label");
+        }
+
+        // 10. A null modality list is skipped in the overlay (the listing's
+        //    arrays survive); a non-null list without image replaces the
+        //    listing's and drops the vision label and image modality.
+        {
+            nlohmann::json listing = {
+                {"id", "null-modalities"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nullptr},
+                                 {"modalities", {{"input", nullptr}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: null input modalities preserve the vision label");
+            r.check(has_image_input(info),
+                    "merge: null input modalities preserve the image modality");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "list-no-image"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicit list without image drops the vision label");
+            r.check(!has_image_input(info),
+                    "merge: an explicit list without image strips the image modality");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info modality list replaces the listing's");
+        }
+
+        // 11. Limits: model/info wins per component when it reports one; a
+        //     stock LiteLLM model_info (max_input_tokens / max_output_tokens,
+        //     no context_window) still yields a context window.
+        {
+            nlohmann::json listing = {
+                {"id", "limits"}, {"supports_chat", true},
+                {"max_input_tokens", 100000}, {"max_output_tokens", 4096}};
+            nlohmann::json mi = {{"context_window", 262144}, {"max_output_tokens", 8192}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 262144,
+                    "merge: model/info context_window overrides the listing value");
+            r.check(info.max_output_tokens == 8192,
+                    "merge: model/info max_output_tokens replaces the listing value");
+        }
+        {
+            nlohmann::json listing = {{"id", "litellm-stock"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}, {"max_output_tokens", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 100000,
+                    "merge: stock LiteLLM model_info max_input_tokens yields a context window");
+            r.check(info.max_output_tokens == 4096,
+                    "merge: stock LiteLLM model_info max_output_tokens is read");
+        }
+        {
+            nlohmann::json listing = {{"id", "max-model-len"}, {"supports_chat", true},
+                                      {"max_model_len", 4096}};
+            nlohmann::json mi = {{"context_window", 262144}};
+            const auto info = discover(listing, mi);
+            r.check(info.max_context_window == 262144,
+                    "merge: model/info context_window beats a listing max_model_len");
+        }
+
+        // 12. Deployment ids: the model-info `id` (LiteLLM puts the deployment
+        //     id there) never overlays the listing entry's id.
+        {
+            nlohmann::json listing = {{"id", "gpt-4o"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"id", "deployment-123"}, {"context_window", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(info.checkpoint() == "gpt-4o",
+                    "merge: the model-info deployment id does not overlay the listing id");
+            r.check(info.max_context_window == 4096,
+                    "merge: model-info limits are read even when its id is skipped");
+        }
+
+        // 13. Nested modality objects merge per sub-key: a model-info entry
+        //     that reports only output modalities preserves the listing's
+        //     input modalities, and an explicit text-only input list still
+        //     replaces them.
+        {
+            nlohmann::json listing = {
+                {"id", "out-only-mi"}, {"supports_chat", true},
+                {"modalities", {{"input", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: output-only model-info modalities keep the listing vision label");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: output-only model-info modalities keep the listing image input");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: output-only model-info modalities are merged in");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "input-replace"}, {"supports_chat", true},
+                {"modalities", {{"input", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"modalities", {{"input", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info input list replaces the listing's");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") == info.input_modalities.end(),
+                    "merge: a model-info text-only input list strips the image modality");
+        }
+
+        // 14. Capability aliases are resolved per source: a model-info decision
+        //     spelled under a different alias than the listing's still wins,
+        //     and the listing's decision stands when model-info has none.
+        {
+            nlohmann::json listing = {{"id", "alias-1"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"supports_image_input", false}};
+            r.check(!has_label(discover(listing, mi).labels, "vision"),
+                    "merge: model-info supports_image_input:false beats a listing supports_vision:true");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-2"}, {"supports_chat", true},
+                                      {"supports_image_input", true}};
+            nlohmann::json mi = {{"supports_vision", false}};
+            r.check(!has_label(discover(listing, mi).labels, "vision"),
+                    "merge: model-info supports_vision:false beats a listing supports_image_input:true");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-3"}, {"supports_chat", true},
+                                      {"reasoning", {{"supported_efforts",
+                                          nlohmann::json::array({"low", "high"})}}}};
+            nlohmann::json mi = {{"supports_reasoning", false}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: model-info supports_reasoning:false clears listing effort tiers");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: model-info supports_reasoning:false suppresses the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "alias-4"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"supports_image_input", true}};
+            r.check(has_label(discover(listing, mi).labels, "vision"),
+                    "merge: agreeing aliases keep the capability on");
+        }
+
+        // 15. Output-only model-info metadata does not suppress the ID-based
+        //     vision inference: a bare gpt-4o with model-info output
+        //     modalities still infers vision from its id.
+        {
+            nlohmann::json listing = {{"id", "gpt-4o-out-only"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: output-only model-info metadata keeps the gpt-4o vision inference");
+        }
+
+        // 16. Limit precedence across the two sources: a zero model-info value
+        //     erases nothing, and a model-info max_input_tokens stays the last
+        //     resort behind an explicit listing context window.
+        {
+            nlohmann::json listing = {{"id", "zero-out"}, {"supports_chat", true},
+                                      {"max_output_tokens", 4096}};
+            nlohmann::json mi = {{"max_output_tokens", 0}};
+            r.check(discover(listing, mi).max_output_tokens == 4096,
+                    "merge: a zero model-info max_output_tokens keeps the listing value");
+        }
+        {
+            nlohmann::json listing = {{"id", "ctx-vs-budget"}, {"supports_chat", true},
+                                      {"context_length", 128000}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}};
+            r.check(discover(listing, mi).max_context_window == 128000,
+                    "merge: a model-info max_input_tokens never beats a listing context_length");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-ctx"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"context_window", 262144}};
+            r.check(discover(listing, mi).max_context_window == 262144,
+                    "merge: a model-info context_window beats a listing max_input_tokens");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-budget"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"max_input_tokens", 131072}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: with no explicit window anywhere, the model-info budget wins");
+        }
+
+        // 17. Temperature support stays unset unless a real parameter list is
+        //     reported: a null list is not a list, an empty array is one.
+        {
+            nlohmann::json listing = {{"id", "null-params"}, {"supports_chat", true},
+                                      {"supported_parameters", nullptr}};
+            r.check(!discover(listing, nlohmann::json()).supports_temperature.has_value(),
+                    "merge: a null supported_parameters list leaves temperature not-reported");
+        }
+        {
+            nlohmann::json listing = {{"id", "empty-params"}, {"supports_chat", true},
+                                      {"supported_parameters", nlohmann::json::array()}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(info.supports_temperature.has_value() && !*info.supports_temperature,
+                    "merge: an empty supported_parameters list yields a reported false");
+        }
+
+        // 19. Modality precedence is per direction across field shapes: a
+        //     model-info list replaces the listing's whichever shape each
+        //     source used.
+        {
+            nlohmann::json listing = {
+                {"id", "arch-vs-toplevel"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})}}}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array({"text"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info top-level list beats a listing architecture list");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info top-level list is applied");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "toplevel-vs-arch"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"architecture",
+                                   {{"input_modalities", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: a model-info architecture list beats a listing top-level list");
+            r.check(info.input_modalities.size() == 1 && info.input_modalities[0] == "text",
+                    "merge: the model-info architecture list is applied");
+        }
+
+        // 20. The legacy flat modalities array is input metadata: an
+        //     output-only model-info object keeps it, and a bare listing
+        //     stores it directly.
+        {
+            nlohmann::json listing = {
+                {"id", "legacy-array"}, {"supports_chat", true},
+                {"capabilities", nlohmann::json::array({"chat"})},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"modalities", {{"output", nlohmann::json::array({"text"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: an output-only model-info object keeps the legacy array's vision");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: the legacy array's image input survives the output-only overlay");
+            r.check(info.output_modalities.size() == 1 && info.output_modalities[0] == "text",
+                    "merge: the model-info output modalities are merged in");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "legacy-alone"}, {"supports_chat", true},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, nlohmann::json());
+            r.check(has_label(info.labels, "vision"),
+                    "merge: a bare legacy modalities array implies vision");
+            r.check(std::find(info.input_modalities.begin(), info.input_modalities.end(),
+                              "image") != info.input_modalities.end(),
+                    "merge: a bare legacy modalities array is stored as input metadata");
+        }
+
+        // 21. A listing reasoning:false keeps governing when model-info sends
+        //     only a reasoning object (metadata, not a flag).
+        {
+            nlohmann::json listing = {
+                {"id", "neg-reason-object"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: a listing reasoning:false clears tiers a reasoning object reports");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: a listing reasoning:false suppresses the reasoning label");
+        }
+
+        // 22. Vision follows the same input-array resolution the stored
+        //     modalities use: an architecture input list outranks the legacy
+        //     flat array, on the listing-only path and through enrichment
+        //     alike.
+        {
+            nlohmann::json listing = {
+                {"id", "arch-vs-legacy"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text"})}}},
+                {"modalities", nlohmann::json::array({"text", "image"})}};
+            const auto listing_only = discover(listing, nlohmann::json());
+            r.check(!has_label(listing_only.labels, "vision"),
+                    "merge: an architecture input list outranks the legacy array for vision");
+            r.check(listing_only.input_modalities.size() == 1 &&
+                        listing_only.input_modalities[0] == "text",
+                    "merge: the stored input modalities match the vision decision");
+            nlohmann::json mi = {{"context_window", 4096}};
+            const auto enriched = discover(listing, mi);
+            r.check(!has_label(enriched.labels, "vision"),
+                    "merge: enrichment keeps the listing-only vision decision");
+            r.check(enriched.input_modalities.size() == 1 &&
+                        enriched.input_modalities[0] == "text",
+                    "merge: enrichment keeps the listing-only stored input modalities");
+        }
+
+        // 24. The effective reasoning decision governs the label as well as
+        //     the tiers: a listing reasoning:false beats parameter metadata
+        //     plus a model-info reasoning object.
+        {
+            nlohmann::json listing = {
+                {"id", "neg-reason-params"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"supported_parameters", nlohmann::json::array({"reasoning"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: the listing reasoning:false clears tiers from a reasoning object");
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: the listing reasoning:false suppresses the label parameter metadata adds");
+        }
+
+        // 25. An explicitly empty model-info input list is a decision, not an
+        //     absence: it beats the listing's architecture input list, replaces
+        //     it, and fabricates nothing.
+        {
+            nlohmann::json listing = {
+                {"id", "arch-empty-mi"}, {"supports_chat", true},
+                {"architecture", {{"input_modalities", nlohmann::json::array({"text", "image"})}}}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "vision"),
+                    "merge: without model-info the architecture input list implies vision");
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicitly empty model-info input list beats the listing's");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty input list fabricates no input modalities");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "empty-replaces"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicitly empty model-info input list replaces the listing's");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty model-info input list strips the stored input");
+        }
+
+        // 26. Non-boolean model-info metadata must not erase the listing's
+        //     boolean decision: a reasoning object keeps its tiers parseable
+        //     while the listing's reasoning:false governs, and a string tools
+        //     flag cannot resurrect what the listing declared off.
+        {
+            nlohmann::json listing = {
+                {"id", "bool-vs-object"}, {"supports_chat", true},
+                {"reasoning", false},
+                {"reasoning_effort_levels", nlohmann::json::array({"low", "high"})}};
+            nlohmann::json mi = {{"reasoning",
+                                   {{"supported_efforts", nlohmann::json::array({"low"})}}}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "reasoning"),
+                    "merge: the listing reasoning:false governs over a model-info reasoning object");
+            r.check(info.reasoning_effort_levels.empty(),
+                    "merge: the listing reasoning:false clears the object's tiers");
+        }
+        {
+            nlohmann::json listing = {
+                {"id", "bool-vs-string"}, {"supports_chat", true},
+                {"supports_tools", false},
+                {"supported_parameters", nlohmann::json::array({"tools"})}};
+            nlohmann::json mi = {{"supports_tools", "unknown"}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "tool-calling"),
+                    "merge: a string model-info flag cannot resurrect a listing tools:false");
+        }
+        {
+            nlohmann::json listing = {{"id", "bool-kept"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"vision", "maybe"}};
+            r.check(has_label(discover(listing, mi).labels, "vision"),
+                    "merge: the listing's boolean decision survives a string model-info flag");
+        }
+
+        // 27. An explicitly reported (possibly empty) input array is the
+        //     provider's decision: it is preserved through enrichment and the
+        //     vision-derived default never fires over it.
+        {
+            nlohmann::json listing = {
+                {"id", "empty-listing-array"}, {"supports_chat", true},
+                {"input_modalities", nlohmann::json::array()}};
+            nlohmann::json mi = {{"context_window", 4096}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: enrichment keeps an explicitly empty listing input array decisive");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicitly empty listing input array is restored, not erased");
+        }
+        {
+            nlohmann::json listing = {{"id", "vision-empty-array"}, {"supports_chat", true},
+                                      {"supports_vision", true}};
+            nlohmann::json mi = {{"input_modalities", nlohmann::json::array()}};
+            const auto info = discover(listing, mi);
+            r.check(has_label(info.labels, "vision"),
+                    "merge: an explicit vision flag keeps the label over an empty model-info list");
+            r.check(info.input_modalities.empty(),
+                    "merge: an explicit vision flag synthesizes nothing over a reported list");
+        }
+
+        // 28. Cross-source limit precedence mirrors the within-source rule:
+        //     only an explicit context key overrides the other source; the
+        //     max_model_len fallback stays a fallback.
+        {
+            nlohmann::json listing = {{"id", "ctx-vs-mml"}, {"supports_chat", true},
+                                      {"context_length", 32768}};
+            nlohmann::json mi = {{"max_model_len", 4096}};
+            r.check(discover(listing, mi).max_context_window == 32768,
+                    "merge: a model-info max_model_len never beats a listing context_length");
+        }
+        {
+            nlohmann::json listing = {{"id", "mml-vs-mml"}, {"supports_chat", true},
+                                      {"max_model_len", 1048576}};
+            nlohmann::json mi = {{"max_model_len", 524288}};
+            r.check(discover(listing, mi).max_context_window == 524288,
+                    "merge: with no explicit window anywhere, the model-info fallback wins");
+        }
+
+        // 29. The fallback tiers keep their order across sources: a listing
+        //     max_model_len outranks a model-info input budget, and a
+        //     model-info max_model_len outranks a listing budget.
+        {
+            nlohmann::json listing = {{"id", "mml-vs-budget"}, {"supports_chat", true},
+                                      {"max_model_len", 131072}};
+            nlohmann::json mi = {{"max_input_tokens", 100000}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: a model-info input budget never beats a listing max_model_len");
+        }
+        {
+            nlohmann::json listing = {{"id", "budget-vs-mml"}, {"supports_chat", true},
+                                      {"max_input_tokens", 100000}};
+            nlohmann::json mi = {{"max_model_len", 131072}};
+            r.check(discover(listing, mi).max_context_window == 131072,
+                    "merge: a model-info max_model_len outranks a listing input budget");
+        }
+
+        // 30. An explicitly reported higher-priority empty array stops the
+        //     modality fallback: within one entry, an empty architecture
+        //     list wins over that entry's own top-level list.
+        {
+            nlohmann::json listing = {{"id", "empty-arch"}, {"supports_chat", true}};
+            nlohmann::json mi = {{"architecture", {{"input_modalities", nlohmann::json::array()}}},
+                                 {"input_modalities", nlohmann::json::array({"text", "image"})}};
+            const auto info = discover(listing, mi);
+            r.check(!has_label(info.labels, "vision"),
+                    "merge: an explicit empty architecture list stops the top-level fallback");
+            r.check(info.input_modalities.empty(),
+                    "merge: the explicit empty architecture list is stored");
+        }
+
+        // 31. Reasoning evidence is read from supported_openai_params too,
+        //     and its bare presence suppresses the ID fallback exactly like
+        //     supported_parameters does.
+        {
+            nlohmann::json listing = {{"id", "openai-reasoning"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"reasoning"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: supported_openai_params reasoning implies the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "openai-include"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"include_reasoning"})}};
+            r.check(has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: supported_openai_params include_reasoning implies the reasoning label");
+        }
+        {
+            nlohmann::json listing = {{"id", "o1-openai-params"}, {"supports_chat", true},
+                                      {"supported_openai_params", nlohmann::json::array({"temperature"})}};
+            r.check(!has_label(discover(listing, nlohmann::json()).labels, "reasoning"),
+                    "merge: openai parameter metadata suppresses the o1 reasoning inference");
+        }
     }
 
     printf("\n=== %d passed, %d failed ===\n", r.passed, r.failed);

@@ -1126,6 +1126,7 @@ Requires `LEMONADE_API_KEY` when it is set.
 | `height` | No | `sd-cpp`: image height in pixels. Defaults to the model's own, else `512`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `merge_args` | No | If `true`, server-wide `*_args` still apply when the request sends `*_args`. If `false`, the request's `*_args` are the only arguments passed: server-wide, saved and architecture `*_args` are dropped, as are the arguments Lemonade adds to `llama-server` by default, such as `--parallel 1`. Defaults to `true`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 | `backend_source` | No | Where to download the model's backend from if this load installs it, `github` or `modelscope`, for this load only. Defaults to the server's `backend_source`. | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
+| `parallel_requests` | No | Chat requests that run at the same time in total (`0` leaves it to the backend, usually one). Each request gets the whole `ctx_size`: `llamacpp` starts that many slots with a separate KV cache each, `gufo` that many sessions, and `loom` that many rows on an elastic KV pool. An automatic `ctx_size` is shared among the requests. Takes effect on load. See `parallel` in [`GET /v1/health`](#get-v1health). | <sub>![Status](https://img.shields.io/badge/available-green)</sub> |
 
 Loading a collection (`recipe: "collection.omni"`) loads each component in turn with the component's own saved options; options in the request are not forwarded. A `collection.router` model loads nothing until a request routes to a candidate.
 
@@ -1922,7 +1923,7 @@ This endpoint does not take any parameters.
 ```json
 {
   "status": "ok",
-  "version": "2026.51.0~1892.baf2515c",
+  "version": "2026.52.0~1949.0c167ad4",
   "model_loaded": "Qwen3-0.6B-GGUF",
   "update_check_done": true,
   "models_generation": 4,
@@ -1931,32 +1932,32 @@ This endpoint does not take any parameters.
     {
       "model_name": "nomic-embed-text-v1-GGUF",
       "checkpoint": "nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S",
-      "last_use": 1066013033,
+      "last_use": 53265925,
       "type": "embedding",
       "device": "gpu",
       "pinned": false,
       "is_busy": false,
       "is_streaming": false,
       "backend_url": "http://127.0.0.1:8002/v1",
-      "pid": 7928,
+      "pid": 7900,
       "launch_command": [
         "~/.cache/lemonade\\bin\\llamacpp\\vulkan\\llama-server.exe",
         "-m",
         "~\\.cache\\huggingface\\hub/models--nomic-ai--nomic-embed-text-v1-GGUF\\snapshots\\90c80ac5c2a0d13de9a36cf1dec39f34acee54a8\\nomic-embed-text-v1.Q4_K_S.gguf",
         "--ctx-size",
         "8192",
+        "--parallel",
+        "1",
         "--port",
         "8002",
         "--jinja",
         "--metrics",
         "-lv",
         "4",
-        "--embeddings",
-        "--parallel",
-        "1"
+        "--embeddings"
       ],
       "recipe": "llamacpp",
-      "recipe_options": {"ctx_size": 8192, "llamacpp_args": "--parallel 1"},
+      "recipe_options": {"ctx_size": 8192, "llamacpp_args": ""},
       "residency_class": "standard",
       "slot_pool": "standard/embedding",
       "status": "ready",
@@ -2018,6 +2019,13 @@ This endpoint does not take any parameters.
   - `watchdog_reset` - Always `false` for a listed model, since a model whose backend the watchdog reset is left out.
   - `watchdog_reset_reason` - Why the watchdog reset the backend; present after a reset.
   - `max_context_window` - Largest context the model supports, when known.
+  - `parallel` - How many chat requests compute at once and how much context each may use, for clients that send requests side by side. Present when the backend reports it (`llamacpp`, `gufo`, `loom`, `vllm`). See `parallel_requests` in [`POST /v1/load`](#post-v1load).
+    - `requests` - Requests that compute at once. Further requests wait for a free one. Absent when unknown.
+    - `context_tokens` - Context each request may use, in tokens.
+    - `kv` - `per_request`: each request has its own reserved context. `shared`: one pool that may not hold every request at full context at once. `paged`: continuous batching over a paged cache.
+    - `on_overflow` - For `shared` and `paged`: `queue` when a request waits for room, `error` when it fails. Absent when unknown.
+    - `verified` - `true` when `requests` and `context_tokens` were read back from the running backend, `false` when inferred from its launch arguments. `kv` and `on_overflow` always follow from the launch arguments.
+  - `reasoning_effort_levels` - Native reasoning effort values available for this loaded model, when known.
   - `cost_input_per_million` - Cloud models only: USD per million input tokens, when the provider reports it.
   - `cost_output_per_million` - Cloud models only: USD per million output tokens, when the provider reports it.
 - `pinned_models` - Loaded pinned models, counted per model type, such as `llm` or `embedding`.
@@ -2288,7 +2296,7 @@ This endpoint does not take any parameters.
 
 ### Backend Tiers and Formats
 
-A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only backends on this system are guest backends stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
+A backend's tier is `core`, `experimental`, or `guest`, as defined by the [backend support tier policy](../dev/adding-a-backend.md#support-tier). The models of a recipe whose only supported backends are experimental or guest stay hidden from [`GET /v1/models`](./openai.md#get-v1models) with `show_all=true` until one of those backends is installed.
 
 | Format | Meaning |
 |--------|---------|
@@ -2423,7 +2431,7 @@ The same backend can carry different labels on different operating systems. Each
   - `cpu` - CPU information (name, cores, threads)
   - `amd_gpu` - Usable AMD GPUs, both integrated and discrete, integrated first; empty when there are none. Each entry may carry `hip_index`, the number HIP gives the GPU (`ROCm<hip_index>` is what the `*_device` options select), which need not follow this list's order; `pci_bus_id`, such as `0000:c3:00.0`; and, on Linux, `uuid`, the ROCr agent UUID. Each is absent when it could not be determined.
   - `nvidia_gpu` - NVIDIA GPUs. When none is found, it holds one entry whose `available` is `false` and whose `error` says why.
-  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why.
+  - `amd_npu` - The AMD NPU. Always present; `available` is `false` when none is found, and `error` says why. `error` may also be set while `available` is `true` when the NPU is present but cannot be opened (e.g. permission denied).
 - `recipes` - Software recipes and their backend support status
   - One entry per recipe, such as `llamacpp` or `flm`.
     - `default_backend` - Preferred backend for this system: the one set in `config.json`, else the first in preference order that this system's devices can run, favoring an installed one. Absent when none is set and none can run here.

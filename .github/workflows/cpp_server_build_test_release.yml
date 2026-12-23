@@ -41,6 +41,7 @@ jobs:
   classify-small-docs-pr:
     name: Classify small docs PR (C++ CI)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -65,6 +66,7 @@ jobs:
       (needs.classify-small-docs-pr.result != 'success' ||
        needs.classify-small-docs-pr.outputs.docs_only != 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: {}
     steps:
       - name: Allow full CI
@@ -114,6 +116,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Build Lemonade Server Installer
     runs-on: windows-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
         with:
@@ -223,6 +226,7 @@ jobs:
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros'))
       )
     runs-on: windows-latest
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v5
         with:
@@ -322,6 +326,7 @@ jobs:
     # A new job name would otherwise block nothing until someone registered it
     # in branch protection.
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -333,9 +338,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf
+          bash .github/scripts/retry.sh bash -c 'sudo apt-get update && \
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf'
 
       - name: Compile-check the Tauri host
         working-directory: src/app/src-tauri
@@ -443,6 +448,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Build Lemonade .deb Package
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     container:
@@ -498,11 +504,31 @@ jobs:
           package-type: binary
           deb-version: ${{ steps.get_version.outputs.version }}
 
+      - name: Bundle the PPA-only runtime packages
+        shell: bash
+        env:
+          OUTPUT_DIR: ${{ steps.build_deb.outputs.output-dir }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ppa_debs=(/opt/lemonade-ppa-debs/*.deb)
+          if [ "${#ppa_debs[@]}" -eq 0 ]; then
+            echo "No PPA packages in this build image; test jobs will get them from the PPA."
+            exit 0
+          fi
+          mkdir -p "$OUTPUT_DIR/ppa-debs"
+          cp "${ppa_debs[@]}" "$OUTPUT_DIR/ppa-debs/"
+          ls -l "$OUTPUT_DIR/ppa-debs"
+
       - name: Upload .deb package
         uses: actions/upload-artifact@v7
         with:
           name: lemonade-deb
-          path: ${{ steps.build_deb.outputs.output-dir }}/*.deb
+          # The second pattern sits under the first one's directory, so the
+          # artifact root, and where the lemonade packages land, is unchanged.
+          path: |
+            ${{ steps.build_deb.outputs.output-dir }}/*.deb
+            ${{ steps.build_deb.outputs.output-dir }}/ppa-debs/*.deb
           retention-days: 7
 
       - name: Report compiler cache hit rate
@@ -540,6 +566,7 @@ jobs:
     # .deb test job. Same build-environment image, so the configure resolves
     # the same system dependencies.
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container:
       image: ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu24.04
       credentials:
@@ -561,7 +588,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get update && apt-get build-dep ./contrib -y
+          bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get build-dep ./contrib -y'
 
       - name: Build and run C++ unit tests
         shell: bash
@@ -581,6 +608,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success' &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros'))
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     container:
@@ -664,6 +692,7 @@ jobs:
     name: Smoke test .deb (Debian 13)${{ matrix.job-suffix }}
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
     needs: build-lemonade-debian13
     container:
       image: debian:trixie
@@ -745,6 +774,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success' &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros'))
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 75
     container:
       image: fedora:${{ matrix.fedora-version }}
 
@@ -842,6 +872,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success' &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     runs-on: macos-latest
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     env:
@@ -918,10 +949,13 @@ jobs:
   build-lemonade-embeddable-linux:
     name: Build Embeddable Lemonade (Linux${{ matrix.job-suffix }})
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      # Only the x86 leg is a required check. With fail-fast, an ARM64-only
+      # failure would cancel it, and a cancelled required check blocks the merge.
+      fail-fast: false
       matrix:
         include:
           - arch-name: X86_64
@@ -992,6 +1026,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Build Lemonade (Linux ARM64)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
@@ -1044,6 +1079,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Build Embeddable Lemonade (Windows)
     runs-on: windows-latest
+    timeout-minutes: 75
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
@@ -1074,8 +1110,14 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           # Do not rely on whatever OpenSSL the runner image happens to ship.
-          winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $retryDelays = @(30, 60)
+          for ($attempt = 0; ; $attempt++) {
+              winget install --exact --id ShiningLight.OpenSSL.Dev --accept-package-agreements --accept-source-agreements --disable-interactivity
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -ge $retryDelays.Count) { exit $LASTEXITCODE }
+              Write-Host "winget exited with $LASTEXITCODE; retrying in $($retryDelays[$attempt]) s"
+              Start-Sleep -Seconds $retryDelays[$attempt]
+          }
 
           $root = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64", "C:\OpenSSL-Win64") |
               Where-Object { Test-Path (Join-Path $_ "lib\VC\x64\MT\libcrypto_static.lib") } |
@@ -1114,6 +1156,7 @@ jobs:
       !cancelled() && needs.full-ci-gate.result == 'success'
     name: Build Embeddable Lemonade (macOS)
     runs-on: macos-latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
@@ -1169,6 +1212,7 @@ jobs:
   test-exe-inference:
     name: Test .exe - ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 200
     needs: build-lemonade-server-installer
     # Skip inference tests when signing is enabled (tag pushes or manual workflow_dispatch).
     # Self-hosted runner capacity is the binding constraint, so the merge queue runs
@@ -1309,6 +1353,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
@@ -1435,6 +1480,7 @@ jobs:
   test-deb-inference:
     name: Test .deb - ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 200
     needs: build-lemonade-deb
     # Skip inference tests when signing is enabled (tag pushes or manual workflow_dispatch).
     # Self-hosted runner capacity is the binding constraint, so the merge queue runs
@@ -1527,6 +1573,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Run tests
         env:
@@ -1597,7 +1644,7 @@ jobs:
       inputs.enable_signing != true &&
       inputs.disable_macos_signing != true &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:backends'))
-    timeout-minutes: 240
+    timeout-minutes: 210
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
@@ -1646,14 +1693,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # lemond answers every model pull with a 500 when it cannot create the
+      # model's directory, which reads as a test failure, not a runner fault.
+      - name: Check the runner model cache is writable
+        run: |
+          cache="${HF_HUB_CACHE:-${HF_HOME:+$HF_HOME/hub}}"
+          if [ -z "$cache" ]; then
+            exit 0
+          fi
+          if mkdir -p "$cache" && probe=$(mktemp -d "$cache/.write-check.XXXXXX") && rmdir "$probe"; then
+            exit 0
+          fi
+          id || true
+          ls -ldn "$(dirname "$cache")" "$cache" || true
+          echo "::error title=Runner model cache is not writable::${RUNNER_NAME} cannot create a directory in $cache, so no model can be downloaded on this runner"
+          exit 1
+
       - name: Print the Docker version
         run: docker --version
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA, and
-      # the R9700 runner image does not ship with it.
+      # the R9700 runner image does not ship with it. A Launchpad outage must
+      # not fail the job: the install step can use the bundled copies.
       - name: Add the Lemonade PPA
         if: matrix.runner == 'radeon-r9700'
-        run: sudo add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -1667,6 +1734,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install the container backend
         run: |
@@ -1715,7 +1783,7 @@ jobs:
       inputs.enable_signing != true &&
       inputs.disable_macos_signing != true &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:backends'))
-    timeout-minutes: 240
+    timeout-minutes: 210
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
@@ -1755,6 +1823,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Install and Verify Lemonade Server
         uses: ./.github/actions/install-lemonade-server-msi
@@ -1817,9 +1886,14 @@ jobs:
 
       # The .deb needs libcpp-httplib0.26, which 24.04 has only in this PPA.
       # add-apt-repository queries the Launchpad API, which can hang or
-      # return 5xx, so each attempt is time-limited and retried.
+      # return 5xx, so each attempt is time-limited and retried. If it never
+      # succeeds, carry on: the install step can use the copies bundled with
+      # the .deb, and still fails if they are not enough.
       - name: Add the Lemonade PPA
-        run: bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge
+        run: |
+          if ! bash .github/scripts/retry.sh sudo timeout 300 add-apt-repository -y ppa:lemonade-team/bleeding-edge; then
+            echo "::warning title=Lemonade PPA not added::add-apt-repository kept failing; continuing without adding the PPA."
+          fi
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -1833,6 +1907,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Prepare the container tool
         run: |
@@ -1877,8 +1952,7 @@ jobs:
       !startsWith(github.ref, 'refs/tags/') &&
       !startsWith(github.ref, 'refs/heads/release-v') &&
       inputs.enable_signing != true &&
-      inputs.disable_macos_signing != true &&
-      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:backends'))
+      inputs.disable_macos_signing != true
     timeout-minutes: 30
     container:
       image: ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu24.04
@@ -1907,12 +1981,11 @@ jobs:
         run: |
           set -e
           if ! command -v pip3 &> /dev/null; then
-            apt-get update
-            apt-get install -y python3-pip python3-venv
+            bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get install -y python3-pip python3-venv'
           fi
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Prepare HF cache
         shell: bash
@@ -1946,6 +2019,7 @@ jobs:
     name: Test .rpm - Fedora ${{ matrix.fedora-version }}${{ matrix.job-suffix }}
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:distros')
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
     needs: build-lemonade-rpm
     container:
       image: fedora:${{ matrix.fedora-version }}
@@ -2034,6 +2108,7 @@ jobs:
     needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-debian13, test-lemonade-debian13-smoke, build-lemonade-rpm, test-rpm-package, build-lemonade-desktop-installer, tauri-compile-check]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/check-gated-jobs
@@ -2049,6 +2124,7 @@ jobs:
     needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-server-installer, build-lemonade-deb, cpp-unit-tests, test-exe-inference, test-deb-inference, test-container-backends, test-exe-devlab-backends, test-container-smoke, test-watchdog-lifecycle-linux]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/check-gated-jobs
@@ -2062,6 +2138,7 @@ jobs:
     needs: [classify-small-docs-pr, full-ci-gate, build-lemonade-macos-dmg, test-cli-endpoints-macos, test-embeddable-macos, test-dmg-inference]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/check-gated-jobs
@@ -2072,9 +2149,14 @@ jobs:
   test-embeddable-posix:
     name: Test Embeddable (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     needs: build-lemonade-embeddable-linux
+    # needs.<matrix job>.result is failure if any leg failed, so the default
+    # success() would skip the x86 smoke test on an ARM64-only build failure.
+    # A leg whose archive was never built fails at the download step instead.
+    if: ${{ !cancelled() }}
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: false
       matrix:
         include:
           - label: Linux
@@ -2112,6 +2194,7 @@ jobs:
     # Label a PR `ci:macos` to opt it back in.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
     runs-on: macos-latest
+    timeout-minutes: 15
     needs: build-lemonade-embeddable-macos
     env:
       LEMONADE_VERSION: ${{ needs.build-lemonade-embeddable-macos.outputs.version }}
@@ -2134,6 +2217,7 @@ jobs:
   test-embeddable-windows:
     name: Test Embeddable (Windows)
     runs-on: windows-latest
+    timeout-minutes: 15
     needs: build-lemonade-embeddable-windows
     env:
       LEMONADE_VERSION: ${{ needs.build-lemonade-embeddable-windows.outputs.version }}
@@ -2313,6 +2397,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       # All inference tests run in one job against the already-started server so
       # they share a single setup and model cache (issue #2103). Each step runs
@@ -2379,13 +2464,12 @@ jobs:
           set -e
           # Install pip if not already available
           if ! command -v pip3 &> /dev/null; then
-            apt-get update
-            apt-get install -y python3-pip python3-venv
+            bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get install -y python3-pip python3-venv'
           fi
           # Create venv and install test dependencies
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Prepare HF cache
         id: setup
@@ -2530,6 +2614,7 @@ jobs:
   test-cli-endpoints-linux-arm64:
     name: Test ${{ matrix.test_type }} (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     needs: build-lemonade-linux-arm64
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
@@ -2583,6 +2668,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Run tests
         env:
@@ -2672,6 +2758,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Measure Hugging Face download speed
         continue-on-error: true
@@ -2863,6 +2950,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Measure Hugging Face download speed
         continue-on-error: true
@@ -2950,6 +3038,7 @@ jobs:
   test-cli-apikey-linux:
     name: Test API Key (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: build-lemonade-deb
     container:
       image: ghcr.io/lemonade-sdk/lemonade/build-environment:ubuntu24.04
@@ -2974,12 +3063,11 @@ jobs:
         run: |
           set -e
           if ! command -v pip3 &> /dev/null; then
-            apt-get update
-            apt-get install -y python3-pip python3-venv
+            bash .github/scripts/retry.sh bash -c 'apt-get update && apt-get install -y python3-pip python3-venv'
           fi
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r test/requirements.txt
+          .venv/bin/pip install -r test/requirements.txt -c test/constraints.txt
 
       - name: Install Lemonade (.deb)
         uses: ./.github/actions/install-lemonade-deb
@@ -3047,6 +3135,7 @@ jobs:
   test-cli-apikey:
     name: Test API Key (windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 30
     needs:
       - build-lemonade-server-installer
     env:
@@ -3094,6 +3183,7 @@ jobs:
           venv-name: '.venv'
           python-version: '3.10'
           requirements-file: 'test/requirements.txt'
+          constraints-file: 'test/constraints.txt'
 
       - name: Verify API key enforcement
         shell: bash

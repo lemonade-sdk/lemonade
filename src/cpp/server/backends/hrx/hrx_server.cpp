@@ -11,6 +11,7 @@
 #include "lemon/backends/hrx/hrx_server.h"
 
 #include "lemon/backend_manager.h"
+#include "lemon/chat_context.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
 #include "lemon/backends/hrx/hrx.h"
@@ -102,6 +103,7 @@ void HrxServer::load(const std::string& model_name,
                      const ModelInfo& model_info,
                      const RecipeOptions& options,
                      bool do_not_upgrade) {
+    chat_context_capacity_ = 0;
     (void)do_not_upgrade;
     validate_supported_build_host();
 
@@ -136,6 +138,7 @@ void HrxServer::load(const std::string& model_name,
     const bool info_logging_enabled = log_level_ == "info";
     const bool inherit_output = info_logging_enabled || is_debug();
     start_server(std::make_unique<NativeProcess>(ProcessOutput{inherit_output, true}), command);
+    chat_context_capacity_ = chat_context::llama_capacity(read_context_metadata("/props"));
 }
 
 }  // namespace backends

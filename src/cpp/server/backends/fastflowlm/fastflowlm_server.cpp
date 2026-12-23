@@ -2,6 +2,7 @@
 #include "lemon/backends/fastflowlm/fastflowlm.h"
 #include "lemon/backends/fastflowlm/fastflowlm_models.h"
 #include "lemon/backends/fastflowlm/flm_arg_resolver.h"
+#include "lemon/backends/fastflowlm/flm_output_log.h"
 #include "lemon/backends/backend_registry.h"
 #include "lemon/backends/backend_ops.h"
 #include "lemon/backends/backend_utils.h"
@@ -204,7 +205,10 @@ void FastFlowLMServer::load(const std::string& model_name,
                                                                       : "/api/tags";
     try {
         // 5 minutes: large models can take time to load
-        start_server(std::make_unique<NativeProcess>(ProcessOutput{is_debug(), true}), command, 300);
+        const bool inherit_output = (log_level_ == "info") || is_debug();
+        start_server(std::make_unique<NativeProcess>(
+                         ProcessOutput{inherit_output, true, FlmOutputClassifier{}}),
+                     command, 300);
     } catch (const std::runtime_error&) {
         if (load_cancelled()) throw;
         LOG(ERROR, "FastFlowLM") << "Troubleshooting tips:" << std::endl;
